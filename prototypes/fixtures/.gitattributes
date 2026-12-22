@@ -1,0 +1,2 @@
+# These files test exact bytes. Git must not convert their line endings.
+* -text

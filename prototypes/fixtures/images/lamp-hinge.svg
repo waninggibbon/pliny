@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 260" width="480" height="260" role="img" aria-label="Sketch of a desk lamp with its elbow hinge circled">
+  <rect width="480" height="260" fill="#f6f1e7"/>
+  <g fill="none" stroke="#2f3b46" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M110 220h120"/>
+    <path d="M170 220 230 125 330 80"/>
+    <path d="m318 54 62 28-34 52-52-24z" fill="#d9a441"/>
+  </g>
+  <circle cx="230" cy="125" r="10" fill="#2f3b46"/>
+  <circle cx="230" cy="125" r="28" fill="none" stroke="#b5452c" stroke-width="4" stroke-dasharray="8 6"/>
+  <path d="M205 112 120 70" stroke="#b5452c" stroke-width="3"/>
+  <text x="36" y="58" font-family="Georgia, serif" font-size="18" fill="#2f3b46">worn washer</text>
+</svg>
