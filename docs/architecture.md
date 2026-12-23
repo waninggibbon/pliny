@@ -15,7 +15,7 @@ The core is a Rust library that never depends on an interface. If GPUI fails som
 
 ## Agreed
 
-**Rust core, GPUI on desktop.** GPUI draws everything itself, so the app doesn't depend on each system's web view. Past experience shipping Tauri is that quality varies by system, with Linux the least consistent. GPUI is pre-1.0 and its releases can break our code, so we pin the version and upgrade on purpose. The Mac prototype can still overturn this.
+**Rust core, GPUI on desktop.** GPUI draws everything itself, so the app doesn't depend on each system's web view. Past experience shipping Tauri is that quality varies by system, with Linux the least consistent. GPUI is pre-1.0 and its releases can break our code, so we pin the version and upgrade on purpose. The Mac prototypes [support this choice](editor-prototypes.md#mac-results), pending the tests by hand.
 
 **Phone.** Try GPUI first. If typing or accessibility isn't good enough, build native screens over the same core. As of 2026-12-22, GPUI's iOS backend is official but experimental, and Android support exists only as open pull requests and a community port.
 
