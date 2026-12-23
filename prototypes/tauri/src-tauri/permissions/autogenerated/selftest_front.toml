@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-selftest-front"
+description = "Enables the selftest_front command without any pre-configured scope."
+commands.allow = ["selftest_front"]
+
+[[permission]]
+identifier = "deny-selftest-front"
+description = "Denies the selftest_front command without any pre-configured scope."
+commands.deny = ["selftest_front"]

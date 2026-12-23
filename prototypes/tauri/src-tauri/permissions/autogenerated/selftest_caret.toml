@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-selftest-caret"
+description = "Enables the selftest_caret command without any pre-configured scope."
+commands.allow = ["selftest_caret"]
+
+[[permission]]
+identifier = "deny-selftest-caret"
+description = "Denies the selftest_caret command without any pre-configured scope."
+commands.deny = ["selftest_caret"]

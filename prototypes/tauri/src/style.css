@@ -1,0 +1,194 @@
+:root {
+  --page: #fbfaf7;
+  --text: #22211f;
+  /* The text colour at 35%. A see-through colour is cheaper than `opacity`, which would give each
+     symbol a layer of its own. */
+  --faded: rgb(34 33 31 / 35%);
+  --commented: #f6e3b4;
+  --column: 680px;
+  --gap: 40px;
+  --notes: 240px;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  font: 14px/1.4 system-ui;
+  cursor: default;
+}
+
+#editor {
+  flex: 1;
+  min-height: 0;
+}
+
+/* The ids here outrank CodeMirror's own styles. */
+#editor .cm-editor {
+  height: 100%;
+}
+
+#editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+#editor .cm-scroller {
+  position: relative;
+  overflow: auto;
+  /* Centres the column and the notes together. */
+  padding-inline: max(24px, (100% - var(--column) - var(--gap) - var(--notes)) / 2);
+  font: 18px/1.6 Charter, Georgia, serif;
+}
+
+#editor .cm-content {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--column);
+  padding: 64px 0 40vh;
+  caret-color: var(--text);
+  cursor: text;
+}
+
+#editor .cm-line {
+  padding: 0;
+}
+
+/* ---- Text ---- */
+
+#editor .h1,
+#editor .h2,
+#editor .h3,
+#editor .h4 {
+  font-weight: bold;
+  line-height: 1.3;
+}
+
+#editor .h1 {
+  font-size: 34px;
+}
+
+#editor .h2 {
+  font-size: 27px;
+}
+
+#editor .h3 {
+  font-size: 22px;
+}
+
+#editor .h4 {
+  font-size: 19px;
+}
+
+#editor .strong {
+  font-weight: bold;
+}
+
+#editor .emphasis {
+  font-style: italic;
+}
+
+#editor .struck {
+  text-decoration: line-through;
+}
+
+#editor .link {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+#editor .mono {
+  font-family: Menlo, monospace;
+  font-size: 15px;
+}
+
+/* Code inside a sentence must not make its row taller. */
+#editor span.mono {
+  line-height: 1;
+}
+
+/* Only the colour differs between these two, so a symbol can't move when it fades. */
+#editor .symbol {
+  color: var(--faded);
+}
+
+#editor .symbol.near {
+  color: var(--text);
+}
+
+#editor .commented {
+  background: var(--commented);
+}
+
+/* ---- Notes ---- */
+
+#editor .notes {
+  position: absolute;
+  top: 0;
+  left: calc(max(24px, (100% - var(--column) - var(--gap) - var(--notes)) / 2) + var(--column) + var(--gap));
+  width: var(--notes);
+  font: 14px/1.4 system-ui;
+  white-space: normal;
+}
+
+#editor .note {
+  position: absolute;
+  width: 100%;
+  overflow-wrap: break-word;
+}
+
+#detached {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  width: var(--notes);
+  max-height: 40vh;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid rgb(34 33 31 / 15%);
+  border-radius: 8px;
+  background: var(--page);
+}
+
+#detached h2 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+#detached ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#detached li + li {
+  margin-top: 10px;
+}
+
+#detached q {
+  display: block;
+  color: rgb(34 33 31 / 65%);
+}
+
+/* ---- Banner ---- */
+
+#banner {
+  padding: 10px 16px;
+  background: var(--commented);
+}
+
+#banner button {
+  margin-left: 10px;
+  font: inherit;
+}
+
+[hidden] {
+  display: none !important;
+}

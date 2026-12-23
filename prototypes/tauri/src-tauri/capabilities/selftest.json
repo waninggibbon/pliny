@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "selftest",
+  "description": "Added at runtime, and only for --self-test.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-selftest-start",
+    "allow-selftest-progress",
+    "allow-selftest-front",
+    "allow-selftest-input",
+    "allow-selftest-switch",
+    "allow-selftest-disk",
+    "allow-selftest-write-outside",
+    "allow-selftest-caret",
+    "allow-selftest-snapshot",
+    "allow-selftest-probe",
+    "allow-selftest-finish"
+  ]
+}

@@ -1,0 +1,12 @@
+[workspace]
+members = ["src-tauri"]
+resolver = "3"
+
+# The shared core diffs whole drafts when it saves, which is slow without optimisation.
+[profile.dev.package.pliny-proto-core]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

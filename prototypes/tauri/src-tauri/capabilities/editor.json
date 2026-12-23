@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "editor",
+  "description": "Everything the editor window may call. No Tauri core or plugin commands: windows, menus and dialogs are handled in Rust.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-connect",
+    "allow-sync",
+    "allow-save",
+    "allow-overwrite",
+    "allow-reload",
+    "allow-set-edited",
+    "allow-ask-about-changes",
+    "allow-close"
+  ]
+}

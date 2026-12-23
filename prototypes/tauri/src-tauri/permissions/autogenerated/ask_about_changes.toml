@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ask-about-changes"
+description = "Enables the ask_about_changes command without any pre-configured scope."
+commands.allow = ["ask_about_changes"]
+
+[[permission]]
+identifier = "deny-ask-about-changes"
+description = "Denies the ask_about_changes command without any pre-configured scope."
+commands.deny = ["ask_about_changes"]

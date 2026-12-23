@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-selftest-snapshot"
+description = "Enables the selftest_snapshot command without any pre-configured scope."
+commands.allow = ["selftest_snapshot"]
+
+[[permission]]
+identifier = "deny-selftest-snapshot"
+description = "Denies the selftest_snapshot command without any pre-configured scope."
+commands.deny = ["selftest_snapshot"]
