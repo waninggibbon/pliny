@@ -1,0 +1,37 @@
+name: Check
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Mac
+            runner: macos-26
+          - system: Linux
+            runner: ubuntu-24.04
+          - system: Windows
+            runner: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image should include this, but some runs have found it missing:
+      # https://github.com/actions/runner-images/issues/13014
+      - name: Install the Metal toolchain
+        if: matrix.system == 'Mac'
+        run: xcodebuild -downloadComponent MetalToolchain
+      - name: Install system libraries
+        if: matrix.system == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential pkg-config libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: cargo xtask check
