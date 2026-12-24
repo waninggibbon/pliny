@@ -1,6 +1,8 @@
 # Editor prototypes
 
-Status: both Mac prototypes built and measured 2026-12-22. Tests by hand and the iPhone round are still to do. See [Mac results](#mac-results).
+Status: decided 2026-12-23. GPUI on desktop, native screens on the iPhone. See [Decision](#decision). A Linux check is still to do.
+
+Both Mac prototypes built and measured 2026-12-22, and tried by hand 2026-12-23. GPUI also ran in the iPhone simulator on 2026-12-23. See [Mac results](#mac-results) and [iPhone results](#iphone-results).
 
 ## Question
 
@@ -65,7 +67,7 @@ Final builds, 2026-12-22. Each app ran its full self-test alone, on AC power wit
 | Startup | 0.25 to 0.56 s | 0.74 to 0.81 s |
 | Memory | 297 MB | 670 MB |
 | App size | 14.7 MB, bare binary | 8.6 MB, app bundle |
-| Editor code | about 3,100 lines | about 2,100 lines |
+| Editor code, without tests, comments or blank lines | about 3,500 lines | about 1,700 lines |
 
 An earlier full-power run gave the same typing picture: 3.4 ms and 25.1 ms.
 
@@ -76,13 +78,45 @@ An earlier full-power run gave the same typing picture: 3.4 ms and 25.1 ms.
 - Tauri has one more check because it also tests autocorrect inside a commented passage. GPUI has no autocorrect to test.
 - Typing times stop when the frame is handed to the system, not when the screen lights up.
 
-**Not tested yet:** dictation, VoiceOver, a real Japanese input method, press-and-hold accents, and writing feel. Those need a person.
+**By hand, 2026-12-23.** The maintainer wrote in both and said both feel pretty good. Dictation, VoiceOver and accents seemed comparable. Tauri had a slight edge from built-in spellcheck, which GPUI would need us to add.
+
+**Not tested yet:** a real Japanese input method.
 
 **What GPUI would cost.** We'd own the text editor. Spellcheck, text replacements, find, the right-click menu and right-to-left text are missing, and novels need incremental parsing. Two fixes patch GPUI's classes at run time, one for VoiceOver focus and one for quitting with unsaved work.
 
 **What Tauri would cost.** It depends on a private WebKit setting for 120 Hz drawing, which the App Store could reject, and on an internal CodeMirror switch that stops scrolling from jumping. macOS also changes `--` and straight quotes by default, which matters in frontmatter and code.
 
-**Where this points.** By the rules below, GPUI leads on the Mac. It isn't final until the tests by hand are done.
+**Where this points.** GPUI leads on the Mac: both felt good by hand, and only GPUI met the typing limit in full runs. The iPhone round and the Linux check come before a final decision.
+
+## iPhone results
+
+GPUI only, 2026-12-23, in the iPhone 17 Pro simulator with iOS 26.5. Tauri hasn't been tried on the iPhone. We compared touch behavior with a plain Apple text view holding the same draft.
+
+**Works in the simulator:** opening, saving, undo, comments, autocorrect and suggestions, accents, Japanese (Romaji), double and triple tap, handles, the magnifier, the edit menu, and selecting across headings. The automated self-test passes 11 of 11. It calls the text input code directly, so touch and the on-screen keyboard were checked separately.
+
+**Doesn't match Apple's text view**
+
+- Misspelled words get no red marks, and there's no "Replace…" in the menu.
+- VoiceOver can't reach the buttons or the comment note, because GPUI has no accessibility tree on iOS yet. A draft fix is open (zed-industries/gpui#855).
+- The Paste menu at the cursor opens about half a second late.
+- The selection trails the text slightly in a fast scroll, and the menu doesn't return afterward.
+- Dragging a handle to the edge scrolls over four times slower.
+
+**What it costs.** GPUI has no selection of its own on iOS. We attached Apple's, which took 11 run-time workarounds. Two depend on names Apple doesn't document. An iOS or GPUI update could break any of them without a compile error. They're listed in the [prototype's README](../prototypes/gpui/README.md).
+
+**Not tested:** anything on a real iPhone, including typing speed, dictation, VoiceOver itself and writing feel.
+
+**Where this points.** GPUI doesn't pass the iPhone round, because an open fix counts as a fail and the VoiceOver one is still a draft. By the rules below, that means GPUI on desktop and native phone screens, unless Tauri's phone version is clearly good enough.
+
+## Decision
+
+2026-12-23: **GPUI on desktop, native iPhone screens over the Rust core.**
+
+- GPUI met the typing limit on the Mac and felt good by hand. Tauri missed the limit in full runs.
+- GPUI didn't pass on the iPhone, for the reasons above.
+- We skipped Tauri on the iPhone. It would add a third technology, and typing was already its weak spot on the Mac.
+
+If GPUI fails the Linux check, we reopen the desktop choice.
 
 ## Order
 

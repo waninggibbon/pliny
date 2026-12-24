@@ -1,11 +1,11 @@
 # Pliny architecture
 
-Status: direction agreed 2026-12-22, pending the [editor prototypes](editor-prototypes.md). What Pliny does is in [scope.md](scope.md).
+Status: GPUI on desktop and native iPhone screens decided 2026-12-23, after the [editor prototypes](editor-prototypes.md). A Linux check of GPUI is still to do. What Pliny does is in [scope.md](scope.md).
 
 ## Shape
 
 ```text
-Desktop app (GPUI)     Phone app (GPUI or native)     Command line
+Desktop app (GPUI)     Phone app (native)             Command line
          └──────────────────────┼──────────────────────┘
                          Pliny core (Rust)
     drafts · comments · sessions · sync · git · tutor · profile
@@ -15,9 +15,9 @@ The core is a Rust library that never depends on an interface. If GPUI fails som
 
 ## Agreed
 
-**Rust core, GPUI on desktop.** GPUI draws everything itself, so the app doesn't depend on each system's web view. Past experience shipping Tauri is that quality varies by system, with Linux the least consistent. GPUI is pre-1.0 and its releases can break our code, so we pin the version and upgrade on purpose. The Mac prototypes [support this choice](editor-prototypes.md#mac-results), pending the tests by hand.
+**Rust core, GPUI on desktop.** GPUI draws everything itself, so the app doesn't depend on each system's web view. Past experience shipping Tauri is that quality varies by system, with Linux the least consistent. GPUI is pre-1.0 and its releases can break our code, so we pin the version and upgrade on purpose. The Mac prototypes [support this choice](editor-prototypes.md#mac-results), including the tests by hand.
 
-**Phone.** Try GPUI first. If typing or accessibility isn't good enough, build native screens over the same core. As of 2026-12-22, GPUI's iOS backend is official but experimental, and Android support exists only as open pull requests and a community port.
+**Native iPhone screens.** The iPhone app is Swift over the same Rust core. GPUI came close in the [iPhone simulator](editor-prototypes.md#iphone-results), but VoiceOver can't reach its controls, and matching Apple's text editing took 11 workarounds that an update could break. The cost is a second editor to maintain. Files, comments, sessions, sync and the tutor stay in Rust. No native version exists yet, so the phone stage starts with a small test of one. Android isn't decided yet.
 
 **Plugins.** Community plugins are JavaScript or TypeScript and build their interface from panels and controls Pliny provides. The app grants each capability, and it never offers one that edits a draft. Official plugins, git included, are Rust and built into the app. Obsidian plugins won't carry over, and authors get less visual freedom than HTML and CSS would give them.
 
