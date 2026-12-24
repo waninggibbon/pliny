@@ -1,35 +1,216 @@
 # Pliny architecture
 
-Status: GPUI on desktop and native iPhone screens decided 2026-12-23, after the [editor prototypes](editor-prototypes.md). A Linux check of GPUI is still to do. What Pliny does is in [scope.md](scope.md).
+Status: decisions agreed 2026-12-23. What Pliny does is in [scope.md](scope.md). The order we build it in is in [plan.md](plan.md).
+
+This covers the parts that are expensive to change later. Items marked **(test)** depend on a test in the plan. The editor prototypes, their results and their workaround notes are in git history at `d4b15a3`.
 
 ## Shape
 
 ```text
-Desktop app (GPUI)     Phone app (native)             Command line
-         └──────────────────────┼──────────────────────┘
-                         Pliny core (Rust)
-    drafts · comments · sessions · sync · git · tutor · profile
+Desktop app (GPUI)          Phone app (Swift)
+
+pliny-app                   pliny-ffi (UniFFI)
+  ├── pliny-editor            ├── pliny-core
+  │     └── pliny-doc         └── pliny-doc
+  └── pliny-core
+        └── pliny-doc
+
+pliny-cli runs pliny-core and pliny-doc with no window
 ```
 
-The core is a Rust library that never depends on an interface. If GPUI fails somewhere, we replace that app and keep the core.
+| Crate | Owns | Must not know about |
+| --- | --- | --- |
+| `pliny-doc` | text, edits, undo, markdown, view modes, commands, anchors | files, async work, any interface |
+| `pliny-core` | projects, pieces, comments, saving, recovery, settings. Later: sessions, git, tutor, profile | GPUI, Swift |
+| `pliny-editor` | text layout, drawing, keyboard and input methods, screen reader text | projects, files, comments, the tutor |
+| `pliny-app` | window, tabs, sidebar, comment margin, menus, spellcheck and clipboard on each system | |
+| `pliny-ffi` | the Swift interface to `pliny-core` and `pliny-doc` | GPUI |
+| `pliny-cli` | running commands and test scripts from the command line, with no window | GPUI |
 
-## Agreed
+The editor draws ranges it is given, such as a spelling mark or a commented passage, without knowing what they mean. Zed's editor depends directly on its project, git and language-server code, and we want to avoid that.
 
-**Rust core, GPUI on desktop.** GPUI draws everything itself, so the app doesn't depend on each system's web view. Past experience shipping Tauri is that quality varies by system, with Linux the least consistent. GPUI is pre-1.0 and its releases can break our code, so we pin the version and upgrade on purpose. The Mac prototypes [support this choice](editor-prototypes.md#mac-results), including the tests by hand.
+**The editor could become its own library.** That would be `pliny-doc` plus `pliny-editor`. We keep the option open and don't publish it yet, because outside users would make every interface change harder while we're still learning what the editor needs. We look again after stage 1, if someone else wants to use it. Until then, two checks run on every change:
 
-**Native iPhone screens.** The iPhone app is Swift over the same Rust core. GPUI came close in the [iPhone simulator](editor-prototypes.md#iphone-results), but VoiceOver can't reach its controls, and matching Apple's text editing took 11 workarounds that an update could break. The cost is a second editor to maintain. Files, comments, sessions, sync and the tutor stay in Rust. No native version exists yet, so the phone stage starts with a small test of one. Android isn't decided yet.
+- both crates build without the rest of Pliny
+- a small example window runs the editor with nothing but those two crates
 
-**Plugins.** Community plugins are JavaScript or TypeScript and build their interface from panels and controls Pliny provides. The app grants each capability, and it never offers one that edits a draft. Official plugins, git included, are Rust and built into the app. Obsidian plugins won't carry over, and authors get less visual freedom than HTML and CSS would give them.
+## The document
 
-**Zed's editor is off limits.** It's GPL, which conflicts with releasing Pliny under MPL 2.0.
+**The markdown text is the document.** Everything else is worked out from it: blocks, styles, what's hidden. Editors that keep their own tree and write markdown back out tend to change text nobody touched. GitLab's and Milkdown's issue trackers have examples.
 
-## Leaning, not final
+**A document is an ordered list of section texts.** A blog post has one. A piece made of sections has several, shown as one document. Every position names its section, a selection can cross sections, and undo covers the whole piece.
 
-These don't depend on the interface. We'll settle them after the prototypes.
+**All changes go through one path.** A change is a set of edits that apply together, tagged with where it came from: typing, a command, an automatic substitution, an input method, undo, or an outside change. This gives us:
 
-- **Comments** store the quoted passage, a little text on either side, and the position. Pliny tries the position, then the exact quote, then a close match. Anything left goes in a "detached" list.
-- **Pliny's data** for a project lives in a `.pliny/` folder at the project root and stays out of published commits.
-- **Sessions** use Pliny's own format. Each is a new file that one device writes, recording the version it started from. Two sessions that started from the same version of a piece conflict. Git and cloud folders only carry these files.
-- **Git drafts** go to one private repo that holds drafts from every project plus the profile. Drafts stay private when a site's repo is public, and saving can't trigger a deploy.
-- **The tutor** gets tested as a command-line script before it has an interface. It needs 5 to 10 real pieces of writing.
-- **Platforms** start with Mac and iPhone. The rest follow before the public v1.
+- one undo step for "make these three paragraphs bold"
+- a separate undo step for each automatic substitution
+- a single place to refuse draft edits from plugins and the tutor
+
+**View modes.** A view maps the source to the text on screen.
+
+| Mode | On screen |
+| --- | --- |
+| Hidden (default) | Markdown symbols never appear |
+| Faded | Symbols always appear, dimmed, and take up space |
+
+A setting picks the default, and a shortcut switches the current tab. Both modes use the same code. Faded mode hides nothing. In either mode, text moves only when you change it.
+
+**Commands turn into small text edits. (test)** "Toggle bold" or "split this list item" edits only the characters it needs. Text you didn't touch keeps its exact bytes, always. Pliny may tidy only the table or list you're changing.
+
+Rules that hidden mode needs:
+
+- Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at their end goes outside them.
+- Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\*\*`. A `*` that formats nothing stays as typed.
+- Markdown doesn't allow bold to end in a space. When you type a space in bold text, the space goes after the closing symbols until the next letter arrives.
+- If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type.
+
+**Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
+
+**Libraries.** `pulldown-cmark` for parsing and `ropey` 1.6 for storing text, both behind our own types. At first we parse a whole section after each change. If a 150,000-word project misses the speed limit, we parse only the blocks around the edit, and tests compare that with a full parse.
+
+**No CRDT.** Pliny never merges prose, and changes made in other apps arrive as whole files, which a CRDT doesn't help with. We'd reconsider only if live collaboration entered the scope.
+
+## Comments and anchors
+
+A comment stores the quoted passage, some text on either side, and its position.
+
+- **While you edit,** each change moves the comment's range. Text typed right at either edge stays outside.
+- **After an outside change,** Pliny compares the old and new file, moves the ranges, then checks the quote. If that fails it looks for the exact quote, then a close match. If two places fit equally well, it doesn't guess and lists the comment as detached.
+- **Matching uses the visible text,** so making a word bold doesn't detach its comment.
+
+Tutor notes will use the same anchors, with the author marked as the tutor.
+
+We rebuild the prototype's matching rules and their tests. We don't keep its approach to speed, which rebuilt whole-document data on every keystroke and searched the whole document for lookalikes on every save.
+
+## Files
+
+**Drafts** stay ordinary `.md` files where you put them. A piece is one file, or a folder of section files whose order Pliny stores in its own data. Pliny keeps each file's line endings, byte order mark, permissions and extended attributes.
+
+**Saving.** Pliny saves about a second after you pause, and Cmd-S saves right away. While you type without pausing, it writes a recovery copy every two seconds to its app folder. It also keeps a copy from when you opened the file, until snapshots arrive in stage 2. If the file changed on disk and you have no unsaved text, it reloads. If both changed, it asks and keeps both.
+
+**Pliny's own data:**
+
+```text
+<project>/.pliny/                  projects outside git
+<app folder>/projects/<id>/        projects inside a git repo, same layout
+  project.json                     project id and format version
+  changes/                         section order, renames, moves
+  files/<file-id>/                 comments, and sessions from stage 2
+
+<app folder>/
+  profile/                         habits, skills, progress
+  recovery/
+  index.sqlite                     search and window state, safe to delete
+```
+
+- **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
+- **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until stage 2, when the private drafts repo can carry it. Recovery files and the index never leave the device.
+- **Synced files are written once and never changed.** Each comment, reply, edit or deletion is a new small file with a unique name and a checksum. Two devices never rewrite the same file, and Pliny skips a half-synced one and tries again later. It writes a comment's new anchor only when the passage changed, at most once per stretch of writing.
+- **Each draft file has a random id,** kept with its last path and a hash of its contents. If another app renames a file, Pliny matches the hash, then close similarity, then asks.
+- **Habits and anything the tutor infers about you go only in the profile,** never in a project.
+
+**The app supplies file access.** `pliny-core` asks for project files through one interface: list, read, write if unchanged, create, move, delete and watch. It expects answers like "not downloaded yet", "permission lost" and "changed elsewhere". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
+
+## Desktop app
+
+**GPUI 0.3.0, pinned.** On the Mac, 95% of keystrokes reached the display within 3.4 ms in our GPUI prototype and 25.7 ms in the Tauri one. GPUI is pre-1.0 and has 53 breaking changes waiting for its next release, so we upgrade on purpose. GPUI types stay inside `pliny-editor` and `pliny-app`.
+
+**GPUI Kit for the window,** wrapped in our own controls: sidebar tree, menus, dialogs, settings, text fields. It requires one exact GPUI version, so it decides when we can upgrade.
+
+**Text layout sits behind one interface. (test)** It takes blocks and a width, and returns where to draw each letter, cursor and selection. There are two candidates, our own and GPUI Kit's `editor_host`. The interface never assumes that later text is further right, so Arabic and Hebrew can come after v1. The long column lays out only what's on screen or near it.
+
+**Tabs from the start.** A window has one or two panes side by side, and each pane has tabs. A tab is a view of something: a draft now, a PDF preview or a session comparison later. Two tabs on the same draft share one document, so an edit shows in both. Each tab keeps its own cursor, scroll position and view mode. Open tabs come back after a restart.
+
+**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in a data file. No view contains a literal color. v1 ships a light and a dark theme, plus settings for font, size, line spacing and column width. Custom themes can follow without touching the views.
+
+**Commands have names.** Menus, shortcuts and the selection bar all run commands by id, such as `format.bold`. Shortcuts live in a data file. Panels register by id too. Plugins will use the same lists.
+
+**What GPUI doesn't provide, we build:**
+
+| Need | Approach |
+| --- | --- |
+| Spellcheck | System checker on Mac and Windows, `spellbook` on Linux with an English dictionary included |
+| Smart quotes, text replacement | System settings on Mac, our own rules elsewhere. Saved in the file, with a switch to turn them off per project |
+| Pasting formatted text | Our own clipboard layer for HTML and RTF, converted to markdown |
+| Right-click menu, find and replace | Ours |
+| Checks for repeated words, sentence length and filler | Ours. The Harper grammar checker doesn't cover these the way the scope describes |
+
+`pliny-doc` marks which ranges are prose, so spelling and quotes never touch frontmatter, code or link addresses. Checks run in the background, and Pliny drops results for text that has since changed.
+
+**Known GPUI gaps on the Mac.** VoiceOver focus stops at the window ([gpui#201](https://github.com/zed-industries/gpui/issues/201)), and GPUI can't refuse to quit. The prototype worked around both.
+
+## Phone app
+
+Swift over the same Rust core, connected with UniFFI. GPUI on iOS needed 11 workarounds to match Apple's text editing, and VoiceOver couldn't reach its controls.
+
+**Apple's text view holds the live text on the phone. (test)** Autocorrect, dictation and input methods change it directly, and the core follows. That puts these rules on the core from day one:
+
+- It accepts edits that already happened, and says so if they're based on old text.
+- It can take a whole new text and work out what changed, as a recovery path.
+- It describes styles as data ("heading 2", "commented"), never as fonts or colors.
+- It converts to and from the UTF-16 positions Apple uses.
+- Calls made per keystroke are small and never touch files.
+- Expected failures are typed errors. A Rust panic would crash the app.
+- Slow work can be cancelled, and is safe to repeat after iOS kills the app.
+
+The phone starts in faded mode, because hiding symbols in Apple's text view is harder.
+
+## Later stages
+
+**Tutor.** Our own small adapters for Anthropic, OpenAI and anything that works like OpenAI's API, which covers local apps such as Ollama. Local models are labeled experimental. Keys go in the system keychain. A note points to a paragraph number plus a short exact quote. Code checks each review against the scope's rule before anything shows. The tutor gets no tools, and treats the draft as data.
+
+**Sessions.** One file per session, holding the full text and which sessions it follows. Two sessions conflict when neither follows the other. Comparing only their starting versions would miss a session that synced halfway.
+
+**Git.** `git2` for automatic drafts in a private repo, which you turn on per project. Publishing uses your installed git, so signing and large files work, and builds the commit without touching your files, staged changes or current branch.
+
+**Import and export.** Rust libraries inside the core: `ooxmlsdk` to read docx, `docx-rs` to write it, `typst` for PDF. The PDF preview shows the real pages. Reading messy Word files is the main risk, so we try 10 to 20 real ones before committing.
+
+**Plugins.** Community plugins are JavaScript or TypeScript and build their interface from panels and controls Pliny provides. They get read-only copies of drafts and plain data, never GPUI objects. The app grants each capability, and none of them edits a draft. Official plugins, git included, are Rust and built in.
+
+## Testing
+
+Every change has to show that it didn't break anything, starting with the first line of `pliny-doc`. One command runs every check a merge needs, on your machine or the build machines.
+
+**Everything you can do has a named command.** Menus, shortcuts, plugins and tests all use the same ones, so a test does what a person does. `pliny-cli` runs them on a file and prints the result.
+
+**Most tests are short scripts.** Each gives the text before, a command, and the text after. `⟦ ⟧` marks the selection.
+
+```text
+bold part of a list item
+
+- one
+- t⟦wo⟧
+> format.bold
+- one
+- t**⟦wo⟧**
+> edit.undo
+- one
+- t⟦wo⟧
+```
+
+A bug fix starts with a script that fails. The scripts also describe how the editor behaves, and anyone can read them without knowing Rust.
+
+| Level | What it catches | When it runs |
+| --- | --- | --- |
+| Scripts on `pliny-doc` | wrong text, cursor or undo | every change |
+| Random edits on `pliny-doc` | changed bytes, broken undo, lost comments. A failure prints a script that repeats it | every change, longer overnight |
+| `pliny-core` with pretend files and a pretend clock | lost work after a crash, a half-synced file, a file changed elsewhere | every change |
+| `pliny-editor` and `pliny-app` in GPUI's simulated windows | wrong layout, clicks, tabs and shortcuts. Screenshots compared for a few key screens | every change |
+| Self-test in the real app | input methods, VoiceOver, speed | on a real Mac before each merge |
+
+- **Real files as test data.** A set of difficult markdown files must always open and save back byte-for-byte.
+- **Tests never wait on real time or the network.** The app supplies files, clock and network to the core, so tests can supply their own and get the same result every run.
+- **Speed is tracked,** and a merge that slows typing past its limit fails. Shared build machines are too uneven for this, which is why it runs on a real Mac.
+- **What still needs a person:** dictation, a real screen reader, and whether it feels good to write in.
+
+## Using Zed
+
+Zed's editor is GPL and Pliny is MPL 2.0. Read it for ideas about architecture and implementation, and never copy or translate its code. GPUI and `gpui_sum_tree` are Apache 2.0 and fine to use. Check the license of any other Zed crate first.
+
+## Not decided
+
+- Android
+- the oldest macOS and iOS versions we support
+- a check on a real Linux machine. A virtual one won't show graphics or keyboard problems. If GPUI fails there, we reopen the desktop choice
+- how to sign in to GitHub (stage 2)
+- how to prune session and comment files as they pile up (stage 2)

@@ -1,6 +1,6 @@
 # Pliny feature scope
 
-Status: agreed 2026-12-22. This covers what Pliny does. How it's built is in [architecture.md](architecture.md).
+Status: agreed 2026-12-22, updated 2026-12-23 with decisions from technical planning. This covers what Pliny does. How it's built is in [architecture.md](architecture.md), and the build order in detail is in [plan.md](plan.md).
 
 ## What it is
 
@@ -24,19 +24,25 @@ The tutor may not:
 - show you a rewritten version of your own sentence
 - supply your thesis, plot, outline or title
 
+It may say that a passage isn't earning its place, or that a word is wrong and why. It never supplies the replacement. Correct spellings come from the ordinary spellchecker, not the tutor.
+
 No setting turns this off. The official plugin directory rejects any plugin that generates prose into a draft.
 
 The tutor can still help with ideas by asking questions, pushing back, and pointing out gaps or connections in notes you already wrote.
 
 ## Writing and organizing
 
-**Files.** Pliny opens any folder of markdown. Your draft stays readable markdown, including footnotes and tables, and Pliny never reformats your prose or frontmatter. It stores its own data beside your files.
+**Files.** Pliny opens any folder of markdown. Your draft stays readable markdown, including footnotes and tables, and Pliny never reformats your prose or frontmatter. When you edit a table or list, it may tidy that table or list and nothing else. It keeps its own data in a `.pliny/` folder beside your files, or in Pliny's app folder when the project is a git repo.
+
+**The editor.** It works like a word processor in one continuous column. Markdown symbols are hidden by default. A setting shows them faded instead, and a shortcut switches between the two. Formatting is limited to what markdown can hold. Font, size, line spacing, column width, and light or dark are settings for the whole view and are never saved in a draft. Work saves automatically.
 
 **In v1:**
 
 - a project sidebar with drag-to-reorder
-- pieces split into sections that you can read as one
+- tabs
+- pieces split into sections, each its own file, that you can read and edit as one
 - notes and research beside the draft
+- find and replace, spellcheck and smart quotes
 - snapshots before big revisions
 - word-count targets
 - focus mode
@@ -45,7 +51,7 @@ The tutor can still help with ideas by asking questions, pushing back, and point
 
 **Import.** Docx, plain text, RTF and HTML. Importing creates a new markdown file and leaves the original alone. Docx comments come in with their author and date.
 
-**Export.** Docx, PDF and HTML. You choose which comments a docx includes, with tutor notes off by default. Pliny lists anything that won't carry over before it exports. The editor isn't limited to what other formats can hold.
+**Export.** Docx, PDF and HTML. You choose which comments a docx includes, with tutor notes off by default. Pliny lists anything that won't carry over before it exports. A preview shows the real PDF pages. The editor isn't limited to what other formats can hold.
 
 ## The tutor
 
@@ -63,7 +69,7 @@ The tutor can still help with ideas by asking questions, pushing back, and point
 | Focus | The habits and skills you're working on |
 | Explanation | A brief pointer or a fuller lesson |
 
-**AI and privacy.** You bring your own API key or a local model. Pliny sends nothing until you turn the tutor on, and it shows you what it will send. Without AI you still get the full editor and on-device checks for things like repeated words, sentence length and filler. Those checks stay hidden while you draft.
+**AI and privacy.** You bring your own API key or a local model. Anthropic, OpenAI and services that work like OpenAI's come first, and local models are labeled experimental. Pliny sends nothing until you turn the tutor on, and it shows you what it will send. Without AI you still get the full editor and on-device checks for things like repeated words, sentence length and filler. Those checks stay hidden while you draft.
 
 ## Getting better over time
 
@@ -97,7 +103,7 @@ Anything you list is active right away. You don't have to wait for the tutor to 
 
 **Sync.** You choose your own cloud folder or git. There is no Pliny server.
 
-**Saving with git** is automatic. It goes to a drafts area that never touches your current branch or live site.
+**Saving with git** is automatic once you turn it on for a project. It goes to a private drafts area that never touches your current branch or live site.
 
 **Publishing with git** is deliberate. It puts the chosen piece and its images on the branch you picked as one clean commit. Pliny first checks that the frontmatter the site requires is filled in.
 
@@ -125,16 +131,19 @@ Plugins can add commands, panels, importers, exporters and checks. Git is an off
 
 You should be able to use each stage before the next one starts.
 
-1. **Desktop writing and tutor.** Editor, folders, briefs, and reviews with margin notes.
+1. **Desktop writing and tutor.** The editor and folders first, then briefs and reviews with margin notes.
 2. **Blog publishing.** Sessions, snapshots and the git plugin.
 3. **Learning over time.** Profile, habits, skills, progress and practice.
 4. **Phone and reach.** Companion app, cloud folder sync, import and export with comments, and the experimental plugin API.
 
-The code is open from the start, and the public v1 comes after stage 4. If the feedback in stage 1 isn't useful, fix that before building anything else.
+The code is open from the start, and the public v1 comes after stage 4. If the tutor's feedback in stage 1 isn't useful, fix that before starting stage 2.
 
 ## Not in v1
 
 - live collaboration
+- a page view while writing
+- custom themes, though the design leaves room for them
+- right-to-left editing, though the text layout allows for it
 - hosted AI or Pliny accounts
 - community plugins on the phone
 - corkboard, custom metadata outliner, character and setting sheets
@@ -155,9 +164,6 @@ Streaks are undecided. They may make v1.
 
 MPL 2.0 for now. Anyone who distributes changed versions of Pliny's own files must share those changes. Plugins can use any license. The project keeps control of the name, so a fork that writes for people can't call itself Pliny. Revisit this before accepting outside contributions, because changing a license gets harder once other people own some of the code.
 
-## Open technical questions
+## Open question
 
-[architecture.md](architecture.md) covers what's decided so far. Two questions have no answer yet:
-
-- How do we test whether the tutor's feedback is good, and that it obeys the rule?
-- Which AI providers do we support first, and where do API keys live?
+How do we test whether the tutor's feedback is good, and that it obeys the rule? We'll work this out while building the tutor, using the maintainer's own writing.

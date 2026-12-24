@@ -1,0 +1,147 @@
+# Pliny build plan
+
+Status: written 2026-12-23 from agreed decisions. Stage 1 is planned in detail. Later stages get their own plan when we reach them. The design is in [architecture.md](architecture.md).
+
+Stage 1 has two halves: the editor, then the tutor. The editor comes first, and you should be writing in it daily before tutor work starts.
+
+## What "feels great" means
+
+The editor isn't finished until all of these hold.
+
+| Check | Limit |
+| --- | --- |
+| Typing in a 10,000-word draft | 95% of keystrokes appear within 8 ms |
+| Typing in a 150,000-word project | 95% within 16 ms |
+| Scrolling | Keeps up with a 120 Hz display |
+| Text position | Never shifts unless you changed the text |
+| Crash | Loses at most two seconds of writing |
+| Opening and saving with no edits | Byte-for-byte identical |
+| Writing feel | The maintainer writes in it for a week and wants to keep going |
+
+## First, three tests
+
+Each answers one question before we build on the answer. Editing and layout can run at the same time. The iPhone test uses the result of the editing test.
+
+### 1. Editing: can hidden markdown work as small text edits?
+
+Build the text, edits, undo, view modes and commands in `pliny-doc`, with no window. Build `pliny-cli` and the [test scripts](architecture.md#testing) alongside it, and write each hard case as a script before the code that handles it:
+
+- Enter, Backspace and Tab in nested lists, quotes and headings
+- bold across three paragraphs where one is already partly bold
+- typing at both ends of bold text, a link and inline code
+- spaces at the end of bold text
+- finishing `**word**`, then undoing it
+- editing one table cell, and adding a column
+- pasting formatted text into the middle of a list
+- a selection that crosses two sections
+
+**Passes if** every script passes, and 100,000 random command sequences change only the intended text, give the intended structure when parsed again, and undo exactly.
+
+**If it fails** because special cases keep multiplying, we stop and decide between two fallbacks: Pliny may reformat the paragraph you're editing, or faded mode becomes the default.
+
+**Also measure** parsing, commands and undo on 150,000 words, both as one file and as 40 sections.
+
+### 2. Layout: our own, or GPUI Kit's `editor_host`?
+
+Build the same small window twice over the same document. Show headings, a list, a table, an image and a footnote, in both view modes.
+
+**Compare** typing speed, cursor movement up and down across mixed sizes, selection across blocks, Japanese input, what VoiceOver reads, what right-to-left text would need, and how much code we'd own. `editor_host` says it isn't a complete way to move the cursor, so we count what we'd have to add.
+
+**Use `editor_host` if** it meets the speed limits and works in both modes without changing its code. Otherwise we write our own, starting from what the prototype taught us.
+
+**Then run the winner on Linux** in a virtual machine.
+
+### 3. iPhone: does the core's interface suit Apple's text view?
+
+Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draft and a 50,000-word one, in faded mode with one comment. Try autocorrect, predictive text, Japanese input, dictation, undo, and tapping right after a fast scroll.
+
+**Passes if** the phone and the core always hold the same text, and the comment stays on its passage.
+
+**If it fails,** we change the core's interface now, while little depends on it. This needs the maintainer's iPhone.
+
+## The editor
+
+Each milestone ends with something you can use and its tests passing. Every new feature arrives with its command, its scripts and, if it draws something new, a screenshot test.
+
+### Milestone 1: a window you can write in
+
+- the crates, with automatic builds and the full set of tests on Mac, Linux and Windows, before any feature work
+- a check that the editor crates build and run without the rest of Pliny
+- tabs, opening files, and restoring tabs after a restart
+- hidden and faded modes with the shortcut to switch
+- headings, bold, italic, strikethrough, inline code
+- autosave, recovery after a crash, and changes made by other apps
+- light and dark themes, all from tokens
+- the self-test and speed checks
+
+**Done when** a real post can be opened, edited and saved, only the edited words change in the file, and killing the app mid-sentence loses at most two seconds.
+
+### Milestone 2: everything a draft needs
+
+- lists, quotes, links, images, footnotes, scene breaks, code blocks
+- tables that display properly, edited as source for now
+- the Properties strip, and source blocks for anything Pliny doesn't understand
+- the selection bar, right-click menu and shortcuts like `# ` and `- `
+- spellcheck, smart quotes and text replacement
+- pasting from Word, Google Docs and web pages
+- find and replace
+
+**Done when** every markdown file in the maintainer's blog opens, displays sensibly and saves back unchanged.
+
+### Milestone 3: a place to work
+
+- project sidebar with drag to reorder, quick open, back and forward
+- a second pane beside the draft for notes and research
+- your own comments in the margin, and the detached list
+- word count
+- settings for font, size, line spacing, column width and default view mode
+
+**Done when** the maintainer moves their daily writing into Pliny. From here on, problems found while writing come before new features.
+
+### Milestone 4: longer work
+
+- pieces made of sections: reorder, split, merge
+- table editing: move between cells, add and remove rows and columns
+- focus mode
+- word targets
+
+**Done when** a 150,000-word project in 40 sections meets the speed limits and sections survive being renamed in Finder.
+
+### Milestone 5: finish
+
+A week of real writing, fixing what gets in the way. Every check in [the table above](#what-feels-great-means) passes on the Mac. Linux and Windows versions build and run, without polish.
+
+## The tutor
+
+This half gets a detailed plan during milestone 4. The outline:
+
+1. provider adapters, keys in the keychain, and the screen that shows what will be sent
+2. briefs
+3. reviews, checked against the scope's rule before they appear
+4. notes in the margin with replies, using the same anchors as comments
+5. records in the profile that let stage 3 track habits: the reviewed text, the notes, and how you responded
+6. on-device checks for repeated words, sentence length and filler, which work without AI
+7. repeated testing and prompt changes on the maintainer's own writing
+
+It needs 5 to 10 real pieces, including a couple that seem weak. They stay out of the public repo.
+
+**Before stage 2 starts,** the feedback has to be useful enough that the maintainer acts on it.
+
+## Later stages
+
+**Stage 2, blog publishing.** Sessions, snapshots, the drafts repo, publishing to a branch, Properties as form fields, `.mdx` files, GitHub sign-in.
+
+**Stage 3, learning over time.** Habits, skills, practice and progress, built from the records the tutor has kept since stage 1.
+
+**Stage 4, phone and reach.** The iPhone app, cloud folders, import and export with the PDF preview, and the experimental plugin interface.
+
+## Biggest risks
+
+| Risk | What we do about it |
+| --- | --- |
+| Hidden markdown needs endless special cases | The editing test, with two fallbacks to choose from |
+| GPUI changes break us, or GPUI Kit holds back an upgrade | Pinned versions, both kept out of the core |
+| GPUI is poor on Linux | A virtual machine check after the layout test, a real machine before v1 |
+| We rebuild a lot that system text views give for free | Milestone 2 covers only what daily writing needs |
+| A change breaks something nobody notices | Test scripts and random edits on every change, from the editing test onward |
+| The phone forces changes to the core | The iPhone test, before the desktop app depends on it |
