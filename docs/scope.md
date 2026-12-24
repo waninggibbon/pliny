@@ -1,6 +1,6 @@
 # Pliny feature scope
 
-Status: agreed 2026-12-22, updated 2026-12-23 with decisions from technical planning. This covers what Pliny does. How it's built is in [architecture.md](architecture.md), and the build order in detail is in [plan.md](plan.md).
+Status: agreed 2026-12-22, updated 2026-12-23 with decisions from technical planning. This covers what Pliny does. How it looks is in [design.md](design.md), how it's built is in [architecture.md](architecture.md), and the build order in detail is in [plan.md](plan.md).
 
 ## What it is
 
@@ -34,7 +34,7 @@ The tutor can still help with ideas by asking questions, pushing back, and point
 
 **Files.** Pliny opens any folder of markdown. Your draft stays readable markdown, including footnotes and tables, and Pliny never reformats your prose or frontmatter. When you edit a table or list, it may tidy that table or list and nothing else. It keeps its own data in a `.pliny/` folder beside your files, or in Pliny's app folder when the project is a git repo.
 
-**The editor.** It works like a word processor in one continuous column. Markdown symbols are hidden by default. A setting shows them faded instead, and a shortcut switches between the two. Formatting is limited to what markdown can hold. Font, size, line spacing, column width, and light or dark are settings for the whole view and are never saved in a draft. Work saves automatically.
+**The editor.** It works like a word processor in one continuous column. Markdown symbols are hidden by default. A setting shows them faded instead, and a shortcut switches between the two. Formatting is limited to what markdown can hold. Font, size, line spacing, column width, light or dark, and the accent color are settings for the whole view and are never saved in a draft. Work saves automatically.
 
 **In v1:**
 
