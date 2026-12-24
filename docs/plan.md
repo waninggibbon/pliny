@@ -34,9 +34,28 @@ Unfinished features don't appear in the app, not even as disabled buttons.
 | Opening and saving with no edits | Byte-for-byte identical |
 | Writing feel | The maintainer writes in it for a week and wants to keep going |
 
-## First, three tests
+## How the work runs
 
-Each answers one question before we build on the answer. Editing and layout can run at the same time. The iPhone test uses the result of the editing test.
+- **Checks grow with the code.** Every pull request adds the tests for what it changes, and nothing merges until every check passes. No milestone has a "write the tests" step.
+- **This page says what we're building and when it's done.** GitHub issues track progress, with one GitHub milestone for the setup and tests and one for each milestone below. An issue covers one pull request and names the checks it adds.
+- **We write issues only for the current step,** because the three tests may change what follows.
+- **One change to `pliny-doc` at a time.** Nearly everything there goes through the same edit path. Work in separate crates can overlap.
+
+## First, the project and its checks
+
+Before any feature code:
+
+- the crates, with the dependency rules from [the architecture](architecture.md#shape) checked automatically
+- one command that runs every check a merge needs: formatting, lints, tests, dependency rules and licenses. The lints reject code that can panic, as [AGENTS.md](../AGENTS.md) requires
+- the same command on Mac, Linux and Windows for every pull request
+- an empty GPUI window that opens in a test
+- a check that `pliny-doc` and `pliny-editor` build and run without the rest of Pliny
+
+**Done when** a deliberate mistake of each kind fails the command and the pull request, and `main` accepts only changes that pass.
+
+## Then, three tests
+
+Each answers one question before we build on the answer. The layout test needs the view modes from the editing test, then runs alongside the rest of it. The iPhone test uses the result of the editing test.
 
 ### 1. Editing: can hidden markdown work as small text edits?
 
@@ -55,7 +74,7 @@ Build the text, edits, undo, view modes and commands in `pliny-doc`, with no win
 
 **If it fails** because special cases keep multiplying, we stop and decide between two fallbacks: Pliny may reformat the paragraph you're editing, or faded mode becomes the default.
 
-**Also measure** parsing, commands and undo on 150,000 words, both as one file and as 40 sections.
+**Also measure** parsing, commands and undo on 150,000 words, both as one file and as 40 sections. These measurements stay on as the first speed checks.
 
 ### 2. Layout: our own, or GPUI Kit's `editor_host`?
 
@@ -67,6 +86,8 @@ Build the same small window twice over the same document. Show headings, a list,
 
 **Then run the winner on Linux** in a virtual machine.
 
+The typing and input method measurements become the self-test that runs on a real Mac before each merge.
+
 ### 3. iPhone: does the core's interface suit Apple's text view?
 
 Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draft and a 50,000-word one, in faded mode with one comment. Try autocorrect, predictive text, Japanese input, dictation, undo, and tapping right after a fast scroll. Open the draft from iCloud Drive, edit it on the Mac while the phone has it open, and see what the phone is told.
@@ -75,7 +96,7 @@ Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draf
 
 **If it fails,** we change the core's interface now, while little depends on it. This needs the maintainer's iPhone.
 
-The Swift interface from this test stays in the repo. It builds and runs its tests on every change from milestone 1 on, so desktop work can't break the phone unnoticed.
+The Swift interface from this test stays in the repo. It builds and runs its tests on every change from then on, so desktop work can't break the phone unnoticed.
 
 ## Building 0.5
 
@@ -83,14 +104,12 @@ Milestones 1 to 3 are on the Mac, milestone 4 is the iPhone app, milestone 5 ret
 
 ### Milestone 1: a window you can write in
 
-- the crates, with automatic builds and the full set of tests on Mac, Linux and Windows, before any feature work
-- a check that the editor crates build and run without the rest of Pliny
 - tabs, opening files, and restoring tabs after a restart
 - hidden and faded modes with the shortcut to switch
 - headings, bold, italic, strikethrough, inline code
 - autosave, recovery after a crash, and changes made by other apps
 - light and dark themes and the accent color, all from tokens
-- the self-test and speed checks
+- the self-test and speed checks, moved from the layout test's window to the real app
 
 **Done when** a real post can be opened, edited and saved, only the edited words change in the file, and killing the app mid-sentence loses at most two seconds.
 
