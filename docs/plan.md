@@ -71,7 +71,7 @@ Each milestone ends with something you can use and its tests passing. Every new 
 - hidden and faded modes with the shortcut to switch
 - headings, bold, italic, strikethrough, inline code
 - autosave, recovery after a crash, and changes made by other apps
-- light and dark themes, all from tokens
+- light and dark themes and the accent color, all from tokens
 - the self-test and speed checks
 
 **Done when** a real post can be opened, edited and saved, only the edited words change in the file, and killing the app mid-sentence loses at most two seconds.

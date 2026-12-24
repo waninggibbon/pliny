@@ -121,7 +121,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 **Tabs from the start.** A window has one or two panes side by side, and each pane has tabs. A tab is a view of something: a draft now, a PDF preview or a session comparison later. Two tabs on the same draft share one document, so an edit shows in both. Each tab keeps its own cursor, scroll position and view mode. Open tabs come back after a restart.
 
-**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in a data file. No view contains a literal color. v1 ships a light and a dark theme, plus settings for font, size, line spacing and column width. Custom themes can follow without touching the views.
+**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in a data file. No view contains a literal color. v1 ships a light and a dark theme with an accent color the user picks, plus settings for font, size, line spacing and column width. Pliny works out every accent shade from one hue and one strength, as described in [design.md](design.md#color). Custom themes can follow without touching the views.
 
 **Commands have names.** Menus, shortcuts and the selection bar all run commands by id, such as `format.bold`. Shortcuts live in a data file. Panels register by id too. Plugins will use the same lists.
 
