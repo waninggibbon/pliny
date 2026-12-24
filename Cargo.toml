@@ -1,0 +1,31 @@
+[workspace]
+members = ["crates/*", "xtask"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/waninggibbon/pliny"
+publish = false
+
+[workspace.dependencies]
+pliny-core = { path = "crates/pliny-core" }
+pliny-doc = { path = "crates/pliny-doc" }
+pliny-editor = { path = "crates/pliny-editor" }
+
+anyhow = "1"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+[workspace.lints.clippy]
+disallowed_macros = "deny"
+disallowed_methods = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+string_slice = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
