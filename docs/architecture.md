@@ -1,6 +1,6 @@
 # Pliny architecture
 
-Status: decisions agreed 2026-12-23. What Pliny does is in [scope.md](scope.md). The order we build it in is in [plan.md](plan.md).
+Status: decisions agreed 2026-12-23, updated 2026-12-24 for the 0.5 release. What Pliny does is in [scope.md](scope.md). The order we build it in is in [plan.md](plan.md).
 
 This covers the parts that are expensive to change later. Items marked **(test)** depend on a test in the plan. The editor prototypes, their results and their workaround notes are in git history at `d4b15a3`.
 
@@ -29,7 +29,7 @@ pliny-cli runs pliny-core and pliny-doc with no window
 
 The editor draws ranges it is given, such as a spelling mark or a commented passage, without knowing what they mean. Zed's editor depends directly on its project, git and language-server code, and we want to avoid that.
 
-**The editor could become its own library.** That would be `pliny-doc` plus `pliny-editor`. We keep the option open and don't publish it yet, because outside users would make every interface change harder while we're still learning what the editor needs. We look again after stage 1, if someone else wants to use it. Until then, two checks run on every change:
+**The editor could become its own library.** That would be `pliny-doc` plus `pliny-editor`. We keep the option open and don't publish it yet, because outside users would make every interface change harder while we're still learning what the editor needs. We look again after 0.5, if someone else wants to use it. Until then, two checks run on every change:
 
 - both crates build without the rest of Pliny
 - a small example window runs the editor with nothing but those two crates
@@ -86,7 +86,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 **Drafts** stay ordinary `.md` files where you put them. A piece is one file, or a folder of section files whose order Pliny stores in its own data. Pliny keeps each file's line endings, byte order mark, permissions and extended attributes.
 
-**Saving.** Pliny saves about a second after you pause, and Cmd-S saves right away. While you type without pausing, it writes a recovery copy every two seconds to its app folder. It also keeps a copy from when you opened the file, until snapshots arrive in stage 2. If the file changed on disk and you have no unsaved text, it reloads. If both changed, it asks and keeps both.
+**Saving.** Pliny saves about a second after you pause, and Cmd-S saves right away. While you type without pausing, it writes a recovery copy every two seconds to its app folder. It also keeps a copy from when you opened the file, until snapshots arrive with blog publishing. If the file changed on disk and you have no unsaved text, it reloads. If both changed, it asks and keeps both.
 
 **Pliny's own data:**
 
@@ -95,7 +95,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 <app folder>/projects/<id>/        projects inside a git repo, same layout
   project.json                     project id and format version
   changes/                         section order, renames, moves
-  files/<file-id>/                 comments, and sessions from stage 2
+  files/<file-id>/                 comments, and later sessions
 
 <app folder>/
   profile/                         habits, skills, progress
@@ -104,7 +104,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 ```
 
 - **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
-- **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until stage 2, when the private drafts repo can carry it. Recovery files and the index never leave the device.
+- **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until blog publishing adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
 - **Synced files are written once and never changed.** Each comment, reply, edit or deletion is a new small file with a unique name and a checksum. Two devices never rewrite the same file, and Pliny skips a half-synced one and tries again later. It writes a comment's new anchor only when the passage changed, at most once per stretch of writing.
 - **Each draft file has a random id,** kept with its last path and a hash of its contents. If another app renames a file, Pliny matches the hash, then close similarity, then asks.
 - **Habits and anything the tutor infers about you go only in the profile,** never in a project.
@@ -121,7 +121,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 **Tabs from the start.** A window has one or two panes side by side, and each pane has tabs. A tab is a view of something: a draft now, a PDF preview or a session comparison later. Two tabs on the same draft share one document, so an edit shows in both. Each tab keeps its own cursor, scroll position and view mode. Open tabs come back after a restart.
 
-**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in a data file. No view contains a literal color. v1 ships a light and a dark theme with an accent color the user picks, plus settings for font, size, line spacing and column width. Pliny works out every accent shade from one hue and one strength, as described in [design.md](design.md#color). Custom themes can follow without touching the views.
+**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in a data file. No view contains a literal color. 0.5 ships a light and a dark theme with an accent color the user picks, plus settings for font, size, line spacing and column width. Pliny works out every accent shade from one hue and one strength, as described in [design.md](design.md#color). Custom themes can follow without touching the views.
 
 **Commands have names.** Menus, shortcuts and the selection bar all run commands by id, such as `format.bold`. Shortcuts live in a data file. Panels register by id too. Plugins will use the same lists.
 
@@ -155,7 +155,7 @@ Swift over the same Rust core, connected with UniFFI. GPUI on iOS needed 11 work
 
 The phone starts in faded mode, because hiding symbols in Apple's text view is harder.
 
-## Later stages
+## After 0.5
 
 **Tutor.** Our own small adapters for Anthropic, OpenAI and anything that works like OpenAI's API, which covers local apps such as Ollama. Local models are labeled experimental. Keys go in the system keychain. A note points to a paragraph number plus a short exact quote. Code checks each review against the scope's rule before anything shows. The tutor gets no tools, and treats the draft as data.
 
@@ -196,7 +196,8 @@ A bug fix starts with a script that fails. The scripts also describe how the edi
 | Random edits on `pliny-doc` | changed bytes, broken undo, lost comments. A failure prints a script that repeats it | every change, longer overnight |
 | `pliny-core` with pretend files and a pretend clock | lost work after a crash, a half-synced file, a file changed elsewhere | every change |
 | `pliny-editor` and `pliny-app` in GPUI's simulated windows | wrong layout, clicks, tabs and shortcuts. Screenshots compared for a few key screens | every change |
-| Self-test in the real app | input methods, VoiceOver, speed | on a real Mac before each merge |
+| The iPhone app in the simulator | the phone and the core holding different text, an unreachable folder, a file that hasn't downloaded | every change |
+| Self-test in the real app | input methods, VoiceOver, speed | on a real Mac before each merge, on a real iPhone before each release |
 
 - **Real files as test data.** A set of difficult markdown files must always open and save back byte-for-byte.
 - **Tests never wait on real time or the network.** The app supplies files, clock and network to the core, so tests can supply their own and get the same result every run.
@@ -210,7 +211,9 @@ Zed's editor is GPL and Pliny is MPL 2.0. Read it for ideas about architecture a
 ## Not decided
 
 - Android
+- iPad. 0.5 is designed for the iPhone
+- whether 0.5 goes to other people, and how
 - the oldest macOS and iOS versions we support
 - a check on a real Linux machine. A virtual one won't show graphics or keyboard problems. If GPUI fails there, we reopen the desktop choice
-- how to sign in to GitHub (stage 2)
-- how to prune session and comment files as they pile up (stage 2)
+- how to sign in to GitHub, before blog publishing
+- how to prune session and comment files as they pile up, before blog publishing
