@@ -1,11 +1,13 @@
 # Pliny build plan
 
-Status: written 2026-12-23 from agreed decisions, updated 2026-12-24 to make the editor its own release. The design is in [architecture.md](architecture.md).
+Status: written 2026-12-23 from agreed decisions, updated 2026-12-24 to make the editor its own release and to focus v1 on the Mac and iPhone. The design is in [architecture.md](architecture.md).
 
 | Version | What it is |
 | --- | --- |
 | **0.5** | The text editor, on Mac and iPhone. No tutor and no AI. |
 | **v1** | The tutor, blog publishing, learning over time, and wider reach |
+
+Both are for the Mac and the iPhone. Finished Linux and Windows versions come after v1.
 
 This page plans 0.5 in detail. Tutor work starts once 0.5 is finished and the maintainer writes in it daily.
 
@@ -83,8 +85,6 @@ Build the same small window twice over the same document. Show headings, a list,
 **Compare** typing speed, cursor movement up and down across mixed sizes, selection across blocks, Japanese input, what VoiceOver reads, what right-to-left text would need, and how much code we'd own. `editor_host` says it isn't a complete way to move the cursor, so we count what we'd have to add.
 
 **Use `editor_host` if** it meets the speed limits and works in both modes without changing its code. Otherwise we write our own, starting from what the prototype taught us.
-
-**Then run the winner on Linux** in a virtual machine.
 
 The typing and input method measurements become the self-test that runs on a real Mac before each merge.
 
@@ -166,7 +166,7 @@ These are Mac features. The iPhone opens sections one at a time.
 
 A week of real writing across the Mac and the iPhone, fixing what gets in the way. No new features.
 
-**Done when** every check in [the table above](#what-feels-great-means) passes, and the Linux and Windows versions still build and run.
+**Done when** every check in [the table above](#what-feels-great-means) passes, and Pliny still builds and passes its tests on Linux and Windows.
 
 ## After 0.5, on the way to v1
 
@@ -199,7 +199,7 @@ Habits, skills, practice and progress, built from the records the tutor has kept
 
 ### Reach
 
-Import and export with the PDF preview, idea capture and brainstorming on the iPhone, polished Linux and Windows versions, and the experimental plugin interface.
+Import and export with the PDF preview, idea capture and brainstorming on the iPhone, and the experimental plugin interface.
 
 ## Biggest risks
 
@@ -207,7 +207,7 @@ Import and export with the PDF preview, idea capture and brainstorming on the iP
 | --- | --- |
 | Hidden markdown needs endless special cases | The editing test, with two fallbacks to choose from |
 | GPUI changes break us, or GPUI Kit holds back an upgrade | Pinned versions, both kept out of the core |
-| GPUI is poor on Linux | A virtual machine check after the layout test, a real machine before v1 |
+| GPUI is poor on Linux | v1 doesn't need Linux. We try a real Linux machine before any Linux work starts |
 | We rebuild a lot that system text views give for free | Milestone 2 covers only what daily writing needs |
 | A change breaks something nobody notices | Test scripts and random edits on every change, from the editing test onward |
 | The phone forces changes to the core | The iPhone test, before the desktop app depends on it. After that, the Swift interface is tested on every change |
