@@ -5,20 +5,22 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use pliny_proto_core::{Comments, DiskState, Document, Edit, Error, OffsetError, offset};
+use pliny_proto_core::{Comments, DiskState, Document, Edit, Error, OffsetError};
 
 use crate::layout::{Column, Position, Rect, Shaper};
 use crate::markdown::{self, Parsed};
 use crate::movement;
 use crate::undo::{Change, History, Kind, Snapshot, Step};
+use crate::utf16::Utf16Index;
 
 pub const COLUMN_WIDTH: f32 = 680.0;
 /// Space above the first line and below the last.
-pub const PADDING_TOP: f32 = 56.0;
+pub const PADDING_TOP: f32 = if cfg!(target_os = "ios") { 16.0 } else { 56.0 };
 const PADDING_BOTTOM: f32 = 160.0;
 const PADDING_SIDE: f32 = 24.0;
-/// The cursor is kept at least this far from the top and bottom of the window.
-const REVEAL_MARGIN: f32 = 36.0;
+/// The cursor is kept at least this far from the top and bottom of the window. A phone's own text
+/// views only scroll when the cursor's row is cut off.
+const REVEAL_MARGIN: f32 = if cfg!(target_os = "ios") { 0.0 } else { 36.0 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
@@ -71,6 +73,7 @@ pub struct Editor {
     document: Document,
     comments: Comments,
     text: String,
+    utf16: Utf16Index,
     parsed: Parsed,
     column: Column,
     history: History,
@@ -102,6 +105,7 @@ impl Editor {
         Self {
             document,
             comments,
+            utf16: Utf16Index::new(&text),
             text,
             parsed,
             column,
@@ -180,6 +184,35 @@ impl Editor {
         self.goal_x = None;
         self.history.close_step();
         self.reveal = true;
+    }
+
+    /// Selects a range that something outside the editor chose, such as a dragged handle. The end
+    /// that moved is the one to keep in view.
+    pub fn select_moving_end(&mut self, range: Range<usize>) {
+        let before = self.selection();
+        if range.end == before.end && range.start != before.start {
+            self.select(range.end, range.start);
+        } else {
+            self.select(range.start, range.end);
+        }
+    }
+
+    /// Scrolls to the cursor before the next frame.
+    #[cfg(target_os = "ios")]
+    pub fn reveal_cursor(&mut self) {
+        self.reveal = true;
+    }
+
+    /// The size of the area the text is shown in.
+    #[cfg(target_os = "ios")]
+    pub fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn select_word(&mut self) {
+        let word = movement::word_at(&self.text, self.head.offset);
+        self.select(word.start, word.end);
     }
 
     pub fn select_all(&mut self) {
@@ -323,6 +356,30 @@ impl Editor {
         self.reveal = false;
     }
 
+    /// The end of the selection that is farther from a point.
+    #[cfg(target_os = "ios")]
+    pub fn far_end(&mut self, x: f32, y: f32) -> usize {
+        let Range { start, end } = self.selection();
+        let mut distance = |at: usize| {
+            let rect = self.first_rect(at..at);
+            (rect.x - x).hypot(rect.y + rect.height / 2.0 - y)
+        };
+        if distance(start) > distance(end) {
+            start
+        } else {
+            end
+        }
+    }
+
+    /// Makes the next drag extend the selection from `anchor`.
+    #[cfg(target_os = "ios")]
+    pub fn drag_from(&mut self, anchor: usize) {
+        self.drag = Some(Drag {
+            unit: Unit::Character,
+            origin: anchor..anchor,
+        });
+    }
+
     pub fn end_drag(&mut self) {
         self.drag = None;
     }
@@ -372,6 +429,24 @@ impl Editor {
     pub fn row_ends(&mut self, offset: usize) -> (usize, usize) {
         let (start, end) = self.column.row_ends(offset.into());
         (start.offset, end.offset)
+    }
+
+    /// The row on one side of `offset`, up to where the next row starts, and where its text ends.
+    /// The space that a row wraps at isn't part of its text.
+    #[cfg(target_os = "ios")]
+    pub fn row_beside(&mut self, offset: usize, before: bool) -> Option<(Range<usize>, usize)> {
+        let at = if before {
+            self.text[..offset].char_indices().next_back()?.0
+        } else {
+            offset
+        };
+        let first = self.text[at..].chars().next()?;
+        let (start, end) = self.row_ends(at);
+        if first == '\n' || self.text[end..].starts_with('\n') {
+            return Some((start..end + 1, end));
+        }
+        let wraps_at_space = end < self.text.len() && self.text[start..end].ends_with(' ');
+        Some((start..end, end - usize::from(wraps_at_space)))
     }
 
     pub fn range_rects(&mut self, range: Range<usize>, show_breaks: bool) -> Vec<Rect> {
@@ -476,6 +551,7 @@ impl Editor {
         self.comments.apply_edit(&self.text, &edit)?;
         let removed = self.text[edit.range.clone()].to_owned();
         edit.apply_to(&mut self.text)?;
+        self.utf16 = Utf16Index::new(&self.text);
         self.parsed = markdown::parse(&self.text);
         self.column.update(&self.text, &self.parsed);
         self.unsaved = self.text != self.document.text();
@@ -589,20 +665,17 @@ impl Editor {
 
     /// Converts a UTF-16 range, moving ends that aren't valid to the nearest place that is.
     pub fn utf16_to_bytes(&self, range: &Range<usize>) -> Range<usize> {
-        let convert = |at: usize| match offset::utf16_to_byte(&self.text, at) {
-            Ok(at) => at,
-            Err(OffsetError::InsideCharacter { offset, .. }) => {
-                offset::utf16_to_byte(&self.text, offset - 1).unwrap_or(self.text.len())
-            }
-            Err(_) => self.text.len(),
-        };
-        let start = convert(range.start);
-        start..convert(range.end).max(start)
+        let start = self.utf16.to_byte(&self.text, range.start);
+        start..self.utf16.to_byte(&self.text, range.end).max(start)
     }
 
     pub fn bytes_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        let start = self.text[..range.start].encode_utf16().count();
-        start..start + self.text[range.clone()].encode_utf16().count()
+        let start = self.utf16.to_utf16(&self.text, range.start);
+        start..self.utf16.to_utf16(&self.text, range.end)
+    }
+
+    pub fn utf16_len(&self) -> usize {
+        self.utf16.len()
     }
 
     /// Final text from an input method, dictation or the keyboard.
@@ -706,6 +779,7 @@ impl Editor {
                 self.document = document;
                 self.comments = comments;
                 self.text = self.document.text().to_owned();
+                self.utf16 = Utf16Index::new(&self.text);
                 self.parsed = markdown::parse(&self.text);
                 self.column.update(&self.text, &self.parsed);
                 self.history = History::default();

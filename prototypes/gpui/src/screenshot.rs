@@ -7,15 +7,15 @@ use std::time::Duration;
 
 use gpui::{AppContext as _, AsyncApp, WindowHandle};
 
-use crate::OpenError;
+use crate::desktop::{self, OpenError};
 use crate::editor::{Editor, Notice};
 use crate::view::EditorView;
 
 pub fn run(source: &Path, folder: PathBuf) -> ExitCode {
     let source = source.to_owned();
-    crate::launch(async move |cx| {
+    desktop::launch(async move |cx| {
         std::fs::create_dir_all(&folder)?;
-        let window = crate::open_window(&source, false, cx).await?;
+        let window = desktop::open_window(&source, false, cx).await?;
         for (name, set_up) in SHOTS {
             window.update(cx, |view, _, cx| {
                 let editor = &mut view.editor.borrow_mut();

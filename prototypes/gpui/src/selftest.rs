@@ -12,9 +12,11 @@ use gpui::{AppContext as _, AsyncApp, WindowHandle};
 use pliny_proto_core::{Comments, DiskState, Document};
 use serde_json::{Value, json};
 
+use crate::desktop;
 use crate::editor::{Editor, Notice};
 use crate::markdown::{Block, style};
 use crate::native::{self, COMMAND, OPTION, RealInput, SHIFT, View};
+use crate::timing::{frame_at, ms, percentile, round};
 use crate::undo;
 use crate::view::{EditorView, decorations};
 
@@ -63,8 +65,8 @@ pub fn startup(source: &Path) -> ExitCode {
     set_trace_enabled(true);
     let mut frames = FrameTimingCollector::new();
     let source = source.to_owned();
-    crate::launch(async move |cx| {
-        let window = crate::open_window(&source, true, cx).await?;
+    desktop::launch(async move |cx| {
+        let window = desktop::open_window(&source, true, cx).await?;
         let mut events = Vec::new();
         let mut waited = 0;
         while waited < 100 {
@@ -162,9 +164,9 @@ fn in_copy(
         Err(error) => return fail(&error),
     };
 
-    crate::launch(async move |cx| {
+    desktop::launch(async move |cx| {
         let input = RealInput::watch();
-        let window = crate::open_window(&path, true, cx).await?;
+        let window = desktop::open_window(&path, true, cx).await?;
         let view = window.update(cx, |_, window, _| View::new(window))?;
         let test = Test {
             window,
@@ -245,15 +247,6 @@ async fn drive(mut test: Test, frames: &mut FrameTimingCollector) -> Value {
         "accessibility": accessibility,
         "typing_with_screen_reader": with_screen_reader,
     })
-}
-
-/// Rounds to two decimal places.
-fn round(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
-}
-
-fn ms(duration: Duration) -> f64 {
-    duration.as_secs_f64() * 1000.0
 }
 
 fn find(text: &str, passage: &str) -> Option<Range<usize>> {
@@ -1348,17 +1341,13 @@ impl Test {
         }
         latencies.sort_by(f64::total_cmp);
         work.sort_by(f64::total_cmp);
-        let percentile = |sorted: &[f64], part: f64| {
-            let i = (sorted.len() as f64 * part).ceil() as usize;
-            sorted.get(i.saturating_sub(1)).copied().map(round)
-        };
         let interrupted = self.interruption();
         let mut report = json!({
             "samples": latencies.len(),
-            "p50_ms": percentile(&latencies, 0.5),
-            "p95_ms": percentile(&latencies, 0.95),
-            "max_ms": percentile(&latencies, 1.0),
-            "work_p95_ms": percentile(&work, 0.95),
+            "p50_ms": percentile(&latencies, 0.5).map(round),
+            "p95_ms": percentile(&latencies, 0.95).map(round),
+            "max_ms": percentile(&latencies, 1.0).map(round),
+            "work_p95_ms": percentile(&work, 0.95).map(round),
             "refresh_hz": refresh_hz,
             "build": if cfg!(debug_assertions) { "debug" } else { "release" },
             "window_was_active": self.view.is_key(),
@@ -1372,29 +1361,6 @@ impl Test {
         }
         report
     }
-}
-
-/// When a frame was drawn and presented.
-struct Frame {
-    draw: (Instant, Instant),
-    present: (Instant, Instant),
-}
-
-/// The frame that was being drawn at `at`.
-fn frame_at(events: &[FrameEvent], at: Instant) -> Option<Frame> {
-    let draw = events.iter().find_map(|event| match event {
-        FrameEvent::Draw(d) if d.draw_start <= at && at <= d.draw_end => {
-            Some((d.draw_start, d.draw_end))
-        }
-        _ => None,
-    })?;
-    let present = events.iter().find_map(|event| match event {
-        FrameEvent::Present(p) if p.present_start >= draw.1 => {
-            Some((p.present_start, p.present_end))
-        }
-        _ => None,
-    })?;
-    Some(Frame { draw, present })
 }
 
 fn present_after(events: &[FrameEvent], at: Instant) -> Option<Instant> {

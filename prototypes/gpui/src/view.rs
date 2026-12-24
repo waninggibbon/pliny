@@ -20,8 +20,11 @@ use pliny_proto_core::DiskState;
 
 use crate::a11y;
 use crate::editor::{Editor, Motion, Notice};
-use crate::layout::Rect;
+use crate::layout::{Affinity, Rect};
 use crate::markdown::{Symbol, style};
+
+#[cfg(target_os = "ios")]
+mod phone;
 
 const PAGE: u32 = 0xFBFAF7;
 const TEXT: u32 = 0x22211F;
@@ -85,6 +88,7 @@ actions!(
     ]
 );
 
+#[cfg_attr(all(target_os = "ios", not(test)), expect(dead_code))]
 pub fn key_bindings() -> Vec<KeyBinding> {
     let context = Some("Editor");
     macro_rules! keys {
@@ -139,11 +143,22 @@ pub struct EditorView {
     /// How often the left button went down, so that the self-test can tell whether its clicks
     /// arrived.
     pub mouse_downs: usize,
+    /// Apple's cursor, handles, magnifier and edit menu, which replace our own on a phone.
+    #[cfg(target_os = "ios")]
+    pub system_text: Option<Rc<crate::phone::native::SystemText>>,
+    /// Where the text was when the last frame was drawn.
+    #[cfg(target_os = "ios")]
+    placed: phone::Placed,
+    /// The selection handle being dragged.
+    #[cfg(target_os = "ios")]
+    handle: Option<phone::Handle>,
 }
 
 impl EditorView {
     pub fn new(editor: Editor, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        // On a phone, focus brings up the keyboard, so it waits for a tap.
+        #[cfg(not(target_os = "ios"))]
         window.focus(&focus, cx);
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
@@ -174,6 +189,12 @@ impl EditorView {
             runs: Rc::default(),
             drawn: None,
             mouse_downs: 0,
+            #[cfg(target_os = "ios")]
+            system_text: None,
+            #[cfg(target_os = "ios")]
+            placed: phone::Placed::default(),
+            #[cfg(target_os = "ios")]
+            handle: None,
         };
         this.keep_cursor_solid(cx);
         this.update_title(window);
@@ -203,11 +224,16 @@ impl EditorView {
         }
     }
 
+    #[cfg_attr(target_os = "ios", expect(dead_code))]
     pub fn title(&self) -> &str {
         &self.title
     }
 
     fn keep_cursor_solid(&mut self, cx: &mut Context<Self>) {
+        // UIKit draws the cursor on a phone.
+        if cfg!(target_os = "ios") {
+            return;
+        }
         self.cursor_shown = true;
         self.blink += 1;
         let blink = self.blink;
@@ -324,6 +350,10 @@ impl EditorView {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.mouse_downs += 1;
+        // UIKit places the cursor on a phone. GPUI only sees taps that UIKit turned down.
+        if cfg!(target_os = "ios") {
+            return;
+        }
         window.focus(&self.focus, cx);
         let (x, y) = self.local(event.position);
         self.editor
@@ -581,7 +611,10 @@ impl Render for EditorView {
         let text = on_commands(text, cx);
 
         let notice = self.editor.borrow().notice().cloned();
-        div()
+        #[cfg(target_os = "ios")]
+        let page = self.phone_page(text, notice, window, cx);
+        #[cfg(not(target_os = "ios"))]
+        let page = div()
             .relative()
             .size_full()
             .bg(rgb(PAGE))
@@ -591,7 +624,8 @@ impl Render for EditorView {
             .child(text)
             .child(MarginNotes(view))
             .children(self.detached_list())
-            .children(notice.map(|notice| self.notice_bar(&notice, cx)))
+            .children(notice.map(|notice| self.notice_bar(&notice, cx)));
+        page
     }
 }
 
@@ -677,12 +711,12 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) {
         let bytes = self.editor.borrow().utf16_to_bytes(&range);
-        self.editor.borrow_mut().select(bytes.start, bytes.end);
+        self.editor.borrow_mut().select_moving_end(bytes);
         self.changed(window, cx);
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        Some(self.editor.borrow().text().encode_utf16().count())
+        Some(self.editor.borrow().utf16_len())
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -753,7 +787,13 @@ impl EntityInputHandler for EditorView {
     ) -> Option<usize> {
         let (x, y) = self.local(point);
         let mut editor = self.editor.borrow_mut();
-        let offset = editor.position_at(x, y).offset;
+        let position = editor.position_at(x, y);
+        let mut offset = position.offset;
+        // GPUI's positions can't say which side of a wrap they mean, so UIKit would show the cursor
+        // on the next row. Its own text views show it after the space. This stops before it.
+        if cfg!(target_os = "ios") && position.affinity == Affinity::Upstream {
+            offset -= usize::from(editor.text()[..offset].ends_with(' '));
+        }
         Some(editor.bytes_to_utf16(&(offset..offset)).start)
     }
 
@@ -821,6 +861,8 @@ impl Element for TextElement {
         let this = self.0.read(cx);
         this.origin.set(bounds.origin);
         let (width, height) = (bounds.size.width.into(), bounds.size.height.into());
+        #[cfg(target_os = "ios")]
+        this.make_room_for_keyboard(height);
         this.editor.borrow_mut().prepare(width, height);
     }
 
@@ -847,10 +889,14 @@ impl Element for TextElement {
         paint_editor(&mut editor, bounds, cursor_shown, window, cx);
         let revision = editor.revision();
         drop(editor);
-        self.0.update(cx, |this, _| {
+        self.0.update(cx, |this, cx| {
             if let Some(drawn) = &mut this.drawn {
                 drawn.push((revision, Instant::now()));
             }
+            #[cfg(target_os = "ios")]
+            this.keep_system_text_in_place(window, cx);
+            #[cfg(not(target_os = "ios"))]
+            let _ = cx;
         });
     }
 }
@@ -886,7 +932,10 @@ fn paint_editor(
         }
     }
     let selection = editor.selection();
-    for rect in editor.range_rects(clip(selection.clone()), true) {
+    // UIKit draws both the selection and the cursor on a phone.
+    let is_ours = cfg!(not(target_os = "ios"));
+    let highlighted = if is_ours { selection.clone() } else { 0..0 };
+    for rect in editor.range_rects(clip(highlighted), true) {
         let color = Hsla::from(rgb(SELECTED)).opacity(0.85);
         window.paint_quad(fill(snapped(rect, bounds.origin, window), color));
     }
@@ -895,7 +944,7 @@ fn paint_editor(
         paint_line(editor, line, bounds.origin, window, cx);
     }
 
-    if cursor_shown && selection.is_empty() {
+    if is_ours && cursor_shown && selection.is_empty() {
         let row = editor.cursor_rect();
         let line = editor.column().line_at(editor.head().offset);
         let (ascent, descent) = editor
@@ -1047,6 +1096,7 @@ fn paint_line(
 
 /// Draws attached comments beside their passages. It comes after the text in the element tree
 /// because it needs the scroll position and layout that preparing the text settles.
+#[cfg_attr(target_os = "ios", expect(dead_code))]
 struct MarginNotes(Entity<EditorView>);
 
 impl Element for MarginNotes {
