@@ -1,12 +1,28 @@
 # Pliny build plan
 
-Status: written 2026-12-23 from agreed decisions. Stage 1 is planned in detail. Later stages get their own plan when we reach them. The design is in [architecture.md](architecture.md).
+Status: written 2026-12-23 from agreed decisions, updated 2026-12-24 to make the editor its own release. The design is in [architecture.md](architecture.md).
 
-Stage 1 has two halves: the editor, then the tutor. The editor comes first, and you should be writing in it daily before tutor work starts.
+| Version | What it is |
+| --- | --- |
+| **0.5** | The text editor, on Mac and iPhone. No tutor and no AI. |
+| **v1** | The tutor, blog publishing, learning over time, and wider reach |
+
+This page plans 0.5 in detail. Tutor work starts once 0.5 is finished and the maintainer writes in it daily.
+
+## What 0.5 leaves out
+
+- the tutor, briefs, reviews and on-device writing checks
+- sessions, snapshots, and saving or publishing with git
+- habits, skills, practice and progress
+- import and export, beyond pasting from other apps
+- plugins
+- finished Linux and Windows versions. Both keep building and passing tests, so they don't fall behind.
+
+Unfinished features don't appear in the app, not even as disabled buttons.
 
 ## What "feels great" means
 
-The editor isn't finished until all of these hold.
+0.5 isn't finished until all of these hold. The typing and scrolling limits are for the Mac. The iPhone test measures both on a real phone and sets the phone's limits. The rest apply to both.
 
 | Check | Limit |
 | --- | --- |
@@ -53,15 +69,17 @@ Build the same small window twice over the same document. Show headings, a list,
 
 ### 3. iPhone: does the core's interface suit Apple's text view?
 
-Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draft and a 50,000-word one, in faded mode with one comment. Try autocorrect, predictive text, Japanese input, dictation, undo, and tapping right after a fast scroll.
+Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draft and a 50,000-word one, in faded mode with one comment. Try autocorrect, predictive text, Japanese input, dictation, undo, and tapping right after a fast scroll. Open the draft from iCloud Drive, edit it on the Mac while the phone has it open, and see what the phone is told.
 
-**Passes if** the phone and the core always hold the same text, and the comment stays on its passage.
+**Passes if** the phone and the core always hold the same text, the comment stays on its passage, and neither device's edits disappear.
 
 **If it fails,** we change the core's interface now, while little depends on it. This needs the maintainer's iPhone.
 
-## The editor
+The Swift interface from this test stays in the repo. It builds and runs its tests on every change from milestone 1 on, so desktop work can't break the phone unnoticed.
 
-Each milestone ends with something you can use and its tests passing. Every new feature arrives with its command, its scripts and, if it draws something new, a screenshot test.
+## Building 0.5
+
+Milestones 1 to 3 are on the Mac, milestone 4 is the iPhone app, milestone 5 returns to the Mac, and milestone 6 covers both. Each milestone ends with something you can use and its tests passing. Every new feature arrives with its command, its scripts and, if it draws something new, a screenshot test.
 
 ### Milestone 1: a window you can write in
 
@@ -98,42 +116,71 @@ Each milestone ends with something you can use and its tests passing. Every new 
 
 **Done when** the maintainer moves their daily writing into Pliny. From here on, problems found while writing come before new features.
 
-### Milestone 4: longer work
+### Milestone 4: the iPhone app
+
+- opening a folder from the Files app, including iCloud Drive, and creating drafts in it
+- writing offline
+- Apple's text view over the shared core, in faded mode, with autocorrect, dictation and the system spellchecker
+- formatting buttons above the keyboard, running the same commands as the Mac
+- autosave and recovery after iOS closes the app
+- clear messages when a file hasn't downloaded, the folder can't be reached, or another device changed the draft
+- reading your own comments, which stay on their passages as you edit
+- light and dark themes, the accent color and the reading fonts
+- VoiceOver and larger text sizes
+
+There's no Pliny sync. The cloud folder carries drafts between devices. If both devices changed a draft, Pliny asks and keeps both versions. A project inside a git repo stays on the Mac until the drafts repo arrives with blog publishing.
+
+**Done when** the maintainer starts a piece on the phone with no connection and finishes it on the Mac, with nothing lost and no untouched text changed.
+
+### Milestone 5: longer work
 
 - pieces made of sections: reorder, split, merge
 - table editing: move between cells, add and remove rows and columns
 - focus mode
 - word targets
 
+These are Mac features. The iPhone opens sections one at a time.
+
 **Done when** a 150,000-word project in 40 sections meets the speed limits and sections survive being renamed in Finder.
 
-### Milestone 5: finish
+### Milestone 6: finish 0.5
 
-A week of real writing, fixing what gets in the way. Every check in [the table above](#what-feels-great-means) passes on the Mac. Linux and Windows versions build and run, without polish.
+A week of real writing across the Mac and the iPhone, fixing what gets in the way. No new features.
 
-## The tutor
+**Done when** every check in [the table above](#what-feels-great-means) passes, and the Linux and Windows versions still build and run.
 
-This half gets a detailed plan during milestone 4. The outline:
+## After 0.5, on the way to v1
+
+Each of these gets its own plan when we reach it.
+
+### The tutor
+
+The tutor comes first, and its detailed plan gets written during milestone 6. The outline:
 
 1. provider adapters, keys in the keychain, and the screen that shows what will be sent
 2. briefs
 3. reviews, checked against the scope's rule before they appear
 4. notes in the margin with replies, using the same anchors as comments
-5. records in the profile that let stage 3 track habits: the reviewed text, the notes, and how you responded
-6. on-device checks for repeated words, sentence length and filler, which work without AI
-7. repeated testing and prompt changes on the maintainer's own writing
+5. reading and replying to notes on the iPhone
+6. records in the profile that let us track habits later: the reviewed text, the notes, and how you responded
+7. on-device checks for repeated words, sentence length and filler, which work without AI
+8. repeated testing and prompt changes on the maintainer's own writing
 
 It needs 5 to 10 real pieces, including a couple that seem weak. They stay out of the public repo.
 
-**Before stage 2 starts,** the feedback has to be useful enough that the maintainer acts on it.
+**Before blog publishing starts,** the feedback has to be useful enough that the maintainer acts on it.
 
-## Later stages
+### Blog publishing
 
-**Stage 2, blog publishing.** Sessions, snapshots, the drafts repo, publishing to a branch, Properties as form fields, `.mdx` files, GitHub sign-in.
+Sessions, snapshots, the drafts repo, publishing to a branch, Properties as form fields, `.mdx` files, GitHub sign-in. The drafts repo also brings git projects to the iPhone.
 
-**Stage 3, learning over time.** Habits, skills, practice and progress, built from the records the tutor has kept since stage 1.
+### Learning over time
 
-**Stage 4, phone and reach.** The iPhone app, cloud folders, import and export with the PDF preview, and the experimental plugin interface.
+Habits, skills, practice and progress, built from the records the tutor has kept. Practice works on the iPhone too.
+
+### Reach
+
+Import and export with the PDF preview, idea capture and brainstorming on the iPhone, polished Linux and Windows versions, and the experimental plugin interface.
 
 ## Biggest risks
 
@@ -144,4 +191,6 @@ It needs 5 to 10 real pieces, including a couple that seem weak. They stay out o
 | GPUI is poor on Linux | A virtual machine check after the layout test, a real machine before v1 |
 | We rebuild a lot that system text views give for free | Milestone 2 covers only what daily writing needs |
 | A change breaks something nobody notices | Test scripts and random edits on every change, from the editing test onward |
-| The phone forces changes to the core | The iPhone test, before the desktop app depends on it |
+| The phone forces changes to the core | The iPhone test, before the desktop app depends on it. After that, the Swift interface is tested on every change |
+| Edits on two devices collide, before sessions exist to sort them out | Pliny keeps both versions and asks. The iPhone test tries this with iCloud Drive |
+| 0.5 keeps growing and the tutor never starts | The milestones are the whole list. New ideas wait until after the tutor |

@@ -29,6 +29,8 @@ The rest of this page describes how the chosen mock-up does it. Treat that as th
 | Side panel | Review, Comments, Checks, Outline or Snapshots, one at a time. "Ask for a review" is always above it. |
 | Bottom row | Word count and target, sentence lengths, session name, saved state |
 
+This is the v1 window. 0.5 has no Progress, Practice, Export, Review, Checks, Snapshots, session name or "Ask for a review", and shows nothing in their place.
+
 The sidebar and side panel both collapse. Research opens in a second pane beside the draft, and the sidebar closes to make room when the window is narrow.
 
 **The toolbar holds only what markdown can store.** View settings are kept apart from it, under a line that says they change how the text looks and not the file.
@@ -108,7 +110,7 @@ All four are open fonts, which the app would include. Check each license before 
 
 ## Phone
 
-The phone uses the same greys, accent and reading faces. It has three main screens: drafting, reading a note with its passage above it, and catching an idea by typing or speaking.
+The phone uses the same greys, accent and reading faces. It has three main screens: drafting, reading a note with its passage above it, and catching an idea by typing or speaking. 0.5 has drafting, and uses the note screen for your own comments. Tutor notes and idea capture come later.
 
 ## Not settled
 
