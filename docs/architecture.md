@@ -107,12 +107,12 @@ Rules that hidden mode needs:
 | Empty line in a quote | Leaves the quote. In the middle, that splits the quote in two |
 | Footnote | Starts a paragraph in the footnote. On an empty one at its end, leaves the footnote |
 | Heading | At the start, adds an empty paragraph above. Anywhere else, what's after the cursor becomes a paragraph |
-| Table cell | Nothing |
+| Table cell | Nothing. At the very end of the table it starts a line below, and at the very start it adds one above |
 | Code, frontmatter, raw source | Adds a line ending |
 
 - **Markdown has no empty paragraphs.** While one is empty, it's an empty line with a blank line, or an end of the draft, on either side. Typing in it needs no other change.
 - **Backspace right after Enter or Shift+Enter takes it back exactly,** and so does one undo.
-- **Over a selection,** both delete it and then do what they do at that place, in one undo step. In a table cell they only delete.
+- **Over a selection,** both delete it and then do what they do at that place, in one undo step. In a table they only delete.
 - Enter inside bold text or a link ends it there and starts it again in the new paragraph.
 - There's no blank line between a list item and the new one. The numbers in the source of the items below stay as they are, because markdown counts from the first one.
 - Shift+Enter on a list item without text starts another item, because markdown would end the item at an empty line.

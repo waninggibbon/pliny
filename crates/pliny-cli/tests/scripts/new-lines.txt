@@ -981,3 +981,35 @@ Enter in indented code in a list item
       code
       x⟦⟧
 - two
+⟨script⟩
+Enter at the very end of a table leaves it
+
+| one | two |
+| --- | --- |
+| three | four⟦⟧ |
+> edit.new_line
+| one | two |
+| --- | --- |
+| three | four |
+⟦⟧
+⟨script⟩
+Enter at the very start of a table adds a line above it
+
+| ⟦⟧one | two |
+| --- | --- |
+| three | four |
+> edit.new_line
+
+| ⟦⟧one | two |
+| --- | --- |
+| three | four |
+⟨script⟩
+Enter at the end of a cell that another follows does nothing
+
+| one | two |
+| --- | --- |
+| three⟦⟧ | four |
+> edit.new_line
+| one | two |
+| --- | --- |
+| three⟦⟧ | four |
