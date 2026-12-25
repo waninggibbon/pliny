@@ -793,7 +793,10 @@ impl Section {
         } else {
             pieces.push(text.clone());
         }
-        pieces.extend(first.map(|_| text));
+        pieces.extend(first.map(|first| {
+            let is_empty = is_blank(part(tail, first + 1..tail.len()));
+            if is_empty { blank.clone() } else { text }
+        }));
         let has_blank_below = old_item.is_none() && is_end && is_filled(Some(index + 1));
         pieces.extend(has_blank_below.then_some(blank));
 

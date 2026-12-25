@@ -1316,3 +1316,13 @@ two
   one
   x⟦⟧
 two
+⟨script⟩
+Enter at the end of a line of code, above the line that closes it
+
+`one⟦⟧
+`
+> edit.new_line
+`one`
+
+⟦⟧
+
