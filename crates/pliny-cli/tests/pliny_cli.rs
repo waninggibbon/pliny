@@ -119,10 +119,23 @@ fn a_folder_without_scripts_fails() {
 
 #[test]
 fn arguments_that_run_nothing_fail() {
-    for arguments in [&[][..], &["scripts"], &["scripts", "no-such-file.txt"]] {
+    for arguments in [
+        &[][..],
+        &["scripts"],
+        &["scripts", "no-such-file.txt"],
+        &["random", "--count", "0"],
+        &["random", "--count"],
+        &["random", "--seeds", "1"],
+    ] {
         assert!(
             !pliny_cli(arguments).unwrap().status.success(),
             "{arguments:?}"
         );
     }
+    assert!(
+        pliny_cli(&["random", "--seed", "7", "--count", "2"])
+            .unwrap()
+            .status
+            .success()
+    );
 }

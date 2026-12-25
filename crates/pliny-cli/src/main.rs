@@ -7,6 +7,7 @@
     )
 )]
 
+mod random;
 mod script;
 
 use std::{
@@ -21,7 +22,10 @@ use pliny_core as _;
 const USAGE: &str = "\
 Usage:
   pliny-cli scripts <file or folder>...
-      Run test scripts. In a folder, every file is a script unless its name starts with a dot.";
+      Run test scripts. In a folder, every file is a script unless its name starts with a dot.
+  pliny-cli random [--seed <number>] [--count <number>]
+      Run sequences of random edits, one for each seed counting up from the first.
+      A failure prints a script that repeats it.";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -37,6 +41,7 @@ fn main() -> ExitCode {
 fn run(arguments: &[String]) -> Result<()> {
     match arguments.split_first() {
         Some((command, paths)) if command == "scripts" && !paths.is_empty() => run_scripts(paths),
+        Some((command, options)) if command == "random" => run_random(options),
         _ => bail!("can't read the arguments\n\n{USAGE}"),
     }
 }
@@ -90,4 +95,34 @@ fn find_scripts(path: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(files)
+}
+
+fn run_random(options: &[String]) -> Result<()> {
+    let mut seed: u64 = 0;
+    let mut count: usize = 1000;
+    for option in options.chunks(2) {
+        match option {
+            [name, value] if name == "--seed" => {
+                seed = value
+                    .parse()
+                    .with_context(|| format!("{value} isn't a seed"))?;
+            }
+            [name, value] if name == "--count" => {
+                count = value
+                    .parse()
+                    .with_context(|| format!("{value} isn't a count"))?;
+            }
+            _ => bail!("can't read the arguments\n\n{USAGE}"),
+        }
+    }
+    ensure!(count > 0, "--count must be at least 1");
+    if let Err(failure) = random::run((seed..=u64::MAX).take(count)) {
+        print!("{}", failure.script);
+        return Err(failure.error.context(format!(
+            "random edits from seed {} failed, and the script above repeats it",
+            failure.seed
+        )));
+    }
+    println!("{count} sequences of random edits passed.");
+    Ok(())
 }
