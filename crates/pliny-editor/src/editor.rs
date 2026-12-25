@@ -484,7 +484,7 @@ impl Editor {
             return;
         };
         let is_at_row_end = frame.is_at_wrap(layout, target);
-        if let Some((section, screen)) = frame.screen_position(target, layout)
+        if let Some((section, screen, _)) = frame.screen_position(target, layout)
             && let Some(offset) = self
                 .view(section)
                 .and_then(|view| view.source_offset(screen))
@@ -589,6 +589,8 @@ impl Editor {
         let Some(ActionData::SetTextSelection(selection)) = data else {
             return;
         };
+        // The screen reader's offsets count unfinished text, and so does the draft from here on.
+        self.finish_composition(cx);
         let place = |editor: &mut Self, position| {
             let (section, screen) = editor.text_runs.borrow().screen_position(position)?;
             let offset = editor.view(section)?.source_offset(screen)?;

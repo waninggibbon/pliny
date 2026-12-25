@@ -99,17 +99,14 @@ impl PlacedPiece {
         }
     }
 
-    fn unshift(&self, screen: ScreenPosition) -> ScreenPosition {
+    /// How many bytes of unfinished text are before a place that counts it.
+    fn unfinished_before(&self, screen: ScreenPosition) -> usize {
         match &self.unfinished {
             Some(unfinished) if unfinished.position.block == screen.block => {
-                let start = unfinished.position.offset;
-                let after = screen.offset.saturating_sub(unfinished.text.len());
-                ScreenPosition {
-                    offset: screen.offset.min(after.max(start)),
-                    ..screen
-                }
+                let into = screen.offset.saturating_sub(unfinished.position.offset);
+                into.min(unfinished.text.len())
             }
-            _ => screen,
+            _ => 0,
         }
     }
 
@@ -232,18 +229,25 @@ impl Frame {
         })
     }
 
+    /// The section and the place in its blocks without unfinished text, and how many bytes of
+    /// unfinished text are before it.
     pub fn screen_position(
         &self,
         place: Place,
         layout: &dyn TextLayout,
-    ) -> Option<(usize, ScreenPosition)> {
+    ) -> Option<(usize, ScreenPosition, usize)> {
         let (piece, _, row) = self.row(layout, place)?;
         let leaf = piece.piece.leaves.get(row.leaf)?;
         let screen = ScreenPosition {
             block: piece.blocks.start + leaf.block,
             offset: leaf.start + place.offset,
         };
-        Some((piece.section, piece.unshift(screen)))
+        let unfinished = piece.unfinished_before(screen);
+        let screen = ScreenPosition {
+            offset: screen.offset - unfinished,
+            ..screen
+        };
+        Some((piece.section, screen, unfinished))
     }
 
     fn row<'a>(

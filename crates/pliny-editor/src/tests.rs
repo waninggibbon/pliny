@@ -13,7 +13,7 @@ use gpui::{
     AppContext as _, Bounds, Entity, EntityInputHandler as _, Focusable as _, HeadlessAppContext,
     Hsla, Modifiers, MouseButton, Pixels, ScaledPixels, ScrollDelta, ScrollEvent, Size,
     TestAppContext, TestDispatcher, VisualTestContext,
-    accesskit::{ActionData, TextSelection},
+    accesskit::{ActionData, TextPosition, TextSelection},
     point, px, size,
 };
 use pliny_doc::{Command, Document, Format, Position, Selection, ViewMode};
@@ -138,6 +138,13 @@ impl Page {
     fn go_to(&mut self, words: &str) {
         let start = self.text().find(words).unwrap();
         self.select(start..start);
+    }
+
+    /// Sets the unfinished text, as an input method does.
+    fn compose(&mut self, text: &str) {
+        self.with_input(|editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
     }
 
     fn cursor(&mut self) -> Bounds<Pixels> {
@@ -1112,18 +1119,13 @@ fn unfinished_text_can_replace_a_selection() {
                 let range = draft.find(start).unwrap()..draft.find(end).unwrap();
                 page.select(range.clone());
                 let selection = page.selection();
-                let compose = |page: &mut Page, text: &str| {
-                    page.with_input(|editor, window, cx| {
-                        editor.replace_and_mark_text_in_range(None, text, None, window, cx);
-                    });
-                };
-                compose(&mut page, "に");
-                compose(&mut page, "にほ");
+                page.compose("に");
+                page.compose("にほ");
                 assert_eq!(page.text(), draft, "the draft changed too soon");
                 let shown: String = page.rows().into_iter().map(|(text, _)| text).collect();
                 assert_eq!(shown, expected.trim().replace("日本", "にほ"));
 
-                compose(&mut page, "");
+                page.compose("");
                 assert_eq!(page.text(), draft, "giving up lost the selected text");
                 assert_eq!(page.selection(), selection);
                 assert_eq!(
@@ -1131,7 +1133,7 @@ fn unfinished_text_can_replace_a_selection() {
                     passages
                 );
 
-                compose(&mut page, "にほ");
+                page.compose("にほ");
                 page.with_input(|editor, window, cx| {
                     editor.replace_text_in_range(None, "日本", window, cx);
                 });
@@ -1139,6 +1141,84 @@ fn unfinished_text_can_replace_a_selection() {
                 page.press("cmd-z");
                 assert_eq!(page.text(), draft, "one undo takes it back");
                 assert_eq!(page.selection(), selection);
+            }
+        }
+    }
+}
+
+/// Drafts, a range to select in them, and how they look once "にほ" is unfinished text there.
+const UNFINISHED: [(&str, Range<usize>, &str); 2] = [
+    (
+        "one two three four\n\nlast line\n",
+        4..4,
+        "one にほtwo three four\n\nlast line\n",
+    ),
+    (
+        "one old two three four\n\nlast line\n",
+        4..8,
+        "one にほtwo three four\n\nlast line\n",
+    ),
+];
+
+#[test]
+fn an_input_method_can_point_past_unfinished_text() {
+    for layout in LayoutKind::ALL {
+        for mode in MODES {
+            for (draft, selected, shown) in UNFINISHED {
+                eprintln!("{layout:?}, {mode:?}, {draft:?}");
+                let mut finished = Page::open(shown, mode, layout, WINDOW);
+                let mut page = Page::open(draft, mode, layout, WINDOW);
+                page.select(selected);
+                page.compose("にほ");
+                for (index, (offset, character)) in shown.char_indices().enumerate() {
+                    if character == '\n' {
+                        continue;
+                    }
+                    finished.select(offset..offset);
+                    let place = finished.cursor().center() + point(px(1.), px(0.));
+                    let found = page.with_input(|editor, window, cx| {
+                        editor.character_index_for_point(place, window, cx)
+                    });
+                    assert_eq!(found, Some(index), "{character} at {offset}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_screen_reader_can_move_the_cursor_past_unfinished_text() {
+    for layout in LayoutKind::ALL {
+        for mode in MODES {
+            for (draft, selected, shown) in UNFINISHED {
+                eprintln!("{layout:?}, {mode:?}, {draft:?}");
+                let row = shown.lines().next().unwrap();
+                for character_index in 0..=row.chars().count() {
+                    let mut page = Page::open(draft, mode, layout, WINDOW);
+                    page.cx.simulate_accessibility_activation();
+                    page.select(0..0);
+                    let start = page.update(|editor, _| {
+                        let runs = editor.text_runs.borrow();
+                        runs.selected_positions().unwrap().0
+                    });
+                    page.select(selected.clone());
+                    page.compose("にほ");
+                    let position = TextPosition {
+                        character_index,
+                        ..start
+                    };
+                    let selection = TextSelection {
+                        anchor: position,
+                        focus: position,
+                    };
+                    page.update(|editor, cx| {
+                        let data = ActionData::SetTextSelection(selection);
+                        editor.on_accessible_selection(Some(&data), cx);
+                    });
+                    assert_eq!(page.text(), shown);
+                    let offset: usize = row.chars().take(character_index).map(char::len_utf8).sum();
+                    assert_eq!(page.selection().head.offset, offset);
+                }
             }
         }
     }

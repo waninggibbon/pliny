@@ -251,13 +251,22 @@ impl EntityInputHandler for Editor {
         let frame = self.frame.as_ref()?;
         let layout = self.layout.as_ref();
         let place = frame.place_at(layout, point(place.x, place.y))?;
-        let (section, screen) = frame.screen_position(place, layout)?;
+        let (section, screen, into_unfinished) = frame.screen_position(place, layout)?;
         let offset = self.view(section)?.source_offset(screen)?;
         let text = self.input_text();
         if section != text.section {
             return None;
         }
-        Some(text.units(offset.checked_sub(text.start)?))
+        let bytes = offset.checked_sub(text.start)?;
+        let middle_start = text.before.len();
+        let bytes = if bytes > middle_start {
+            bytes + self.composition.as_ref().map_or(0, |it| it.text.len())
+        } else if into_unfinished > 0 {
+            middle_start + into_unfinished
+        } else {
+            bytes
+        };
+        Some(text.units(bytes))
     }
 }
 
