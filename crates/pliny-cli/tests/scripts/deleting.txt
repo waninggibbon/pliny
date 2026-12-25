@@ -430,3 +430,16 @@ Indented code stays out of a list item that comes to be right above it
 ```
 three
 ```
+⟨script⟩
+Deleting the last line of code leaves an empty one
+
+```
+one
+⟦two
+```
+⟧
+> edit.backspace
+```
+one
+⟦⟧
+```

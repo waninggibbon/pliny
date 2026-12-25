@@ -191,10 +191,14 @@ fn lines_of(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
         }
         is_after_empty = is_empty;
     }
-    let end = screen.text.len();
     let is_after_code = |line: &&mut Line| {
         let is_code = matches!(line.kind, BlockKind::Code { .. });
-        is_code && line.continues && line.letters.is_empty() && line.block.end == end
+        let start = line.line_break.as_ref();
+        let rest = start.and_then(|line_break| screen.text.get(line_break.source.end..));
+        // Quotes have their symbols on every line.
+        let is_rest_empty =
+            rest.is_some_and(|rest| !rest.contains(|other| !"> \t\r\n".contains(other)));
+        is_code && line.continues && line.letters.is_empty() && is_rest_empty
     };
     for line in lines.iter_mut().rev().take_while(is_after_code) {
         line.kind = BlockKind::Blank;
