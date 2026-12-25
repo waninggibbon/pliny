@@ -262,3 +262,15 @@ Typing before the last space of the indentation in a list item with two spaces a
 3.  one
 
     x ⟦⟧two
+⟨script⟩
+A wide space at the start of a line isn't indentation
+
+- one
+
+⟦⟧
+  ⟨U+3000⟩二
+> edit.type "a"
+- one
+
+  a⟦⟧
+  ⟨U+3000⟩二

@@ -859,7 +859,8 @@ impl Plan {
         let actual = actual.iter().filter(|line| !line.is_blank());
         for ((index, planned), line) in lines.zip(actual) {
             let letters = &mut planned.line.letters;
-            let spaces = |letters: &[Letter]| letters.iter().take_while(|it| it.is_space()).count();
+            let is_space = |letter: &&Letter| matches!(letter.shown.as_str(), " " | "\t");
+            let spaces = |letters: &[Letter]| letters.iter().take_while(is_space).count();
             let hidden = |letters: &[Letter]| letters.iter().take_while(|it| it.is_hidden).count();
             let is_changed = self.changed.contains(&index);
             // More text than a list item shows its indentation.
