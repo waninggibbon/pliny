@@ -1146,6 +1146,76 @@ fn unfinished_text_can_replace_a_selection() {
     }
 }
 
+#[test]
+fn giving_up_brings_back_the_page_from_before() {
+    for layout in LayoutKind::ALL {
+        for mode in MODES {
+            eprintln!("{layout:?}, {mode:?}");
+            let mut page = Page::open(&sample::DRAFT.repeat(3), mode, layout, WINDOW);
+            let text = page.text();
+            let (end, _) = text.match_indices("Nobody minded").nth(1).unwrap();
+            page.select(10..end);
+            page.scroll(px(-300.));
+            let seen = |page: &mut Page| {
+                let mut rows = page.rows();
+                rows.retain(|(_, row)| row.bottom() > px(0.) && row.top() < WINDOW.height);
+                rows
+            };
+            let before = seen(&mut page);
+            page.compose("に");
+            assert_ne!(seen(&mut page), before);
+            page.compose("");
+            let after = seen(&mut page);
+            assert_eq!(after.len(), before.len());
+            for ((text, row), (text_before, row_before)) in after.iter().zip(&before) {
+                assert_eq!(text, text_before);
+                assert!(close(row.top(), row_before.top()), "{text:?} moved");
+            }
+        }
+    }
+}
+
+#[test]
+fn passages_can_change_while_text_is_unfinished() {
+    for layout in LayoutKind::ALL {
+        for mode in MODES {
+            eprintln!("{layout:?}, {mode:?}");
+            let tint = Tokens::light().passage_tint;
+            let mut page = Page::open("one two three four\n", mode, layout, WINDOW);
+            let passages = vec![Passage {
+                section: 0,
+                range: 8..13,
+                look: PassageLook::Tint,
+            }];
+            let set_passages = |page: &mut Page, passages: &[Passage]| {
+                page.update(|editor, cx| editor.set_passages(passages.to_vec(), cx));
+            };
+            set_passages(&mut page, &passages);
+            let tinted = page.painted(tint);
+            assert_eq!(tinted.len(), 1);
+            set_passages(&mut page, &[]);
+
+            page.select(4..7);
+            page.compose("にほ");
+            set_passages(&mut page, &passages);
+            let tinted_with_unfinished = page.painted(tint);
+            page.compose("");
+            assert_eq!(page.painted(tint), tinted, "after giving up");
+
+            set_passages(&mut page, &[]);
+            page.compose("にほ");
+            set_passages(&mut page, &passages);
+            page.with_input(|editor, window, cx| {
+                editor.replace_text_in_range(None, "にほ", window, cx);
+            });
+            assert_eq!(page.text(), "one にほ three four\n");
+            let range = page.update(|editor, _| editor.passages()[0].range.clone());
+            assert_eq!(&page.text()[range], "three");
+            assert_eq!(page.painted(tint), tinted_with_unfinished);
+        }
+    }
+}
+
 /// Drafts, a range to select in them, and how they look once "にほ" is unfinished text there.
 const UNFINISHED: [(&str, Range<usize>, &str); 2] = [
     (
