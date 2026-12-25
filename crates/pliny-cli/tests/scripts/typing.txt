@@ -128,9 +128,11 @@ Typing on an empty line in the middle of indented code
 ⟦⟧
     two
 > edit.type "x"
-    one
-    x⟦⟧
-    two
+```
+one
+x⟦⟧
+two
+```
 ⟨script⟩
 Typing in empty code in a list item
 
@@ -141,3 +143,112 @@ Typing in empty code in a list item
 - ```
   x⟦⟧
   ```
+⟨script⟩
+Typing in indented code gives it fences
+
+one
+
+    two⟦⟧
+    three
+
+four
+> edit.type "x"
+one
+
+```
+twox⟦⟧
+three
+```
+
+four
+> edit.undo
+one
+
+    two⟦⟧
+    three
+
+four
+⟨script⟩
+Typing beside indented code leaves it as it is
+
+one⟦⟧
+
+    two
+
+three
+> edit.type "x"
+onex⟦⟧
+
+    two
+
+three
+⟨script⟩
+Typing in indented code that has a fence in it
+
+    ```
+    one⟦⟧
+    ```
+> edit.type "x"
+````
+```
+onex⟦⟧
+```
+````
+⟨script⟩
+Typing in indented code in a list item
+
+- one
+
+      two⟦⟧
+        three
+- four
+> edit.type "x"
+- one
+
+  ```
+  twox⟦⟧
+    three
+  ```
+- four
+⟨script⟩
+Typing in indented code right after a list marker
+
+-     one⟦⟧
+- two
+> edit.type "x"
+- ```
+  onex⟦⟧
+  ```
+- two
+⟨script⟩
+Typing in indented code in a quote
+
+>     one⟦⟧
+>
+>     two
+> edit.type "x"
+> ```
+> onex⟦⟧
+>⟨U+0020⟩
+> two
+> ```
+⟨script⟩
+Typing in code indented with a tab
+
+⟨U+0009⟩one⟦⟧
+⟨U+0009⟩⟨U+0009⟩two
+> edit.type "x"
+```
+onex⟦⟧
+⟨U+0009⟩two
+```
+⟨script⟩
+Typing in indented code in a draft from Windows
+
+    one⟦⟧⟨cr⟩
+    two
+> edit.type "x"
+```⟨cr⟩
+onex⟦⟧⟨cr⟩
+two⟨cr⟩
+```

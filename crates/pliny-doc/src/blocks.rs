@@ -1506,14 +1506,70 @@ impl Section {
             || markdown::skip_line_prefix(&self.text, line, &block.containers),
             |last| markdown::skip_item_marker(&self.text, last.source.start, &last.kind),
         );
-        // The parser wants four spaces before code without a fence.
-        let is_code = matches!(block.kind, BlockKind::Code { .. });
-        let end = if is_code && end >= block.content.start {
-            block.content.start.saturating_sub(4)
-        } else {
-            end
-        };
         end.saturating_sub(line)
+    }
+
+    /// The same markdown with fences around the code in some blocks that has only indentation, and
+    /// where each place is in it. Returns `None` if there is no such code.
+    pub fn with_fences(&self, blocks: Range<usize>) -> Option<(Self, impl Fn(usize) -> usize)> {
+        let mut text = String::new();
+        let mut end = 0;
+        let mut places = vec![(0, 0)];
+        for index in blocks {
+            let block = self.blocks.get(index)?;
+            if !self.is_indented_code(block) {
+                continue;
+            }
+            text.push_str(self.text.get(end..block.source.start)?);
+            let marker = |container: &Container| {
+                if has_marker(container) && starts_in(container, block) {
+                    Marker::Here
+                } else {
+                    Marker::Old
+                }
+            };
+            let prefix = self.prefix(&block.containers, |_| Marker::Old, Symbols::Plain);
+            let ending = self.line_ending_beside(index);
+            let code = self.inline(&(index..index + 1))?;
+            let shown: String = code.atoms.iter().map(|atom| atom.shown.as_str()).collect();
+            let runs = shown.split(|character| character != '`').map(str::len);
+            let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
+            text.push_str(&self.prefix(&block.containers, marker, Symbols::Own));
+            text.extend([&fence, ending, &prefix]);
+            places.push((block.source.start, text.len()));
+            for atom in &code.atoms {
+                places.push((atom.screen_start, text.len()));
+                if atom.shown == "\n" {
+                    let line_break = markdown::line_break(&atom.text, 0);
+                    text.push_str(atom.text.get(..line_break)?);
+                    text.push_str(&prefix);
+                } else {
+                    text.push_str(&atom.text);
+                }
+            }
+            end = block.source.end;
+            places.push((end, text.len()));
+            text.extend([ending, &prefix, &fence]);
+            places.push((end + 1, text.len() + 1));
+        }
+        let place = move |offset: usize| {
+            let next = places.partition_point(|(old, _)| *old <= offset);
+            let (old, new) = places
+                .get(next.saturating_sub(1))
+                .copied()
+                .unwrap_or((0, 0));
+            let most = places.get(next).map_or(usize::MAX, |(_, new)| *new);
+            (new + offset.saturating_sub(old)).min(most)
+        };
+        text.push_str(self.text.get(end..).filter(|_| end > 0)?);
+        Some((Self::new(text), place))
+    }
+
+    fn is_indented_code(&self, block: &Block) -> bool {
+        let lead = self.text.get(block.source.start..block.content.start);
+        matches!(block.kind, BlockKind::Code { .. })
+            && !block.content.is_empty()
+            && lead.is_some_and(|lead| !lead.contains(['\n', '\r']))
     }
 
     /// A blank line needs the symbols of the quotes it's in, but no indentation at its end.

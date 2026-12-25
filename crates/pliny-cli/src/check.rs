@@ -486,6 +486,9 @@ impl Checker {
                 Some(joined) => self.check_beside_blank(&edit, &joined, step, &state)?,
                 None => self.check_replacement(&edit, step, &state)?,
             };
+            if step.mode == ViewMode::Hidden {
+                check_fences(&edit, &after)?;
+            }
             if is_first {
                 let last = last_formats(&after, step.to.head.offset);
                 let next = if !edit.typed.is_empty() || edit.removes_text() {
@@ -613,7 +616,8 @@ impl Checker {
         match edit.blocks() {
             Touched::Text => {}
             Touched::Source => {
-                check_source(edit, state)?;
+                let with_fences = edit.with_fences()?;
+                check_source(with_fences.as_ref().unwrap_or(edit), state)?;
                 return Ok(Some(formats));
             }
             Touched::Several => {
@@ -881,6 +885,36 @@ fn check_blank_line(edit: &Edit<'_>, blank: &Blank, state: &State<'_>) -> Result
         "the cursor should be after {index} letters, but it's after {cursor:?}"
     );
     Ok(())
+}
+
+/// Checks that code with only indentation is as it was, because code that an edit changes gets
+/// fences. A tab or some spaces can still turn text into such code.
+fn check_fences(edit: &Edit<'_>, after: &Screen) -> Result<()> {
+    let indented = |screen: &Screen| -> Vec<String> {
+        let blocks = screen.view.blocks().iter();
+        let blocks = blocks.filter(|block| indented_lead(screen, block).is_some());
+        blocks.map(|block| block.text.clone()).collect()
+    };
+    let mut before = indented(&edit.before).into_iter();
+    let is_old = indented(after)
+        .iter()
+        .all(|code| before.any(|other| other == *code));
+    ensure!(
+        is_old || edit.exception.is_some() || edit.makes_indented_code(after),
+        "code that changes should have fences, but it gives {:?}",
+        after.text
+    );
+    Ok(())
+}
+
+/// The symbols before the first line of some code that has no fences, without the indentation that
+/// makes it code.
+fn indented_lead<'a>(screen: &'a Screen, block: &ViewBlock) -> Option<&'a str> {
+    let is_code = matches!(block.kind, BlockKind::Code { .. });
+    let first = block.runs.first().filter(|_| is_code)?;
+    let lead = screen.text.get(block.source.start..first.source.start)?;
+    let lead = lead.strip_suffix('\t').or(lead.strip_suffix("    "));
+    lead.filter(|lead| !lead.contains(['\n', '\r']))
 }
 
 /// Checks an edit in code, frontmatter or raw source, which changes only what's selected. What's
@@ -1399,6 +1433,53 @@ impl Edit<'_> {
                     || is_inside_symbol()
             }
         }
+    }
+
+    /// The same edit in a draft that has fences around the code that it's in, if that has only
+    /// indentation.
+    fn with_fences(&self) -> Result<Option<Self>> {
+        let before = &self.before;
+        let block = before.view.screen_position(self.removed.start).block;
+        let code = before.view.blocks().get(block);
+        let Some((code, lead)) = code.and_then(|code| Some((code, indented_lead(before, code)?)))
+        else {
+            return Ok(None);
+        };
+        let mut containers = code.containers.iter();
+        let starts_footnote = containers.any(|container| {
+            matches!(container.kind, ContainerKind::Footnote { .. })
+                && code.source.start <= container.source.start
+        });
+        let is_kept = |character: char| matches!(character, '>' | ' ' | '\t');
+        let indentation = lead.chars();
+        let indentation = indentation.map(|next| if is_kept(next) { next } else { ' ' });
+        let indentation = if starts_footnote {
+            "    ".into()
+        } else {
+            indentation.collect::<String>()
+        };
+        let runs = code.text.split(|character| character != '`').map(str::len);
+        let fence = "`".repeat(runs.max().unwrap_or(0).saturating_add(1).max(3));
+        let mut lines = vec![format!("{lead}{fence}")];
+        let shown = code.text.split('\n').chain([fence.as_str()]);
+        lines.extend(shown.map(|line| format!("{indentation}{line}")));
+        let text = replaced(&before.text, &code.source, &lines.join("\n"));
+        let with_fences = Screen::of_text(&text)?;
+        let place = |offset: usize| {
+            let place = before.view.screen_position(offset);
+            let place = with_fences.view.source_offset(place);
+            place.context("the code isn't the same with fences")
+        };
+        let part = |range: &Range<usize>| anyhow::Ok(place(range.start)?..place(range.end)?);
+        Ok(Some(Self {
+            typed: self.typed,
+            is_line_break: self.is_line_break,
+            is_new_block: self.is_new_block,
+            selected: part(&self.selected)?,
+            removed: part(&self.removed)?,
+            exception: self.exception,
+            before: with_fences,
+        }))
     }
 
     fn removes_text(&self) -> bool {

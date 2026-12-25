@@ -75,7 +75,9 @@ Joining two lines of indented code
     one
     ⟦⟧two
 > edit.backspace
-    one⟦⟧two
+```
+one⟦⟧two
+```
 ⟨script⟩
 Joining two lines of code in a list item
 
@@ -130,8 +132,10 @@ one⟦⟧
 > edit.delete
 one⟦⟧two
 
-    three
-    four
+  ```
+  three
+  four
+  ```
 ⟨script⟩
 Deleting from some text to the end of a line of code
 
@@ -141,8 +145,9 @@ on⟦e
     three
 > edit.backspace
 on⟦⟧
-
-    three
+```
+three
+```
 ⟨script⟩
 Deleting from some text to the end of some code
 
@@ -258,7 +263,9 @@ a⟦
       ⟧ c
 > edit.backspace
 a⟦⟧
--      c
+- ```
+   c
+  ```
 ⟨script⟩
 Backspace on the empty last line of code in a quote
 
@@ -372,3 +379,40 @@ three
 3. one⟦⟧two
 three
 1. four
+⟨script⟩
+Deleting part of some indented code
+
+    one t⟦wo
+    thr⟧ee
+> edit.backspace
+```
+one t⟦⟧ee
+```
+⟨script⟩
+Deleting from indented code to a paragraph
+
+    on⟦e
+
+tw⟧o
+> edit.backspace
+```
+on⟦⟧
+```
+o
+⟨script⟩
+Deleting from one piece of indented code to another
+
+    on⟦e
+
+two
+
+    th⟧ree
+    four
+> edit.backspace
+```
+on⟦⟧
+```
+```
+ree
+four
+```

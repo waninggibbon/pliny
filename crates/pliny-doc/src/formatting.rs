@@ -380,6 +380,12 @@ impl Section {
         formats: Option<Formats>,
     ) -> Replacement {
         let mode = ViewMode::Hidden;
+        let with_fences = self.after_fencing(self.blocks_in(&range), &range, |section, range| {
+            Some(section.replace(range.clone(), typed, mode, formats))
+        });
+        if let Some(replacement) = with_fences {
+            return replacement;
+        }
         let range = self.with_empty_code(range);
         let blocks = self.blocks_in(&range);
         let first = self.blocks.get(blocks.start);
@@ -431,6 +437,29 @@ impl Section {
             },
             None => self.replace_plainly(range, typed, mode, formats),
         }
+    }
+
+    /// Puts fences around the code in some blocks that has only indentation, and then edits that.
+    /// Returns `None` if there is no such code.
+    fn after_fencing(
+        &self,
+        blocks: Range<usize>,
+        range: &Range<usize>,
+        edit: impl Fn(&Self, &Range<usize>) -> Option<Replacement>,
+    ) -> Option<Replacement> {
+        let (fenced, place) = self.with_fences(blocks)?;
+        let replacement = edit(&fenced, &(place(range.start)..place(range.end)))?;
+        if replacement.edits.is_empty() {
+            return Some(Replacement {
+                cursor: range.start,
+                ..replacement
+            });
+        }
+        let after = fenced.with_edits(&replacement.edits);
+        Some(Replacement {
+            edits: vec![smallest_edit(0, &self.text, &after.text)],
+            ..replacement
+        })
     }
 
     /// A selection of several blocks with the lines of code at either end that it leaves without
@@ -631,16 +660,16 @@ impl Section {
     }
 
     /// Where an empty line of code ends, and what it needs there before any text, if it doesn't have
-    /// the indentation that the code or the list item around it needs.
+    /// the indentation that the list item around it needs.
     fn missing_indentation(&self, offset: usize) -> Option<(usize, String)> {
         let block = self.blocks.get(self.block_at(offset))?;
         let line_end = markdown::line_end(&self.text, offset);
         let line = self
             .text
             .get(markdown::line_start(&self.text, offset)..line_end)?;
-        let symbols = self.text.get(block.source.start..block.content.start)?;
-        let is_needed = !symbols.contains(['`', '~']) || markdown::is_indented(&block.containers);
-        if !matches!(block.kind, BlockKind::Code { .. }) || !is_needed {
+        if !matches!(block.kind, BlockKind::Code { .. })
+            || !markdown::is_indented(&block.containers)
+        {
             return None;
         }
         let lead = self.line_prefix(markdown::line_end(&self.text, block.source.start));
@@ -835,50 +864,54 @@ impl Section {
         [true, false]
             .into_iter()
             .filter(|is_short| is_hidden || !is_short)
-            .filter_map(|is_short| self.plan(range, typed, formats, mode, is_short))
-            .find_map(|plan| self.write_plan(&plan, range, typed, mode, formats))
+            .find_map(|is_short| {
+                let plan = |section: &Self, range: &Range<usize>| {
+                    section.plan(range, typed, formats, mode, is_short)
+                };
+                self.write_plan(plan, range, typed, mode, formats)
+            })
     }
 
     /// Finds the plainest markdown for a plan.
     ///
-    /// If there is none, the text that changes loses its code, and then all of its formatting. If
-    /// that doesn't help either, the blocks that change can become others. No words are lost, no
-    /// symbols show and no other blocks change, or this returns `None`.
+    /// If there is none, code beside it that has only indentation gets fences. If that doesn't help,
+    /// the text that changes loses its code, and then all of its formatting. After that, the blocks
+    /// that change can become others. No words are lost, no symbols show and no other blocks change,
+    /// or this returns `None`.
     fn write_plan(
         &self,
-        plan: &Plan,
+        plan_for: impl Fn(&Self, &Range<usize>) -> Option<Plan>,
         range: &Range<usize>,
         typed: Typed<'_>,
         mode: ViewMode,
         formats: Formats,
     ) -> Option<Replacement> {
         let is_hidden = mode == ViewMode::Hidden;
-        let write = |way: &mut Way<'_>, leeway: Leeway| {
-            let mut index = 0;
-            while let Some(frame) = way.frames.get(index) {
-                let needs_leeway = Cell::new(false);
-                let rewrite = self.rewrite_in(way.plan, frame, leeway, &needs_leeway);
-                let found = self.write(&rewrite, range, typed, mode, way.formats);
-                if found.is_some() {
-                    return found;
-                }
-                if needs_leeway.get() {
-                    index += 1;
-                } else {
-                    way.frames.remove(index);
-                }
-            }
-            None
-        };
+        let plan = &plan_for(self, range)?;
         let way = |plan, formats| Way {
             plan,
             formats,
             frames: self.frames(plan, is_hidden),
         };
+        let write = |way: &mut Way<'_>, leeway| self.write_way(way, leeway, range, typed, mode);
         let mut as_planned = way(plan, formats);
         let exact = write(&mut as_planned, Leeway::None);
         if exact.is_some() || !is_hidden {
             return exact.or_else(|| write(&mut as_planned, Leeway::Symbols));
+        }
+        let nearby =
+            plan.region.start..(self.next_shown(plan.region.end) + 1).min(self.blocks.len());
+        let with_fences = self.after_fencing(nearby, range, |section, range| {
+            let plan = &plan_for(section, range)?;
+            let mut way = Way {
+                plan,
+                formats,
+                frames: section.frames(plan, is_hidden),
+            };
+            section.write_way(&mut way, Leeway::None, range, typed, mode)
+        });
+        if with_fences.is_some() {
+            return with_fences;
         }
         // A line break in a table's cell would only split the table, and what's beside a blank line
         // that goes has to stay as it is.
@@ -900,6 +933,32 @@ impl Section {
             .into_iter()
             .filter(|leeway| *leeway <= most)
             .find_map(|leeway| ways.iter_mut().find_map(|way| write(way, leeway)))
+    }
+
+    /// Tries the frames of a plan in order, and leaves out the ones that more leeway can't help.
+    fn write_way(
+        &self,
+        way: &mut Way<'_>,
+        leeway: Leeway,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+        mode: ViewMode,
+    ) -> Option<Replacement> {
+        let mut index = 0;
+        while let Some(frame) = way.frames.get(index) {
+            let needs_leeway = Cell::new(false);
+            let rewrite = self.rewrite_in(way.plan, frame, leeway, &needs_leeway);
+            let found = self.write(&rewrite, range, typed, mode, way.formats);
+            if found.is_some() {
+                return found;
+            }
+            if needs_leeway.get() {
+                index += 1;
+            } else {
+                way.frames.remove(index);
+            }
+        }
+        None
     }
 
     fn is_empty_item(&self, offset: usize) -> bool {
@@ -955,8 +1014,10 @@ impl Section {
                 return self.continue_line(offset, line_ending, formats);
             }
             let formats = formats.unwrap_or_else(|| self.formats_at(offset, mode));
-            let plan = self.plan_new_line(offset, line_ending)?;
-            self.write_plan(&plan, &(offset..offset), Typed::Nothing, mode, formats)
+            let plan = |section: &Self, range: &Range<usize>| {
+                section.plan_new_line(range.start, line_ending)
+            };
+            self.write_plan(plan, &(offset..offset), Typed::Nothing, mode, formats)
         };
         start_line().unwrap_or_else(|| {
             let line_break = Typed::LineBreak(line_ending);

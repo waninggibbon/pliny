@@ -379,3 +379,9 @@ bold over many changes of formatting
 ⟦*a* b *c* d *e* f *g* h *i* j *k* l *m* n *o* p⟧
 > format.bold
 ***⟦a* b *c* d *e* f *g* h *i* j *k* l *m* n *o* p⟧**
+⟨script⟩
+Pressing a key that can't change indented code leaves it as it is
+
+    ⟦one⟧
+> format.bold
+    ⟦one⟧
