@@ -578,6 +578,24 @@ impl Inline {
         start.map_or(0, |start| start + 1)..end.map_or(self.atoms.len(), |end| near.end + end)
     }
 
+    /// Whether a place has a footnote reference before it and a link after it. Markdown reads the
+    /// brackets of the two as one link, so nothing keeps both.
+    pub fn is_between_note_and_link(&self, place: usize) -> bool {
+        let before = place
+            .checked_sub(1)
+            .and_then(|before| self.atoms.get(before));
+        before
+            .zip(self.atoms.get(place))
+            .is_some_and(|(note, linked)| {
+                let link = linked.link.and_then(|link| self.links.get(link));
+                note.kind == AtomKind::Object
+                    && reference_label(&note.text).is_some()
+                    && note.formats == linked.formats
+                    && note.link != linked.link
+                    && link.is_some_and(|link| link.open.starts_with('['))
+            })
+    }
+
     /// Whether symbols can't go right before an atom, because it's the middle of an address, raw
     /// HTML, math, or what a reader sees as one character.
     pub fn is_joined(&self) -> Vec<bool> {

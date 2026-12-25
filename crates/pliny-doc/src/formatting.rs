@@ -156,7 +156,16 @@ impl Section {
             .is_some_and(Block::holds_formatting)
     }
 
-    /// Deletes the character before or after a place, as the writer sees it in hidden mode.
+    /// The character before or after a place, as the writer sees it in hidden mode. There is none
+    /// past the text of a block.
+    pub fn character_beside(&self, offset: usize, is_before: bool) -> Option<Range<usize>> {
+        let offset = self.on_screen(offset);
+        let index = self.block_at(offset);
+        let inline = self.inline(&(index..index + 1))?;
+        character_beside(&inline, inline.index_at(offset), is_before)
+    }
+
+    /// Deletes what's before or after a place where there is no character, in hidden mode.
     ///
     /// Text joins only other text. Next to a table, a scene break, code and so on, this deletes
     /// blank lines for as long as the blocks beside them don't need one, and then nothing.
@@ -172,13 +181,6 @@ impl Section {
         let index = self.block_at(offset);
         let block = self.blocks.get(index);
         let inline = self.inline(&(index..index + 1));
-        let character = inline.as_ref().and_then(|inline| {
-            let place = inline.index_at(offset);
-            character_beside(inline, place, is_before)
-        });
-        if let Some(range) = character {
-            return self.replace(range, Typed::Nothing, ViewMode::Hidden, formats);
-        }
         let symbols = block.zip(inline).and_then(|(block, inline)| {
             let start = block.source.start;
             // Before all of the symbols, the cursor looks the same as after them.
@@ -964,7 +966,7 @@ impl Section {
         text.is_some_and(|text| text.trim().is_empty()) && self.has_marker_at(index)
     }
 
-    /// Whether there is any text in a range, not counting line breaks.
+    /// Whether there is any text in a range, not counting the line breaks between blocks.
     pub fn shows_text(&self, range: &Range<usize>, mode: ViewMode) -> bool {
         if mode == ViewMode::Faded {
             return !range.is_empty();
@@ -973,7 +975,7 @@ impl Section {
         let shown = inline.and_then(|inline| {
             let atoms = inline.index_at(range.start)..inline.index_at(range.end);
             let mut atoms = inline.atoms.get(atoms)?.iter();
-            Some(atoms.any(|atom| !atom.is_break() && !atom.is_hidden))
+            Some(atoms.any(|atom| atom.kind != AtomKind::BlockBreak && !atom.is_hidden))
         });
         shown.unwrap_or(false)
     }

@@ -190,37 +190,32 @@ fn delete_beside(
 ) -> Result<Outcome, EditError> {
     let cursor = viewpoint.selection.head;
     let formats = viewpoint.formats;
-    if viewpoint.mode == ViewMode::Hidden {
+    let mode = viewpoint.mode;
+    let range = if mode == ViewMode::Faded {
+        if is_before {
+            (document.previous_character(cursor)?, cursor)
+        } else {
+            (cursor, document.next_character(cursor)?)
+        }
+    } else {
         let section = section(document, cursor)?;
         let line = document.line_before(cursor).filter(|_| is_before);
-        let deletion = match line {
-            Some((change, place)) => Section::take_back(change, place.offset, formats),
-            None => section.delete_beside(cursor.offset, is_before, formats),
-        };
-        apply(
-            document,
-            viewpoint,
-            cursor,
-            deletion,
-            Vec::new(),
-            Origin::Deleting,
-        )?;
-        return Ok(Outcome::Done);
-    }
-    let range = if is_before {
-        (document.previous_character(cursor)?, cursor)
-    } else {
-        (cursor, document.next_character(cursor)?)
+        let at = |offset| Position { offset, ..cursor };
+        match (line, section.character_beside(cursor.offset, is_before)) {
+            (None, Some(character)) => (at(character.start), at(character.end)),
+            (line, _) => {
+                let deletion = match line {
+                    Some((change, place)) => Section::take_back(change, place.offset, formats),
+                    None => section.delete_beside(cursor.offset, is_before, formats),
+                };
+                let origin = Origin::Deleting;
+                apply(document, viewpoint, cursor, deletion, Vec::new(), origin)?;
+                return Ok(Outcome::Done);
+            }
+        }
     };
-    let mode = ViewMode::Faded;
-    replace(
-        document,
-        viewpoint,
-        range,
-        mode,
-        Typed::Nothing,
-        Origin::Deleting,
-    )
+    let origin = Origin::Deleting;
+    replace(document, viewpoint, range, mode, Typed::Nothing, origin)
 }
 
 /// Deletes the selection, and starts a new line where it was. That is one undo step.

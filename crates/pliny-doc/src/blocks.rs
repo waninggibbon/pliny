@@ -241,8 +241,8 @@ impl Section {
     /// and so on: the ones that are selected whole go away, and the others lose only what's
     /// selected.
     ///
-    /// With `is_short`, a line that the edit empties goes away. Returns `None` if there is none, or
-    /// if nothing can be typed there.
+    /// With `is_short`, a line that the edit empties goes away. Returns `None` if there is none, if
+    /// nothing can be typed there, or if it would leave a footnote reference right before a link.
     pub fn plan(
         &self,
         range: &Range<usize>,
@@ -543,6 +543,9 @@ impl Section {
         let mut wanted = draft.clone();
         wanted.replace(removed.clone(), added);
         wanted.end_code_at_breaks(&added_atoms);
+        if added_atoms.is_empty() && wanted.is_between_note_and_link(added_atoms.start) {
+            return None;
+        }
         for block in touched {
             let first = break_before(block).map_or(0, |index| index + 1);
             let source = draft.source_of(first);

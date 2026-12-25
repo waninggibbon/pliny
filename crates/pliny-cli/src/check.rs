@@ -283,7 +283,10 @@ impl Checker {
                     step.changed_nothing(),
                     "it said no, but it changed the draft"
                 );
-                ensure!(self.can_refuse, "it said no, but a deletion should work");
+                ensure!(
+                    self.can_refuse || step.leaves_note_before_link(command)?,
+                    "it said no, but a deletion should work"
+                );
                 Ok(())
             }
         }
@@ -2240,6 +2243,32 @@ impl Step<'_> {
         self.from == self.to
             && (0..self.before.section_count())
                 .all(|section| self.before.file_text(section) == self.after.file_text(section))
+    }
+
+    /// Whether a deletion would leave a footnote reference right before a link, which markdown can't
+    /// have.
+    fn leaves_note_before_link(&self, command: &Command) -> Result<bool> {
+        let section = self.from.start().section;
+        let screen = Screen::new(self.before, section)?;
+        let mut removed = self.selected(section)?;
+        if self.from.is_cursor() {
+            let is_backspace = *command == Command::Backspace;
+            match beside(&screen, removed.start, is_backspace, self.mode)? {
+                Beside::Letter(range) => removed = range,
+                Beside::BlankLine(_) | Beside::BlockSymbol(_) => return Ok(false),
+            }
+        }
+        let note = screen.index_at(removed.start).checked_sub(1);
+        let note = note.and_then(|note| screen.letters.get(note));
+        let next = screen.letters.get(screen.index_at(removed.end));
+        Ok(note.zip(next).is_some_and(|(note, next)| {
+            note.kind == LetterKind::Object
+                && note.markdown.starts_with("[^")
+                && next.link.is_some()
+                && next.kind != LetterKind::Literal
+                && note.link != next.link
+                && note.formats == next.formats
+        }))
     }
 
     fn check_other_sections(&self, sections: std::ops::RangeInclusive<usize>) -> Result<()> {
