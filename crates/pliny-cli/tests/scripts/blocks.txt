@@ -1304,3 +1304,15 @@ Typing after the fence of code that has only an empty line
 > edit.type "x"
 ```
 x⟦⟧
+⟨script⟩
+Typing on an unindented empty line of code in a list item
+
+- ```
+  one
+⟦⟧
+two
+> edit.type "x"
+- ```
+  one
+  x⟦⟧
+two

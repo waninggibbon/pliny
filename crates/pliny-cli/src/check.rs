@@ -913,8 +913,15 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
     let keeps_block = |place: &usize| {
         let place = *place..*place;
         let typed = Screen::of_text(&replaced(&before.text, &place, "x"));
-        typed.is_ok_and(|typed| before.kinds().eq(typed.kinds()) && has_typed(&typed, "x"))
-            || edit.continues_code(place.start)
+        let block_start = |screen: &Screen| {
+            let block = screen.blocks_in(&place).next()?;
+            Some(block.source.start)
+        };
+        typed.is_ok_and(|typed| {
+            before.kinds().eq(typed.kinds())
+                && has_typed(&typed, "x")
+                && block_start(before) == block_start(&typed)
+        }) || edit.continues_code(place.start)
     };
     let is_right = |removed: Range<usize>| {
         // A new line needs the symbols and the indentation that the one before it has.
