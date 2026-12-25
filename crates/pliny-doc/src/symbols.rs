@@ -600,7 +600,7 @@ fn can_change(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Ve
 
 fn is_code(inline: &Inline, index: usize) -> bool {
     let atom = inline.atoms.get(index);
-    atom.is_some_and(Atom::is_code) && !inline.ends_paragraph(index)
+    atom.is_some_and(Atom::is_code)
 }
 
 #[derive(Clone, Copy)]

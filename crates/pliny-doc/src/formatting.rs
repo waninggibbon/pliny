@@ -1871,7 +1871,7 @@ impl Rewrite<'_> {
                 break;
             };
             let start = written.text.len();
-            if atom.is_code() && !self.wanted.ends_paragraph(index) {
+            if atom.is_code() {
                 written
                     .text
                     .push_str(atom.code_text(self.wanted.is_in_table));
