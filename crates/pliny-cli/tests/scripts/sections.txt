@@ -1,0 +1,177 @@
+deleting across a section break
+
+one⟨cr⟩
+t⟦wo
+⟨section⟩
+thr⟧ee
+> edit.backspace
+one⟨cr⟩
+t⟦⟧
+⟨section⟩
+ee
+> edit.undo
+one⟨cr⟩
+t⟦wo
+⟨section⟩
+thr⟧ee
+> edit.redo
+one⟨cr⟩
+t⟦⟧
+⟨section⟩
+ee
+⟨script⟩
+delete across a section break
+
+o⟦ne
+⟨section⟩
+tw⟧o
+> edit.delete
+o⟦⟧
+⟨section⟩
+o
+⟨script⟩
+typing over a selection that crosses two sections
+
+o⟦ne
+⟨section⟩
+tw⟧o
+> edit.type "xy"
+oxy⟦⟧
+⟨section⟩
+o
+> edit.undo
+o⟦ne
+⟨section⟩
+tw⟧o
+⟨script⟩
+a new line in place of a selection that crosses two sections
+
+o⟦ne
+⟨section⟩
+two⟨cr⟩
+thr⟧ee
+> edit.new_line
+o
+⟦⟧
+⟨section⟩
+ee
+⟨script⟩
+deleting across three sections empties the middle one
+
+on⟦e
+⟨section⟩
+two
+
+⟨section⟩
+t⟧hree
+> edit.backspace
+on⟦⟧
+⟨section⟩
+
+⟨section⟩
+hree
+> edit.undo
+on⟦e
+⟨section⟩
+two
+
+⟨section⟩
+t⟧hree
+⟨script⟩
+deleting every section's text keeps the sections
+
+⟦one
+⟨section⟩
+two⟧
+> edit.backspace
+⟦⟧
+⟨section⟩
+
+⟨script⟩
+backspace at the start of a section does nothing
+
+one
+⟨section⟩
+⟦⟧two
+> edit.backspace
+one
+⟨section⟩
+⟦⟧two
+> edit.undo
+one
+⟨section⟩
+⟦⟧two
+⟨script⟩
+delete at the end of a section does nothing
+
+one⟦⟧
+⟨section⟩
+two
+> edit.delete
+one⟦⟧
+⟨section⟩
+two
+> edit.undo
+one⟦⟧
+⟨section⟩
+two
+⟨script⟩
+deleting a selection that holds only a section break
+
+one⟦
+⟨section⟩
+⟧two
+> edit.backspace
+one⟦⟧
+⟨section⟩
+two
+> edit.undo
+one⟦⟧
+⟨section⟩
+two
+⟨script⟩
+undo covers every section in order
+
+one⟦⟧
+⟨section⟩
+two
+> edit.type "!"
+one!⟦⟧
+⟨section⟩
+two
+> test.select
+one!
+⟨section⟩
+two⟦⟧
+> edit.type "?"
+one!
+⟨section⟩
+two?⟦⟧
+> edit.undo
+one!
+⟨section⟩
+two⟦⟧
+> edit.undo
+one⟦⟧
+⟨section⟩
+two
+⟨script⟩
+one change to several sections undoes together
+
+⟦one
+⟨section⟩
+two
+⟨section⟩
+three⟧
+> test.change "command"
+# ⟦one
+⟨section⟩
+two
+⟨section⟩
+# three⟧
+> edit.undo
+⟦one
+⟨section⟩
+two
+⟨section⟩
+three⟧

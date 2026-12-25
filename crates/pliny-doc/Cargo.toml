@@ -9,5 +9,9 @@ publish.workspace = true
 [lib]
 path = "src/pliny_doc.rs"
 
+[dependencies]
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
+unicode-segmentation.workspace = true
+
 [lints]
 workspace = true

@@ -1,0 +1,266 @@
+one undo takes back a run of typing
+
+⟦⟧
+> edit.type "hello there"
+hello there⟦⟧
+> edit.undo
+⟦⟧
+> edit.redo
+hello there⟦⟧
+⟨script⟩
+separate typing commands share a run
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> edit.type " two"
+one two⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+nothing to undo or redo
+
+one⟦⟧
+> edit.undo
+one⟦⟧
+> edit.redo
+one⟦⟧
+⟨script⟩
+a pause ends a run
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> test.pause
+one⟦⟧
+> edit.type " two"
+one two⟦⟧
+> edit.undo
+one⟦⟧
+> edit.undo
+⟦⟧
+> edit.redo
+one⟦⟧
+> edit.redo
+one two⟦⟧
+⟨script⟩
+moving the cursor ends a run
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> test.select
+⟦⟧one
+> edit.type "two "
+two ⟦⟧one
+> edit.undo
+⟦⟧one
+> edit.undo
+⟦⟧
+⟨script⟩
+moving the cursor away and back ends a run
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> test.select
+o⟦⟧ne
+> test.select
+one⟦⟧
+> edit.type "s"
+ones⟦⟧
+> edit.undo
+one⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+a new line ends a run and is a step by itself
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> edit.new_line
+one
+⟦⟧
+> edit.type "two"
+one
+two⟦⟧
+> edit.undo
+one
+⟦⟧
+> edit.undo
+one⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+switching to deleting and back ends a run
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> edit.backspace
+on⟦⟧
+> edit.backspace
+o⟦⟧
+> edit.type "ff"
+off⟦⟧
+> edit.undo
+o⟦⟧
+> edit.undo
+one⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+backspace and delete share a run
+
+one⟦⟧ two
+> edit.backspace
+on⟦⟧ two
+> edit.delete
+on⟦⟧two
+> edit.undo
+one⟦⟧ two
+⟨script⟩
+deleting a selection and then more is one run
+
+one ⟦two⟧
+> edit.backspace
+one ⟦⟧
+> edit.backspace
+one⟦⟧
+> edit.undo
+one ⟦two⟧
+⟨script⟩
+undo ends a run
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> test.pause
+one⟦⟧
+> edit.type "two"
+onetwo⟦⟧
+> edit.undo
+one⟦⟧
+> edit.type "s"
+ones⟦⟧
+> edit.undo
+one⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+a delete key with nothing to delete ends a run
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> edit.delete
+one⟦⟧
+> edit.type "s"
+ones⟦⟧
+> edit.undo
+one⟦⟧
+⟨script⟩
+typing after an undo clears the redo
+
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> edit.undo
+⟦⟧
+> edit.type "two"
+two⟦⟧
+> edit.redo
+two⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+moving the cursor keeps the redo
+
+⟦⟧one
+> edit.delete
+⟦⟧ne
+> edit.undo
+⟦⟧one
+> test.select
+one⟦⟧
+> edit.redo
+⟦⟧ne
+⟨script⟩
+undo restores the selection from before the change
+
+⟦one⟧ two
+> edit.type "1"
+1⟦⟧ two
+> test.select
+1 two⟦⟧
+> edit.undo
+⟦one⟧ two
+⟨script⟩
+edits in several places undo together
+
+⟦one
+two
+three⟧
+> test.change "command"
+**⟦one**
+two
+**three⟧**
+> edit.undo
+⟦one
+two
+three⟧
+> edit.redo
+**⟦one**
+two
+**three⟧**
+⟨script⟩
+an automatic substitution undoes separately from typing
+
+⟦⟧
+> edit.type ""hi"
+"hi⟦⟧
+> test.change "substitution"
+“hi⟦⟧
+> edit.type " there"
+“hi there⟦⟧
+> edit.undo
+“hi⟦⟧
+> edit.undo
+"hi⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+an input method's change undoes separately from typing
+
+⟦⟧
+> edit.type "a"
+a⟦⟧
+> test.change "input method"
+a日本⟦⟧
+> edit.type "b"
+a日本b⟦⟧
+> edit.undo
+a日本⟦⟧
+> edit.undo
+a⟦⟧
+⟨script⟩
+an outside change can be undone, and so can the typing before it
+
+⟦⟧two
+> edit.type "one "
+one ⟦⟧two
+> test.change "outside"
+zero
+one ⟦⟧two
+three
+> edit.undo
+one ⟦⟧two
+> edit.undo
+⟦⟧two
+> edit.redo
+one ⟦⟧two
+> edit.redo
+zero
+one ⟦⟧two
+three

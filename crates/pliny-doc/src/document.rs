@@ -1,0 +1,647 @@
+use std::{error::Error, fmt, ops::Range};
+
+use ropey::Rope;
+use unicode_segmentation::UnicodeSegmentation as _;
+
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// A place between two characters of a draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Position {
+    /// Counts from zero, in the order the document shows its sections.
+    pub section: usize,
+    /// Counts bytes of UTF-8 from the start of the section, after any byte order mark.
+    pub offset: usize,
+}
+
+/// The selected text, or the cursor when both ends are the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Selection {
+    pub anchor: Position,
+    /// The end that moves when the writer extends the selection. It can come before the anchor.
+    pub head: Position,
+}
+
+impl Selection {
+    pub fn cursor(position: Position) -> Self {
+        Self {
+            anchor: position,
+            head: position,
+        }
+    }
+
+    pub fn start(&self) -> Position {
+        self.anchor.min(self.head)
+    }
+
+    pub fn end(&self) -> Position {
+        self.anchor.max(self.head)
+    }
+
+    pub fn is_cursor(&self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// Puts `text` in place of a range of bytes in one section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub section: usize,
+    pub range: Range<usize>,
+    pub text: String,
+}
+
+impl Edit {
+    fn does_nothing(&self) -> bool {
+        self.range.is_empty() && self.text.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// Keys that insert or delete text. These are the only changes that join into runs.
+    Typing,
+    Command,
+    Substitution,
+    InputMethod,
+    /// Undo or redo.
+    Undo,
+    Outside,
+}
+
+/// A set of edits that apply together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// In document order, without overlaps. Every range refers to the text before the change.
+    pub edits: Vec<Edit>,
+    pub origin: Origin,
+    pub selection_before: Selection,
+    pub selection_after: Selection,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditError {
+    /// The section doesn't exist, or the offset is past its end or inside a character.
+    NoSuchPosition(Position),
+    /// The edits overlap or aren't in document order, or a range ends before it starts.
+    EditsOutOfOrder,
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSuchPosition(position) => write!(
+                formatter,
+                "the document has no position at byte {} of section {}",
+                position.offset, position.section
+            ),
+            Self::EditsOutOfOrder => {
+                write!(formatter, "the edits overlap or are out of order")
+            }
+        }
+    }
+}
+
+impl Error for EditError {}
+
+#[derive(Clone, Debug)]
+struct Section {
+    has_byte_order_mark: bool,
+    text: Rope,
+}
+
+impl Section {
+    fn new(file_text: &str) -> Self {
+        let text = file_text.strip_prefix(BYTE_ORDER_MARK);
+        Self {
+            has_byte_order_mark: text.is_some(),
+            text: Rope::from_str(text.unwrap_or(file_text)),
+        }
+    }
+
+    fn slice(&self, range: Range<usize>) -> Option<String> {
+        self.text
+            .get_byte_slice(range)
+            .map(|slice| slice.to_string())
+    }
+
+    fn character_index(&self, offset: usize) -> Option<usize> {
+        let index = self.text.try_byte_to_char(offset).ok()?;
+        let start = self.text.try_char_to_byte(index).ok()?;
+        (start == offset).then_some(index)
+    }
+
+    fn line_start(&self, offset: usize) -> Option<usize> {
+        let line = self.text.try_byte_to_line(offset).ok()?;
+        self.text.try_line_to_byte(line).ok()
+    }
+
+    /// The end of the line that holds this offset, after its line break.
+    fn line_end(&self, offset: usize) -> Option<usize> {
+        let line = self.text.try_byte_to_line(offset).ok()?;
+        self.text.try_line_to_byte(line.checked_add(1)?).ok()
+    }
+
+    /// Takes character indexes, not bytes, and returns the text it replaced.
+    fn replace(&mut self, characters: Range<usize>, text: &str) -> Option<String> {
+        let start = characters.start;
+        let replaced = self.text.get_slice(characters.clone())?.to_string();
+        self.text.try_remove(characters).ok()?;
+        self.text.try_insert(start, text).ok()?;
+        Some(replaced)
+    }
+}
+
+/// The changes that take back one undo step. They apply from last to first.
+type Step = Vec<Change>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Run {
+    Inserting,
+    Deleting,
+}
+
+/// The texts of a piece's sections, and every change that can be undone.
+#[derive(Clone, Debug)]
+pub struct Document {
+    sections: Vec<Section>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    /// Set while the next key press can still join the last undo step.
+    run: Option<Run>,
+}
+
+impl Document {
+    pub fn new<'a>(file_texts: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            sections: file_texts.into_iter().map(Section::new).collect(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            run: None,
+        }
+    }
+
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+
+    /// The text that positions count from, which leaves out a byte order mark.
+    pub fn section_text(&self, section: usize) -> Option<String> {
+        Some(self.sections.get(section)?.text.to_string())
+    }
+
+    /// The exact text to save, which includes a byte order mark if the file had one.
+    pub fn file_text(&self, section: usize) -> Option<String> {
+        let section = self.sections.get(section)?;
+        let mut text = String::new();
+        if section.has_byte_order_mark {
+            text.push(BYTE_ORDER_MARK);
+        }
+        text.extend(section.text.chunks());
+        Some(text)
+    }
+
+    /// Makes every edit in the change, or none of them if it returns an error.
+    pub fn apply(&mut self, change: Change) -> Result<(), EditError> {
+        let mut sections = self.sections.clone();
+        let inverse = write(&mut sections, &change)?;
+        if change.edits.iter().all(Edit::does_nothing) {
+            self.end_run();
+            return Ok(());
+        }
+        let run = match change.origin {
+            Origin::Typing if change.edits.iter().all(|edit| edit.text.is_empty()) => {
+                Some(Run::Deleting)
+            }
+            Origin::Typing => Some(Run::Inserting),
+            _ => None,
+        };
+        self.sections = sections;
+        self.redo.clear();
+
+        let joins_run = run.is_some() && run == self.run;
+        match self.undo.last_mut() {
+            Some(step)
+                if joins_run
+                    && step.last().is_some_and(|latest| {
+                        latest.selection_before == change.selection_before
+                    }) =>
+            {
+                step.push(inverse);
+            }
+            _ => self.undo.push(vec![inverse]),
+        }
+        self.run = run;
+        Ok(())
+    }
+
+    /// Makes the next key press start a new undo step.
+    ///
+    /// Call this when the writer pauses or moves the cursor. The document has no clock, and it
+    /// can't see a cursor that moves away and back.
+    pub fn end_run(&mut self) {
+        self.run = None;
+    }
+
+    /// Returns the changes it made, in order. There are none if there was nothing to undo.
+    pub fn undo(&mut self) -> Result<Vec<Change>, EditError> {
+        self.end_run();
+        revert(&mut self.sections, &mut self.undo, &mut self.redo)
+    }
+
+    /// Returns the changes it made, in order. There are none if there was nothing to redo.
+    pub fn redo(&mut self) -> Result<Vec<Change>, EditError> {
+        self.end_run();
+        revert(&mut self.sections, &mut self.redo, &mut self.undo)
+    }
+
+    /// The edits that put `text` in place of everything from `start` to `end`.
+    ///
+    /// The text goes in the first section. Sections in between end up empty but stay.
+    pub fn replacement(
+        &self,
+        start: Position,
+        end: Position,
+        text: &str,
+    ) -> Result<Vec<Edit>, EditError> {
+        if start > end {
+            return Err(EditError::EditsOutOfOrder);
+        }
+        (start.section..=end.section)
+            .map(|section| {
+                let from = if section == start.section {
+                    start.offset
+                } else {
+                    0
+                };
+                let to = if section == end.section {
+                    end.offset
+                } else {
+                    self.section(Position { section, offset: 0 })?
+                        .text
+                        .len_bytes()
+                };
+                let text = if section == start.section { text } else { "" };
+                Ok(Edit {
+                    section,
+                    range: from..to,
+                    text: text.into(),
+                })
+            })
+            .collect()
+    }
+
+    /// The start of the character before a position, or the same position at the start of a
+    /// section.
+    ///
+    /// A character here is what a reader sees as one, such as an emoji made of several code
+    /// points or a Windows line ending.
+    pub fn previous_character(&self, position: Position) -> Result<Position, EditError> {
+        let section = self.section(position)?;
+        let find = || {
+            let Some(before) = position.offset.checked_sub(1) else {
+                return Some(0);
+            };
+            let line = section.slice(section.line_start(before)?..position.offset)?;
+            let character = line.graphemes(true).next_back()?;
+            position.offset.checked_sub(character.len())
+        };
+        let offset = find().ok_or(EditError::NoSuchPosition(position))?;
+        Ok(Position { offset, ..position })
+    }
+
+    /// The end of the character after a position, or the same position at the end of a section.
+    pub fn next_character(&self, position: Position) -> Result<Position, EditError> {
+        let section = self.section(position)?;
+        let find = || {
+            let line = section.slice(position.offset..section.line_end(position.offset)?)?;
+            let length = line.graphemes(true).next().map_or(0, str::len);
+            position.offset.checked_add(length)
+        };
+        let offset = find().ok_or(EditError::NoSuchPosition(position))?;
+        Ok(Position { offset, ..position })
+    }
+
+    /// The line ending that a new line at this position should use.
+    ///
+    /// A section with mixed endings gives the one before the position, or else the one after. A
+    /// carriage return alone doesn't count as one.
+    pub fn line_ending(&self, position: Position) -> Result<&'static str, EditError> {
+        let section = self.section(position)?;
+        let find = || {
+            let line_start = section.line_start(position.offset)?;
+            let line = match line_start.checked_sub(1) {
+                Some(before) => section.line_start(before)?..line_start,
+                None => line_start..section.line_end(position.offset)?,
+            };
+            section.slice(line)
+        };
+        let line = find().ok_or(EditError::NoSuchPosition(position))?;
+        Ok(if line.ends_with("\r\n") { "\r\n" } else { "\n" })
+    }
+
+    fn section(&self, position: Position) -> Result<&Section, EditError> {
+        self.sections
+            .get(position.section)
+            .ok_or(EditError::NoSuchPosition(position))
+    }
+}
+
+/// Makes a change and returns the one that takes it back.
+///
+/// Every change to a draft goes through here. If it fails, some edits may already be made, so
+/// callers pass a copy of the sections.
+fn write(sections: &mut [Section], change: &Change) -> Result<Change, EditError> {
+    check_selection(sections, change.selection_before)?;
+    let mut edits = Vec::with_capacity(change.edits.len());
+    let mut section_index = 0;
+    let mut old_end: usize = 0;
+    let mut new_end: usize = 0;
+    for edit in &change.edits {
+        if edit.section < section_index || edit.range.start > edit.range.end {
+            return Err(EditError::EditsOutOfOrder);
+        }
+        if edit.section > section_index {
+            section_index = edit.section;
+            old_end = 0;
+            new_end = 0;
+        }
+        let unchanged = edit
+            .range
+            .start
+            .checked_sub(old_end)
+            .ok_or(EditError::EditsOutOfOrder)?;
+        let start = new_end.saturating_add(unchanged);
+        let end = start.saturating_add(edit.range.len());
+        let no_position = |offset| {
+            EditError::NoSuchPosition(Position {
+                section: edit.section,
+                offset,
+            })
+        };
+        let section = sections
+            .get_mut(edit.section)
+            .ok_or(no_position(edit.range.start))?;
+        let first = section
+            .character_index(start)
+            .ok_or(no_position(edit.range.start))?;
+        let last = section
+            .character_index(end)
+            .ok_or(no_position(edit.range.end))?;
+        let replaced = section
+            .replace(first..last, &edit.text)
+            .ok_or(no_position(edit.range.start))?;
+        old_end = edit.range.end;
+        new_end = start.saturating_add(edit.text.len());
+        edits.push(Edit {
+            section: edit.section,
+            range: start..new_end,
+            text: replaced,
+        });
+    }
+    check_selection(sections, change.selection_after)?;
+    Ok(Change {
+        edits,
+        origin: Origin::Undo,
+        selection_before: change.selection_after,
+        selection_after: change.selection_before,
+    })
+}
+
+fn check_selection(sections: &[Section], selection: Selection) -> Result<(), EditError> {
+    for position in [selection.anchor, selection.head] {
+        sections
+            .get(position.section)
+            .and_then(|section| section.character_index(position.offset))
+            .ok_or(EditError::NoSuchPosition(position))?;
+    }
+    Ok(())
+}
+
+fn revert(
+    sections: &mut Vec<Section>,
+    from: &mut Vec<Step>,
+    to: &mut Vec<Step>,
+) -> Result<Vec<Change>, EditError> {
+    let Some(step) = from.last() else {
+        return Ok(Vec::new());
+    };
+    let mut reverted = sections.clone();
+    let inverse = step
+        .iter()
+        .rev()
+        .map(|change| write(&mut reverted, change))
+        .collect::<Result<Step, _>>()?;
+    *sections = reverted;
+    to.push(inverse);
+    let mut changes = from.pop().unwrap_or_default();
+    changes.reverse();
+    Ok(changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Command;
+
+    fn position(section: usize, offset: usize) -> Position {
+        Position { section, offset }
+    }
+
+    fn edit(section: usize, range: Range<usize>, text: &str) -> Edit {
+        Edit {
+            section,
+            range,
+            text: text.into(),
+        }
+    }
+
+    fn change(edits: Vec<Edit>) -> Change {
+        Change {
+            edits,
+            origin: Origin::Command,
+            selection_before: Selection::cursor(position(0, 0)),
+            selection_after: Selection::cursor(position(0, 0)),
+        }
+    }
+
+    fn texts(document: &Document) -> Vec<String> {
+        (0..document.section_count())
+            .map(|section| document.section_text(section).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn edits_in_one_change_use_positions_from_before_it() {
+        let mut document = Document::new(["one two", "three"]);
+
+        document
+            .apply(change(vec![
+                edit(0, 0..0, "a"),
+                edit(0, 0..0, "b"),
+                edit(0, 0..3, "1"),
+                edit(0, 3..4, ""),
+                edit(0, 7..7, "!"),
+                edit(1, 1..5, ""),
+            ]))
+            .unwrap();
+        assert_eq!(texts(&document), ["ab1two!", "t"]);
+
+        let undone = document.undo().unwrap();
+        assert_eq!(texts(&document), ["one two", "three"]);
+        assert!(undone.iter().all(|change| change.origin == Origin::Undo));
+
+        document.redo().unwrap();
+        assert_eq!(texts(&document), ["ab1two!", "t"]);
+    }
+
+    #[test]
+    fn a_change_that_fails_leaves_everything_alone() {
+        let mut document = Document::new(["héllo", "b"]);
+        document.apply(change(vec![edit(1, 0..0, "a")])).unwrap();
+        document.undo().unwrap();
+
+        let no_position =
+            |section, offset| Err(EditError::NoSuchPosition(position(section, offset)));
+        let good = edit(0, 0..1, "");
+        for (edits, error) in [
+            (vec![good.clone(), edit(0, 7..7, "x")], no_position(0, 7)),
+            (vec![good.clone(), edit(0, 2..3, "x")], no_position(0, 2)),
+            (vec![good.clone(), edit(2, 0..0, "x")], no_position(2, 0)),
+            (vec![edit(0, 0..99, "x")], no_position(0, 99)),
+            (vec![good.clone(), edit(0, 1..2, "x")], no_position(0, 2)),
+            (vec![edit(7, 0..0, "")], no_position(7, 0)),
+            (vec![edit(0, 2..2, "")], no_position(0, 2)),
+            (
+                vec![edit(0, Range { start: 4, end: 3 }, "")],
+                Err(EditError::EditsOutOfOrder),
+            ),
+            (
+                vec![good.clone(), edit(0, usize::MAX..usize::MAX, "x")],
+                no_position(0, usize::MAX),
+            ),
+            (
+                vec![edit(0, 0..3, ""), edit(0, 1..1, "x")],
+                Err(EditError::EditsOutOfOrder),
+            ),
+            (
+                vec![edit(1, 0..1, ""), good.clone()],
+                Err(EditError::EditsOutOfOrder),
+            ),
+            (
+                vec![good.clone(), edit(0, Range { start: 4, end: 3 }, "x")],
+                Err(EditError::EditsOutOfOrder),
+            ),
+        ] {
+            assert_eq!(document.apply(change(edits)), error);
+        }
+        for edits in [vec![], vec![edit(1, 0..0, "")], vec![edit(1, 0..1, "")]] {
+            let mut before = change(edits.clone());
+            before.selection_before = Selection::cursor(position(1, 2));
+            assert_eq!(document.apply(before), no_position(1, 2));
+            let mut after = change(edits);
+            after.selection_after = Selection::cursor(position(1, 2));
+            assert_eq!(document.apply(after), no_position(1, 2));
+        }
+
+        assert_eq!(texts(&document), ["héllo", "b"]);
+        document.redo().unwrap();
+        assert_eq!(texts(&document), ["héllo", "ab"]);
+    }
+
+    #[test]
+    fn typing_somewhere_else_starts_a_new_step() {
+        let mut document = Document::new(["", ""]);
+        for section in [0, 1] {
+            Command::Type("a".into())
+                .run(&mut document, Selection::cursor(position(section, 0)))
+                .unwrap();
+        }
+
+        document.undo().unwrap();
+
+        assert_eq!(texts(&document), ["a", ""]);
+    }
+
+    #[test]
+    fn undo_restores_which_way_a_selection_goes() {
+        let backward = Selection {
+            anchor: position(1, 1),
+            head: position(0, 1),
+        };
+        let mut document = Document::new(["one", "two"]);
+
+        let cursor = Command::Backspace.run(&mut document, backward).unwrap();
+        assert_eq!(cursor, Selection::cursor(position(0, 1)));
+        assert_eq!(Command::Undo.run(&mut document, cursor), Ok(backward));
+    }
+
+    #[test]
+    fn a_position_that_does_not_exist_is_an_error() {
+        for position in [position(0, 1), position(0, 9), position(1, 0)] {
+            let mut document = Document::new(["é"]);
+            for command in [
+                Command::Type("a".into()),
+                Command::NewLine,
+                Command::Backspace,
+                Command::Delete,
+            ] {
+                let result = command.run(&mut document, Selection::cursor(position));
+                assert_eq!(result, Err(EditError::NoSuchPosition(position)));
+            }
+            assert_eq!(texts(&document), ["é"]);
+        }
+        let mut empty = Document::new([]);
+        let result = Command::Delete.run(&mut empty, Selection::cursor(position(0, 0)));
+        assert_eq!(result, Err(EditError::NoSuchPosition(position(0, 0))));
+    }
+
+    #[test]
+    fn a_selection_that_does_not_exist_is_an_error() {
+        for (texts_before, start, end, missing) in [
+            (
+                ["one", "two"],
+                position(0, 5),
+                position(1, 0),
+                position(0, 5),
+            ),
+            (
+                ["one", "two"],
+                position(0, 3),
+                position(2, 0),
+                position(2, 0),
+            ),
+            (
+                ["one", "two"],
+                position(0, 1),
+                position(0, 5),
+                position(0, 5),
+            ),
+            (["one", "é"], position(0, 1), position(1, 1), position(1, 1)),
+        ] {
+            for (anchor, head) in [(start, end), (end, start)] {
+                let mut document = Document::new(texts_before);
+                for command in [
+                    Command::Type("a".into()),
+                    Command::NewLine,
+                    Command::Backspace,
+                    Command::Delete,
+                ] {
+                    let result = command.run(&mut document, Selection { anchor, head });
+                    assert_eq!(result, Err(EditError::NoSuchPosition(missing)));
+                }
+                assert_eq!(texts(&document), texts_before);
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_a_byte_order_mark_out_of_positions() {
+        let mut document = Document::new(["\u{feff}one"]);
+        assert_eq!(document.section_text(0).unwrap(), "one");
+
+        document.apply(change(vec![edit(0, 0..3, "")])).unwrap();
+
+        assert_eq!(document.file_text(0).unwrap(), "\u{feff}");
+    }
+}

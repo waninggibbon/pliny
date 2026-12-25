@@ -1,0 +1,67 @@
+backspace deletes a whole emoji made of several characters
+
+a👨‍👩‍👧⟦⟧b
+> edit.backspace
+a⟦⟧b
+> edit.undo
+a👨‍👩‍👧⟦⟧b
+⟨script⟩
+delete removes a whole emoji with a skin tone
+
+⟦⟧👍🏽b
+> edit.delete
+⟦⟧b
+⟨script⟩
+backspace deletes one flag at a time
+
+🇯🇵🇫🇷⟦⟧
+> edit.backspace
+🇯🇵⟦⟧
+> edit.backspace
+⟦⟧
+⟨script⟩
+backspace deletes a letter with its combining accent
+
+cafe⟨U+0301⟩⟦⟧
+> edit.backspace
+caf⟦⟧
+⟨script⟩
+delete removes a letter with its combining accent
+
+caf⟦⟧e⟨U+0301⟩s
+> edit.delete
+caf⟦⟧s
+⟨script⟩
+backspace deletes a single accented letter
+
+café⟦⟧s
+> edit.backspace
+caf⟦⟧s
+⟨script⟩
+typing and deleting Japanese
+
+日⟦⟧語
+> edit.type "本"
+日本⟦⟧語
+> edit.delete
+日本⟦⟧
+> edit.backspace
+日⟦⟧
+> edit.undo
+日本⟦⟧語
+> edit.undo
+日⟦⟧語
+⟨script⟩
+typing an emoji over a selection
+
+一⟦二三⟧四
+> edit.type "👨‍👩‍👧é"
+一👨‍👩‍👧é⟦⟧四
+> edit.undo
+一⟦二三⟧四
+⟨script⟩
+a cursor inside an emoji deletes the part before it
+
+👨⟨U+200D⟩⟦⟧👩
+> edit.backspace
+⟦⟧👩

@@ -1,0 +1,71 @@
+backspace deletes the character before the cursor
+
+one⟦⟧ two
+> edit.backspace
+on⟦⟧ two
+⟨script⟩
+delete removes the character after the cursor
+
+one⟦⟧ two
+> edit.delete
+one⟦⟧two
+⟨script⟩
+backspace deletes a selection
+
+one ⟦two ⟧three
+> edit.backspace
+one ⟦⟧three
+> edit.undo
+one ⟦two ⟧three
+⟨script⟩
+delete removes a selection
+
+one ⟦two ⟧three
+> edit.delete
+one ⟦⟧three
+> edit.undo
+one ⟦two ⟧three
+⟨script⟩
+backspace joins two lines
+
+one
+⟦⟧two
+> edit.backspace
+one⟦⟧two
+⟨script⟩
+delete joins two lines
+
+one⟦⟧
+two
+> edit.delete
+one⟦⟧two
+⟨script⟩
+backspace at the start does nothing
+
+⟦⟧one
+> edit.backspace
+⟦⟧one
+> edit.undo
+⟦⟧one
+⟨script⟩
+delete at the end does nothing
+
+one⟦⟧
+> edit.delete
+one⟦⟧
+> edit.undo
+one⟦⟧
+⟨script⟩
+deleting everything
+
+⟦one
+two⟧
+> edit.backspace
+⟦⟧
+> edit.backspace
+⟦⟧
+> edit.delete
+⟦⟧
+> edit.undo
+⟦one
+two⟧

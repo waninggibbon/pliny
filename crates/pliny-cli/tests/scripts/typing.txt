@@ -1,0 +1,97 @@
+typing at the cursor
+
+one ⟦⟧three
+> edit.type "two "
+one two ⟦⟧three
+⟨script⟩
+typing in an empty draft
+
+⟦⟧
+> edit.type "a"
+a⟦⟧
+⟨script⟩
+typing over a selection
+
+one ⟦two⟧ three
+> edit.type "2"
+one 2⟦⟧ three
+> edit.undo
+one ⟦two⟧ three
+> edit.redo
+one 2⟦⟧ three
+⟨script⟩
+typing over a selection across lines
+
+o⟦ne
+two
+thr⟧ee
+> edit.type "x"
+ox⟦⟧ee
+⟨script⟩
+typing quote marks
+
+⟦⟧
+> edit.type "she said "hi""
+she said "hi"⟦⟧
+⟨script⟩
+a new line
+
+one⟦⟧two
+> edit.new_line
+one
+⟦⟧two
+⟨script⟩
+a new line in place of a selection
+
+one⟦ and ⟧two
+> edit.new_line
+one
+⟦⟧two
+> edit.undo
+one⟦ and ⟧two
+⟨script⟩
+a new line at the end of a draft
+
+one⟦⟧
+> edit.new_line
+one
+⟦⟧
+⟨script⟩
+typing a line break is the same as a new line
+
+one⟨cr⟩
+two⟦⟧
+> edit.type "⟨U+000A⟩three"
+one⟨cr⟩
+two⟨cr⟩
+three⟦⟧
+> edit.undo
+one⟨cr⟩
+two⟨cr⟩
+⟦⟧
+> edit.undo
+one⟨cr⟩
+two⟦⟧
+⟨script⟩
+typing any line break uses the file's own line ending
+
+one
+⟦⟧
+> edit.type "a⟨U+000D⟩b⟨U+000D⟩⟨U+000A⟩c"
+one
+a
+b
+c⟦⟧
+> edit.undo
+one
+a
+b
+⟦⟧
+> edit.undo
+one
+a
+b⟦⟧
+> edit.undo
+one
+a
+⟦⟧

@@ -1,0 +1,100 @@
+a new line uses the Windows ending the file has
+
+one⟨cr⟩
+two⟦⟧
+> edit.new_line
+one⟨cr⟩
+two⟨cr⟩
+⟦⟧
+> edit.undo
+one⟨cr⟩
+two⟦⟧
+⟨script⟩
+a new line in the first line looks at the ending after it
+
+o⟦⟧ne⟨cr⟩
+two
+> edit.new_line
+o⟨cr⟩
+⟦⟧ne⟨cr⟩
+two
+⟨script⟩
+a new line with mixed endings copies the one before
+
+one
+two⟨cr⟩
+three⟦⟧
+four
+> edit.new_line
+one
+two⟨cr⟩
+three⟨cr⟩
+⟦⟧
+four
+> test.select
+one
+tw⟦⟧o⟨cr⟩
+three⟨cr⟩
+
+four
+> edit.new_line
+one
+tw
+⟦⟧o⟨cr⟩
+three⟨cr⟩
+
+four
+⟨script⟩
+backspace deletes a whole Windows ending
+
+one⟨cr⟩
+⟦⟧two
+> edit.backspace
+one⟦⟧two
+> edit.undo
+one⟨cr⟩
+⟦⟧two
+⟨script⟩
+delete removes a whole Windows ending
+
+one⟦⟧⟨cr⟩
+two
+> edit.delete
+one⟦⟧two
+⟨script⟩
+editing one line leaves mixed endings alone
+
+one⟨cr⟩
+t⟦w⟧o
+three⟨U+000D⟩four⟨cr⟩
+
+> edit.type "x"
+one⟨cr⟩
+tx⟦⟧o
+three⟨U+000D⟩four⟨cr⟩
+
+⟨script⟩
+a byte order mark stays when the text before the cursor goes
+
+⟨U+FEFF⟩⟦one⟧ two
+> edit.backspace
+⟨U+FEFF⟩⟦⟧ two
+> edit.backspace
+⟨U+FEFF⟩⟦⟧ two
+> edit.type "1"
+⟨U+FEFF⟩1⟦⟧ two
+⟨script⟩
+a new line in a file with only lone carriage returns is a line feed
+
+one⟨U+000D⟩two⟦⟧
+> edit.new_line
+one⟨U+000D⟩two
+⟦⟧
+> edit.type "three"
+one⟨U+000D⟩two
+three⟦⟧
+> edit.undo
+one⟨U+000D⟩two
+⟦⟧
+> edit.undo
+one⟨U+000D⟩two⟦⟧
