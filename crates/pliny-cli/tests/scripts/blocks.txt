@@ -1198,3 +1198,26 @@ Typing over a line break to an empty item keeps a paragraph below out of the lis
 -    onet⟦⟧
 
   two
+⟨script⟩
+Enter on an empty last item above an indented paragraph
+
+- one
+- two
+- ⟦⟧
+
+  second
+> edit.new_line
+- one
+- two
+
+⟦⟧
+
+second
+⟨script⟩
+Enter on an empty item in an empty item leaves the inner one
+
+1. one
+2. - ⟦⟧
+> edit.new_line
+1. one
+2.⟨U+0020⟩⟦⟧

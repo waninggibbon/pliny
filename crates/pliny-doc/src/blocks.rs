@@ -706,7 +706,12 @@ impl Section {
         let old_item = outside.last().cloned();
         let old_item = old_item.filter(|last| matches!(last.kind, ContainerKind::Item { .. }));
         let mut containers = outside.clone();
-        if let Some(item) = &old_item {
+        let is_first_line = |item: &&Container| self.starts_at(index, item);
+        // Out of an item on the first line of another one, the line is still in that.
+        let next = old_item
+            .as_ref()
+            .filter(|item| !(leaves && is_first_line(item)));
+        if let Some(item) = next {
             containers.pop();
             containers.push(self.next_item(item));
         }
@@ -781,6 +786,11 @@ impl Section {
         let has_blank_below = old_item.is_none() && is_end && is_filled(Some(index + 1));
         pieces.extend(has_blank_below.then_some(blank));
 
+        // The indentation of what's below could put it in the list item above.
+        let indented = below.filter(|below| {
+            let line = self.text.get(below.source.start..).unwrap_or("");
+            leaves && old_item.is_none() && line.starts_with([' ', '\t'])
+        });
         let mut region = index..index + 1;
         if let Some(item) = &old_item {
             let rest = self.blocks.iter().enumerate().skip(index + 1);
@@ -788,9 +798,22 @@ impl Section {
                 .rev()
                 .find(|(_, block)| block.containers.contains(item));
             region.end = last.map_or(region.end, |(last, _)| last + 1);
+        } else if let Some(below) = indented {
+            // The items of a list have to stay in line.
+            let is_item =
+                |container: &Container| matches!(container.kind, ContainerKind::Item { .. });
+            let is_filled = |block: &Block| block.kind != BlockKind::Blank;
+            let is_in_list = below.containers.first().is_some_and(is_item);
+            let rest = self.blocks.iter().enumerate().skip(index + 1);
+            let near = rest.take_while(|(_, block)| {
+                let is_next = is_in_list && block.containers.first().is_some_and(is_item);
+                !is_filled(block) || is_next || std::ptr::eq(*block, below)
+            });
+            let last = near.filter(|(_, block)| is_filled(block)).last();
+            region.end = last.map_or(region.end, |(last, _)| last + 1);
         }
         // Markdown ends a list item at a blank line right after an empty first one.
-        let gone = if is_end && region.len() > 1 {
+        let gone = if is_end && old_item.is_some() && region.len() > 1 {
             self.next_shown(index + 1) - (index + 1)
         } else {
             0
@@ -802,14 +825,17 @@ impl Section {
                 ..Piece::of(block, index)
             };
             for container in &mut piece.containers {
-                if old_item.as_ref() == Some(container) {
+                if next == Some(container) {
                     *container = self.next_item(container);
                 }
             }
             pieces.push(piece);
         }
 
-        let draft = self.inline(&region)?;
+        let mut draft = self.inline(&region)?;
+        if let Some(below) = indented.filter(|below| can_join(below)) {
+            draft.hide_indentation(draft.index_at(below.source.start));
+        }
         let mut wanted = draft.clone();
         converted.extend(first.map(|first| place + first));
         for line_break in converted {
@@ -826,10 +852,9 @@ impl Section {
                 None,
             )
         };
-        let mut breaks_below = (narrow.atoms.len()..draft.atoms.len()).filter(|index| {
-            let atom = draft.atoms.get(*index);
-            atom.is_some_and(|atom| atom.kind == AtomKind::BlockBreak)
-        });
+        let is_block_break = |atom: &Atom| atom.kind == AtomKind::BlockBreak;
+        let mut breaks_below = (narrow.atoms.len()..draft.atoms.len())
+            .filter(|index| draft.atoms.get(*index).is_some_and(is_block_break));
         let end = breaks_below.nth(gone).unwrap_or(draft.atoms.len());
         let removed = match (leaves, is_end) {
             (true, _) => 0..end,
@@ -1269,6 +1294,18 @@ impl Section {
             .unwrap_or(ending)
     }
 
+    /// The spaces before the fence of some code, past those of the list items it's in.
+    fn fence_indentation(&self, block: &Block) -> &str {
+        let line = self.text.get(block.source.start..block.content.start);
+        let own = line.and_then(|line| line.get(self.prefix_length(block)..));
+        let own = own.unwrap_or("");
+        let fence = own.trim_start_matches(' ');
+        let spaces = own.len() - fence.len();
+        own.get(..spaces)
+            .filter(|_| !fence.is_empty())
+            .unwrap_or("")
+    }
+
     /// Some lines of code that moves, with the indentation that it needs in the list items it's in
     /// now. The first line keeps what it has.
     fn indented_like(&self, piece: &Piece, lines: &str) -> String {
@@ -1277,6 +1314,7 @@ impl Section {
             return lines.into();
         };
         let old = self.prefix(&block.containers, |_| Marker::Old, Symbols::Plain);
+        let old = old + self.fence_indentation(block);
         let new = self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
         let lines = lines.split_inclusive('\n').enumerate();
         let lines = lines.map(|(index, line)| match line.strip_prefix(&old) {
@@ -1314,6 +1352,12 @@ impl Section {
         let own = own.map(|before| self.symbols_before(before));
         if matches!(piece.kind, BlockKind::TableCell { .. }) {
             let own = own.unwrap_or("");
+            let is_top = piece.is_moved && is_plain && piece.containers.len() == 1;
+            let own = if is_top {
+                own.trim_start_matches(' ')
+            } else {
+                own
+            };
             // Without text, only a pipe makes the first cell of a row.
             let is_first = matches!(piece.kind, BlockKind::TableCell { column: 0, .. });
             let needs_pipe = is_plain && is_first && !own.contains('|');
@@ -1329,6 +1373,9 @@ impl Section {
             return own.into();
         }
         if piece.is_blank() && !is_plain {
+            return self.blank_line(&piece.containers);
+        }
+        if piece.is_blank() && piece.is_moved {
             return self.blank_line(&piece.containers);
         }
         if piece.is_blank() && plan.typed.is_empty() {
@@ -1363,7 +1410,11 @@ impl Section {
                 let own = own.unwrap_or("");
                 let block = piece.before.and_then(|before| self.blocks.get(before));
                 let old = block.map_or(0, |block| self.prefix_length(block));
-                prefix + &self.indented_like(piece, own.get(old..).unwrap_or(""))
+                let own = own.get(old..).unwrap_or("");
+                let block = block.filter(|_| piece.is_moved);
+                let spaces = block.map_or("", |block| self.fence_indentation(block));
+                let own = own.strip_prefix(spaces).unwrap_or(own);
+                prefix + &self.indented_like(piece, own)
             }
         }
     }

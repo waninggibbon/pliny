@@ -661,7 +661,9 @@ impl Plan {
         }
         let is_item = |container: &&Container| matches!(container.kind, ContainerKind::Item { .. });
         let item = containers.last().filter(is_item).cloned();
-        let next = item.as_ref().map(|item| {
+        // Out of an item on the first line of another one, the line is still in that.
+        let going = item.as_ref().filter(|item| !(leaves && starts(item)));
+        let next = going.map(|item| {
             let mut next = item.clone();
             next.source.end = next.source.start;
             if let ContainerKind::Item { number, done } = &mut next.kind {
