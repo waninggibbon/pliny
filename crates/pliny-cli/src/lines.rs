@@ -841,6 +841,9 @@ impl Plan {
         let old_blanks = groups(&self.lines, |planned| planned.line.is_blank());
         let new_blanks = groups(actual, Line::is_blank);
         let pairs = old_blanks.iter().zip(&new_blanks);
+        let has_only_hidden = |line: &Line| {
+            !line.letters.is_empty() && line.letters.iter().all(|letter| letter.is_hidden)
+        };
         let mut blanks = pairs.flat_map(|((old, _), (new, _))| {
             let new = new.iter().copied().map(Some);
             new.chain(std::iter::repeat(None)).take(old.len())
@@ -853,7 +856,7 @@ impl Plan {
             match blanks.next().flatten() {
                 Some(line) if index != cursor => letters.clone_from(&line.letters),
                 Some(line)
-                    if (self.typed == 0 || line.letters.iter().all(|letter| letter.is_hidden))
+                    if (self.typed == 0 || has_only_hidden(line))
                         && line.letters.len() != letters.len() =>
                 {
                     letters.clone_from(&line.letters);

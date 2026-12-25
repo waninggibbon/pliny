@@ -292,3 +292,13 @@ Typing the letter that's already there in indented code moves past it
     ⟦o⟧ne
 > edit.type "o"
     o⟦⟧ne
+⟨script⟩
+Typing a space after a quote symbol in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type ">"
+>⟦⟧
+> edit.type " "
+>⟨U+0020⟩⟦⟧
