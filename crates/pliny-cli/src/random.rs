@@ -121,15 +121,9 @@ const PROSE: &[&str] = &[
     "**bold with *italic* inside** ",
     "[titled](a.md \"A title\") ",
     "&copy; ",
-    "\n\n",
-    "\n\n",
-    "\n\n## ",
-    "\n\n- ",
-    "\n- ",
-    "\n\n> ",
-    "\n\n---\n\n",
-    "\n\n```\nlet a = 1;\n```\n\n",
 ];
+
+const CODE: &[&str] = &["let a = 1;", "one\n\ntwo", "- [ ] three"];
 
 const TYPED_PROSE: &[&str] = &[
     "a",
@@ -179,11 +173,6 @@ const JAPANESE: &[&str] = &[
     "`コード`",
     "[リンク](a.md)",
     "**太字と*強調*です**",
-    "\n\n",
-    "\n\n",
-    "\n\n## ",
-    "\n\n- ",
-    "\n\n> ",
 ];
 
 const TYPED_JAPANESE: &[&str] = &[
@@ -461,11 +450,20 @@ fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomComm
 
 impl Text {
     fn draft(self, rng: &mut Rng, most_pieces: usize) -> String {
-        let count = rng.usize(0..=most_pieces.saturating_mul(3));
-        match self {
-            Self::Hard => hard_text(rng, most_pieces, true),
-            Self::Prose => pieces(rng, PROSE, count),
-            Self::Japanese => pieces(rng, JAPANESE, count),
+        let words = match self {
+            Self::Hard => return hard_text(rng, most_pieces, true),
+            Self::Prose => PROSE,
+            Self::Japanese => JAPANESE,
+        };
+        let count = rng.usize(0..=most_pieces.div_ceil(2).min(60));
+        let mut draft = String::new();
+        for _ in 0..count {
+            draft.push_str(&block(rng, words));
+        }
+        if rng.bool() {
+            draft.trim_end().into()
+        } else {
+            draft
         }
     }
 
@@ -512,6 +510,71 @@ impl Text {
         }
         Some((start, end))
     }
+}
+
+/// A paragraph, heading, list or something else that ordinary drafts have, and usually a blank line.
+fn block(rng: &mut Rng, words: &[&str]) -> String {
+    let mut text = |most: usize| {
+        let count = rng.usize(1..=most);
+        pieces(rng, words, count).trim_end().to_string()
+    };
+    let (short, long, other) = (text(3), text(12), text(5));
+    let block = match rng.u8(0..100) {
+        0..30 => long,
+        30..34 => format!("{long}\n{other}"),
+        34..42 => format!("## {short}"),
+        42..46 => format!("{short}\n==="),
+        46..50 => format!("{short}\n---"),
+        50..56 => format!("> {long}"),
+        56..60 => format!("> {other}\n>\n> {short}"),
+        60..80 => return list(rng, words),
+        80..85 => "---".into(),
+        85..90 => format!("```\n{}\n```", rng.choice(CODE).unwrap_or(&"")),
+        90..95 => format!("| {short} | {other} |\n| --- | --- |\n| {other} | {short} |"),
+        // What's left while writing: a line that was just started.
+        95..97 => "- ".into(),
+        97..98 => "## ".into(),
+        _ => return "\n".into(),
+    };
+    // Text often comes right under a heading, and a list right under the text that introduces it.
+    let is_close = rng.u8(..) < 50;
+    format!("{block}{}", if is_close { "\n" } else { "\n\n" })
+}
+
+/// A list of one kind, which can have a second paragraph or another list in its items.
+fn list(rng: &mut Rng, words: &[&str]) -> String {
+    let kind = rng.usize(0..4);
+    let is_loose = rng.u8(..) < 50;
+    let mut list = String::new();
+    for number in 1..=rng.usize(1..=4) {
+        let marker = match kind {
+            0 | 1 => "- ".into(),
+            2 => format!("{number}. "),
+            _ => format!("- [{}] ", if rng.bool() { " " } else { "x" }),
+        };
+        let indentation = if kind == 2 { "   " } else { "  " };
+        let count = rng.usize(1..=6);
+        list.push_str(&format!(
+            "{marker}{}\n",
+            pieces(rng, words, count).trim_end()
+        ));
+        let count = rng.usize(1..=4);
+        let inside = pieces(rng, words, count);
+        let inside = inside.trim_end();
+        match rng.u8(..) {
+            0..30 => list.push_str(&format!(
+                "{indentation}- {inside}\n{indentation}- {inside}\n"
+            )),
+            30..45 => list.push_str(&format!("{indentation}1. {inside}\n")),
+            45..70 => list.push_str(&format!("\n{indentation}{inside}\n\n")),
+            _ if is_loose => list.push('\n'),
+            _ => {}
+        }
+    }
+    if !list.ends_with("\n\n") {
+        list.push('\n');
+    }
+    list
 }
 
 fn pieces(rng: &mut Rng, pieces: &[&str], count: usize) -> String {
