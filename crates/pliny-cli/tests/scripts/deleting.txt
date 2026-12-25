@@ -326,3 +326,13 @@ Backspace takes back each empty line of code that isn't closed in a quote
 > edit.backspace
 > ```
 > one⟦⟧
+⟨script⟩
+Deleting the only letter of an indented line in a list item
+
+- one
+  ⟦⟧a
+  two
+> edit.delete
+- one
+  ⟦⟧
+  two

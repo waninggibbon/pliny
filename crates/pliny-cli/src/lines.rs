@@ -178,7 +178,8 @@ fn first_numbers_on(line: &Line, above: Option<&Line>) -> Vec<u64> {
     numbers.collect()
 }
 
-/// The same, but a line of some text can have only symbols on it, and counts as blank.
+/// The same, but a line of some text can have only symbols on it, and counts as blank. So does an
+/// empty line at the end of the draft, which is only part of code if that has no closing fence.
 fn lines_of(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
     let mut lines = split_lines(screen, letters);
     let mut is_after_empty = false;
@@ -189,6 +190,15 @@ fn lines_of(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
             line.kind = BlockKind::Blank;
         }
         is_after_empty = is_empty;
+    }
+    let end = screen.text.len();
+    let is_after_code = |line: &&mut Line| {
+        let is_code = matches!(line.kind, BlockKind::Code { .. });
+        is_code && line.continues && line.letters.is_empty() && line.block.end == end
+    };
+    for line in lines.iter_mut().rev().take_while(is_after_code) {
+        line.kind = BlockKind::Blank;
+        line.continues = false;
     }
     lines
 }
@@ -814,6 +824,17 @@ impl Plan {
     /// much a line needs depends on the list item it's in.
     fn with_indentation(&self, actual: &[Line]) -> Self {
         let mut plan = self.clone();
+        let (cursor, column) = plan.cursor;
+        for (index, planned) in plan.lines.iter_mut().enumerate() {
+            let is_blank = planned.line.is_blank();
+            let letters = &mut planned.line.letters;
+            let hidden = letters.iter().take_while(|it| it.is_hidden && is_blank);
+            let hidden = hidden.count();
+            letters.drain(..hidden);
+            if index == cursor {
+                plan.cursor.1 = column.saturating_sub(hidden);
+            }
+        }
         let (cursor, column) = plan.cursor;
         let lines = plan.lines.iter_mut().enumerate();
         let lines = lines.filter(|(_, planned)| !planned.line.is_blank());
