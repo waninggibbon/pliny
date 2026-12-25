@@ -72,7 +72,7 @@ Build the text, edits, undo, view modes and commands in `pliny-doc`, with no win
 - pasting formatted text into the middle of a list
 - a selection that crosses two sections
 
-**Passes if** every script passes, and 100,000 random command sequences never lose or change words, never change a block the edit didn't touch, and always undo exactly. At most 1 sequence in 1,000 may wrongly refuse a formatting command, get formatting or structure wrong, or misplace the cursor.
+**Passes if** every script passes, and 100,000 random command sequences never lose or change words and always undo exactly. At most 1 sequence in 1,000 may wrongly refuse a formatting command, get formatting or structure wrong anywhere in the draft, or misplace the cursor. Changes that a word processor or markdown editor would make by itself aren't failures.
 
 **If it fails** because special cases keep multiplying, we stop and decide whether faded mode becomes the default, with typing saved exactly as typed.
 

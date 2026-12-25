@@ -36,7 +36,7 @@ The tutor can still help with ideas by asking questions, pushing back, and point
 
 ## Writing and organizing
 
-**Files.** Pliny opens any folder of markdown. Your draft stays readable markdown, including footnotes and tables, and opening a file never changes it. When you edit a paragraph, list or table, Pliny may rewrite the markdown symbols in it. The rest of the file stays exactly as it was. It keeps its own data in a `.pliny/` folder beside your files, or in Pliny's app folder when the project is a git repo.
+**Files.** Pliny opens any folder of markdown. Your draft stays readable markdown, including footnotes and tables, and opening a file never changes it. When you edit, Pliny may tidy the markdown around the change, as other markdown editors do. It keeps its own data in a `.pliny/` folder beside your files, or in Pliny's app folder when the project is a git repo.
 
 **The editor.** It works like a word processor in one continuous column. Markdown symbols are hidden by default. A setting shows them faded instead, and a shortcut switches between the two. Formatting is limited to what markdown can hold. Font, size, line spacing, column width, light or dark, and the accent color are settings for the whole view and are never saved in a draft. Work saves automatically.
 
