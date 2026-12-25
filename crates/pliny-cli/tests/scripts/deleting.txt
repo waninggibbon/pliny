@@ -580,3 +580,27 @@ two
 > edit.backspace
 1. one
 1. ⟦⟧three
+⟨script⟩
+Text that joins a list item leaves an indented quote below out of it
+
+- one
+
+⟦⟧two
+  > three
+> edit.backspace
+- one⟦⟧two
+> three
+⟨script⟩
+Text that joins a list item leaves an indented list below out of it
+
+- one
+
+⟦⟧two
+  - three
+    - four
+  - five
+> edit.backspace
+- one⟦⟧two
+- three
+  - four
+- five

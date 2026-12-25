@@ -445,9 +445,9 @@ impl Section {
             // The indentation of other text would put it in that item too.
             let is_pulled_in = |block: &Block| {
                 let line = self.text.get(block.source.start..).unwrap_or("");
-                let inner = new_containers.strip_prefix(block.containers.as_slice());
-                let inner = inner.and_then(<[Container]>::first);
-                inner.is_some_and(has_marker) && line.starts_with([' ', '\t'])
+                let pairs = new_containers.iter().zip(&block.containers);
+                let depth = pairs.take_while(|(new, old)| new == old).count();
+                new_containers.get(depth).is_some_and(has_marker) && line.starts_with([' ', '\t'])
             };
             let moves = |index: usize| {
                 let block = self.blocks.get(self.next_shown(index));
