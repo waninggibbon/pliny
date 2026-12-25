@@ -95,3 +95,21 @@ b⟦⟧
 one
 a
 ⟦⟧
+⟨script⟩
+a tab at the start of a paragraph makes it code, as in other markdown editors
+
+⟦⟧one **two**
+> edit.type "⟨U+0009⟩"
+⟨U+0009⟩⟦⟧one **two**
+⟨script⟩
+typing a table keeps the text as it was typed
+
+⟦⟧
+> edit.type "| a | b |"
+| a | b |⟦⟧
+> edit.new_line
+| a | b |
+⟦⟧
+> edit.type "| - | - |"
+\| a \| b \|
+\| - | - |⟦⟧

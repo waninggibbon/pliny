@@ -81,8 +81,7 @@ impl Part {
         range: Range<usize>,
         near: &Range<usize>,
     ) -> Result<Option<Self>> {
-        let faded = screen.faded()?;
-        let content = |offset: usize| screen.content_at(faded, offset);
+        let content = |offset: usize| screen.content_at(offset);
         let is_old = |letter: &&Letter| !letter.source.is_empty();
         let old_before = letters.iter().take(range.start).rfind(is_old);
         let old_after = letters.iter().skip(range.end).find(is_old);

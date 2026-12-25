@@ -1,0 +1,624 @@
+frontmatter stays apart from the text after it
+
+---
+title: One
+---
+
+⟦⟧Two **three**
+> edit.backspace
+---
+title: One
+---
+⟦⟧Two **three**
+> edit.backspace
+---
+title: One
+---
+⟦⟧Two **three**
+> edit.type "x"
+---
+title: One
+---
+x⟦⟧Two **three**
+> edit.undo
+---
+title: One
+---
+⟦⟧Two **three**
+> edit.undo
+---
+title: One
+---
+
+⟦⟧Two **three**
+⟨script⟩
+Delete at the end of frontmatter goes no further
+
+---
+title: One⟦⟧
+---
+
+Two
+> edit.delete
+---
+title: One⟦⟧
+---
+Two
+> edit.delete
+---
+title: One⟦⟧
+---
+Two
+⟨script⟩
+code stays apart from the text after it
+
+```
+one
+```
+
+⟦⟧Two
+
+More **text**
+> edit.backspace
+```
+one
+```
+⟦⟧Two
+
+More **text**
+> edit.backspace
+```
+one
+```
+⟦⟧Two
+
+More **text**
+> edit.undo
+```
+one
+```
+
+⟦⟧Two
+
+More **text**
+⟨script⟩
+code stays apart from the text before it
+
+One⟦⟧
+
+
+```
+two
+```
+
+Three
+> edit.delete
+One⟦⟧
+
+```
+two
+```
+
+Three
+> edit.delete
+One⟦⟧
+```
+two
+```
+
+Three
+> edit.delete
+One⟦⟧
+```
+two
+```
+
+Three
+⟨script⟩
+a scene break stays apart from the text on both sides
+
+one⟦⟧
+
+---
+
+two
+> edit.delete
+one⟦⟧
+
+---
+
+two
+> edit.delete
+one⟦⟧
+
+---
+
+two
+⟨script⟩
+Backspace after a scene break
+
+one
+
+---
+
+⟦⟧two
+> edit.backspace
+one
+
+---
+⟦⟧two
+> edit.backspace
+one
+
+---
+⟦⟧two
+⟨script⟩
+a link definition stays apart from the text after it
+
+[a]: b.md
+
+⟦⟧one [a]
+> edit.backspace
+[a]: b.md
+⟦⟧one [a]
+> edit.backspace
+[a]: b.md
+⟦⟧one [a]
+⟨script⟩
+raw HTML needs the blank line after it
+
+<div>
+one
+</div>
+
+⟦⟧two
+> edit.backspace
+<div>
+one
+</div>
+
+⟦⟧two
+⟨script⟩
+the edge of a table
+
+| a | b |
+| - | - |
+| c | d |
+
+⟦⟧one
+> edit.backspace
+| a | b |
+| - | - |
+| c | d |
+
+⟦⟧one
+⟨script⟩
+a selection from text into code keeps the fence
+
+on⟦e
+
+```
+co⟧de
+```
+
+two **three**
+> edit.backspace
+on⟦⟧
+```
+de
+```
+
+two **three**
+> edit.type "x"
+onx⟦⟧
+```
+de
+```
+
+two **three**
+> edit.undo
+on⟦⟧
+```
+de
+```
+
+two **three**
+> edit.undo
+on⟦e
+
+```
+co⟧de
+```
+
+two **three**
+⟨script⟩
+a selection from code into text keeps the fence
+
+```
+co⟦de
+```
+
+tw⟧o **three**
+> edit.delete
+```
+co⟦⟧
+```
+o **three**
+⟨script⟩
+a selection from frontmatter into text keeps the frontmatter
+
+---
+title: ⟦One
+---
+
+tw⟧o **three**
+> edit.type "x"
+---
+title: x⟦⟧
+---
+o **three**
+⟨script⟩
+a selection across a scene break takes it away
+
+o⟦ne
+
+---
+
+tw⟧o
+> edit.backspace
+o⟦⟧o
+⟨script⟩
+code that's selected with its fences keeps them, because they don't show
+
+one
+
+⟦```
+two
+```⟧
+
+three
+> edit.backspace
+one
+
+```
+⟦⟧
+```
+
+three
+> edit.type "x"
+one
+
+```
+x⟦⟧
+```
+
+three
+⟨script⟩
+a scene break that's selected goes away
+
+one
+
+⟦---⟧
+
+two
+> edit.backspace
+one
+
+⟦⟧
+
+two
+⟨script⟩
+code goes away with the text on both sides
+
+on⟦e
+
+```
+two
+```
+
+thr⟧ee
+> edit.backspace
+on⟦⟧ee
+⟨script⟩
+a selection across table cells keeps the table
+
+| a⟦b | c |
+| - | - |
+| d⟧e | f |
+> edit.backspace
+| a⟦⟧ |  |
+| - | - |
+| e | f |
+> edit.type "x"
+| ax⟦⟧ |  |
+| - | - |
+| e | f |
+⟨script⟩
+deleting all of the code inside a fence keeps the fence
+
+```
+⟦one⟧
+```
+> edit.backspace
+```
+⟦⟧
+```
+> edit.type "x"
+```
+x⟦⟧
+```
+⟨script⟩
+a selection of everything
+
+⟦---
+title: One
+---
+
+**two**⟧
+> edit.type "x"
+x⟦⟧
+⟨script⟩
+typing above a scene break
+
+The end of the scene.
+⟦⟧
+---
+
+Next.
+> edit.type "x"
+The end of the scene.
+x⟦⟧
+
+---
+
+Next.
+> edit.undo
+The end of the scene.
+⟦⟧
+---
+
+Next.
+⟨script⟩
+typing on the only line above a scene break
+
+⟦⟧
+---
+> edit.type "x"
+x⟦⟧
+
+---
+⟨script⟩
+typing at a scene break goes below it
+
+one
+
+---⟦⟧
+two
+> edit.type "x"
+one
+
+---
+x⟦⟧
+
+two
+⟨script⟩
+typing above a link definition
+
+one [two][a]
+⟦⟧
+[a]: b.md
+> edit.type "x"
+one [two][a]
+x⟦⟧
+
+[a]: b.md
+⟨script⟩
+Delete before a link definition
+
+one⟦⟧
+
+[a]: b.md
+> edit.delete
+one⟦⟧
+
+[a]: b.md
+> edit.delete
+one⟦⟧
+
+[a]: b.md
+⟨script⟩
+typing under a table
+
+| a | b |
+| - | - |
+⟦⟧
+> edit.type "x"
+| a | b |
+| - | - |
+
+x⟦⟧
+⟨script⟩
+a heading with a line under it stays a heading without its text
+
+one
+
+⟦two⟧
+---
+> edit.backspace
+one
+
+##⟨U+0020⟩⟦⟧
+> edit.type "x"
+one
+
+## x⟦⟧
+⟨script⟩
+Enter in a table cell does nothing
+
+| a⟦⟧b | c |
+| - | - |
+| d | e |
+> edit.new_line
+| a⟦⟧b | c |
+| - | - |
+| d | e |
+⟨script⟩
+Enter in code in a quote stays in the quote
+
+> ```
+> one⟦⟧two
+> ```
+> edit.new_line
+> ```
+> one
+> ⟦⟧two
+> ```
+⟨script⟩
+Enter in code in a list item keeps the indentation
+
+- ```
+  one⟦⟧
+  ```
+> edit.new_line
+- ```
+  one
+ ⟨U+0020⟩⟦⟧
+  ```
+> edit.type "x"
+- ```
+  one
+  x⟦⟧
+  ```
+⟨script⟩
+Enter at the end of code without a closing fence, in a list item
+
+- ```
+  one⟦⟧
+> edit.new_line
+- ```
+  one
+ ⟨U+0020⟩⟦⟧
+> edit.type "x"
+- ```
+  one
+  x⟦⟧
+⟨script⟩
+Enter after an opening fence
+
+```⟦⟧
+> edit.new_line
+```
+⟦⟧
+> edit.type "one"
+```
+one⟦⟧
+⟨script⟩
+in faded mode a change next to a scene break is only what was typed
+
+one
+⟦⟧
+---
+> view.faded
+one
+⟦⟧
+---
+> edit.type "x"
+one
+x⟦⟧
+---
+⟨script⟩
+in faded mode Backspace after frontmatter deletes only characters
+
+---
+title: One
+---
+⟦⟧Two
+> view.faded
+---
+title: One
+---
+⟦⟧Two
+> edit.backspace
+---
+title: One
+---⟦⟧Two
+> edit.undo
+---
+title: One
+---
+⟦⟧Two
+⟨script⟩
+typing over a selection from the middle of a link into code
+
+[one ⟦two](a.md)
+
+```
+thr⟧ee
+```
+> edit.type "x"
+[one x⟦⟧](a.md)
+```
+ee
+```
+⟨script⟩
+typing over a paragraph and the start of the code after it
+
+⟦one
+
+```
+tw⟧o
+```
+> edit.type "x"
+x⟦⟧
+```
+o
+```
+⟨script⟩
+typing over code and the start of the text after it
+
+⟦```
+one
+```
+
+*tw⟧o*
+> edit.type "x"
+x⟦⟧*o*
+⟨script⟩
+a selection up to the blank line after a scene break
+
+on⟦e
+
+---
+⟧
+two
+> edit.delete
+on⟦⟧
+
+two
+⟨script⟩
+typing over a scene break with text right under it
+
+one
+
+⟦***⟧
+two
+> edit.type "x"
+one
+
+x⟦⟧
+
+two
+⟨script⟩
+a heading between a table and text keeps its symbol, because the text would join the table
+
+| a |
+| - |
+| b⟦c |
+# one⟧
+two
+> edit.backspace
+| a |
+| - |
+| b⟦⟧ |
+#⟨U+0020⟩
+two

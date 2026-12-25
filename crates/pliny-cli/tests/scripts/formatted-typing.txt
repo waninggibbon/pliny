@@ -509,3 +509,263 @@ typing Japanese brackets by hand after bold text
 庭は**静か**⟦⟧だった。
 > edit.undo
 庭は\**静か\**⟦⟧だった。
+⟨script⟩
+a bold label at the start of a list item, deleted and typed again
+
+- **⟦Label:⟧** text
+> edit.backspace
+- ⟦⟧ text
+> edit.type "Name:"
+- **Name:⟦⟧** text
+> edit.undo
+- ⟦⟧ text
+> edit.undo
+- **⟦Label:⟧** text
+⟨script⟩
+the same with italic text, in a quote
+
+> *⟦Label:⟧* text
+> edit.backspace
+> ⟦⟧ text
+> edit.type "Name"
+> *Name⟦⟧* text
+⟨script⟩
+the same with code, in a heading
+
+## `⟦label⟧` text
+> edit.backspace
+## ⟦⟧ text
+> edit.type "name"
+## `name⟦⟧` text
+⟨script⟩
+the same with strikethrough, in a table cell
+
+| ~~⟦Label:⟧~~ text |
+| - |
+> edit.backspace
+| ⟦⟧ text |
+| - |
+> edit.type "Name"
+| ~~Name⟦⟧~~ text |
+| - |
+⟨script⟩
+a link at the start of a list item, deleted and typed again
+
+1. [⟦label⟧](a.md) text
+> edit.backspace
+1. ⟦⟧ text
+> edit.type "name"
+1. name⟦⟧ text
+⟨script⟩
+bold at the start of a list item, deleted a letter at a time
+
+- **ab⟦⟧** text
+> edit.backspace
+- **a⟦⟧** text
+> edit.backspace
+- ⟦⟧ text
+> edit.type "c"
+- **c⟦⟧** text
+⟨script⟩
+the first word of bold text in a list item
+
+- **⟦cut⟧ this** text
+> edit.backspace
+- ⟦⟧ **this** text
+> edit.type "Keep"
+- **Keep⟦⟧** **this** text
+⟨script⟩
+the first word of a list item, deleted and typed again
+
+- ⟦Buy⟧ milk
+> edit.backspace
+- ⟦⟧ milk
+> edit.type "Get"
+- Get⟦⟧ milk
+> edit.undo
+- ⟦⟧ milk
+> edit.undo
+- ⟦Buy⟧ milk
+⟨script⟩
+the first word of a table cell with no spaces around it
+
+|⟦Buy⟧ milk|b|
+|-|-|
+> edit.backspace
+| ⟦⟧ milk|b|
+|-|-|
+> edit.type "Get"
+| Get⟦⟧ milk|b|
+|-|-|
+⟨script⟩
+the first word of a quote with no space before it
+
+>⟦Buy⟧ milk
+> edit.backspace
+> ⟦⟧ milk
+> edit.type "Get"
+> Get⟦⟧ milk
+⟨script⟩
+the first word of a heading, deleted and typed again
+
+## ⟦One⟧ two
+> edit.backspace
+## ⟦⟧ two
+> edit.type "Three"
+## Three⟦⟧ two
+⟨script⟩
+the first word of a second line in a list item
+
+- one
+  **⟦two⟧** three
+> edit.backspace
+- one
+  ⟦⟧ three
+> edit.type "x"
+- one
+  **x⟦⟧** three
+⟨script⟩
+Enter at the end of bold text in a list item
+
+- one **two⟦⟧** three
+> edit.new_line
+- one **two**
+⟦⟧ three
+> edit.type "x"
+- one **two
+x⟦⟧** three
+⟨script⟩
+Enter before a space in a paragraph
+
+one **two⟦⟧** three
+> edit.new_line
+one **two**
+⟦⟧ three
+> edit.type "x"
+one **two
+x⟦⟧** three
+⟨script⟩
+a space before bold text at the start of a list item
+
+- ⟦⟧**one**
+> edit.type " "
+-  ⟦⟧**one**
+> edit.type "x"
+-  **x⟦⟧one**
+⟨script⟩
+deleting a formatted word and more
+
+one `two⟦⟧` three
+> edit.backspace
+one `tw⟦⟧` three
+> edit.backspace
+one `t⟦⟧` three
+> edit.backspace
+one ⟦⟧ three
+> edit.type "s"
+one `s⟦⟧` three
+> edit.undo
+one ⟦⟧ three
+> edit.backspace
+one⟦⟧ three
+> edit.type "s"
+ones⟦⟧ three
+⟨script⟩
+deleting a bold word and the space before it
+
+one **two⟦⟧** three
+> edit.backspace
+one **tw⟦⟧** three
+> edit.backspace
+one **t⟦⟧** three
+> edit.backspace
+one ⟦⟧ three
+> edit.backspace
+one⟦⟧ three
+> edit.type "s"
+ones⟦⟧ three
+⟨script⟩
+deleting a space after bold text and typing on
+
+**one** ⟦⟧ two
+> edit.backspace
+**one⟦⟧** two
+> edit.type "s"
+**ones⟦⟧** two
+⟨script⟩
+deleting past a bold word into bold text
+
+**one** *two⟦⟧* three
+> edit.backspace
+**one** *tw⟦⟧* three
+> edit.backspace
+**one** *t⟦⟧* three
+> edit.backspace
+**one** ⟦⟧ three
+> edit.backspace
+**one⟦⟧** three
+> edit.type "s"
+**ones⟦⟧** three
+⟨script⟩
+only what the parser misreads gets a backslash
+
+It's "fine", (ok). ⟦⟧---
+> edit.new_line
+It's "fine", (ok).⟨U+0020⟩
+⟦⟧\---
+⟨script⟩
+the same before a line of equals signs
+
+It's "fine", (ok). ⟦⟧===
+> edit.new_line
+It's "fine", (ok).⟨U+0020⟩
+⟦⟧\===
+⟨script⟩
+the same for a list marker
+
+It's "fine", (ok). ⟦⟧- two
+> edit.new_line
+It's "fine", (ok).⟨U+0020⟩
+⟦⟧\- two
+⟨script⟩
+the same for a number
+
+It's "fine", (ok). ⟦⟧1. two
+> edit.new_line
+It's "fine", (ok).⟨U+0020⟩
+⟦⟧1\. two
+⟨script⟩
+a line break with a backslash loses it before a blank line
+
+one\
+⟦two⟧
+> edit.backspace
+one
+⟦⟧
+⟨script⟩
+the same with Enter
+
+one\
+⟦⟧two
+> edit.new_line
+one
+
+⟦⟧two
+⟨script⟩
+strikethrough goes on over a space
+
+~~one⟦⟧~~
+> edit.type " t"
+~~one t⟦⟧~~
+⟨script⟩
+italic goes on over a space
+
+*one⟦⟧* two
+> edit.type " t"
+*one t⟦⟧* two
+⟨script⟩
+a rewrite keeps character codes
+
+&copy; **on⟦e⟧**
+> edit.type "."
+&copy; **on.⟦⟧**

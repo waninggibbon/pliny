@@ -365,3 +365,17 @@ formatting Japanese text
 庭は**⟦とても⟧**静かだった。
 > format.italic
 庭は***⟦とても⟧***静かだった。
+⟨script⟩
+a rewrite keeps a link's title
+
+**on⟦e** [two](a.md "Title") thr⟧ee
+> format.bold
+**on⟦e [two](a.md "Title") thr⟧**ee
+> format.bold
+**on**⟦e [two](a.md "Title") thr⟧ee
+⟨script⟩
+bold over many changes of formatting
+
+⟦*a* b *c* d *e* f *g* h *i* j *k* l *m* n *o* p⟧
+> format.bold
+***⟦a* b *c* d *e* f *g* h *i* j *k* l *m* n *o* p⟧**

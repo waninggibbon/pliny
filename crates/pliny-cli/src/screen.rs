@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, ops::Range};
+use std::ops::Range;
 
 use anyhow::{Context as _, Result, bail};
 use pliny_doc::{
@@ -18,9 +18,12 @@ pub struct Letter {
     pub block: usize,
     /// Which of the block's runs it's in.
     pub run: usize,
-    /// The markdown for an image or a footnote's label, and the backslash of a line break that has
-    /// one.
+    /// The markdown for an image, a footnote's label or a character code such as `&amp;`, and the
+    /// backslash of a line break that has one.
     pub markdown: String,
+    /// Set for a space that doesn't show, because only the block's symbols are before it on the
+    /// line, or only they are after it.
+    pub is_hidden: bool,
     /// Empty for a letter that isn't in the draft yet.
     pub source: Range<usize>,
 }
@@ -90,9 +93,8 @@ pub struct Screen {
     pub letters: Vec<Letter>,
     /// The index of each block's first letter.
     starts: Vec<usize>,
-    document: Document,
-    section: usize,
-    faded: OnceCell<View>,
+    /// Has the lines under table headings too, which hidden mode leaves out.
+    pub faded: View,
 }
 
 impl Screen {
@@ -100,8 +102,9 @@ impl Screen {
         let text = document
             .section_text(section)
             .context("the section is gone")?;
-        let view =
-            View::new(document, section, ViewMode::Hidden).context("the section has no view")?;
+        let view = |mode| View::new(document, section, mode).context("the section has no view");
+        let (view, faded) = (view(ViewMode::Hidden)?, view(ViewMode::Faded)?);
+        let mut faded_blocks = faded.blocks().iter();
         let mut letters: Vec<Letter> = Vec::new();
         let mut starts = Vec::new();
         for (index, block) in view.blocks().iter().enumerate() {
@@ -117,20 +120,25 @@ impl Screen {
                     block: index,
                     run: 0,
                     markdown: String::new(),
+                    is_hidden: false,
                     source: last.source.end..block.source.start,
                 });
             }
             starts.push(letters.len());
+            let start = letters.len();
             push_block(&mut letters, &text, index, block)?;
+            let faded = faded_blocks.find(|faded| faded.source == block.source);
+            if let Some(faded) = faded.filter(|faded| holds_formatting(&faded.kind)) {
+                let shown = letters.split_off(start);
+                letters.extend(with_hidden_spaces(shown, &text, index, faded));
+            }
         }
         Ok(Self {
             text,
             view,
             letters,
             starts,
-            document: document.clone(),
-            section,
-            faded: OnceCell::new(),
+            faded,
         })
     }
 
@@ -139,26 +147,19 @@ impl Screen {
         Self::new(&Document::new([format!("\u{feff}{text}").as_str()]), 0)
     }
 
-    /// Has the lines under table headings too, which hidden mode leaves out.
-    pub fn faded(&self) -> Result<&View> {
-        if let Some(view) = self.faded.get() {
-            return Ok(view);
-        }
-        let view = View::new(&self.document, self.section, ViewMode::Faded);
-        let view = view.context("the section has no view")?;
-        Ok(self.faded.get_or_init(|| view))
-    }
-
     /// How many letters come before a place in the source.
     pub fn index_at(&self, offset: usize) -> usize {
-        self.index_of(self.view.screen_position(offset))
+        self.index_of(self.view.screen_position(offset), offset)
     }
 
-    fn index_of(&self, position: ScreenPosition) -> usize {
+    fn index_of(&self, position: ScreenPosition, source: usize) -> usize {
         let start = self.starts.get(position.block).copied().unwrap_or(0);
         let mut offset = 0;
         let letters = self.letters.iter().skip(start);
         let before = letters.take_while(|letter| {
+            if letter.is_hidden {
+                return offset < position.offset || letter.source.start < source;
+            }
             let is_before = offset < position.offset;
             offset = offset.saturating_add(letter.shown.len());
             is_before
@@ -166,9 +167,10 @@ impl Screen {
         start.saturating_add(before.count())
     }
 
-    /// The content of the block at a place, without the symbols that start and end the block.
-    pub fn content_at(&self, faded: &View, offset: usize) -> Range<usize> {
-        let mut blocks = faded.blocks().iter();
+    /// The content of the block at a place, without the symbols that start and end the block. The
+    /// spaces that don't show are part of it.
+    pub fn content_at(&self, offset: usize) -> Range<usize> {
+        let mut blocks = self.faded.blocks().iter();
         let block = blocks.find(|block| offset <= block.source.end);
         block.map_or(offset..offset, |block| content_of(&self.text, block))
     }
@@ -188,19 +190,24 @@ impl Screen {
         })
     }
 
-    /// The blocks that a range of the source is in. Where two of them meet, the first counts.
+    /// The blocks that a range of the source is in. Where two of them meet, a cursor is in the
+    /// first, but a selection starts in the second.
     pub fn blocks_in<'a>(
         &'a self,
         range: &Range<usize>,
-    ) -> Result<impl Iterator<Item = &'a ViewBlock> + use<'a>> {
-        let blocks = self.faded()?.blocks();
+    ) -> impl Iterator<Item = &'a ViewBlock> + use<'a> {
+        let blocks = self.faded.blocks();
         let ends_before = |offset: usize| {
             let before = blocks.iter().take_while(|block| block.source.end < offset);
             before.count().min(blocks.len().saturating_sub(1))
         };
         let (first, last) = (ends_before(range.start), ends_before(range.end));
+        let next = blocks.get(first.saturating_add(1));
+        let is_next =
+            !range.is_empty() && next.is_some_and(|next| next.source.start == range.start);
+        let first = first.saturating_add(usize::from(is_next));
         let count = last.saturating_sub(first).saturating_add(1);
-        Ok(blocks.iter().skip(first).take(count))
+        blocks.iter().skip(first).take(count)
     }
 }
 
@@ -217,16 +224,117 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
     let lead = runs.by_ref().take_while(is_lead).last();
     let start = lead.map_or(block.source.start, |run| run.source.end);
     let is_tail = |run: &&Run| {
+        let first = source(run).trim_start().chars().next();
         run.kind == RunKind::Symbol
-            && source(run)
-                .trim_start()
-                .chars()
-                .next()
-                .is_none_or(|first| "#|=-".contains(first))
+            && (!holds_formatting(&block.kind) || first.is_none_or(|first| "#|=-".contains(first)))
     };
     let tail = block.runs.iter().rev().take_while(is_tail).last();
     let end = tail.map_or(block.source.end, |run| run.source.start);
+    if !holds_formatting(&block.kind) {
+        return start..end.max(start);
+    }
+    let part = |range: Range<usize>| text.get(range).unwrap_or("");
+    let lead = part(block.source.start..start);
+    let symbols = lead.trim_end_matches(' ').len();
+    // The symbols need one space, and what's inside a list item needs its indentation.
+    let needed = if symbols > 0 {
+        symbols.saturating_add(1)
+    } else {
+        indentation(text, block)
+    };
+    let symbols_end = start;
+    let start = start.min(block.source.start.saturating_add(needed));
+    let end = end.max(symbols_end);
+    let tail = part(end..block.source.end);
+    let spaces = tail
+        .len()
+        .saturating_sub(tail.trim_start_matches(' ').len());
+    let end = end.saturating_add(spaces.saturating_sub(1));
+    let is_cell = matches!(block.kind, BlockKind::TableCell { .. });
+    if is_cell && part(start..end).trim().is_empty() {
+        return start..end.saturating_sub(1).max(start);
+    }
     start..end.max(start)
+}
+
+/// How far the text of a list item or footnote is from the start of its first line.
+fn indentation(text: &str, block: &ViewBlock) -> usize {
+    let marker = block.containers.iter().rev().find_map(|container| {
+        let start = container.source.start;
+        let marker = text.get(start..)?;
+        let length = match container.kind {
+            ContainerKind::Item { number: None, .. } => 2,
+            ContainerKind::Item { .. } => marker.find(['.', ')'])?.saturating_add(2),
+            ContainerKind::Footnote { .. } => 4,
+            _ => return None,
+        };
+        let line = text.get(..start)?.rfind(['\n', '\r']);
+        let line = line.map_or(0, |line_break| line_break.saturating_add(1));
+        Some(start.saturating_sub(line).saturating_add(length))
+    });
+    marker.unwrap_or(0)
+}
+
+/// Adds the spaces that don't show to the letters of a block: the ones between its symbols and its
+/// text, and the ones that start a later line in a list item.
+fn with_hidden_spaces(
+    shown: Vec<Letter>,
+    text: &str,
+    index: usize,
+    block: &ViewBlock,
+) -> Vec<Letter> {
+    let content = content_of(text, block);
+    let part = |range: Range<usize>| text.get(range).unwrap_or("");
+    let is_indented = block.containers.iter().any(|container| {
+        matches!(
+            container.kind,
+            ContainerKind::Item { .. } | ContainerKind::Footnote { .. }
+        )
+    });
+    let hidden = |spaces: Range<usize>, formats, link: Option<(usize, Link)>| {
+        spaces.map(move |start| Letter {
+            shown: " ".into(),
+            formats,
+            kind: LetterKind::Text,
+            link: link.clone(),
+            block: index,
+            run: 0,
+            markdown: String::new(),
+            is_hidden: true,
+            source: start..start.saturating_add(1),
+        })
+    };
+    let mut letters: Vec<Letter> = Vec::new();
+    let mut end = content.start;
+    for letter in shown {
+        let last = letters.last();
+        if last.is_none_or(|last| last.shown == "\n" && is_indented) {
+            let gap = part(end..letter.source.start);
+            let rest = gap.trim_start_matches(['>', ' ']);
+            let prefix = gap.strip_suffix(rest).unwrap_or(gap);
+            let symbols = prefix.trim_end_matches(' ').len();
+            let needed = if symbols > 0 {
+                symbols.saturating_add(1)
+            } else {
+                0
+            };
+            let formats = last.map_or(Formats::default(), |last| last.formats);
+            let link = last.and_then(|last| last.link.clone());
+            let spaces = end.saturating_add(needed)..end.saturating_add(prefix.len());
+            letters.extend(hidden(spaces, formats, link));
+        }
+        end = letter.source.end;
+        letters.push(letter);
+    }
+    let gap = part(end.min(content.end)..content.end);
+    let start = content.end.saturating_sub(gap.len());
+    let symbols = gap.trim_end_matches(' ').len();
+    letters.extend(hidden(
+        start.saturating_add(symbols)..content.end,
+        Formats::default(),
+        None,
+    ));
+    letters
 }
 
 fn push_block(
@@ -260,6 +368,9 @@ fn push_block(
         let link = run
             .link
             .and_then(|link| Some((link, block.links.get(link)?.clone())));
+        let is_character_code = text
+            .get(run.source.clone())
+            .is_some_and(|source| source.starts_with('&') && source != shown);
         let mut push = |shown: &str, source: Range<usize>| {
             let follows = letters.last().map(|letter: &Letter| letter.source.end);
             let has_escape = shown == "\n"
@@ -269,6 +380,7 @@ fn push_block(
                     .is_some_and(|before| before.ends_with('\\'));
             let markdown = match kind {
                 LetterKind::Object => text.get(source.clone()).unwrap_or(""),
+                LetterKind::Text if is_character_code => text.get(source.clone()).unwrap_or(""),
                 _ if has_escape => "\\",
                 _ => "",
             };
@@ -280,6 +392,7 @@ fn push_block(
                 block: index,
                 run: run_index,
                 markdown: markdown.into(),
+                is_hidden: false,
                 source,
             });
         };
@@ -354,6 +467,7 @@ pub fn miss(
         };
         if intended.shown != actual.shown
             || (intended.markdown != actual.markdown
+                && !actual.is_code()
                 && !(intended.shown == "\n" && !(is_line_break(intended) && is_line_break(actual))))
         {
             return None;
@@ -410,7 +524,11 @@ pub fn describe(letters: &[Letter]) -> String {
             }
         }
         formats = letter.formats;
-        description.push_str(&letter.shown);
+        description.push_str(if letter.is_hidden {
+            "{ }"
+        } else {
+            &letter.shown
+        });
     }
     description
 }
