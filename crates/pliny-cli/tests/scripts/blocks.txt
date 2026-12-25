@@ -622,3 +622,262 @@ two
 | b⟦⟧ |
 #⟨U+0020⟩
 two
+⟨script⟩
+the first word of a list item goes, and what's nested in the item stays
+
+- **⟦Name:⟧** text
+  - nested
+> edit.backspace
+- ⟦⟧&#32;text
+  - nested
+> edit.type "Title:"
+- **Title:⟦⟧** text
+  - nested
+⟨script⟩
+the first word of a numbered item goes, and its second paragraph stays
+
+1. ⟦Buy⟧ milk
+
+   And eggs.
+2. Pay
+> edit.backspace
+1. ⟦⟧&#32;milk
+
+   And eggs.
+2. Pay
+> edit.type "Get"
+1. Get⟦⟧ milk
+
+   And eggs.
+2. Pay
+⟨script⟩
+a space at the start of a list item leaves what's nested in it
+
+- ⟦⟧Pay
+  - rent
+> edit.type " "
+- &#32;⟦⟧Pay
+  - rent
+⟨script⟩
+all of an item's text goes, and its second paragraph stays
+
+- ⟦Buy⟧
+
+  And eggs.
+- Pay
+> edit.backspace
+- ⟦⟧
+  And eggs.
+- Pay
+⟨script⟩
+the first item of a numbered list goes one symbol at a time
+
+Steps:
+
+1. ⟦⟧
+2. Pay
+3. Rest
+> edit.backspace
+Steps:
+
+1.⟦⟧
+2. Pay
+3. Rest
+> edit.backspace
+Steps:
+
+1⟦⟧
+
+2. Pay
+3. Rest
+> edit.backspace
+Steps:
+
+⟦⟧
+
+2. Pay
+3. Rest
+⟨script⟩
+a whole first item goes, and the next one gets its number
+
+⟦1. Buy
+⟧2. Pay
+3. Rest
+> edit.backspace
+1. ⟦⟧Pay
+3. Rest
+⟨script⟩
+Delete on the blank line above a numbered list
+
+Steps:
+⟦⟧
+1. Buy
+2. Pay
+> edit.delete
+Steps:
+1. ⟦⟧Buy
+2. Pay
+⟨script⟩
+Delete on the blank line above a to-do list
+
+Steps:
+⟦⟧
+- [ ] Buy
+- [ ] Pay
+> edit.delete
+Steps:
+- [ ] ⟦⟧Buy
+- [ ] Pay
+⟨script⟩
+spaces at the start of a paragraph below a list keep it out of the list
+
+- Buy
+
+⟦⟧Pay
+> edit.type " "
+- Buy
+
+ ⟦⟧Pay
+> edit.type " "
+- Buy
+
+&#32; ⟦⟧Pay
+> edit.type " "
+- Buy
+
+&#32;  ⟦⟧Pay
+⟨script⟩
+deleting into a heading leaves the text under it apart
+
+on⟦e
+
+## t⟧wo
+three
+> edit.backspace
+on⟦⟧wo
+
+three
+⟨script⟩
+deleting from a paragraph into an underlined heading leaves a paragraph
+
+on⟦e
+
+Tit⟧le
+=====
+
+two
+> edit.backspace
+on⟦⟧le
+
+two
+⟨script⟩
+deleting from an underlined heading into a paragraph leaves a heading
+
+Ti⟦tle
+=====
+
+tw⟧o
+> edit.backspace
+Ti⟦⟧o
+=====
+⟨script⟩
+an underlined heading stays one when the lines above it go
+
+⟦one
+two
+
+⟧Title
+=====
+
+three
+> edit.backspace
+⟦⟧Title
+=====
+
+three
+⟨script⟩
+a heading stays one when the lines above it go
+
+one
+
+⟦two
+
+⟧## Title
+three
+> edit.backspace
+one
+
+## ⟦⟧Title
+three
+⟨script⟩
+emptying the first item right under a paragraph keeps the list
+
+Shopping list:
+- ⟦milk⟧
+- eggs
+> edit.backspace
+Shopping list:
+
+- ⟦⟧
+- eggs
+> edit.undo
+Shopping list:
+- ⟦milk⟧
+- eggs
+⟨script⟩
+Enter in a heading leaves the text under it apart
+
+# On⟦⟧e
+two
+> edit.new_line
+# On
+⟦⟧e
+
+two
+⟨script⟩
+Backspace on a blank line that has to stay goes to the text above
+
+> one
+⟦⟧
+two
+> edit.backspace
+> one⟦⟧
+
+two
+⟨script⟩
+Delete before a blank line that has to stay joins the text below it
+
+one⟦⟧
+
+2. Pay
+3. Rest
+> edit.delete
+one⟦⟧Pay
+
+3. Rest
+⟨script⟩
+a selection from a list item into the list after a scene break
+
+- on⟦e
+
+---
+
+- tw⟧o
+  - nested
+- three
+> edit.backspace
+- on⟦⟧o
+  - nested
+- three
+⟨script⟩
+a selection from a paragraph into a list item with a nested list
+
+on⟦e
+
+- tw⟧o
+  - nested
+- three
+> edit.backspace
+on⟦⟧o
+  - nested
+- three
