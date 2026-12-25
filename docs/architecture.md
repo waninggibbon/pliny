@@ -50,7 +50,7 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 
 **Deleting across a section break removes the text and keeps both sections.** Backspace at the start of a section does nothing, and so does forward delete at the end of one. Merging sections is a separate command.
 
-**Enter uses the line ending the file already has.**
+**Enter uses the line ending the file already has.** A file with no line endings, or only lone carriage returns, gets a line feed.
 
 **View modes.** A view maps the source to the text on screen.
 

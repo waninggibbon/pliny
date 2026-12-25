@@ -83,3 +83,18 @@ a byte order mark stays when the text before the cursor goes
 ⟨U+FEFF⟩⟦⟧ two
 > edit.type "1"
 ⟨U+FEFF⟩1⟦⟧ two
+⟨script⟩
+a new line in a file with only lone carriage returns is a line feed
+
+one⟨U+000D⟩two⟦⟧
+> edit.new_line
+one⟨U+000D⟩two
+⟦⟧
+> edit.type "three"
+one⟨U+000D⟩two
+three⟦⟧
+> edit.undo
+one⟨U+000D⟩two
+⟦⟧
+> edit.undo
+one⟨U+000D⟩two⟦⟧
