@@ -286,7 +286,7 @@ pub(crate) fn line_start(text: &str, offset: usize) -> usize {
 }
 
 /// The end of a line, before its line break.
-fn line_end(text: &str, offset: usize) -> usize {
+pub(crate) fn line_end(text: &str, offset: usize) -> usize {
     text.get(offset..)
         .and_then(|after| after.find(['\n', '\r']))
         .map_or(text.len(), |length| offset + length)
@@ -717,7 +717,10 @@ impl Builder<'_> {
                 if let Some(Some(next)) = self.list_numbers.last_mut() {
                     *next = next.saturating_add(1);
                 }
-                self.start_container(ContainerKind::Item { number, done: None }, range);
+                // The parser counts the spaces before a marker at the top level.
+                let start = skip_spaces(self.text, range.start);
+                let item = ContainerKind::Item { number, done: None };
+                self.start_container(item, start..range.end);
             }
             Tag::FootnoteDefinition(label) => {
                 let label = label.into_string();
@@ -995,7 +998,7 @@ impl Builder<'_> {
         }
         if is_empty {
             content.start = filler.push_empty(&leaf.kind, source.clone());
-            content.end = content.start;
+            content.end = filler.push_tail(&leaf.kind, content.start..source.end);
         } else {
             content.end = filler.push_tail(&leaf.kind, offset..source.end);
         }
@@ -1010,6 +1013,8 @@ impl Builder<'_> {
         });
     }
 }
+
+const FOOTNOTE_INDENTATION: usize = 4;
 
 /// Adds a block for each line that no block has yet.
 fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> Vec<Block> {
@@ -1033,9 +1038,24 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
         while let Some(container) = later.next_if(|container| container.source.start <= end) {
             open.push(container);
         }
-        open.retain(|container| container.source.end > offset);
+        let mut is_inside = true;
+        open.retain(|container| {
+            let since = text.get(container.source.end..offset);
+            let is_blank = since
+                .is_some_and(|since| since.trim_matches(['\n', '\r', ' ', '\t', '>']).is_empty());
+            let is_open = container.source.end > offset
+                || is_inside
+                    && is_blank
+                    && matches!(container.kind, ContainerKind::Footnote { .. });
+            is_inside &= is_open;
+            is_open
+        });
         let next = blocks.peek().map_or(&[][..], |block| &block.containers);
-        filled.push(line_block(text, offset..end, &open, next));
+        let next_start = later.peek().map(|container| container.source.start);
+        let goes_on = |container: &Container| {
+            next.contains(container) || next_start.is_some_and(|next| next < container.source.end)
+        };
+        filled.push(line_block(text, offset..end, &open, goes_on));
         let after = end + line_break(text, end);
         if after == end {
             return filled;
@@ -1044,9 +1064,14 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
     }
 }
 
-/// `open` is every container whose source reaches this line, and `next` the containers of the
-/// block after it.
-fn line_block(text: &str, line: Range<usize>, open: &[&Container], next: &[Container]) -> Block {
+/// `open` is every container whose source reaches this line, and `goes_on` says whether something
+/// after it is in one.
+fn line_block(
+    text: &str,
+    line: Range<usize>,
+    open: &[&Container],
+    goes_on: impl Fn(&Container) -> bool,
+) -> Block {
     let mut containers = Vec::new();
     let mut start = line.start;
     let mut starts_item = false;
@@ -1067,7 +1092,10 @@ fn line_block(text: &str, line: Range<usize>, open: &[&Container], next: &[Conta
             }
             _ => {
                 let after = skip_spaces(text, start).min(line.end);
-                (after < line.end || next.contains(container)).then_some(after)
+                // Text typed on such a line would be in the footnote.
+                let is_footnote = matches!(container.kind, ContainerKind::Footnote { .. });
+                let is_indented = is_footnote && after - start >= FOOTNOTE_INDENTATION;
+                (after < line.end || is_indented || goes_on(container)).then_some(after)
             }
         };
         let Some(after) = after else {
@@ -1224,11 +1252,11 @@ impl Filler<'_> {
             BlockKind::Heading(_) | BlockKind::Paragraph => source.end,
             _ => {
                 let first = line_end(self.text, source.start);
-                (first + line_break(self.text, first)).min(source.end)
+                let line = first + line_break(self.text, first);
+                skip_line_prefix(self.text, line, self.containers).min(source.end)
             }
         };
         self.push(source.start..content, Shown::Symbol);
-        self.push(content..source.end, Shown::Symbol);
         content
     }
 
@@ -1286,6 +1314,18 @@ impl Filler<'_> {
             BlockKind::Paragraph => {
                 self.push_gap(kind, gap.clone());
                 return gap.end;
+            }
+            // The parser leaves out the last line of code that isn't closed if it's only spaces.
+            BlockKind::Code { .. } if gap.end == self.text.len() => {
+                let line = (gap.start + line_break(self.text, gap.start)).min(gap.end);
+                let start = skip_line_prefix(self.text, line, self.containers).min(gap.end);
+                if start < gap.end && self.text.get(line..).is_some_and(is_only_spaces) {
+                    self.push(gap.start..line, Shown::Replaced("\n".into()));
+                    self.push(line..start, Shown::Symbol);
+                    self.push(start..gap.end, Shown::Text);
+                    return gap.end;
+                }
+                gap.start
             }
             _ => gap.start,
         };
