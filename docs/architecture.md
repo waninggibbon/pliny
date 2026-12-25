@@ -72,7 +72,7 @@ Pliny first works out what the touched blocks should be after the edit: their ki
 
 Each is tried without blank lines first, then with one above or below what changed. Within the text, only the formatting around the edit is written again, or that of the whole block if that isn't enough. It gets `**`, `*`, `~~` and backticks, whatever was there before. Characters that the parser takes for symbols by mistake get a backslash.
 
-**If nothing gives the plan, formatting goes before words do.** Pliny tries again without the inline code in the blocks that change, then without any of their formatting and links, and then lets those blocks become other kinds. In all of these no word is lost, no symbol shows and no other block changes. A deletion across blocks that still doesn't work is done in steps, first what's selected of code and raw source, then the rest without joining the first and last block. If that fails too, a deletion does nothing. What you type always goes in.
+**If nothing gives the plan, formatting goes before words do.** Pliny tries again without the inline code in the blocks that change, then without any of their formatting and links, and then lets those blocks become other kinds. In all of these no word is lost, no symbol shows and no other block changes. A deletion across blocks that still doesn't work is done in steps, first what's selected of code and raw source, then the rest without joining the first and last block. If that fails too, a deletion does nothing and says so, so the app can tell the writer. What you type always goes in.
 
 **Markdown can't express all formatting.** For example, `**"one"**two` isn't bold. A formatting command that hits such a limit changes nothing and says so, even if only one of several sections has the problem. Typing always goes in. If it can't have the right formatting, punctuation loses some first, then the typed text, and then as few other letters as possible.
 
@@ -93,6 +93,8 @@ Rules that hidden mode needs:
 - Deleting a selection that crosses such a block removes the selected text on both sides and keeps the block's symbols. A block that's selected whole goes away. Code selected with its fences keeps them, because they aren't on screen.
 - Typing next to a scene break or a link definition adds a blank line if that's what keeps it from changing. So does deleting all the text of the first list item right under a paragraph, and that blank line stays when you type in the item again. Text typed at a scene break goes on a new line below it.
 - A link needs text other than spaces. Without any, the link goes away.
+- A heading with a line under it needs text in a list item with a check box. Without any, it becomes an empty item.
+- Deleting a footnote leaves the references to it as text, such as `[^1]`.
 - An emptied table cell stays a cell. In a row without pipes, it gets them.
 
 **Enter starts a paragraph or a list item, and Shift+Enter a line in the same one.** They are `edit.new_line` and `edit.line_break`. In hidden mode, Enter does this:
@@ -255,40 +257,41 @@ A script starts with a title and a blank line. Another command can follow the te
 | `> edit.type "hello"` | five separate key presses |
 | `> test.select` | the same text follows, with the selection moved |
 | `> test.pause` | the writer pauses |
-| `> test.refused` | nothing changes. The command before it said that markdown can't do it |
+| `> test.refused` | nothing changes. The command before it, a deletion or some formatting, said that it can't be done |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
 
 - **Only a dotted name after `> ` is a command,** with or without quoted text after it. Any other `>` line is a markdown quote in the draft. A quote that looks exactly like a command is written with a character code, such as `⟨U+003E⟩ edit.undo`. An unknown command is an error.
 - **Script brackets in a draft need character codes too.**
 - **The line break before a command, a section break or a script break belongs to the script.** A draft that ends in a line break shows an empty line there.
 
-`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting. In those two, what's selected in hidden mode starts and ends where a click could put the cursor.
+`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting, lists, tables, code, quotes and footnotes. In those two, what's selected in hidden mode starts and ends where a click could put the cursor.
 
-**Every command in a script or random edit is also checked against what the writer should see.** The check works out the intended words, formatting and blocks from the screen before the command, and parses the result. It fails if a symbol shows up that wasn't there or typed, if a block the edit doesn't touch changes its kind, place, text or formatting, or if a backslash or blank line is added that isn't needed. Which symbols, numbers and indentation the blocks have doesn't matter. For Enter it works out the new lines from the screen too, and types a letter to see which block it lands in. When some formatting is missing, or a command says no, the check looks for markdown that would have worked by trying symbols in many places. That search doesn't share code with the editor, and finding a better answer is a failure. It gives up after 3,000 tries, so a pass isn't proof for a long stretch of mixed formatting.
+**Every command in a script or random edit is also checked against what the writer should see.** The check works out the intended words, formatting and blocks from the screen before the command, and parses the result. It fails if a symbol shows up that wasn't there or typed, if a block the edit doesn't touch changes its kind, place, text or formatting, or if a backslash or blank line is added that isn't needed. Which symbols and indentation the blocks have doesn't matter. A table has to keep its alignment, and a list that the edit doesn't touch or join has to keep the number it starts at. For Enter it works out the new lines from the screen too, and types a letter to see which block it lands in. When some formatting is missing, or a command says no, the check looks for markdown that would have worked by trying symbols in many places. That search doesn't share code with the editor, and finding a better answer is a failure. It gives up after 3,000 tries, so a pass isn't proof for a long stretch of mixed formatting.
 
 The check lets the screen differ from what the writer asked for only in these cases:
 
 - **Faded mode.** The writer edits the source itself, so it only has to change as typed.
 - **Backspace at the start of a list item, heading or quote.** It deletes one symbol, and the rest can show. The blocks beside it have to stay what they are, with as few blank lines as that takes.
 - **A tab or four spaces at the start of a paragraph.** They turn it into code, as in other markdown editors.
-- **Code, frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into anything.
+- **Code, frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into any kind of block, but its text has to stay.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some.
 
-**Some edits still go wrong.** On new drafts, 8 of 20,200 in prose (1 in 2,525), 15 of 33,000 in Japanese (1 in 2,200) and 246 of 10,600 in hard text (1 in 43) failed the check. The limit is 1 in 1,000, so ordinary text meets it and hard text doesn't. `cargo xtask check` fails on 11 of its 400 hard drafts. No draft lost a word or failed to undo.
+**Some edits still go wrong.** On new drafts, 46 of 24,800 in prose (1 in 539), 52 of 33,450 in Japanese (1 in 643) and 266 of 13,350 in hard text (1 in 50) failed the check. The limit is 1 in 1,000, so neither ordinary text nor hard text meets it yet. `cargo xtask check` fails on 12 of its 1,200 drafts: one each in prose and Japanese, and 10 in hard text. No word was lost and every undo was exact. Some of the failures are the check's own mistakes, such as when a deletion turns two lists into one.
 
 In ordinary drafts:
 
-- A bold or italic command is sometimes refused, or a letter beside the edit loses its formatting, when the text has loose `*` characters next to formatted text. This is the most common one, and almost only in Japanese, which has no spaces between words.
-- Enter in inline code that has nothing but a line break after the cursor drops that line break.
-- A paragraph or an empty list item below the change can move in or out of a list item when the edit empties the line above it.
+- When a task loses its text and the next line starts code or a quote, the check box goes and what's below can leave the item. Markdown has no such task.
+- Indented code right below a list item or footnote becomes part of it when the edit takes away what kept them apart. In markdown the code can't stay outside.
+- A code block in a list item that has no closing fence ends at the first line that isn't indented, so an edit there can move text out of the code or into it.
+- A bold or italic command is sometimes refused, or a letter beside the edit loses its formatting, when the text has loose `*` characters next to formatted text. This is almost only in Japanese, which has no spaces between words.
 - In a table whose rows have too few pipes, deleting a selection can put what's left in another cell or row.
-- Typing right after the opening fence of code in a list item, or over a selection that has only part of a fence, can end the code or start it.
+- Deleting what's between a footnote reference and a link takes the formatting and the link targets off the whole paragraph, because markdown can't have the two side by side.
 - Now and then a blank line or a character code for a space is added that isn't needed.
 
 In hard text, also:
 
 - Deleting or typing a link definition or footnote changes how links to it look in other blocks.
-- Raw HTML left alone on a line turns into a block of its own.
+- Raw HTML at the start of a list item can't always be emptied. The deletion does nothing and says so.
 - Enter at the end of a footnote that's inside a quote or list item leaves the footnote.
 - Text typed next to `***` or `---` can turn a scene break into text.
 - Typing in code right after a carriage return alone can add a line break.
