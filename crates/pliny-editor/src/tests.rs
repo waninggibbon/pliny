@@ -1,6 +1,6 @@
 #![cfg(target_os = "macos")]
 
-use std::{cell::RefCell, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
     AppContext as _, Bounds, Entity, EntityInputHandler as _, Focusable as _, HeadlessAppContext,
@@ -426,6 +426,11 @@ fn dragging_selects_across_blocks_and_back() {
     });
 }
 
+fn above(top: Pixels, letters: Vec<Bounds<ScaledPixels>>) -> Vec<Bounds<ScaledPixels>> {
+    let is_above = |letter: &Bounds<ScaledPixels>| letter.bottom().0 < top.as_f32() * 2.;
+    letters.into_iter().filter(is_above).collect()
+}
+
 #[test]
 fn text_moves_only_when_it_is_edited() {
     Page::each(|page| {
@@ -450,17 +455,38 @@ fn text_moves_only_when_it_is_edited() {
         page.go_to("lamp with");
         let top = page.cursor().top() - px(10.);
         page.press("x");
-        let above = |letters: Vec<Bounds<ScaledPixels>>| {
-            let is_above = |letter: &Bounds<ScaledPixels>| letter.bottom().0 < top.as_f32() * 2.;
-            letters.into_iter().filter(is_above).collect::<Vec<_>>()
-        };
         assert_ne!(page.letters(), letters);
         assert_eq!(
-            above(page.letters()),
-            above(letters),
+            above(top, page.letters()),
+            above(top, letters),
             "typing moved the text above"
         );
     });
+}
+
+#[test]
+fn a_scrolled_page_stays_still() {
+    for layout in LayoutKind::ALL {
+        for mode in MODES {
+            let mut page = Page::open(&sample::DRAFT.repeat(3), mode, layout, WINDOW);
+            page.scroll(px(-1500.));
+            let letters = page.letters();
+            let middle = point(px(300.), px(500.));
+            page.cx.simulate_click(middle, Modifiers::none());
+            assert_eq!(page.letters(), letters, "a click moved the text");
+            for keys in ["down", "up", "shift-right"] {
+                page.press(keys);
+                assert_eq!(page.letters(), letters, "{keys} moved the text");
+            }
+
+            page.press("left x");
+            let top = page.cursor().top() - px(10.);
+            assert_ne!(page.letters(), letters);
+            let still = above(top, letters);
+            assert!(still.len() > 50);
+            assert_eq!(above(top, page.letters()), still);
+        }
+    }
 }
 
 #[test]
@@ -787,8 +813,13 @@ fn changes_are_found_around_text_that_stays() {
 /// How much a pixel's color can differ before it counts as another color.
 const COLOR_TOLERANCE: u8 = 24;
 
-/// The part of the pixels that can be another color, to allow for other versions of macOS.
-const PIXEL_TOLERANCE: f64 = 0.002;
+/// The screenshots are compared in squares with sides of this many pixels, so that a small thing
+/// that's wrong doesn't get lost in a large picture.
+const SQUARE: u32 = 32;
+
+/// How many pixels of a square can be another color, because versions of macOS smooth letters
+/// differently.
+const PIXEL_TOLERANCE: usize = 100;
 
 #[test]
 fn looks_the_same_as_its_screenshots() {
@@ -817,19 +848,21 @@ fn looks_the_same_as_its_screenshots() {
             }
             let expected = image::open(&expected).unwrap().into_rgba8();
             assert_eq!(screenshot.dimensions(), expected.dimensions(), "{name}");
-            let is_different = |(pixel, expected): &(&image::Rgba<u8>, &image::Rgba<u8>)| {
-                let mut channels = pixel.0.iter().zip(expected.0);
+            let is_different = |(x, y): (u32, u32)| {
+                let channels = screenshot.get_pixel(x, y).0;
+                let mut channels = channels.iter().zip(expected.get_pixel(x, y).0);
                 channels.any(|(channel, expected)| channel.abs_diff(expected) > COLOR_TOLERANCE)
             };
-            let different = screenshot
-                .pixels()
-                .zip(expected.pixels())
-                .filter(is_different);
-            let share = different.count() as f64 / screenshot.pixels().len() as f64;
-            assert!(
-                share <= PIXEL_TOLERANCE,
-                "{share:.4} of {name} is different"
-            );
+            let (width, height) = screenshot.dimensions();
+            let mut different = HashMap::new();
+            for place in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+                if is_different(place) {
+                    let square = (place.0 / SQUARE, place.1 / SQUARE);
+                    *different.entry(square).or_insert(0) += 1;
+                }
+            }
+            different.retain(|_, count| *count > PIXEL_TOLERANCE);
+            assert!(different.is_empty(), "{name} is different in {different:?}");
         }
     }
 }
