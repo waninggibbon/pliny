@@ -259,6 +259,7 @@ A script starts with a title and a blank line. Another command can follow the te
 | In a script | Means |
 | --- | --- |
 | `⟦⟧` | the cursor |
+| `⟧wo⟦` | a selection made backwards, with the cursor at `⟧` |
 | `⟨section⟩` on its own line | a break between two sections |
 | `⟨script⟩` on its own line | the start of another script in the same file |
 | `⟨cr⟩` at the end of a line | the carriage return of a Windows line ending |
@@ -273,7 +274,7 @@ A script starts with a title and a blank line. Another command can follow the te
 - **Script brackets in a draft need character codes too.**
 - **The line break before a command, a section break or a script break belongs to the script.** A draft that ends in a line break shows an empty line there.
 
-`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting, lists, tables, code, quotes and footnotes. In those two, what's selected in hidden mode starts and ends where a click could put the cursor.
+`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting, images, lists, tables, code, quotes, footnotes and now and then raw HTML. Those two use the different markers and indentation that other apps write. What's selected in them can run backwards, and in hidden mode it starts and ends where a click could put the cursor.
 
 **Every command in a script or random edit is also checked against what the writer should see.** The check works out the intended words, formatting and blocks from the screen before the command, and parses the result. It fails if a symbol shows up that wasn't there or typed, if a block the edit doesn't touch changes its kind, place, text or formatting, or if a backslash or blank line is added that isn't needed. Which symbols and indentation the blocks have doesn't matter. A table has to keep its alignment, and a list that the edit doesn't touch or join has to keep the number it starts at. For Enter it works out the new lines from the screen too, and types a letter to see which block it lands in. When some formatting is missing, or a command says no, the check looks for markdown that would have worked by trying symbols in many places. That search doesn't share code with the editor, and finding a better answer is a failure. It gives up after 3,000 tries, so a pass isn't proof for a long stretch of mixed formatting.
 

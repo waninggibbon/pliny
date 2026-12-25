@@ -166,8 +166,8 @@ fn parse_state(lines: &[(usize, &str)]) -> Result<State> {
                          a command, check how it's written"
                     ),
                     Token::SelectionEnd => ensure!(
-                        anchor.is_some() && head.replace(here).is_none(),
-                        "line {line}: this ⟧ has no ⟦ before it"
+                        head.replace(here).is_none(),
+                        "line {line}: a text has only one ⟧"
                     ),
                 }
             }
@@ -429,8 +429,8 @@ fn file_selection(document: &Document, selection: Selection) -> Result<Selection
         })
     };
     Ok(Selection {
-        anchor: convert(selection.start())?,
-        head: convert(selection.end())?,
+        anchor: convert(selection.anchor)?,
+        head: convert(selection.head)?,
     })
 }
 
@@ -650,7 +650,7 @@ mod tests {
             ("title\n\n⟦⟧\n⟨section⟩\n> test.pause\n⟦⟧\n", "missing"),
             ("title\n\na\n> test.pause\na\n", "needs ⟦ and ⟧"),
             ("title\n\n⟦a\n> test.pause\n⟦a\n", "needs ⟦ and ⟧"),
-            ("title\n\n⟧a⟦\n> test.pause\n⟧a⟦\n", "no ⟦ before it"),
+            ("title\n\n⟦a⟧⟧\n> test.pause\n⟦a⟧⟧\n", "only one ⟧"),
             (
                 "title\n\n⟦⟧a⟦⟧\n> test.pause\n⟦⟧a⟦⟧\n",
                 "only one selection",
