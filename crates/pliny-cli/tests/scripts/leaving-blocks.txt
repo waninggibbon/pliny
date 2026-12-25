@@ -357,3 +357,34 @@ one
 one
 
 ⟦⟧
+⟨script⟩
+Code indented further than its item needs moves out with it
+
+- ⟦⟧one
+    ```
+    two
+      three
+
+    ```
+> edit.backspace
+⟦⟧one
+```
+two
+  three
+
+```
+⟨script⟩
+Backspace at the start of an item nested in a quote
+
+> - one
+>   - ⟦⟧two
+>
+>     three
+>   - four
+> edit.backspace
+> - one
+>
+>   ⟦⟧two
+>
+>     three
+>   - four

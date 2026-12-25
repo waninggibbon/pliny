@@ -307,7 +307,7 @@ fn after_empty_label(text: &str, end: usize) -> usize {
     end + if after.starts_with("[]") { 2 } else { 0 }
 }
 
-fn skip_spaces(text: &str, offset: usize) -> usize {
+pub(crate) fn skip_spaces(text: &str, offset: usize) -> usize {
     let after = text.get(offset..).unwrap_or("");
     offset + (after.len() - after.trim_start_matches([' ', '\t']).len())
 }
@@ -335,6 +335,16 @@ fn skip_quote_marker(text: &str, offset: usize) -> Option<usize> {
     let after = marker + 1;
     let has_space = matches!(byte(text, after), Some(b' ' | b'\t'));
     Some(after + usize::from(has_space))
+}
+
+/// How long the start of a line is up to and including its last quote mark, out of so many.
+pub(crate) fn after_quotes(line: &str, quotes: usize) -> usize {
+    let marks = line.char_indices();
+    let marks = marks.take_while(|(_, character)| matches!(character, ' ' | '\t' | '>'));
+    let marks = marks
+        .filter(|(_, character)| *character == '>')
+        .take(quotes);
+    marks.last().map_or(0, |(index, _)| index + 1)
 }
 
 /// Skips the quote markers and list indentation that start a later line of a block.
@@ -717,8 +727,11 @@ impl Builder<'_> {
                 if let Some(Some(next)) = self.list_numbers.last_mut() {
                     *next = next.saturating_add(1);
                 }
-                // The parser counts the spaces before a marker at the top level.
-                let start = skip_spaces(self.text, range.start);
+                // The parser takes the columns of the indentation off the marker's offset. A tab is
+                // several, so that can be the line break or quote mark before it.
+                let before = |character| matches!(character, ' ' | '\t' | '\r' | '\n' | '>');
+                let item = self.text.get(range.clone()).unwrap_or("");
+                let start = range.end - item.trim_start_matches(before).len();
                 let item = ContainerKind::Item { number, done: None };
                 self.start_container(item, start..range.end);
             }
@@ -1153,14 +1166,27 @@ fn line_block(
 }
 
 /// How far the text of a list item is from the start of its marker, which `item` starts with.
-pub(crate) fn item_marker_width(item: &str) -> usize {
+pub(crate) fn item_marker_width(text: &str, start: usize) -> usize {
+    let item = text.get(start..line_end(text, start)).unwrap_or("");
     let after = item.trim_start_matches(|character: char| character.is_ascii_digit());
     let after = after.get(1..).unwrap_or("");
-    let text = after.trim_start_matches(' ');
-    let spaces = after.len() - text.len();
-    let has_text = !text.is_empty() && !text.starts_with(['\n', '\r']);
-    let spaces = if has_text && spaces <= 4 { spaces } else { 1 };
-    item.len() - after.len() + spaces
+    let marker = item.len() - after.len();
+    let own = start + item.len() - after.trim_start_matches([' ', '\t']).len();
+    let width = column(text, own) - column(text, start);
+    let has_text = own < start + item.len();
+    if has_text && width <= marker + 4 {
+        width
+    } else {
+        marker + 1
+    }
+}
+
+/// How many columns are before a place on its line. A tab goes to the next multiple of four.
+pub(crate) fn column(text: &str, offset: usize) -> usize {
+    let before = text.get(line_start(text, offset)..offset).unwrap_or("");
+    before.chars().fold(0, |column, character| {
+        column + if character == '\t' { 4 - column % 4 } else { 1 }
+    })
 }
 
 /// Skips the symbols that start a list item or footnote, and the space after them.

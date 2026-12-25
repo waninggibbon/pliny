@@ -640,10 +640,15 @@ pub(crate) fn room(text: &str, block: &Block) -> Range<usize> {
     let part = |range: Range<usize>| text.get(range).unwrap_or("");
     let lead = part(block.source.start..block.content.start);
     let symbols = lead.trim_end_matches(' ').len();
-    let needed = if symbols > 0 {
-        symbols + 1
-    } else {
-        indentation(text, block)
+    let has_only_quotes = part(block.source.start..block.source.start + symbols)
+        .chars()
+        .all(|character| matches!(character, '>' | ' '));
+    let needed = match block.containers.last() {
+        Some(last) if has_only_quotes && last.kind != ContainerKind::Quote => {
+            indentation(text, block).max(symbols + usize::from(symbols > 0))
+        }
+        _ if symbols > 0 => symbols + 1,
+        _ => 0,
     };
     let tail = part(block.content.end..block.source.end);
     let spaces = tail.len() - tail.trim_start_matches(' ').len();
@@ -663,12 +668,12 @@ fn indentation(text: &str, block: &Block) -> usize {
     let length = containers.find_map(|container| {
         let start = container.source.start;
         let marker = match &container.kind {
-            ContainerKind::Item { .. } => markdown::item_marker_width(text.get(start..)?),
+            ContainerKind::Item { .. } => markdown::item_marker_width(text, start),
             // CommonMark has no footnotes. The parser wants four spaces, whatever the label.
             ContainerKind::Footnote { .. } => 4,
             ContainerKind::Quote | ContainerKind::Table => return None,
         };
-        Some(start - markdown::line_start(text, start) + marker)
+        Some(markdown::column(text, start) + marker)
     });
     length.unwrap_or(0)
 }

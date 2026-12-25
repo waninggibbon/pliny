@@ -1,0 +1,184 @@
+Enter in an item nested with a tab makes another one there
+
+- one
+⟨U+0009⟩- nes⟦⟧ted
+- two
+> edit.new_line
+- one
+⟨U+0009⟩- nes
+⟨U+0009⟩- ⟦⟧ted
+- two
+> edit.undo
+- one
+⟨U+0009⟩- nes⟦⟧ted
+- two
+⟨script⟩
+Backspace in an item nested with a tab leaves it where it is, because `- ` below text would make that a heading
+
+- one
+⟨U+0009⟩- n⟦⟧
+- two
+> edit.backspace
+- one
+
+⟨U+0009⟩- ⟦⟧
+- two
+⟨script⟩
+Enter in an item with a list nested with a tab in it takes that along
+
+- one⟦⟧
+⟨U+0009⟩- nested
+- two
+> edit.new_line
+- one
+- ⟦⟧
+⟨U+0009⟩- nested
+- two
+⟨script⟩
+Emptying an item above one nested with a tab leaves both where they are
+
+- a
+- o⟦⟧
+⟨U+0009⟩- nested
+> edit.backspace
+- a
+- ⟦⟧
+⟨U+0009⟩- nested
+⟨script⟩
+Tasks nested with a tab
+
+- [ ] one
+⟨U+0009⟩- [x] tw⟦⟧o
+⟨U+0009⟩- [ ] three
+> edit.new_line
+- [ ] one
+⟨U+0009⟩- [x] tw
+⟨U+0009⟩- [ ] ⟦⟧o
+⟨U+0009⟩- [ ] three
+⟨script⟩
+Numbered lists nested with several tabs
+
+1. one
+⟨U+0009⟩1. two
+⟨U+0009⟩⟨U+0009⟩1. thr⟦⟧ee
+⟨U+0009⟩⟨U+0009⟩2. four
+⟨U+0009⟩2. five
+> edit.new_line
+1. one
+⟨U+0009⟩1. two
+⟨U+0009⟩⟨U+0009⟩1. thr
+⟨U+0009⟩⟨U+0009⟩2. ⟦⟧ee
+⟨U+0009⟩⟨U+0009⟩2. four
+⟨U+0009⟩2. five
+> edit.backspace
+1. one
+⟨U+0009⟩1. two
+⟨U+0009⟩⟨U+0009⟩1. thr⟦⟧ee
+⟨U+0009⟩⟨U+0009⟩2. four
+⟨U+0009⟩2. five
+⟨script⟩
+Backspace at the start of an item nested with a tab makes it a paragraph in the item around it
+
+- one
+⟨U+0009⟩- ⟦⟧two
+⟨U+0009⟩⟨U+0009⟩- three
+⟨U+0009⟩- four
+> edit.backspace
+- one
+
+  ⟦⟧two
+⟨U+0009⟩- three
+⟨U+0009⟩- four
+⟨script⟩
+Backspace at the start of an item takes the text nested with a tab out with it
+
+- ⟦⟧one
+⟨U+0009⟩- two
+⟨U+0009⟩⟨U+0009⟩- three
+- four
+> edit.backspace
+⟦⟧one
+- two
+⟨U+0009⟩- three
+- four
+⟨script⟩
+A list nested with a tab in a quote
+
+> - one
+> ⟨U+0009⟩- nes⟦⟧ted
+> edit.new_line
+> - one
+> ⟨U+0009⟩- nes
+> ⟨U+0009⟩- ⟦⟧ted
+⟨script⟩
+A list after a quote mark and a tab
+
+>⟨U+0009⟩- one⟦⟧
+>⟨U+0009⟩- two
+> edit.new_line
+>⟨U+0009⟩- one
+>⟨U+0009⟩-⟨U+0020⟩⟦⟧
+>⟨U+0009⟩- two
+⟨script⟩
+An item with a tab after its marker
+
+-⟨U+0009⟩one⟦⟧
+⟨U+0009⟩- two
+-⟨U+0009⟩three
+> edit.new_line
+-⟨U+0009⟩one
+-⟨U+0020⟩⟦⟧
+⟨U+0009⟩- two
+-⟨U+0009⟩three
+⟨script⟩
+Typing in the paragraph of an item nested with a tab
+
+- one
+⟨U+0009⟩- two
+
+⟨U+0009⟩⟨U+0009⟩thr⟦⟧ee
+> edit.new_line
+- one
+⟨U+0009⟩- two
+
+⟨U+0009⟩⟨U+0009⟩thr
+⟨U+0009⟩- ⟦⟧ee
+⟨script⟩
+A list nested with a tab right below a line that ends in an accented letter or a dash
+
+- é
+⟨U+0009⟩- a⟦⟧
+- one -
+⟨U+0009⟩- b
+> edit.type "x"
+- é
+⟨U+0009⟩- ax⟦⟧
+- one -
+⟨U+0009⟩- b
+⟨script⟩
+Code indented with a tab moves out of an item with its own indentation
+
+- ⟦⟧one
+⟨U+0009⟩```
+⟨U+0009⟩two
+⟨U+0009⟩⟨U+0009⟩three
+⟨U+0009⟩```
+> edit.backspace
+⟦⟧one
+```
+two
+⟨U+0009⟩three
+```
+⟨script⟩
+What moves out of an item stays in line with the items below it
+
+- one
+    - ⟦⟧two
+        - three
+    - four
+> edit.backspace
+- one
+
+  ⟦⟧two
+    - three
+    - four

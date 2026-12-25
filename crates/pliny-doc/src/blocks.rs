@@ -77,12 +77,13 @@ pub(crate) struct Frame {
     pub has_blank_after: bool,
 }
 
-/// Where the marker of a list item or footnote is, for a line in it.
+/// Where the marker of a list item or footnote is, for a line in it. With a place in the draft, it
+/// goes as far from the start of its line as that is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Marker {
-    Here,
+    Here(Option<usize>),
     /// On a line above that's written again, with some spaces before its text that don't show.
-    New(usize),
+    New(Option<usize>, usize),
     /// Where it was in the draft.
     Old,
 }
@@ -1506,13 +1507,41 @@ impl Section {
         let Some(block) = block.filter(|_| piece.is_moved) else {
             return lines.into();
         };
-        let old = self.prefix(&block.containers, |_| Marker::Old, Symbols::Plain);
-        let old = old + self.fence_indentation(block);
+        let lead = self.text.get(block.source.start..block.content.start);
+        let fence = block.source.start + self.prefix_length(block);
+        let fence = markdown::skip_spaces(&self.text, fence);
+        let width = if lead.is_some_and(|lead| lead.contains(['\n', '\r'])) {
+            markdown::column(&self.text, fence)
+        } else {
+            let old = self.prefix(&block.containers, |_| Marker::Old, Symbols::Plain);
+            old.len()
+        };
+        let containers = block.containers.iter();
+        let quotes = containers.filter(|container| container.kind == ContainerKind::Quote);
+        let quotes = quotes.count();
         let new = self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
         let lines = lines.split_inclusive('\n').enumerate();
-        let lines = lines.map(|(index, line)| match line.strip_prefix(&old) {
-            Some(rest) if index > 0 => [&new, rest].concat(),
-            _ => line.into(),
+        let lines = lines.map(|(index, line)| {
+            if index == 0 {
+                return line.into();
+            }
+            let symbols = markdown::after_quotes(line, quotes);
+            let text = line.trim_start_matches([' ', '\t', '>']);
+            let is_blank = text.trim().is_empty();
+            let mut column = markdown::column(line, symbols);
+            let mut rest = line.get(symbols..).unwrap_or("");
+            while let Some(after) = rest.strip_prefix([' ', '\t']).filter(|_| column < width) {
+                let start = line.len() - after.len();
+                column = markdown::column(line, start);
+                rest = after;
+            }
+            let new = if is_blank && column < width {
+                new.trim_end()
+            } else {
+                &new
+            };
+            // Part of a tab stays as spaces.
+            [new, &" ".repeat(column.saturating_sub(width)), rest].concat()
         });
         lines.collect()
     }
@@ -1582,11 +1611,12 @@ impl Section {
                 && self.starts_in_piece(plan, first, container);
             let atoms = plan.atoms_of(first);
             let spaces = atoms.take_while(|(_, atom)| atom.is_hidden && !piece.is_moved);
-            (is_plain && is_written).then(|| Marker::New(spaces.count()))
+            let place = self.place_left(piece, container);
+            (is_plain && is_written).then(|| Marker::New(place, spaces.count()))
         };
         let marker = |container: &Container| {
             if self.starts_in_piece(plan, index, container) {
-                Marker::Here
+                Marker::Here(self.place_left(piece, container).filter(|_| is_plain))
             } else {
                 new_marker(container).unwrap_or(Marker::Old)
             }
@@ -1608,6 +1638,19 @@ impl Section {
                 prefix + &self.indented_like(piece, own)
             }
         }
+    }
+
+    /// Where the marker of the list item right around another one was, if a piece leaves only that.
+    /// What was in it takes its place, so that it stays in line with the items below.
+    fn place_left(&self, piece: &Piece, container: &Container) -> Option<usize> {
+        let old = &self.blocks.get(piece.before?)?.containers;
+        let depth = piece
+            .containers
+            .iter()
+            .position(|other| other == container)?;
+        let last = old.get(depth).filter(|_| piece.is_moved)?;
+        let is_item = matches!(last.kind, ContainerKind::Item { .. });
+        (is_item && old.get(depth + 1) == Some(container)).then_some(last.source.start)
     }
 
     /// Whether one of a plan's pieces is the first in a container, not counting blank lines.
@@ -1673,7 +1716,7 @@ impl Section {
             text.push_str(self.text.get(end..block.source.start)?);
             let marker = |container: &Container| {
                 if has_marker(container) && starts_in(container, block) {
-                    Marker::Here
+                    Marker::Here(None)
                 } else {
                     Marker::Old
                 }
@@ -1754,31 +1797,35 @@ impl Section {
                     let digits = number.map_or(String::new(), |number| {
                         own.map_or_else(|| number.to_string(), String::from)
                     });
-                    let column = start - markdown::line_start(&self.text, start);
-                    if marker == Marker::Here {
-                        if symbols == Symbols::Own {
-                            prefix.push_str(&" ".repeat(column.saturating_sub(prefix.len())));
+                    let place = match marker {
+                        Marker::Here(None) if symbols == Symbols::Own => Some(start),
+                        Marker::Here(place) | Marker::New(place, _) => place,
+                        Marker::Old => Some(start),
+                    };
+                    if let Some(place) = place {
+                        self.indent_to(&mut prefix, place);
+                    }
+                    let spaces = match marker {
+                        Marker::Here(_) => {
+                            prefix.push_str(&digits);
+                            prefix.push(symbol);
+                            prefix.push(' ');
+                            prefix.push_str(match done {
+                                Some(true) => "[x] ",
+                                Some(false) => "[ ] ",
+                                None => "",
+                            });
+                            continue;
                         }
-                        prefix.push_str(&digits);
-                        prefix.push(symbol);
-                        prefix.push(' ');
-                        prefix.push_str(match done {
-                            Some(true) => "[x] ",
-                            Some(false) => "[ ] ",
-                            None => "",
-                        });
-                        continue;
-                    }
-                    let mut width = digits.len() + 2;
-                    if let Marker::New(spaces) = marker {
-                        width += spaces;
-                    } else {
-                        let own = markdown::item_marker_width(source);
-                        width = column.saturating_sub(prefix.len()) + own.max(width);
-                    }
-                    prefix.push_str(&" ".repeat(width));
+                        Marker::New(_, spaces) => digits.len() + 2 + spaces,
+                        Marker::Old => {
+                            let own = markdown::item_marker_width(&self.text, start);
+                            own.max(digits.len() + 2)
+                        }
+                    };
+                    prefix.push_str(&" ".repeat(spaces));
                 }
-                ContainerKind::Footnote { label } if marker == Marker::Here => {
+                ContainerKind::Footnote { label } if matches!(marker, Marker::Here(_)) => {
                     prefix.push_str(&format!("[^{label}]: "));
                 }
                 // CommonMark has no footnotes. The parser wants four spaces, whatever the label.
@@ -1786,6 +1833,23 @@ impl Section {
             }
         }
         prefix
+    }
+
+    /// Adds what a line has before a place, if that's only indentation after the symbols that are
+    /// there already. This keeps tabs.
+    fn indent_to(&self, prefix: &mut String, place: usize) {
+        let column = markdown::column(&self.text, place);
+        let width = markdown::column(prefix, prefix.len());
+        let start = markdown::line_start(&self.text, place);
+        let line = self.text.get(start..place).filter(|line| {
+            let rest = line.strip_prefix(prefix.trim_end_matches(' '));
+            width <= column
+                && rest.is_some_and(|rest| rest.contains('\t') && rest.trim().is_empty())
+        });
+        match line {
+            Some(line) => *prefix = line.into(),
+            None => prefix.push_str(&" ".repeat(column.saturating_sub(width))),
+        }
     }
 }
 
