@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, ops::Range};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+    rc::Rc,
+};
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -49,6 +54,9 @@ pub(crate) struct Replacement {
 pub(crate) struct Section {
     pub text: String,
     pub blocks: Vec<Block>,
+    /// What an edit has tried so far. Many ways to write one come to the same markdown.
+    tried: RefCell<HashMap<String, Rc<Self>>>,
+    placed: RefCell<symbols::Found>,
 }
 
 /// A way to write the blocks that an edit touches.
@@ -65,6 +73,15 @@ struct Rewrite<'a> {
     /// Whether code has to end and start again on either side of them.
     splits_code: bool,
     leeway: Leeway,
+    /// Set once something shows the right text but needs more leeway.
+    needs_leeway: &'a Cell<bool>,
+}
+
+/// A plan with the frames that could still work for it.
+struct Way<'a> {
+    plan: &'a Plan,
+    formats: Formats,
+    frames: Vec<Frame>,
 }
 
 /// How much the blocks that change can differ from the plan.
@@ -96,7 +113,12 @@ struct Attempt {
 impl Section {
     pub fn new(text: String) -> Self {
         let blocks = markdown::parse(&text);
-        Self { text, blocks }
+        Self {
+            text,
+            blocks,
+            tried: RefCell::default(),
+            placed: RefCell::default(),
+        }
     }
 
     pub fn inline(&self, blocks: &Range<usize>) -> Option<Inline> {
@@ -582,11 +604,11 @@ impl Section {
             let line_break = self.line_ending_beside(index);
             text = [line_break, &self.line_prefix(range.start), &text].concat();
         }
-        if matches!(typed, Typed::Text(_)) {
-            if let Some((line_end, indentation)) = self.missing_indentation(range.start) {
-                range = line_end..range.end.max(line_end);
-                text.insert_str(0, &indentation);
-            }
+        if matches!(typed, Typed::Text(_))
+            && let Some((line_end, indentation)) = self.missing_indentation(range.start)
+        {
+            range = line_end..range.end.max(line_end);
+            text = [indentation, text].concat();
         }
         let cursor = range.start + text.len();
         let is_fenced = |block: &&Block| {
@@ -831,27 +853,33 @@ impl Section {
         formats: Formats,
     ) -> Option<Replacement> {
         let is_hidden = mode == ViewMode::Hidden;
-        let write = |plan: &Plan, leeway: Leeway, formats: Formats| {
-            let frames = self.frames(plan, is_hidden);
-            frames.iter().find_map(|frame| {
-                let rewrite = Rewrite {
-                    leeway,
-                    ..self.rewrite_in(plan, frame)
-                };
-                self.write(&rewrite, range, typed, mode, formats)
-            })
+        let write = |way: &mut Way<'_>, leeway: Leeway| {
+            let mut index = 0;
+            while let Some(frame) = way.frames.get(index) {
+                let needs_leeway = Cell::new(false);
+                let rewrite = self.rewrite_in(way.plan, frame, leeway, &needs_leeway);
+                let found = self.write(&rewrite, range, typed, mode, way.formats);
+                if found.is_some() {
+                    return found;
+                }
+                if needs_leeway.get() {
+                    index += 1;
+                } else {
+                    way.frames.remove(index);
+                }
+            }
+            None
         };
-        let exact = write(plan, Leeway::None, formats);
+        let way = |plan, formats| Way {
+            plan,
+            formats,
+            frames: self.frames(plan, is_hidden),
+        };
+        let mut as_planned = way(plan, formats);
+        let exact = write(&mut as_planned, Leeway::None);
         if exact.is_some() || !is_hidden {
-            return exact.or_else(|| write(plan, Leeway::Symbols, formats));
+            return exact.or_else(|| write(&mut as_planned, Leeway::Symbols));
         }
-        let simplest = [formats, formats.without(Format::Code), Formats::default()];
-        let plans = [
-            None,
-            plan.without_formatting(true),
-            plan.without_formatting(false),
-        ];
-        let ways = plans.iter().zip(simplest);
         // A line break in a table's cell would only split the table, and what's beside a blank line
         // that goes has to stay as it is.
         let most = match typed {
@@ -859,13 +887,19 @@ impl Section {
             Typed::Nothing if range.is_empty() => Leeway::Symbols,
             _ => Leeway::Blocks,
         };
-        let mut ways = [Leeway::Symbols, Leeway::Blocks]
+        let without_code = plan.without_formatting(true);
+        let without_formatting = plan.without_formatting(false);
+        let simpler = [
+            (&without_code, formats.without(Format::Code)),
+            (&without_formatting, Formats::default()),
+        ];
+        let simpler = simpler.into_iter();
+        let simpler = simpler.filter_map(|(plan, formats)| Some(way(plan.as_ref()?, formats)));
+        let mut ways: Vec<Way<'_>> = [as_planned].into_iter().chain(simpler).collect();
+        [Leeway::Symbols, Leeway::Blocks]
             .into_iter()
             .filter(|leeway| *leeway <= most)
-            .flat_map(|leeway| ways.clone().map(move |way| (leeway, way)));
-        ways.find_map(|(leeway, (simpler, formats))| {
-            write(simpler.as_ref().unwrap_or(plan), leeway, formats)
-        })
+            .find_map(|leeway| ways.iter_mut().find_map(|way| write(way, leeway)))
     }
 
     fn is_empty_item(&self, offset: usize) -> bool {
@@ -1031,7 +1065,13 @@ impl Section {
         frames
     }
 
-    fn rewrite_in<'a>(&self, plan: &'a Plan, frame: &'a Frame) -> Rewrite<'a> {
+    fn rewrite_in<'a>(
+        &self,
+        plan: &'a Plan,
+        frame: &'a Frame,
+        leeway: Leeway,
+        needs_leeway: &'a Cell<bool>,
+    ) -> Rewrite<'a> {
         let mut wanted = plan.wanted.clone();
         for (index, text) in &frame.texts {
             if let Some(atom) = wanted.atoms.get_mut(*index) {
@@ -1048,7 +1088,8 @@ impl Section {
             wanted,
             code_lost: 0,
             splits_code: false,
-            leeway: Leeway::None,
+            leeway,
+            needs_leeway,
         }
     }
 
@@ -1245,6 +1286,7 @@ impl Section {
             &rewrite.plan.typed,
             is_exact,
             rewrite.splits_code,
+            &mut self.placed.borrow_mut(),
         )?;
         let loss = Loss {
             typed: placed.loss.typed + rewrite.code_lost,
@@ -1319,17 +1361,20 @@ impl Section {
         Self::new(text)
     }
 
-    fn with_region(&self, rewrite: &Rewrite<'_>, written: &Written) -> Self {
+    fn with_region(&self, rewrite: &Rewrite<'_>, written: &Written) -> Rc<Self> {
         let part = |range: Range<usize>| self.text.get(range).unwrap_or("");
         let source = &rewrite.source;
-        Self::new(
-            [
-                part(0..source.start),
-                &written.text,
-                part(source.end..self.text.len()),
-            ]
-            .concat(),
-        )
+        let text = [
+            part(0..source.start),
+            &written.text,
+            part(source.end..self.text.len()),
+        ]
+        .concat();
+        let mut tried = self.tried.borrow_mut();
+        let section = tried
+            .entry(text)
+            .or_insert_with_key(|text| Rc::new(Self::new(text.clone())));
+        Rc::clone(section)
     }
 
     /// Parses some markdown in place of a region, and compares what it shows with what it should.
@@ -1349,10 +1394,11 @@ impl Section {
             let actual = Inline::new(&after.text, &blocks)?;
             let mut actual = rewrite.without_padding(actual, &written);
             actual.match_indentation(wanted);
-            let is_same = wanted.atoms.len() == actual.atoms.len()
+            let mut becomes_source = false;
+            let shows_text = wanted.atoms.len() == actual.atoms.len()
                 && (0..wanted.atoms.len()).all(|index| {
                     // Raw HTML that starts a block shows as it is.
-                    let becomes_source = || {
+                    let is_source = || {
                         let atoms = wanted.atoms.get(index).zip(actual.atoms.get(index));
                         atoms.is_some_and(|(wanted, actual)| {
                             actual.kind == AtomKind::Fixed && wanted.shown == actual.shown
@@ -1364,12 +1410,16 @@ impl Section {
                         };
                         is_literal(wanted) == Some(false) && is_literal(&actual) == Some(true)
                     };
-                    let is_same = is_same_atom(wanted, index, &actual, index)
-                        || rewrite.leeway == Leeway::Blocks && becomes_source();
-                    is_same && (can_become_literal || !becomes_literal())
-                })
+                    let is_same = is_same_atom(wanted, index, &actual, index);
+                    becomes_source |= !is_same;
+                    (is_same || is_source()) && (can_become_literal || !becomes_literal())
+                });
+            let is_same = shows_text
                 && (rewrite.leeway == Leeway::Blocks
-                    || self.has_pieces(rewrite, &actual, &after, &blocks));
+                    || !becomes_source && self.has_pieces(rewrite, &actual, &after, &blocks));
+            if shows_text && !is_same {
+                rewrite.needs_leeway.set(true);
+            }
             let atoms = actual.atoms.into_iter().map(|atom| atom.source);
             let atoms = is_same.then(|| atoms.collect::<Option<Vec<_>>>())??;
             Some((atoms, blocks.iter().map(shape).collect()))
@@ -1664,7 +1714,8 @@ impl Section {
             wanted.set_format(&atoms, format, is_on);
             let plan = self.plan_to_format(index..index + 1, wanted, atoms.clone())?;
             let frame = self.frame(&plan, Symbols::Left, &[], &[]);
-            let rewrite = self.rewrite_in(&plan, &frame);
+            let needs_leeway = Cell::new(false);
+            let rewrite = self.rewrite_in(&plan, &frame, Leeway::None, &needs_leeway);
             let gaps = rewrite.gaps(&self.text, &(0..0), 0);
             let (attempt, _) = self.rewrite(&rewrite, &gaps, true)?;
             let (removed, added) = length(&edits);

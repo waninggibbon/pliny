@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashSet},
+    collections::{BinaryHeap, HashMap, HashSet},
     ops::Range,
     sync::LazyLock,
 };
@@ -62,8 +62,26 @@ pub(crate) fn place(
     typed: &Range<usize>,
     is_exact: bool,
     splits_code: bool,
+    found: &mut Found,
 ) -> Option<Placed> {
     let steps = steps(inline, atoms, typed, splits_code);
+    let key = (steps, is_exact);
+    if !found.0.contains_key(&key) {
+        let way = find(&key.0, is_exact);
+        found.0.insert(key.clone(), way);
+    }
+    let (path, loss) = found.0.get(&key)?.as_ref()?;
+    Some(write(inline, atoms, &key.0, path, *loss))
+}
+
+/// The best way through some steps, or `None` if there isn't one.
+type Way = Option<(Vec<Visit>, Loss)>;
+
+/// The ways found so far, by the steps and whether they had to be exact.
+#[derive(Default)]
+pub(crate) struct Found(HashMap<(Vec<Step>, bool), Way>);
+
+fn find(steps: &[Step], is_exact: bool) -> Way {
     let mut visits = vec![Visit {
         cost: Cost::default(),
         step: 0,
@@ -79,8 +97,7 @@ pub(crate) fn place(
             continue;
         }
         let Some(step) = steps.get(visit.step) else {
-            let path = path(&visits, index);
-            return Some(write(inline, atoms, &steps, &path, visit.cost.loss));
+            return Some((path(&visits, index), visit.cost.loss));
         };
         let mut visit_next = |cost, state, runs| {
             queue.push(Reverse((cost, visits.len())));
@@ -192,7 +209,7 @@ static RUNS: LazyLock<Vec<Vec<Run>>> = LazyLock::new(|| {
 });
 
 /// What the parser looks at on either side of some symbols.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Beside {
     Space,
     Letter,
@@ -394,6 +411,7 @@ impl State {
 }
 
 /// What is around a place that symbols can go.
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Sides {
     before: Beside,
     after: Beside,
@@ -404,6 +422,7 @@ struct Sides {
     must_be_closed: bool,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Letter {
     wanted: Formats,
     /// What the characters on either side should have. Only their formatting can spread to this.
@@ -441,6 +460,7 @@ impl Letter {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Step {
     Symbols(Sides),
     OpenLink(usize),
@@ -598,17 +618,17 @@ fn is_code(inline: &Inline, index: usize) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Visit<'a> {
+struct Visit {
     cost: Cost,
     step: usize,
     state: State,
     /// Which visit led here, and with which symbols.
     previous: usize,
-    runs: &'a [Run],
+    runs: &'static [Run],
 }
 
 /// The visits that lead to the last one, without the first, which has done no step.
-fn path<'a>(visits: &[Visit<'a>], last: usize) -> Vec<Visit<'a>> {
+fn path(visits: &[Visit], last: usize) -> Vec<Visit> {
     let mut path = Vec::new();
     let mut index = last;
     while let Some(visit) = visits.get(index).filter(|visit| visit.step > 0) {
@@ -623,7 +643,7 @@ fn write(
     inline: &Inline,
     atoms: &Range<usize>,
     steps: &[Step],
-    path: &[Visit<'_>],
+    path: &[Visit],
     loss: Loss,
 ) -> Placed {
     let mut formats = Vec::with_capacity(atoms.len());
