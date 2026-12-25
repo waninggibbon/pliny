@@ -843,8 +843,9 @@ impl Section {
             region.end = last.map_or(region.end, |(last, _)| last + 1);
         }
         // Markdown ends a list item at a blank line right after an empty first one.
-        let gone = if is_end && old_item.is_some() && region.len() > 1 {
-            self.next_shown(index + 1) - (index + 1)
+        let next_shown = self.next_shown(index + 1);
+        let gone = if is_end && old_item.is_some() && region.contains(&next_shown) {
+            next_shown - (index + 1)
         } else {
             0
         };
