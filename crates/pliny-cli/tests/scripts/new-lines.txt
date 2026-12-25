@@ -1079,3 +1079,19 @@ three
 -  one⟦⟧two
 
   three
+⟨script⟩
+Shift+Enter before the space at the end of a nested item
+
+- one
+  - two⟦⟧⟨U+0020⟩
+  - three
+> edit.line_break
+- one
+  - two
+  ⟦⟧  ⟨U+0020⟩
+  - three
+> edit.type "x"
+- one
+  - two
+  x⟦⟧  ⟨U+0020⟩
+  - three

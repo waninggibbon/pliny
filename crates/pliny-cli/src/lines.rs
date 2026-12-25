@@ -846,7 +846,10 @@ impl Plan {
             let letters = &mut planned.line.letters;
             match blanks.next() {
                 Some(line) if index != cursor => letters.clone_from(&line.letters),
-                Some(line) if self.typed == 0 && line.letters.len() != letters.len() => {
+                Some(line)
+                    if (self.typed == 0 || line.letters.iter().all(|letter| letter.is_hidden))
+                        && line.letters.len() != letters.len() =>
+                {
                     letters.clone_from(&line.letters);
                     plan.cursor.1 = letters.len();
                 }
