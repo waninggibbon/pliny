@@ -336,3 +336,21 @@ Deleting the only letter of an indented line in a list item
 - one
   ⟦⟧
   two
+⟨script⟩
+Deleting the only letter of the last line in a list item
+
+- one
+ ⟦⟧a
+> edit.delete
+- one
+ ⟦⟧
+⟨script⟩
+Deleting the last letter of a list item under a line of spaces
+
+- one
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩
+  a⟦⟧
+> edit.backspace
+- one
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩
+  ⟦⟧

@@ -825,14 +825,20 @@ impl Plan {
     fn with_indentation(&self, actual: &[Line]) -> Self {
         let mut plan = self.clone();
         let (cursor, column) = plan.cursor;
+        // Spaces on a blank line show only if that isn't in a list item.
+        let mut blanks = actual.iter().filter(|line| line.is_blank());
         for (index, planned) in plan.lines.iter_mut().enumerate() {
-            let is_blank = planned.line.is_blank();
+            if !planned.line.is_blank() {
+                continue;
+            }
             let letters = &mut planned.line.letters;
-            let hidden = letters.iter().take_while(|it| it.is_hidden && is_blank);
-            let hidden = hidden.count();
-            letters.drain(..hidden);
-            if index == cursor {
-                plan.cursor.1 = column.saturating_sub(hidden);
+            match blanks.next() {
+                Some(line) if index != cursor => letters.clone_from(&line.letters),
+                Some(line) if self.typed == 0 => {
+                    letters.clone_from(&line.letters);
+                    plan.cursor.1 = letters.len();
+                }
+                _ => {}
             }
         }
         let (cursor, column) = plan.cursor;
