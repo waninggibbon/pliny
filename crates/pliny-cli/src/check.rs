@@ -777,6 +777,8 @@ fn keeps_rest(before: &Screen, index: usize, text: &str) -> Result<bool> {
     let after = Screen::of_text(text)?;
     let (before, after) = (before.view.blocks(), after.view.blocks());
     let below = before.len().saturating_sub(index.saturating_add(1));
+    let changed = before.get(index);
+    let is_blank_line = changed.is_some_and(|block| block.kind == BlockKind::Blank);
     // The numbers after the first of a list depend on the items above.
     let look = |blocks: &[ViewBlock], index: usize| {
         let block = blocks.get(index)?;
@@ -792,11 +794,11 @@ fn keeps_rest(before: &Screen, index: usize, text: &str) -> Result<bool> {
                 *number = number.map(|_| 0);
             }
         }
-        // Quotes beside each other look like one.
-        let shown = block
-            .containers
-            .iter()
-            .filter(|container| kind != BlockKind::Blank && container.kind != ContainerKind::Quote);
+        // Text that leaves the start of a quote doesn't change how the rest looks, but a blank line
+        // that leaves the middle splits it.
+        let shown = block.containers.iter().filter(|container| {
+            kind != BlockKind::Blank && (is_blank_line || container.kind != ContainerKind::Quote)
+        });
         let starts =
             shown.map(|container| above.is_none_or(|above| !above.containers.contains(container)));
         let starts: Vec<bool> = starts.collect();

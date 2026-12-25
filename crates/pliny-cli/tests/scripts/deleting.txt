@@ -631,3 +631,12 @@ A footnote reference can't be right before a link that is only partly bold or th
 [^1]: a[^1]b[**f** g](a.md) c[^1]⟦d⟧[`e`](a.md)
 > test.refused
 [^1]: a[^1]b[**f** g](a.md) c[^1]⟦d⟧[`e`](a.md)
+⟨script⟩
+Backspace on an empty line in the middle of a quote removes the line
+
+> one
+>⟦⟧
+> two
+> edit.backspace
+> one⟦⟧
+> two
