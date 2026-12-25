@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Error, Result, bail, ensure};
 use fastrand::Rng;
 use pliny_doc::{
-    Command, Document, Format, Origin, Outcome, Position, Selection, ViewMode, Viewpoint,
+    Command, Document, Format, Origin, Outcome, Position, Selection, View, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -376,7 +376,7 @@ fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
             offset: 0,
         },
     };
-    if let Some((from, to)) = text.selection(rng, &start) {
+    if let Some((from, to)) = text.selection(rng, &start, ViewMode::Hidden) {
         start.start = from;
         start.end = to;
     }
@@ -384,7 +384,7 @@ fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     let mut model = Model::new(start.clone())?;
     let mut commands = Vec::new();
     for _ in 0..STEPS {
-        let command = random_command(rng, text, &model.draft);
+        let command = random_command(rng, text, &model);
         if let Some(command) = command
             && model.run(&command).is_some()
         {
@@ -405,7 +405,9 @@ fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     Ok((start, commands))
 }
 
-fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomCommand> {
+fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomCommand> {
+    let draft = &model.draft;
+    let mode = model.viewpoint.mode();
     Some(match rng.u8(0..100) {
         0..27 => {
             let typed = text.typed(rng);
@@ -417,7 +419,8 @@ fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomComm
         27..38 => RandomCommand::Run(Command::Backspace),
         38..45 => RandomCommand::Run(Command::Delete),
         45..51 => RandomCommand::Run(Command::NewLine),
-        51..66 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
+        51..54 => RandomCommand::Run(Command::LineBreak),
+        54..66 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
         66..69 => RandomCommand::Run(Command::View(rng.choice([
             ViewMode::Hidden,
             ViewMode::Hidden,
@@ -427,16 +430,16 @@ fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomComm
         75..79 => RandomCommand::Run(Command::Redo),
         79..82 => RandomCommand::Pause,
         82..95 => {
-            let (start, end) = text.selection(rng, draft)?;
+            let (start, end) = text.selection(rng, draft, mode)?;
             RandomCommand::Select(start, end)
         }
         _ => {
             let mut after = draft.clone();
             for _ in 0..rng.usize(1..=3) {
-                let (start, end) = text.selection(rng, &after)?;
+                let (start, end) = text.selection(rng, &after, mode)?;
                 after = after.replace(start, end, &text.draft(rng, 2))?;
             }
-            (after.start, after.end) = text.selection(rng, &after)?;
+            (after.start, after.end) = text.selection(rng, &after, mode)?;
             let origin = rng.choice([
                 Origin::Command,
                 Origin::Substitution,
@@ -446,6 +449,13 @@ fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomComm
             RandomCommand::Change(origin, after)
         }
     })
+}
+
+/// Where a writer who clicks on what a place looks like in hidden mode puts the cursor.
+fn on_screen(document: &Document, position: Position) -> Option<Position> {
+    let view = View::new(document, position.section, ViewMode::Hidden)?;
+    let offset = view.source_offset(view.screen_position(position.offset))?;
+    Some(Position { offset, ..position })
 }
 
 impl Text {
@@ -476,12 +486,27 @@ impl Text {
         }
     }
 
-    /// In ordinary text, a selection is a few whole words, and nothing starts or ends between two
-    /// symbols.
-    fn selection(self, rng: &mut Rng, draft: &Draft) -> Option<(Position, Position)> {
+    /// In ordinary text, a selection is a few whole words, and it starts and ends where a writer can
+    /// put the cursor.
+    fn selection(
+        self,
+        rng: &mut Rng,
+        draft: &Draft,
+        mode: ViewMode,
+    ) -> Option<(Position, Position)> {
         if self == Self::Hard {
             return draft.random_selection(rng);
         }
+        let (start, end) = self.words(rng, draft)?;
+        if mode == ViewMode::Faded {
+            return Some((start, end));
+        }
+        let (document, _) = draft.state().open().ok()?;
+        Some((on_screen(&document, start)?, on_screen(&document, end)?))
+    }
+
+    /// A few whole words, or a cursor that isn't between two symbols.
+    fn words(self, rng: &mut Rng, draft: &Draft) -> Option<(Position, Position)> {
         let section = rng.choice(0..draft.sections.len())?;
         let text = &draft.sections.get(section)?.text;
         let position = |offset| Position { section, offset };
