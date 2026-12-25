@@ -11,10 +11,13 @@
 //!
 //! A letter's time starts just before the window gets the key event. It's compared with the limits
 //! when GPUI hands the frame to macOS. The time until it's on the screen is shown too, and depends
-//! on when the screen next changes.
+//! on when the screen next changes. If macOS doesn't confirm that for every letter, the result is
+//! NOT TESTED.
 //!
 //! Arguments choose a part of it: `own` or `editor-host`, `hidden` or `faded`, `input` or
 //! `typing`, and `short`, `mixed`, `long` or `sections`.
+
+#![cfg_attr(test, allow(clippy::disallowed_macros))]
 
 #[cfg(target_os = "macos")]
 mod mac;

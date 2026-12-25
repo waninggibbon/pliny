@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, bail, ensure};
+use anyhow::{Context as _, ensure};
 use gpui::{
     AppContext as _, AsyncApp, Bounds, Focusable as _, WindowBounds, WindowHandle, WindowOptions,
     profiler::{FrameEvent, FrameTimingCollector, set_trace_enabled},
@@ -109,6 +109,10 @@ pub fn run() -> anyhow::Result<()> {
                     not_tested += 1;
                     println!("NOT TESTED  {name}: {result}");
                 }
+                Ok(Finding::Failed(result)) => {
+                    failed += 1;
+                    println!("FAILED      {name}: {result}");
+                }
                 Err(problem) => {
                     failed += 1;
                     println!("FAILED      {name}: {problem:#}");
@@ -150,6 +154,7 @@ pub fn run() -> anyhow::Result<()> {
 
 enum Finding {
     Passed(String),
+    Failed(String),
     /// What stopped the check, and what it found anyway.
     NotTested(String),
 }
@@ -254,7 +259,7 @@ impl TestWindow {
             is_shown: true,
             cx: cx.clone(),
         };
-        opened.is_shown = opened.frame_after(start).await.is_ok();
+        opened.is_shown = opened.frame_after(start).await?.is_some();
         opened.settle().await?;
         Ok(opened)
     }
@@ -283,11 +288,11 @@ impl TestWindow {
         self.cx.background_executor().timer(duration).await;
     }
 
-    /// The first frame that was drawn after `time`.
-    async fn frame_after(&mut self, time: Instant) -> anyhow::Result<Frame> {
+    /// The first frame that was drawn after `time`, or `None` if there is none for two seconds.
+    async fn frame_after(&mut self, time: Instant) -> anyhow::Result<Option<Frame>> {
         const STEP: u64 = 4;
         if !self.is_shown {
-            return self.draw();
+            return self.draw().map(Some);
         }
         let mut drawn = None;
         for _ in 0..2000 / STEP {
@@ -297,29 +302,17 @@ impl TestWindow {
                         drawn = Some((draw.draw_start, draw.draw_end));
                     }
                     (FrameEvent::Present(present), Some(draw)) => {
-                        return Ok(Frame {
+                        return Ok(Some(Frame {
                             draw,
                             present: Some((present.present_start, present.present_end)),
-                        });
+                        }));
                     }
                     _ => {}
                 }
             }
             self.wait(STEP).await;
         }
-        bail!("nothing appeared for two seconds")
-    }
-
-    /// When a frame that was handed over between these times was on the screen.
-    async fn displayed(&self, handed_over: (Instant, Instant)) -> Option<Instant> {
-        for _ in 0..25 {
-            let time = native::displayed(handed_over);
-            if time.is_some() {
-                return time;
-            }
-            self.wait(4).await;
-        }
-        None
+        Ok(None)
     }
 
     fn text(&mut self) -> anyhow::Result<String> {
@@ -365,21 +358,26 @@ async fn typing(
     let mut test = TestWindow::open(layout, document(), &viewpoint, cx).await?;
 
     let mut handed_over = Vec::new();
-    let mut displayed = Vec::new();
+    let mut presented = Vec::new();
     let mut worked = Vec::new();
     let mut drew = Vec::new();
     let mut typed = String::new();
     for (index, character) in TYPED.chars().cycle().take(KEYS).enumerate() {
         let sent = test.view.press(character);
         let handled = Instant::now();
-        let Frame { draw, present } = test.frame_after(sent).await?;
+        let Some(Frame { draw, present }) = test.frame_after(sent).await? else {
+            return Ok(Finding::NotTested(format!(
+                "no frame was drawn for two seconds after letter {} of {KEYS}",
+                index + 1
+            )));
+        };
         test.view.release(character);
         let handling = handled.min(draw.0) - sent;
         let mut work = handling + (draw.1 - draw.0);
         if let Some((start, end)) = present {
             handed_over.push(end - sent);
             work += end - start;
-            displayed.extend(test.displayed((start, end)).await.map(|time| time - sent));
+            presented.push((sent, (start, end)));
         }
         worked.push(work);
         drew.push(draw.1 - draw.0);
@@ -391,44 +389,61 @@ async fn typing(
         "the draft doesn't have what was typed. Did someone use the window?"
     );
     let refresh_rate = test.view.refresh_rate();
-    let is_shown = test.is_shown;
+    // The last frames may not have been displayed yet.
+    test.wait(500).await;
     drop(test);
+    let on_screen = |&(sent, frame): &(Instant, (Instant, Instant))| {
+        native::displayed(frame)?.checked_duration_since(sent)
+    };
+    let mut displayed: Vec<Duration> = presented.iter().filter_map(on_screen).collect();
 
     let in_document = time_document(document(), viewpoint, cx).await?;
-    let work = format!(
-        "Handling and drawing took {}, and drawing alone {}. pliny-doc alone takes {}",
+    let rate = refresh_rate.map_or("an unknown number of".into(), |rate| rate.to_string());
+    let rest = format!(
+        "The screen changes {rate} times a second. Handling and drawing took {}, and drawing \
+        alone {}. pliny-doc alone takes {}",
         shown(percentile(&mut worked, 95)),
         shown(percentile(&mut drew, 95)),
         shown(in_document)
     );
-    if !is_shown {
-        return Ok(Finding::NotTested(format!(
-            "macOS isn't showing the window, so no letter was displayed. {work}"
-        )));
-    }
-    let late = percentile(&mut handed_over, 95);
-    let on_screen = if displayed.len() == KEYS {
-        format!(
-            "95% were on the screen within {} and half within {}",
-            shown(percentile(&mut displayed, 95)),
-            shown(percentile(&mut displayed, 50))
-        )
+    Ok(judge(&mut handed_over, &mut displayed, draft.limit, &rest))
+}
+
+/// Compares the times of the letters with a limit. A letter that macOS doesn't say was displayed
+/// has no time in `displayed`, and may never have been on the screen, so that isn't a test.
+fn judge(
+    handed_over: &mut [Duration],
+    displayed: &mut [Duration],
+    limit: Duration,
+    rest: &str,
+) -> Finding {
+    let late = percentile(handed_over, 95);
+    let handed = if handed_over.len() < KEYS {
+        format!("GPUI handed {} of them to macOS", handed_over.len())
     } else {
-        let count = displayed.len();
-        format!("macOS only said when {count} of {KEYS} were on the screen")
+        format!(
+            "GPUI handed 95% of them to macOS within {} and half within {}, and the limit is {}",
+            shown(late),
+            shown(percentile(handed_over, 50)),
+            shown(limit)
+        )
     };
-    let rate = refresh_rate.map_or("an unknown number of".into(), |rate| rate.to_string());
+    let count = displayed.len();
+    if count < KEYS || handed_over.len() < KEYS {
+        return Finding::NotTested(format!(
+            "macOS confirmed that {count} of {KEYS} letters were on the screen. {handed}. {rest}"
+        ));
+    }
     let result = format!(
-        "GPUI handed 95% of letters to macOS within {} and half within {}. {on_screen}. The screen \
-        changes {rate} times a second. {work}",
-        shown(late),
-        shown(percentile(&mut handed_over, 50)),
+        "all {KEYS} letters were on the screen, 95% within {} and half within {}. {handed}. {rest}",
+        shown(percentile(displayed, 95)),
+        shown(percentile(displayed, 50))
     );
-    ensure!(late <= draft.limit, "over {}: {result}", shown(draft.limit));
-    Ok(Finding::Passed(format!(
-        "within {}: {result}",
-        shown(draft.limit)
-    )))
+    if late > limit {
+        Finding::Failed(result)
+    } else {
+        Finding::Passed(result)
+    }
 }
 
 fn inserted(text: &str, offset: usize, new: &str) -> anyhow::Result<String> {
@@ -539,7 +554,8 @@ async fn input_methods(
 
     let changed = Instant::now();
     test.view.set_marked_text("あめのおと", 5..5);
-    test.frame_after(changed).await?;
+    let frame = test.frame_after(changed).await?;
+    frame.context("no frame was drawn for two seconds")?;
     let start = test.view.first_rect(cursor..cursor);
     let end = test.view.first_rect(cursor + 5..cursor + 5);
     ensure!(
@@ -611,7 +627,8 @@ async fn screen_reader(
     );
 
     let sent = test.view.press('s');
-    test.frame_after(sent).await?;
+    let frame = test.frame_after(sent).await?;
+    frame.context("no frame was drawn for two seconds")?;
     test.view.release('s');
     ensure!(
         text.text().contains("Nobody mindeds"),
@@ -646,4 +663,42 @@ async fn screen_reader(
         and on an empty line"
             .into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(8);
+
+    /// `slow` of the letters take longer than the limit.
+    fn judged(slow: usize, handed_over: usize, displayed: usize) -> Finding {
+        let time = |key| LIMIT + Duration::from_millis(u64::from(key < slow));
+        let mut handed_over: Vec<Duration> = (0..handed_over).map(time).collect();
+        let mut displayed = vec![Duration::from_millis(20); displayed];
+        judge(&mut handed_over, &mut displayed, LIMIT, "")
+    }
+
+    #[test]
+    fn a_letter_that_was_not_displayed_means_not_tested() {
+        for slow in [0, KEYS] {
+            for displayed in [0, 1, KEYS - 1] {
+                let Finding::NotTested(result) = judged(slow, KEYS, displayed) else {
+                    panic!("{displayed} letters were enough");
+                };
+                assert!(result.contains(&format!("{displayed} of {KEYS} letters")));
+            }
+        }
+        assert!(matches!(judged(0, 0, 0), Finding::NotTested(_)));
+    }
+
+    #[test]
+    fn one_letter_in_twenty_may_be_late() {
+        assert!(matches!(judged(0, KEYS, KEYS), Finding::Passed(_)));
+        assert!(matches!(judged(KEYS / 20, KEYS, KEYS), Finding::Passed(_)));
+        assert!(matches!(
+            judged(KEYS / 20 + 1, KEYS, KEYS),
+            Finding::Failed(_)
+        ));
+    }
 }

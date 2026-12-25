@@ -38,13 +38,28 @@ fn displayed_frames() -> MutexGuard<'static, Vec<(Instant, Instant)>> {
     DISPLAYED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// When the screen showed the frame that GPUI handed to macOS between these times. `None` if it
-/// hasn't yet.
+/// When the screen showed the frame that GPUI handed to macOS between these times. `None` if macOS
+/// hasn't said that it did.
 pub fn displayed((start, end): (Instant, Instant)) -> Option<Instant> {
     let frames = displayed_frames();
     let mut frames = frames.iter();
     let frame = frames.find(|(started, _)| (start..=end).contains(started));
     frame.map(|(_, displayed)| *displayed)
+}
+
+/// Turns a frame's `presentedTime` into an `Instant`, given what both clocks say now. macOS may
+/// give a time that's still to come. It gives zero for a frame that was never displayed.
+fn displayed_at(presented: f64, clock: f64, now: Instant) -> Option<Instant> {
+    if presented <= 0. {
+        return None;
+    }
+    let ago = clock - presented;
+    let difference = Duration::try_from_secs_f64(ago.abs()).ok()?;
+    if ago < 0. {
+        now.checked_add(difference)
+    } else {
+        now.checked_sub(difference)
+    }
 }
 
 /// Overrides `nextDrawable`, which GPUI's renderer calls once for each frame.
@@ -58,12 +73,8 @@ extern "C-unwind" fn next_drawable(layer: &AnyObject, _: Sel) -> *mut AnyObject 
         if let Some(drawable) = drawable.as_ref() {
             let handler = RcBlock::new(move |drawable: NonNull<AnyObject>| {
                 let time: f64 = msg_send![drawable.as_ref(), presentedTime];
-                // It's zero for a frame that was never displayed.
-                if time > 0. {
-                    let ago = Duration::try_from_secs_f64(CACurrentMediaTime() - time);
-                    let displayed = Instant::now().checked_sub(ago.unwrap_or_default());
-                    displayed_frames().extend(displayed.map(|displayed| (started, displayed)));
-                }
+                let displayed = displayed_at(time, CACurrentMediaTime(), Instant::now());
+                displayed_frames().extend(displayed.map(|displayed| (started, displayed)));
             });
             let _: () = msg_send![drawable, addPresentedHandler: &*handler];
         }
@@ -328,4 +339,25 @@ fn key_code(character: char) -> u16 {
         .ok()
         .and_then(|index| LETTERS.get(index));
     code.copied().unwrap_or(SPACE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_display_time_can_be_before_or_after_now() {
+        let now = Instant::now();
+        let quarter = Duration::from_millis(250);
+        assert_eq!(displayed_at(99.75, 100., now), Some(now - quarter));
+        assert_eq!(displayed_at(100., 100., now), Some(now));
+        assert_eq!(displayed_at(100.25, 100., now), Some(now + quarter));
+    }
+
+    #[test]
+    fn a_frame_without_a_display_time_was_not_displayed() {
+        for presented in [0., -1., f64::NAN, f64::INFINITY] {
+            assert_eq!(displayed_at(presented, 100., Instant::now()), None);
+        }
+    }
 }
