@@ -88,6 +88,8 @@ pub fn space_code(shown: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Miss {
     Nothing,
+    /// A space inside some formatting or a link doesn't have it.
+    Space,
     /// Some punctuation has less than it should.
     Punctuation,
     /// Some of what was just typed.
@@ -157,6 +159,32 @@ impl Screen {
     }
 
     /// How many letters come before a place in the source.
+    /// How often some formatting ends between two characters and starts again.
+    pub fn split_words(&self) -> usize {
+        let pairs = self.letters.iter().zip(self.letters.iter().skip(1));
+        let splits = pairs.map(|(before, after)| {
+            let is_word = before.block == after.block && !before.is_space() && !after.is_space();
+            let between = before.source.end..after.source.start;
+            let between = self.text.get(between).filter(|_| is_word).unwrap_or("");
+            let changes = |format| {
+                usize::from(before.formats.contains(format) != after.formats.contains(format))
+            };
+            let extra = |symbols: &[char], needed: usize| {
+                let count = between.matches(symbols).count();
+                count.saturating_sub(needed)
+            };
+            let bold = changes(Format::Bold).saturating_mul(2);
+            let stars = extra(&['*', '_'], bold.saturating_add(changes(Format::Italic)));
+            let tildes = extra(&['~'], changes(Format::Strikethrough).saturating_mul(2));
+            // Fewer symbols than these can be formatting inside the same formatting, and so can two
+            // stars alone.
+            usize::from(stars > 1 && between != "**")
+                .saturating_add(usize::from(stars > 5))
+                .saturating_add(usize::from(tildes > 3))
+        });
+        splits.sum()
+    }
+
     pub fn index_at(&self, offset: usize) -> usize {
         self.index_of(self.view.screen_position(offset), offset)
     }
@@ -439,8 +467,8 @@ pub fn holds_formatting(kind: &BlockKind) -> bool {
 /// Compares the letters on screen with the ones that should be there. `typed` says which of those
 /// are new.
 ///
-/// Returns `None` if they aren't the same words, links and images. Spaces can have any formatting,
-/// because markdown can't always give them the right one.
+/// Returns `None` if they aren't the same words, links and images. A space at the start or end of
+/// some formatting can have any, because markdown can't have one there.
 pub fn miss(
     intended: &[Letter],
     typed: &Range<usize>,
@@ -450,6 +478,8 @@ pub fn miss(
     if intended.len() != actual.len() {
         return None;
     }
+    let all = intended;
+    let every_actual = actual;
     let mut character = String::new();
     let mut last: Option<(&Letter, &Letter)> = None;
     let mut is_punctuation = false;
@@ -492,7 +522,15 @@ pub fn miss(
             return None;
         }
         if intended.is_space() {
-            return Some(worst);
+            if joins_links(all, every_actual, index) {
+                return None;
+            }
+            let is_inside = is_lost_inside(all, index, actual);
+            return Some(if is_inside {
+                worst.max(Miss::Space)
+            } else {
+                worst
+            });
         }
         let is_cut = intended.kind == LetterKind::Cut;
         let is_same_kind = intended.kind == actual.kind
@@ -525,6 +563,44 @@ pub fn miss(
             Miss::Letters
         }))
     })
+}
+
+/// Whether a space lost some formatting or a link that the letters on both sides of it should have.
+fn is_lost_inside(intended: &[Letter], index: usize, actual: &Letter) -> bool {
+    let is_text = |letter: &&Letter| !letter.is_space() || letter.shown == "\n";
+    let above = intended.iter().take(index).rfind(is_text);
+    let below = intended.iter().skip(index).find(is_text);
+    let Some((above, below)) = above.zip(below) else {
+        return false;
+    };
+    let is_line = above.shown != "\n" && below.shown != "\n" && actual.shown != "\n";
+    let is_lost = |format: &Format| {
+        above.formats.contains(*format)
+            && below.formats.contains(*format)
+            && intended
+                .get(index)
+                .is_some_and(|space| space.formats.contains(*format))
+            && !actual.formats.contains(*format)
+    };
+    let is_split = above.link.is_some() && above.link == below.link && actual.link.is_none();
+    is_line && (is_split || Format::ALL.iter().any(is_lost))
+}
+
+/// Whether two links with a space between them became one.
+fn joins_links(intended: &[Letter], actual: &[Letter], index: usize) -> bool {
+    let is_text = |letter: &Letter| !letter.is_space();
+    let above = intended.iter().take(index).rposition(is_text);
+    let below = intended.iter().skip(index).position(is_text);
+    let below = below.map(|below| index.saturating_add(below));
+    let link = |letters: &[Letter], index: Option<usize>| {
+        let letter = letters.get(index?)?;
+        letter.link.as_ref().map(|(link, _)| (letter.block, *link))
+    };
+    let is_one = |letters| {
+        let above = link(letters, above);
+        above.is_some() && above == link(letters, below)
+    };
+    is_one(actual) && !is_one(intended)
 }
 
 pub fn describe(letters: &[Letter]) -> String {

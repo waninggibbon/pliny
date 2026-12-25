@@ -382,10 +382,21 @@ impl Checker {
         step.check_other_sections(sections.clone())?;
         for (before, after, selected) in &screens {
             let intended = intended(before, selected);
-            let is_right = screen::miss(&intended, &(0..0), &after.letters, false)
-                == Some(Miss::Nothing)
-                && before.kinds().eq(after.kinds());
-            ensure!(is_right, "{}", difference(&intended, after));
+            let miss_of = |screen: &Screen| {
+                let miss = screen::miss(&intended, &(0..0), &screen.letters, false);
+                miss.filter(|_| before.kinds().eq(screen.kinds()))
+            };
+            let miss = miss_of(after).filter(|miss| *miss <= Miss::Space);
+            ensure!(miss.is_some(), "{}", difference(&intended, after));
+            if miss == Some(Miss::Space) {
+                let better =
+                    search::find_better(before, after, &intended, selected, miss, miss_of)?;
+                ensure!(
+                    better.is_none(),
+                    "{}\n\nand {better:?} is better",
+                    difference(&intended, after)
+                );
+            }
             check_code_lines(before, after)?;
         }
         let words = |document: &Document, selection: Selection| -> Result<Vec<String>> {
@@ -724,8 +735,16 @@ impl Checker {
         let after = state.screen;
         let is_raw = raw.iter().any(|raw| raw.screen.text == after.text);
         let miss_of = |screen: &Screen| intent.miss(screen);
-        let better =
-            |miss| search::find_better(&edit.before, &intent.letters, &intent.near, miss, miss_of);
+        let better = |miss| {
+            search::find_better(
+                &edit.before,
+                after,
+                &intent.letters,
+                &intent.near,
+                miss,
+                miss_of,
+            )
+        };
         let Some(fit) = intent.fit(state) else {
             if is_raw && (edit.is_faded || edit.makes_indented_code(after)) {
                 let mut raw = raw.iter().filter(|raw| raw.screen.text == after.text);
@@ -763,7 +782,7 @@ impl Checker {
         }
         intent.check_formatting(edit, &fit, after)?;
         match fit.miss {
-            Miss::Nothing => {}
+            Miss::Nothing | Miss::Space => {}
             Miss::Punctuation => count(&mut self.tally.punctuation),
             Miss::Typed => count(&mut self.tally.unformatted),
             Miss::Letters => count(&mut self.tally.others),
@@ -2053,7 +2072,8 @@ impl Intent {
                 .min()
         };
         let miss = Some(fit.miss);
-        let better = search::find_better(&edit.before, &fit.letters, &fit.near, miss, miss_of)?;
+        let better =
+            search::find_better(&edit.before, after, &fit.letters, &fit.near, miss, miss_of)?;
         if let Some(better) = better {
             bail!(
                 "{}\n\nand {better:?} is better",
@@ -2166,11 +2186,11 @@ fn can_format(
             let miss = screen::miss(&letters, &(0..0), &screen.letters, false);
             miss.filter(|_| before.kinds().eq(screen.kinds()))
         };
-        if is_right(before) == Some(Miss::Nothing) {
+        if is_right(before).is_some_and(|miss| miss <= Miss::Space) {
             continue;
         }
         let miss = Some(Miss::Punctuation);
-        if search::find_better(before, &letters, &near, miss, is_right)?.is_none() {
+        if search::find_better(before, before, &letters, &near, miss, is_right)?.is_none() {
             return Ok(false);
         }
     }
@@ -2551,6 +2571,11 @@ mod tests {
                 "**one⟦⟧**two\n> edit.type \"'\"\n**one**'⟦⟧two",
                 ViewMode::Hidden,
             ),
+            // The space could only be italic too if that ended inside a word and started again.
+            (
+                "*one t⟦wo* three⟧\n> format.bold\n*one t**⟦wo*** **three⟧**",
+                ViewMode::Hidden,
+            ),
             // Symbols without any text left between them can go.
             (
                 "- **⟦one⟧**\n  - two\n> edit.backspace\n- ⟦⟧\n  - two",
@@ -2638,6 +2663,21 @@ mod tests {
                 "**one⟦⟧** two\n> edit.type \".\"\n**one**.⟦⟧ two",
                 ViewMode::Hidden,
                 "is better",
+            ),
+            (
+                "~~one⟦⟧two~~ x\n> edit.type \" \"\n~~one~~ ⟦⟧~~two~~ x",
+                ViewMode::Hidden,
+                "is better",
+            ),
+            (
+                "[one⟦⟧two](a) x\n> edit.type \" \"\n[one](a) ⟦⟧[two](a) x",
+                ViewMode::Hidden,
+                "is better",
+            ),
+            (
+                "[one⟦-⟧](a)[two](a) x\n> edit.type \" \"\n[one ⟦⟧two](a) x",
+                ViewMode::Hidden,
+                "it should show",
             ),
             (
                 "one⟦⟧ two\n> edit.type \"x\"\nonex⟦⟧ too",

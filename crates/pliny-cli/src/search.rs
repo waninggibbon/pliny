@@ -12,10 +12,14 @@ const MOST_ASSIGNMENTS: usize = 200;
 /// Looks for markdown that gives some letters more of their formatting than `miss`, by trying
 /// symbols around the formatted text near the change and parsing each result.
 ///
+/// A space isn't worth ending some formatting inside a word and starting it again, so that only
+/// counts if `after` does so as often.
+///
 /// It knows nothing of the parser's rules or of how the editor chooses symbols, so it can show
 /// that the editor missed something. It's slow, and only runs when an edit loses formatting.
 pub fn find_better(
     before: &Screen,
+    after: &Screen,
     intended: &[Letter],
     near: &Range<usize>,
     miss: Option<Miss>,
@@ -25,6 +29,7 @@ pub fn find_better(
         return Ok(None);
     };
     let mut tries = MOST_TRIES;
+    let split_words = after.split_words();
     for formats in part.assignments(miss).into_iter().take(MOST_ASSIGNMENTS) {
         let mut writer = Writer {
             part: &part,
@@ -32,7 +37,11 @@ pub fn find_better(
             found: None,
             tries: &mut tries,
             is_better: |text: &str| {
-                let found = miss_of(&Screen::of_text(text)?);
+                let screen = Screen::of_text(text)?;
+                let found = miss_of(&screen);
+                if miss == Some(Miss::Space) && screen.split_words() > split_words {
+                    return Ok(false);
+                }
                 Ok(found.is_some_and(|found| miss.is_none_or(|miss| found < miss)))
             },
         };

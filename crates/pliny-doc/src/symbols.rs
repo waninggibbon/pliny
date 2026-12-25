@@ -143,6 +143,8 @@ struct Cost {
     loss: Loss,
     /// Formats that end and start again inside a word.
     split_words: u32,
+    /// Spaces that lose formatting that they're in the middle of.
+    lost_spaces: u32,
     wrong_spaces: u32,
     symbols: u32,
     /// Counts symbols that aren't in their usual order, which is strikethrough outside bold and
@@ -159,6 +161,7 @@ impl Cost {
                 punctuation: self.loss.punctuation + other.loss.punctuation,
             },
             split_words: self.split_words + other.split_words,
+            lost_spaces: self.lost_spaces + other.lost_spaces,
             wrong_spaces: self.wrong_spaces + other.wrong_spaces,
             symbols: self.symbols + other.symbols,
             disorder: self.disorder + other.disorder,
@@ -422,6 +425,8 @@ struct Letter {
     beside: Formats,
     is_code: bool,
     is_space: bool,
+    /// The formats that a space is in the middle of.
+    inside: Formats,
     is_typed: bool,
     is_punctuation: bool,
     must_be_plain: bool,
@@ -442,6 +447,7 @@ impl Letter {
         let mut cost = Cost::default();
         if self.is_space {
             cost.wrong_spaces = wrong;
+            cost.lost_spaces = self.inside.without_all(formats).count();
         } else if self.is_punctuation && extra == 0 {
             cost.loss.punctuation = wrong;
         } else if self.is_typed {
@@ -549,6 +555,7 @@ fn steps(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Vec<Ste
             beside: formats_at(index.checked_sub(1)).union(formats_at(index.checked_add(1))),
             is_code: is_code(inline, index),
             is_space: atom.is_space(),
+            inside: inline.formats_inside(index).without(Format::Code),
             is_typed: typed.contains(&index),
             is_punctuation: atom.is_punctuation(),
             must_be_plain: inline.ends_paragraph(index),

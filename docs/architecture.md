@@ -73,7 +73,7 @@ Each is tried without blank lines first, then with one above or below what chang
 
 **If nothing gives the plan, formatting goes before words do.** Pliny first puts fences around any indented code beside the edit, because that moves without changing the list items near it. Then it tries again without the formatting and links in the blocks that change, and then lets those blocks become other kinds. In all of these no word is lost, no symbol shows and no other block changes. A deletion across blocks that still doesn't work is done in steps, first what's selected of code and raw source, then the rest without joining the first and last block. If that fails too, a deletion does nothing and says so, so the app can tell the writer. What you type always goes in.
 
-**Markdown can't express all formatting.** For example, `**"one"**two` isn't bold. A formatting command that hits such a limit changes nothing and says so, even if only one of several sections has the problem. Typing always goes in. If it can't have the right formatting, punctuation loses some first, then the typed text, and then as few other letters as possible.
+**Markdown can't express all formatting.** For example, `**"one"**two` isn't bold. A formatting command that hits such a limit changes nothing and says so, even if only one of several sections has the problem. Typing always goes in. If it can't have the right formatting, punctuation loses some first, then the typed text, and then as few other letters as possible. A space between two words keeps the formatting that both have, unless that would take symbols inside a word that are only there for the space. For example, bold on the last two words of `*one two* three` gives `*one* ***two* three**`.
 
 Rules that hidden mode needs:
 
@@ -282,7 +282,7 @@ The check lets the screen differ from what the writer asked for only in these ca
 - **Faded mode.** The writer edits the source itself, so it only has to change as typed.
 - **A tab or four spaces at the start of a paragraph.** They turn it into code, as in other markdown editors.
 - **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into any kind of block, but its text has to stay.
-- **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some.
+- **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some. So can a space, if the only better way has more formatting that ends inside a word and starts again. Spaces at the start or end of some formatting can have it or not.
 
 **Some edits still go wrong.** On new drafts, 20 of 18,150 in prose (1 in 908), 17 of 28,350 in Japanese (1 in 1,668) and 306 of 17,100 in hard text (1 in 56) failed the check. The limit is 1 in 1,000, so Japanese meets it, prose is just short of it and hard text is far from it. `cargo xtask check` fails on 11 of its 1,200 drafts: one in prose and 10 in hard text. Every undo was exact.
 

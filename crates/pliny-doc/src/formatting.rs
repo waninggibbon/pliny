@@ -1165,7 +1165,15 @@ impl Section {
             let attempt = self.attempt(rewrite, &rewrite.wanted, written, true).ok()?;
             Some((rewrite.clone(), gaps, attempt))
         });
-        let (rewrite, gaps, literal) = match attempts.next() {
+        let mut without_spaces = None;
+        let kept = attempts.find_map(|found| match self.lost_spaces(rewrite, &found.2) {
+            0 => Some(found),
+            lost => {
+                without_spaces.get_or_insert((lost, found));
+                None
+            }
+        });
+        let (rewrite, gaps, literal) = match kept {
             Some(found) => found,
             None => {
                 let mut stops = draft.stops_before(removed.start);
@@ -1177,14 +1185,27 @@ impl Section {
                     Some((rewrite, gaps, attempt, loss))
                 };
                 let mut written = write(rewrite.clone());
-                let has_loss = |(.., loss): &(_, _, _, Loss)| *loss != Loss::default();
-                if written.as_ref().is_none_or(has_loss) {
+                let loss = |(rewrite, _, attempt, loss): &(Rewrite<'_>, _, Attempt, Loss)| {
+                    (*loss, self.lost_spaces(rewrite, attempt))
+                };
+                let nothing = (Loss::default(), 0);
+                if written
+                    .as_ref()
+                    .is_none_or(|written| loss(written) != nothing)
+                {
                     let other = rewrite.leave_spaces().and_then(write);
                     let all = written.into_iter().chain(other);
-                    written = all.min_by_key(|(.., loss)| *loss);
+                    written = all.min_by_key(loss);
                 }
-                let (rewrite, gaps, attempt, _) = written?;
-                (rewrite, gaps, attempt)
+                let best = written.as_ref().map(loss);
+                let is_better = |lost| best.is_some_and(|best| best < (Loss::default(), lost));
+                match without_spaces.filter(|(lost, _)| !is_better(*lost)) {
+                    Some((_, found)) => found,
+                    None => {
+                        let (rewrite, gaps, attempt, _) = written?;
+                        (rewrite, gaps, attempt)
+                    }
+                }
             }
         };
 
@@ -1208,6 +1229,27 @@ impl Section {
             substitution,
             formats: Some(formats),
         })
+    }
+
+    /// How many spaces in the middle of formatting or a link don't have it. The ones before new
+    /// text that only get its formatting now can do without.
+    fn lost_spaces(&self, rewrite: &Rewrite<'_>, attempt: &Attempt) -> usize {
+        let plan = rewrite.plan;
+        let wanted = &plan.wanted;
+        let after = self.with_region(rewrite, &attempt.written);
+        let is_lost = |(index, atom): &(usize, &Range<usize>)| {
+            let formats = wanted.formats_inside(*index);
+            let old = plan.draft.atoms.get(*index);
+            let old = old.filter(|_| plan.spaces.contains(index));
+            let formats = old.map_or(formats, |old| old.formats.intersection(formats));
+            let link = wanted.link_inside(*index);
+            (formats != Formats::default() || link.is_some())
+                && after.span_at(atom.start).is_some_and(|span| {
+                    formats.without_all(span.formats).count() > 0
+                        || link.is_some() && span.link.is_none()
+                })
+        };
+        attempt.atoms.iter().enumerate().filter(is_lost).count()
     }
 
     /// The markdown as it was typed, if that makes the parser read what ends at the cursor as
@@ -1764,14 +1806,16 @@ impl Section {
                 })
         };
         for (index, draft, atoms) in self.formatted_blocks(range) {
-            let selected = draft.atoms.get(atoms.clone())?;
-            let is_wrong =
-                |atom: &Atom| atom.counts_for(format) && atom.formats.contains(format) != is_on;
-            if !selected.iter().any(is_wrong) {
-                continue;
-            }
             let mut wanted = draft.clone();
             wanted.set_format(&atoms, format, is_on);
+            let selected = draft.atoms.iter().enumerate().skip(atoms.start);
+            let is_wrong = |(index, atom): (usize, &Atom)| {
+                atom.formats.contains(format) != is_on
+                    && (atom.counts_for(format) || wanted.formats_inside(index).contains(format))
+            };
+            if !selected.take(atoms.len()).any(is_wrong) {
+                continue;
+            }
             let plan = self.plan_to_format(index..index + 1, wanted, atoms.clone())?;
             let frame = self.frame(&plan, Symbols::Left, &[], &[]);
             let needs_leeway = Cell::new(false);

@@ -302,3 +302,21 @@ Typing a space after a quote symbol in faded mode
 >⟦⟧
 > edit.type " "
 >⟨U+0020⟩⟦⟧
+⟨script⟩
+A space typed where bold meets bold italic keeps both bold
+
+**one⟦⟧*****two*** three
+> edit.type " "
+**one ⟦⟧*two*** three
+⟨script⟩
+A space typed between two struck words stays struck when only one is bold
+
+~~**one**⟦⟧two~~ three
+> edit.type " "
+~~**one** ⟦⟧two~~ three
+⟨script⟩
+A space typed in a link between bold and other text keeps it one link
+
+[**one**⟦⟧two](a.md) three
+> edit.type " "
+[**one** ⟦⟧two](a.md) three

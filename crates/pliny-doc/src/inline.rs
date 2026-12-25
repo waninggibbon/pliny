@@ -578,6 +578,35 @@ impl Inline {
         start.map_or(0, |start| start + 1)..end.map_or(self.atoms.len(), |end| near.end + end)
     }
 
+    /// The formats of a space that the characters on both sides of it have too. There are none at
+    /// the start or end of a line.
+    pub fn formats_inside(&self, index: usize) -> Formats {
+        self.around_space(index)
+            .map_or(Formats::default(), |[above, space, below]| {
+                let around = above.formats.intersection(below.formats);
+                space.formats.intersection(around)
+            })
+    }
+
+    /// The link that a space is in the middle of.
+    pub fn link_inside(&self, index: usize) -> Option<usize> {
+        let [above, space, below] = self.around_space(index)?;
+        space
+            .link
+            .filter(|_| above.link == space.link && below.link == space.link)
+    }
+
+    /// The characters on both sides of the spaces at a place on one line, with one of the spaces
+    /// between them.
+    fn around_space(&self, index: usize) -> Option<[&Atom; 3]> {
+        let space = self.atoms.get(index).filter(|atom| atom.is_space())?;
+        let is_end = |atom: &&Atom| !atom.is_space() || atom.is_break();
+        let above = self.atoms.iter().take(index).rfind(is_end)?;
+        let below = self.atoms.iter().skip(index).find(is_end)?;
+        let is_line = !above.is_break() && !below.is_break();
+        is_line.then_some([above, space, below])
+    }
+
     /// Whether a place has a footnote reference before it and a link after it. Markdown reads the
     /// brackets of the two as one link, so nothing keeps both.
     pub fn is_between_note_and_link(&self, place: usize) -> bool {
