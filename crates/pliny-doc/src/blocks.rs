@@ -371,7 +371,8 @@ impl Section {
             main.containers.clone()
         } else {
             let start = self.blocks.get(first + 1)?.source.start;
-            without_emptied(&below.containers, start)
+            let containers = without_emptied(&below.containers, start);
+            self.renumbered(&containers, first + 1..last)
         };
         // An emptied line beside a block that stays doesn't need to.
         let is_above_empty = has_place && !has_text && !has_symbols && !kept.is_empty();
@@ -1057,7 +1058,7 @@ impl Section {
     /// of the first one.
     fn renumbered(&self, containers: &[Container], gone: Range<usize>) -> Vec<Container> {
         let mut containers = containers.to_vec();
-        let depth = containers.len().saturating_sub(1);
+        let depth = containers.iter().rposition(has_marker).unwrap_or(0);
         if let Some(Container {
             kind:
                 ContainerKind::Item {
@@ -1065,7 +1066,7 @@ impl Section {
                     ..
                 },
             ..
-        }) = containers.last_mut()
+        }) = containers.get_mut(depth)
         {
             let mut numbers = gone.filter_map(|index| {
                 let container = self.blocks.get(index)?.containers.get(depth)?;

@@ -485,3 +485,19 @@ one[^1][^2] two[^1]⟦⟧**[f](a.md)**
 [^1]: three
 
 [^2]: four
+⟨script⟩
+Code that is all that's left of a numbered item gets the next number
+
+1. one⟦two
+2. three
+3. four
+   ```
+   fi⟧ve
+   ```
+4. six
+> edit.delete
+1. one⟦⟧
+2. ```
+   ve
+   ```
+4. six

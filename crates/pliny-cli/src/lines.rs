@@ -363,6 +363,13 @@ impl Plan {
             can_leave: false,
             can_go: false,
         };
+        // The last line, if it stays apart from the first.
+        let line_below = |mut line: Line| {
+            let gone = old.get(first.saturating_add(1)..last).unwrap_or(&[]);
+            leave_items(&mut line, gone);
+            renumber(&mut line, gone);
+            line
+        };
         let is_selection = first != last;
         let above_goes = !above.can_join() && is_whole(&above.block);
         let below_goes = !below.can_join() && is_whole(&below.block);
@@ -476,7 +483,8 @@ impl Plan {
                     line.can_go = true;
                 }
                 push_cells(&mut lines, &old, first..last, &is_whole);
-                lines.push(planned(with(below, tail), Some(false)));
+                let line = with(below, tail);
+                lines.push(planned(line_below(line), Some(false)));
             }
         } else {
             let index = lines.len();
@@ -565,9 +573,7 @@ impl Plan {
                 push_cells(&mut lines, &old, first..last, &is_whole);
             }
             if !takes_tail && !below_goes {
-                let mut line = with(below, tail);
-                let gone = old.get(first.saturating_add(1)..last).unwrap_or(&[]);
-                leave_items(&mut line, gone);
+                let line = line_below(with(below, tail));
                 kept = Some(line.containers.clone());
                 lines.push(Planned {
                     can_go: true,
@@ -1316,8 +1322,9 @@ fn leave_items(line: &mut Line, gone: &[Line]) {
 
 /// Gives a numbered item the number of the first one in its list that goes.
 fn renumber(line: &mut Line, gone: &[Line]) {
-    let parents = line.containers.len().saturating_sub(1);
-    let Some(last) = line.containers.last_mut() else {
+    let is_marker = |container: &Container| starts_with_marker(&container.kind);
+    let parents = line.containers.iter().rposition(is_marker).unwrap_or(0);
+    let Some(last) = line.containers.get_mut(parents) else {
         return;
     };
     let ContainerKind::Item {
