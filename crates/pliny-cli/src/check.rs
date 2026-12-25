@@ -1113,12 +1113,8 @@ fn check_several(
         .is_some_and(|block| has_own_text(block) && !edit.is_whole(block));
     let intent = edit.intent(formats, link, is_source, after)?;
     let fit = intent.fit(state);
-    // The search can't write code and other text that shows as it is.
-    let has_source = |fit: &Fit| {
-        let mut letters = fit.letters.iter();
-        letters.any(|letter| letter.kind == LetterKind::Fixed)
-    };
-    let fit = fit.filter(|fit| fit.miss <= Miss::Typed || !has_source(fit));
+    let can_search = |fit: &Fit| search::can_write(&fit.letters, &fit.near);
+    let fit = fit.filter(|fit| fit.miss <= Miss::Typed || can_search(fit));
     let Some(fit) = fit else {
         bail!("{}", intent.difference(after));
     };

@@ -21,13 +21,7 @@ pub fn find_better(
     miss: Option<Miss>,
     miss_of: impl Fn(&Screen) -> Option<Miss>,
 ) -> Result<Option<String>> {
-    let is_plain = |letter: &Letter| letter.is_plain();
-    let start = intended.iter().take(near.start).rposition(is_plain);
-    let start = start.map_or(0, |start| start.saturating_add(1));
-    let rest = intended.iter().skip(near.end);
-    let end = rest.clone().position(is_plain).unwrap_or(rest.len());
-    let end = near.end.saturating_add(end);
-    let Some(part) = Part::new(before, intended, start..end, near)? else {
+    let Some(part) = Part::new(before, intended, formatted_around(intended, near), near)? else {
         return Ok(None);
     };
     let mut tries = MOST_TRIES;
@@ -48,6 +42,26 @@ pub fn find_better(
         }
     }
     Ok(None)
+}
+
+/// Whether [`find_better`] can write the text near a change. It can't if some of that is code or
+/// raw source.
+pub fn can_write(letters: &[Letter], near: &Range<usize>) -> bool {
+    let mut letters = letters
+        .get(formatted_around(letters, near))
+        .into_iter()
+        .flatten();
+    letters.all(|letter| letter.kind != LetterKind::Fixed)
+}
+
+/// The letters near a change, and the ones on both sides for as long as they have formatting.
+fn formatted_around(letters: &[Letter], near: &Range<usize>) -> Range<usize> {
+    let is_plain = |letter: &Letter| letter.is_plain();
+    let start = letters.iter().take(near.start).rposition(is_plain);
+    let start = start.map_or(0, |start| start.saturating_add(1));
+    let rest = letters.iter().skip(near.end);
+    let end = rest.clone().position(is_plain).unwrap_or(rest.len());
+    start..near.end.saturating_add(end)
 }
 
 /// Letters that change formatting together.

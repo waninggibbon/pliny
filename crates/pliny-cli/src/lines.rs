@@ -838,13 +838,19 @@ impl Plan {
         let mut plan = self.clone();
         let cursor = plan.cursor.0;
         // Spaces on a blank line show only if that isn't in a list item.
-        let mut blanks = actual.iter().filter(|line| line.is_blank());
+        let old_blanks = groups(&self.lines, |planned| planned.line.is_blank());
+        let new_blanks = groups(actual, Line::is_blank);
+        let pairs = old_blanks.iter().zip(&new_blanks);
+        let mut blanks = pairs.flat_map(|((old, _), (new, _))| {
+            let new = new.iter().copied().map(Some);
+            new.chain(std::iter::repeat(None)).take(old.len())
+        });
         for (index, planned) in plan.lines.iter_mut().enumerate() {
             if !planned.line.is_blank() {
                 continue;
             }
             let letters = &mut planned.line.letters;
-            match blanks.next() {
+            match blanks.next().flatten() {
                 Some(line) if index != cursor => letters.clone_from(&line.letters),
                 Some(line)
                     if (self.typed == 0 || line.letters.iter().all(|letter| letter.is_hidden))

@@ -274,3 +274,15 @@ A wide space at the start of a line isn't indentation
 
   a⟦⟧
   ⟨U+3000⟩二
+⟨script⟩
+Typing after a scene break above text that ends in a line with a space
+
+---⟦⟧
+one
+⟨U+0020⟩
+> edit.type "x"
+---
+x⟦⟧
+
+one
+⟨U+0020⟩
