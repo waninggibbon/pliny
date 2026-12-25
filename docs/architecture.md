@@ -63,12 +63,19 @@ A setting picks the default, and a shortcut switches the current tab. Both modes
 
 **An edit changes only the blocks it touches. (test)** Typing, "toggle bold" or "split this list item" may rewrite the markdown symbols in the paragraphs, lists or tables it touches, so that they say what the writer sees. It doesn't change their words beyond what the writer or an automatic substitution asked for. Every other block keeps its exact bytes, and so does frontmatter unless you edit it.
 
+Pliny first tries the edit with no other changes. Only if that shows the wrong thing does it write the symbols again, for the formatted text around the edit, or for the whole block if that isn't enough. It writes `**`, `*`, `~~` and backticks, whatever was there before. The parser then reads the result, and characters it takes for symbols by mistake get a backslash.
+
+**Markdown can't express all formatting.** For example, `**"one"**two` isn't bold. A formatting command that hits such a limit changes nothing and says so, even if only one of several sections has the problem. Typing always goes in. If it can't have the right formatting, punctuation loses some first, then the typed text, and then as few other letters as possible.
+
 Rules that hidden mode needs:
 
-- Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at their end goes outside them.
-- Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\*\*`. A `*` that formats nothing stays as typed.
+- Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at either end goes outside them. Typing over a selection takes the formatting of its first letter.
+- Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\*\*`. A `*` that formats nothing stays as typed. The same goes for italic, strikethrough, inline code, links, images and character codes such as `&amp;`.
+- Symbols that would start a list, heading or quote stay text when typed, and get a backslash. Faded mode takes them as they are.
 - Markdown doesn't allow bold to end in a space. When you type a space in bold text, the space goes after the closing symbols until the next letter arrives.
-- If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type.
+- If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type. Moving the cursor cancels it.
+- Enter at the start of a heading, list item, quote or table adds a line above it, and Enter at the end of a heading or table adds one below. The symbols stay with their text. Enter inside bold text in a heading ends the bold there and starts it again on the new line.
+- A link needs text other than spaces. Without any, the link goes away.
 
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
@@ -206,13 +213,16 @@ A script starts with a title and a blank line. Another command can follow the te
 | `> edit.type "hello"` | five separate key presses |
 | `> test.select` | the same text follows, with the selection moved |
 | `> test.pause` | the writer pauses |
+| `> test.refused` | nothing changes. The command before it said that markdown can't do it |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
 
 - **Only a dotted name after `> ` is a command,** with or without quoted text after it. Any other `>` line is a markdown quote in the draft. A quote that looks exactly like a command is written with a character code, such as `⟨U+003E⟩ edit.undo`. An unknown command is an error.
 - **Script brackets in a draft need character codes too.**
 - **The line break before a command, a section break or a script break belongs to the script.** A draft that ends in a line break shows an empty line there.
 
-`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does.
+`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting.
+
+**Every command in a script or random edit is also checked against what the writer should see.** The check works out the intended words and formatting from the screen before the command, and parses the result. Blocks the edit doesn't touch have to keep their bytes. When some formatting is missing, or a command says no, the check looks for markdown that would have worked by trying symbols in many places. That search doesn't share code with the editor, and finding a better answer is a failure. It gives up after 3,000 tries, so a pass isn't proof for a long stretch of mixed formatting.
 
 A bug fix starts with a script that fails. The scripts also describe how the editor behaves, and anyone can read them without knowing Rust.
 
