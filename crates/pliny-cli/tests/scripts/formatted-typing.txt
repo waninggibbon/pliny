@@ -860,3 +860,11 @@ one
 one
 
  `t⟦⟧`
+⟨script⟩
+Typing a backtick doesn't make code of text on two lines
+
+one\` two
+three⟦⟧
+> edit.type "`"
+one\` two
+three`⟦⟧

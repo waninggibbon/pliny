@@ -1283,8 +1283,11 @@ impl Section {
                 let moved = index.checked_sub(shorter);
                 moved.is_some_and(|moved| is_same_atom(wanted, index, &actual, moved))
             });
-        let is_done = shorter > 0 && actual.index_at(cursor) + shorter == typed.end;
-        (is_done && !is_half_done && is_only_change).then_some((written, cursor))
+        let end = actual.index_at(cursor);
+        let is_done = shorter > 0 && end + shorter == typed.end;
+        let mut finished = actual.atoms.get(first..end)?.iter();
+        let has_code_break = finished.any(|atom| atom.is_break() && atom.is_code());
+        (is_done && !is_half_done && is_only_change && !has_code_break).then_some((written, cursor))
     }
 
     /// Where the formatting, link, image or character code that ends at a place starts.
