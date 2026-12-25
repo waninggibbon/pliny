@@ -142,12 +142,11 @@ impl Section {
         self.text.try_line_to_byte(line.checked_add(1)?).ok()
     }
 
-    /// Returns the text it replaced.
-    fn replace(&mut self, range: Range<usize>, text: &str) -> Option<String> {
-        let start = self.character_index(range.start)?;
-        let end = self.character_index(range.end)?;
-        let replaced = self.slice(range)?;
-        self.text.try_remove(start..end).ok()?;
+    /// Takes character indexes, not bytes, and returns the text it replaced.
+    fn replace(&mut self, characters: Range<usize>, text: &str) -> Option<String> {
+        let start = characters.start;
+        let replaced = self.text.get_slice(characters.clone())?.to_string();
+        self.text.try_remove(characters).ok()?;
         self.text.try_insert(start, text).ok()?;
         Some(replaced)
     }
@@ -204,6 +203,8 @@ impl Document {
 
     /// Makes every edit in the change, or none of them if it returns an error.
     pub fn apply(&mut self, change: Change) -> Result<(), EditError> {
+        let mut sections = self.sections.clone();
+        let inverse = write(&mut sections, &change)?;
         if change.edits.iter().all(Edit::does_nothing) {
             self.end_run();
             return Ok(());
@@ -215,8 +216,6 @@ impl Document {
             Origin::Typing => Some(Run::Inserting),
             _ => None,
         };
-        let mut sections = self.sections.clone();
-        let inverse = write(&mut sections, &change)?;
         self.sections = sections;
         self.redo.clear();
 
@@ -278,7 +277,9 @@ impl Document {
                 let to = if section == end.section {
                     end.offset
                 } else {
-                    self.section(section)?.text.len_bytes()
+                    self.section(Position { section, offset: 0 })?
+                        .text
+                        .len_bytes()
                 };
                 let text = if section == start.section { text } else { "" };
                 Ok(Edit {
@@ -296,7 +297,7 @@ impl Document {
     /// A character here is what a reader sees as one, such as an emoji made of several code
     /// points or a Windows line ending.
     pub fn previous_character(&self, position: Position) -> Result<Position, EditError> {
-        let section = self.section(position.section)?;
+        let section = self.section(position)?;
         let find = || {
             let Some(before) = position.offset.checked_sub(1) else {
                 return Some(0);
@@ -311,7 +312,7 @@ impl Document {
 
     /// The end of the character after a position, or the same position at the end of a section.
     pub fn next_character(&self, position: Position) -> Result<Position, EditError> {
-        let section = self.section(position.section)?;
+        let section = self.section(position)?;
         let find = || {
             let line = section.slice(position.offset..section.line_end(position.offset)?)?;
             let length = line.graphemes(true).next().map_or(0, str::len);
@@ -323,9 +324,10 @@ impl Document {
 
     /// The line ending that a new line at this position should use.
     ///
-    /// A section with mixed endings gives the one before the position, or else the one after.
+    /// A section with mixed endings gives the one before the position, or else the one after. A
+    /// carriage return alone doesn't count as one.
     pub fn line_ending(&self, position: Position) -> Result<&'static str, EditError> {
-        let section = self.section(position.section)?;
+        let section = self.section(position)?;
         let find = || {
             let line_start = section.line_start(position.offset)?;
             let line = match line_start.checked_sub(1) {
@@ -338,10 +340,10 @@ impl Document {
         Ok(if line.ends_with("\r\n") { "\r\n" } else { "\n" })
     }
 
-    fn section(&self, section: usize) -> Result<&Section, EditError> {
+    fn section(&self, position: Position) -> Result<&Section, EditError> {
         self.sections
-            .get(section)
-            .ok_or(EditError::NoSuchPosition(Position { section, offset: 0 }))
+            .get(position.section)
+            .ok_or(EditError::NoSuchPosition(position))
     }
 }
 
@@ -371,13 +373,24 @@ fn write(sections: &mut [Section], change: &Change) -> Result<Change, EditError>
             .ok_or(EditError::EditsOutOfOrder)?;
         let start = new_end.saturating_add(unchanged);
         let end = start.saturating_add(edit.range.len());
-        let replaced = sections
-            .get_mut(edit.section)
-            .and_then(|section| section.replace(start..end, &edit.text))
-            .ok_or(EditError::NoSuchPosition(Position {
+        let no_position = |offset| {
+            EditError::NoSuchPosition(Position {
                 section: edit.section,
-                offset: edit.range.start,
-            }))?;
+                offset,
+            })
+        };
+        let section = sections
+            .get_mut(edit.section)
+            .ok_or(no_position(edit.range.start))?;
+        let first = section
+            .character_index(start)
+            .ok_or(no_position(edit.range.start))?;
+        let last = section
+            .character_index(end)
+            .ok_or(no_position(edit.range.end))?;
+        let replaced = section
+            .replace(first..last, &edit.text)
+            .ok_or(no_position(edit.range.start))?;
         old_end = edit.range.end;
         new_end = start.saturating_add(edit.text.len());
         edits.push(Edit {
@@ -495,6 +508,14 @@ mod tests {
             (vec![good.clone(), edit(0, 7..7, "x")], no_position(0, 7)),
             (vec![good.clone(), edit(0, 2..3, "x")], no_position(0, 2)),
             (vec![good.clone(), edit(2, 0..0, "x")], no_position(2, 0)),
+            (vec![edit(0, 0..99, "x")], no_position(0, 99)),
+            (vec![good.clone(), edit(0, 1..2, "x")], no_position(0, 2)),
+            (vec![edit(7, 0..0, "")], no_position(7, 0)),
+            (vec![edit(0, 2..2, "")], no_position(0, 2)),
+            (
+                vec![edit(0, Range { start: 4, end: 3 }, "")],
+                Err(EditError::EditsOutOfOrder),
+            ),
             (
                 vec![good.clone(), edit(0, usize::MAX..usize::MAX, "x")],
                 no_position(0, usize::MAX),
@@ -514,9 +535,14 @@ mod tests {
         ] {
             assert_eq!(document.apply(change(edits)), error);
         }
-        let mut outside = change(vec![edit(1, 0..1, "")]);
-        outside.selection_after = Selection::cursor(position(1, 1));
-        assert_eq!(document.apply(outside), no_position(1, 1));
+        for edits in [vec![], vec![edit(1, 0..0, "")], vec![edit(1, 0..1, "")]] {
+            let mut before = change(edits.clone());
+            before.selection_before = Selection::cursor(position(1, 2));
+            assert_eq!(document.apply(before), no_position(1, 2));
+            let mut after = change(edits);
+            after.selection_after = Selection::cursor(position(1, 2));
+            assert_eq!(document.apply(after), no_position(1, 2));
+        }
 
         assert_eq!(texts(&document), ["héllo", "b"]);
         document.redo().unwrap();
@@ -568,6 +594,45 @@ mod tests {
         let mut empty = Document::new([]);
         let result = Command::Delete.run(&mut empty, Selection::cursor(position(0, 0)));
         assert_eq!(result, Err(EditError::NoSuchPosition(position(0, 0))));
+    }
+
+    #[test]
+    fn a_selection_that_does_not_exist_is_an_error() {
+        for (texts_before, start, end, missing) in [
+            (
+                ["one", "two"],
+                position(0, 5),
+                position(1, 0),
+                position(0, 5),
+            ),
+            (
+                ["one", "two"],
+                position(0, 3),
+                position(2, 0),
+                position(2, 0),
+            ),
+            (
+                ["one", "two"],
+                position(0, 1),
+                position(0, 5),
+                position(0, 5),
+            ),
+            (["one", "é"], position(0, 1), position(1, 1), position(1, 1)),
+        ] {
+            for (anchor, head) in [(start, end), (end, start)] {
+                let mut document = Document::new(texts_before);
+                for command in [
+                    Command::Type("a".into()),
+                    Command::NewLine,
+                    Command::Backspace,
+                    Command::Delete,
+                ] {
+                    let result = command.run(&mut document, Selection { anchor, head });
+                    assert_eq!(result, Err(EditError::NoSuchPosition(missing)));
+                }
+                assert_eq!(texts(&document), texts_before);
+            }
+        }
     }
 
     #[test]
