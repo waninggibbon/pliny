@@ -84,9 +84,9 @@ bold that starts inside italic text and ends outside it
 
 *one ⟦two* three⟧
 > format.bold
-*one **⟦two*** **three⟧**
+*one* ***⟦two* three⟧**
 > format.bold
-*one ⟦two* three⟧
+*one* *⟦two* three⟧
 ⟨script⟩
 bold around a link, and inside one
 
@@ -98,15 +98,13 @@ bold around a link, and inside one
 > format.bold
 **one** [**t**⟦wo⟧](a.md)
 ⟨script⟩
-bold text with underscores can grow and go away, and its symbols stay
+bold text with underscores gets stars when its bold changes, and only then
 
-__one__ ⟦two⟧
-> test.select
-__one__⟦ two⟧
+__one__ and __two__⟦ three⟧
 > format.bold
-__one⟦ two⟧__
+__one__ and **two⟦ three⟧**
 > format.bold
-__one__⟦ two⟧
+__one__ and **two**⟦ three⟧
 ⟨script⟩
 bold in a heading, a list item, a quote and a table cell
 
@@ -251,3 +249,119 @@ formatting works the same in faded mode
 ⟦**one**⟧ two
 > format.bold
 ⟦one⟧ two
+⟨script⟩
+bold across three paragraphs in faded mode
+
+o⟦ne
+
+two **three** four
+
+fi⟧ve
+> view.faded
+o⟦ne
+
+two **three** four
+
+fi⟧ve
+> format.bold
+o**⟦ne**
+
+**two three four**
+
+**fi⟧**ve
+> edit.undo
+o⟦ne
+
+two **three** four
+
+fi⟧ve
+⟨script⟩
+bold across three sections where one is already bold
+
+o⟦ne
+⟨section⟩
+**two**
+⟨section⟩
+three *fo⟧ur*
+> format.bold
+o**⟦ne**
+⟨section⟩
+**two**
+⟨section⟩
+**three** ***fo⟧**ur*
+> format.bold
+o⟦ne
+⟨section⟩
+two
+⟨section⟩
+three *fo⟧ur*
+> edit.undo
+o**⟦ne**
+⟨section⟩
+**two**
+⟨section⟩
+**three** ***fo⟧**ur*
+⟨script⟩
+if one section can't have the bold, none of them get it
+
+o⟦ne
+⟨section⟩
+"two"⟧three
+> format.bold
+o⟦ne
+⟨section⟩
+"two"⟧three
+> test.refused
+o⟦ne
+⟨section⟩
+"two"⟧three
+⟨script⟩
+formatting one paragraph leaves the others' symbols alone
+
+__one__ *a\-b*
+
+⟦two⟧ __three__ _four_
+
+* five
+> format.bold
+__one__ *a\-b*
+
+**⟦two⟧** __three__ _four_
+
+* five
+⟨script⟩
+a link that is its own address stays a link when its text changes
+
+⟦one⟧ [two] [three][]
+
+[two]: a.md
+[three]: b.md
+> test.select
+one [t⟦w⟧o] [three][]
+
+[two]: a.md
+[three]: b.md
+> format.bold
+one [t**⟦w⟧**o][two] [three][]
+
+[two]: a.md
+[three]: b.md
+⟨script⟩
+code in a table cell keeps its pipes
+
+| ⟦a\|b⟧ | c |
+| --- | --- |
+> format.code
+| `⟦a\|b⟧` | c |
+| --- | --- |
+> format.code
+| ⟦a\|b⟧ | c |
+| --- | --- |
+⟨script⟩
+formatting Japanese text
+
+庭は⟦とても⟧静かだった。
+> format.bold
+庭は**⟦とても⟧**静かだった。
+> format.italic
+庭は***⟦とても⟧***静かだった。

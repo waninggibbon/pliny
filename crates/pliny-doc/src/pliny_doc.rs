@@ -12,6 +12,7 @@ mod document;
 mod formatting;
 mod inline;
 mod markdown;
+mod symbols;
 mod view;
 
 pub use command::{Command, CommandError, Outcome, Viewpoint};

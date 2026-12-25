@@ -192,15 +192,15 @@ finishing italic, strikethrough and code by hand
 > edit.type "*a*"
 *a*⟦⟧
 > edit.undo
-\*a\*⟦⟧
+\*a*⟦⟧
 > edit.type " ~~b~~"
-\*a\* ~~b~~⟦⟧
+\*a* ~~b~~⟦⟧
 > edit.undo
-\*a\* \~\~b\~\~⟦⟧
+\*a* \~\~b\~\~⟦⟧
 > edit.type " `c`"
-\*a\* \~\~b\~\~ `c`⟦⟧
+\*a* \~\~b\~\~ `c`⟦⟧
 > edit.undo
-\*a\* \~\~b\~\~ \`c\`⟦⟧
+\*a* \~\~b\~\~ \`c\`⟦⟧
 ⟨script⟩
 a star that formats nothing stays as typed
 
@@ -291,3 +291,221 @@ Enter in the middle of bold text, twice
 > edit.undo
 **on
 ⟦⟧e**
+⟨script⟩
+typing at both ends of a link in faded mode
+
+a [b](c)⟦⟧ d
+> view.faded
+a [b](c)⟦⟧ d
+> edit.type "x"
+a [b](c)x⟦⟧ d
+> test.select
+a [b⟦⟧](c)x d
+> edit.type "y"
+a [by⟦⟧](c)x d
+> test.select
+a ⟦⟧[by](c)x d
+> edit.type "z"
+a z⟦⟧[by](c)x d
+⟨script⟩
+typing at both ends of inline code in faded mode
+
+a `b`⟦⟧ c
+> view.faded
+a `b`⟦⟧ c
+> edit.type "x"
+a `b`x⟦⟧ c
+> test.select
+a `b⟦⟧`x c
+> edit.type "y"
+a `by⟦⟧`x c
+> test.select
+a ⟦⟧`by`x c
+> edit.type "z"
+a z⟦⟧`by`x c
+⟨script⟩
+bold with nothing selected in faded mode
+
+one ⟦⟧
+> view.faded
+one ⟦⟧
+> format.bold
+one ⟦⟧
+> edit.type "two"
+one **two⟦⟧**
+> format.bold
+one **two⟦⟧**
+> edit.type "."
+one **two**.⟦⟧
+⟨script⟩
+typing leaves the symbols in the paragraph as they are
+
+a⟦⟧ _word_ __two__ \- c
+> edit.type "b"
+ab⟦⟧ _word_ __two__ \- c
+> test.select
+ab _wo⟦⟧rd_ __two__ \- c
+> edit.type "x"
+ab _wox⟦⟧rd_ __two__ \- c
+⟨script⟩
+finishing a link, an image and an address by hand
+
+⟦⟧
+> edit.type "[a](b.md)"
+[a](b.md)⟦⟧
+> edit.undo
+\[a\](b.md)⟦⟧
+> edit.redo
+[a](b.md)⟦⟧
+> edit.type " ![c](d.png)"
+[a](b.md) ![c](d.png)⟦⟧
+> edit.undo
+[a](b.md) \!\[c\](d.png)⟦⟧
+> edit.type " <https://example.com>"
+[a](b.md) \!\[c\](d.png) <https://example.com>⟦⟧
+⟨script⟩
+bold finished in the middle of other text
+
+one ⟦⟧ three
+> edit.type "**two**"
+one **two**⟦⟧ three
+> edit.undo
+one \*\*two\*\*⟦⟧ three
+⟨script⟩
+symbols that start a block stay text when typed
+
+⟦⟧
+> edit.type "- a"
+\- a⟦⟧
+> edit.new_line
+\- a
+⟦⟧
+> edit.type "# b"
+\- a
+\# b⟦⟧
+> edit.new_line
+\- a
+\# b
+⟦⟧
+> edit.type "1. c"
+\- a
+\# b
+1\. c⟦⟧
+⟨script⟩
+in faded mode they start the block
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "- a"
+- a⟦⟧
+⟨script⟩
+finishing bold over a selection that crosses sections
+
+\*\*one\*⟦ two
+⟨section⟩
+three⟧ four
+> edit.type "*"
+**one**⟦⟧
+⟨section⟩
+ four
+> edit.type "x"
+**one**x⟦⟧
+⟨section⟩
+ four
+> edit.undo
+**one**⟦⟧
+⟨section⟩
+ four
+> edit.undo
+\*\*one\**⟦⟧
+⟨section⟩
+ four
+> edit.undo
+\*\*one\*⟦ two
+⟨section⟩
+three⟧ four
+⟨script⟩
+Enter in the middle of a bold heading, and of a bold table cell
+
+## a **b⟦⟧c** d
+> edit.new_line
+## a **b**
+⟦⟧**c** d
+⟨script⟩
+Enter at the start and the end of a heading
+
+one
+
+## ⟦⟧two
+
+three
+> edit.new_line
+one
+
+
+⟦⟧## two
+
+three
+> test.select
+one
+
+
+## two⟦⟧
+
+three
+> edit.new_line
+one
+
+
+## two
+⟦⟧
+
+three
+⟨script⟩
+deleting between a heading and a paragraph of two lines
+
+## one **t⟦wo**
+
+thr⟧ee *four
+five*
+> edit.backspace
+## one **t⟦⟧**ee *four*
+*five*
+⟨script⟩
+Enter over all of a link's text
+
+a [⟦b⟧](c.md) d
+> edit.new_line
+a 
+⟦⟧ d
+⟨script⟩
+typing over all of a link's text keeps the link
+
+a [⟦b⟧](c.md) d
+> edit.type "x"
+a [x⟦⟧](c.md) d
+⟨script⟩
+a character that would start a quote inside code goes in code of its own
+
+`a
+⟦⟧b`
+> edit.type ">"
+`a`
+`>⟦⟧b`
+⟨script⟩
+typing next to bold Japanese text
+
+庭は**とても**⟦⟧静かだった。
+> edit.type "も"
+庭は**とてもも⟦⟧**静かだった。
+> edit.type "。"
+庭は**とてもも**。⟦⟧静かだった。
+⟨script⟩
+typing Japanese brackets by hand after bold text
+
+庭は⟦⟧だった。
+> edit.type "**静か**"
+庭は**静か**⟦⟧だった。
+> edit.undo
+庭は\**静か\**⟦⟧だった。

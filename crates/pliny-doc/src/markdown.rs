@@ -42,6 +42,25 @@ impl Formats {
     pub fn without(self, format: Format) -> Self {
         Self(self.0 & !format.bit())
     }
+
+    #[must_use]
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub(crate) fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    #[must_use]
+    pub(crate) fn without_all(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    pub(crate) fn count(self) -> u32 {
+        self.0.count_ones()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +250,17 @@ fn options() -> Options {
         | Options::ENABLE_MATH
 }
 
+/// Whether the parser counts a character as punctuation when it decides which symbols can open or
+/// close. Its table isn't public.
+pub(crate) fn is_punctuation(character: char) -> bool {
+    if character.is_ascii() {
+        return character.is_ascii_punctuation();
+    }
+    // A star between a letter and punctuation can't open.
+    let text = format!("a*{character}a*");
+    !Parser::new(&text).any(|event| matches!(event, Event::Start(Tag::Emphasis)))
+}
+
 fn frontmatter(text: &str) -> Option<Range<usize>> {
     if !text.starts_with("---") {
         return None;
@@ -269,6 +299,12 @@ fn without_line_break(text: &str, range: &Range<usize>) -> usize {
         .or_else(|| line.strip_suffix(['\n', '\r']))
         .map_or(line.len(), str::len);
     range.start + length
+}
+
+/// The end of a link or image like `[this][]`. The parser leaves the `[]` out of its range.
+fn after_empty_label(text: &str, end: usize) -> usize {
+    let after = text.get(end..).unwrap_or("");
+    end + if after.starts_with("[]") { 2 } else { 0 }
 }
 
 fn skip_spaces(text: &str, offset: usize) -> usize {
@@ -639,10 +675,18 @@ impl Builder<'_> {
                 };
                 self.leaf(&range).open(kind, first(1), Some(link));
             }
-            Tag::Image { dest_url, .. } => {
+            Tag::Image {
+                link_type,
+                dest_url,
+                ..
+            } => {
+                let end = match link_type {
+                    LinkType::Collapsed => after_empty_label(self.text, range.end),
+                    _ => range.end,
+                };
                 self.leaf(&range).image = Some(Image {
                     depth: 0,
-                    range: range.clone(),
+                    range: range.start..end,
                     address: dest_url.into_string(),
                     description: String::new(),
                 });
@@ -712,7 +756,10 @@ impl Builder<'_> {
     }
 
     fn end(&mut self, tag: TagEnd, range: Range<usize>) {
-        let last = |length: usize| range.end.saturating_sub(length)..range.end;
+        // In a heading, the parser can count the spaces after some symbols as part of them.
+        let source = self.text.get(range.clone()).unwrap_or("");
+        let end = range.start + source.trim_end_matches([' ', '\t']).len();
+        let last = |length: usize| end.saturating_sub(length)..end;
         match tag {
             TagEnd::Emphasis => self.leaf(&range).close(last(1)),
             TagEnd::Strong => self.leaf(&range).close(last(2)),
@@ -736,7 +783,14 @@ impl Builder<'_> {
                     leaf.literal(text, range, &containers);
                 } else {
                     let end = skip_spaces(text, leaf.read_to).min(range.end.saturating_sub(1));
-                    leaf.close(end..range.end);
+                    let is_short = text.get(end..range.end) == Some("]");
+                    leaf.close(
+                        end..if is_short {
+                            after_empty_label(text, range.end)
+                        } else {
+                            range.end
+                        },
+                    );
                 }
             }
             TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock => self.finish_leaf(),
@@ -803,17 +857,27 @@ impl Builder<'_> {
         } else {
             RunKind::Prose
         };
-        let has_carriage_return = is_code && shown == "\n" && range.start > leaf.read_to && {
-            let before = range.start.saturating_sub(1);
-            byte(text, before) == Some(b'\r')
-        };
+        let has_carriage_return =
+            is_code && shown.starts_with('\n') && range.start > leaf.read_to && {
+                let before = range.start.saturating_sub(1);
+                byte(text, before) == Some(b'\r')
+            };
+        let mut range = range;
+        let mut shown = shown;
         if has_carriage_return {
+            let after = range.start + 1;
             leaf.push(
-                range.start - 1..range.end,
+                range.start - 1..after,
                 Shown::Replaced("\n".into()),
-                kind,
+                kind.clone(),
             );
-        } else if text.get(range.clone()) == Some(shown) {
+            range.start = after;
+            shown = shown.get(1..).unwrap_or("");
+        }
+        if range.is_empty() {
+            return;
+        }
+        if text.get(range.clone()) == Some(shown) {
             leaf.push(range, Shown::Text, kind);
         } else {
             leaf.push(range, Shown::Replaced(shown.into()), kind);
@@ -1152,7 +1216,10 @@ impl Filler<'_> {
                     .get(source.clone())
                     .and_then(|cell| cell.find('|'))
                     .map_or(source.start, |pipe| source.start + pipe + 1);
-                pipe + usize::from(byte(self.text, pipe) == Some(b' ') && pipe < source.end)
+                let after = skip_spaces(self.text, pipe).min(source.end);
+                // The last space is there to keep the text off the next pipe.
+                let has_two = after.saturating_sub(pipe) > 1;
+                after - usize::from(has_two && byte(self.text, after) == Some(b'|'))
             }
             BlockKind::Heading(_) | BlockKind::Paragraph => source.end,
             _ => {
@@ -1209,7 +1276,12 @@ impl Filler<'_> {
                 gap.start
             }
             BlockKind::Heading(_) => spaces,
-            BlockKind::TableCell { .. } if gap.start < spaces && spaces < gap.end => spaces - 1,
+            // A cell's last space is there to keep the text off the pipe.
+            BlockKind::TableCell { .. }
+                if gap.start < spaces && byte(self.text, spaces) == Some(b'|') =>
+            {
+                spaces - 1
+            }
             BlockKind::TableCell { .. } => spaces,
             BlockKind::Paragraph => {
                 self.push_gap(kind, gap.clone());
