@@ -658,3 +658,17 @@ Deleting the text of two items keeps the paragraph below in the first one
 
   three
 - four
+⟨script⟩
+Deleting a selection that ends right before indented code in another section keeps its indentation
+
+one⟦ two
+⟨section⟩
+⟨U+0009⟩⟧code
+> edit.backspace
+one⟦⟧
+⟨section⟩
+⟨U+0009⟩code
+> edit.undo
+one⟦ two
+⟨section⟩
+⟨U+0009⟩⟧code

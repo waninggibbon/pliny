@@ -620,7 +620,14 @@ impl Checker {
         match edit.blocks() {
             Touched::Text => {}
             Touched::Source => {
-                let with_fences = edit.with_fences()?;
+                let is_changed = edit.is_line_break
+                    || edit.is_new_block
+                    || !edit.typed.is_empty()
+                    || !edit.removed_letters().is_empty();
+                let with_fences = is_changed
+                    .then(|| edit.with_fences())
+                    .transpose()?
+                    .flatten();
                 check_source(with_fences.as_ref().unwrap_or(edit), state)?;
                 return Ok(Some(formats));
             }
