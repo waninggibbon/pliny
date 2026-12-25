@@ -208,3 +208,17 @@ Enter over all the text of an underlined heading in a task
   ===
 > edit.new_line
 ⟦⟧
+⟨script⟩
+What's left of raw HTML can look like a quote
+
+⟦<d⟧>
+> edit.backspace
+⟦⟧\>
+⟨script⟩
+Enter over part of some raw HTML keeps the rest
+
+⟦<d⟧>
+> edit.new_line
+
+
+⟦⟧\>

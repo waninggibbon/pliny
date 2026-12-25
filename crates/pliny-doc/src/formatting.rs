@@ -372,7 +372,20 @@ impl Section {
             } else {
                 typed
             };
-            return self.replace_source(range, typed);
+            let is_raw = first.is_some_and(|first| first.kind == BlockKind::Source);
+            let rest = match typed {
+                Typed::Nothing if is_raw => self.backslash_after(&range),
+                _ => "",
+            };
+            let replacement = self.replace_source(range.clone(), typed);
+            return if rest.is_empty() {
+                replacement
+            } else {
+                Replacement {
+                    edits: vec![(range, rest.into())],
+                    ..replacement
+                }
+            };
         }
         if let Some(replacement) = self.replace_formatted(&range, typed, mode, formats) {
             return replacement;
@@ -462,6 +475,24 @@ impl Section {
         text(wanted) == text(actual)
     }
 
+    /// What to write in place of some raw source, so that the rest still shows. What's left, such as
+    /// `>`, can be a symbol by itself.
+    fn backslash_after(&self, range: &Range<usize>) -> &'static str {
+        let text_from = |section: &Self, offset: usize| -> Option<String> {
+            let inline = section.inline(&(0..section.blocks.len()))?;
+            let atoms = inline.atoms.get(inline.index_at(offset)..)?.iter();
+            let shown = atoms.filter(|atom| !atom.shown.trim().is_empty());
+            Some(shown.map(|atom| atom.shown.as_str()).collect())
+        };
+        let rest = text_from(self, range.end);
+        let mut ways = ["", "\\"].into_iter();
+        let way = ways.find(|text| {
+            let after = self.with_edits(&vec![(range.clone(), (*text).into())]);
+            text_from(&after, range.start) == rest
+        });
+        way.unwrap_or("")
+    }
+
     /// Replaces a selection of several blocks in steps, for when that can't be done at once without
     /// symbols that show.
     ///
@@ -487,13 +518,12 @@ impl Section {
             })
         };
         let source = blocks.clone().filter(is_source).filter_map(part_of);
-        // What's left of raw source, such as `>`, can be a symbol by itself.
+        let is_end = |part: &Range<usize>| part.end == range.end;
         let backslash = |part: &Range<usize>| {
-            let ways = ["", "\\"].into_iter();
-            let mut ways = ways.filter(|_| part.end == range.end);
-            ways.find(|text| self.is_readable_after(part, text, ""))
+            let backslash = is_end(part).then(|| self.backslash_after(part));
+            backslash.unwrap_or("").to_string()
         };
-        let source = source.map(|part| (part.clone(), backslash(&part).unwrap_or("").into()));
+        let source = source.map(|part| (part.clone(), backslash(&part)));
         let source: Edits = source.collect();
         let last = blocks.end - 1;
         let mut section;

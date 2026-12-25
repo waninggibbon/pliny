@@ -942,6 +942,26 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
             _ => results.iter().filter(continues).any(is_result),
         }
     };
+    // What's left of raw source can be a symbol by itself, and a backslash keeps it on screen.
+    let shows_rest = |text: &str| -> Result<bool> {
+        let below = |screen: &Screen, place: usize| {
+            shown(&mut screen.letters.iter().skip(screen.index_at(place)))
+        };
+        Ok(below(&Screen::of_text(text)?, removed.start) == below(before, removed.end))
+    };
+    let mut touched = before.blocks_in(&removed);
+    let is_raw = touched.any(|block| block.kind == BlockKind::Source);
+    if is_raw && !removed.is_empty() && edit.typed.is_empty() {
+        let escaped = replaced(&before.text, &removed, "\\");
+        if !shows_rest(&replaced(&before.text, &removed, ""))? && shows_rest(&escaped)? {
+            ensure!(
+                after.text == escaped,
+                "it should leave the text that isn't selected, but it gives {:?}",
+                after.text
+            );
+            return ensure_cursor(state.cursor, removed.start);
+        }
+    }
     let is_right = if removed.is_empty() {
         let places = edit.places();
         let best: Vec<usize> = places.iter().copied().filter(keeps_block).collect();
