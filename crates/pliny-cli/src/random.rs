@@ -1,4 +1,4 @@
-use std::panic;
+use std::panic::{self, AssertUnwindSafe};
 
 use anyhow::{Error, Result, bail, ensure};
 use fastrand::Rng;
@@ -50,7 +50,12 @@ pub struct Failure {
 }
 
 /// Runs one sequence of random edits for each seed, and stops at the first that fails.
-pub fn run(seeds: impl IntoIterator<Item = u64>) -> Result<(), Failure> {
+pub fn run(
+    seeds: impl IntoIterator<Item = u64>,
+    run_script: impl Fn(&Script) -> Result<()>,
+) -> Result<(), Failure> {
+    let check =
+        |seed, start: &Draft, commands: &[RandomCommand]| check(seed, start, commands, &run_script);
     for seed in seeds {
         let (start, commands) = generate(seed);
         if check(seed, &start, &commands).is_ok() {
@@ -69,7 +74,12 @@ pub fn run(seeds: impl IntoIterator<Item = u64>) -> Result<(), Failure> {
 }
 
 /// Runs the commands as a printed script, and returns the script if it fails.
-fn check(seed: u64, start: &Draft, commands: &[RandomCommand]) -> Result<(), (String, Error)> {
+fn check(
+    seed: u64,
+    start: &Draft,
+    commands: &[RandomCommand],
+    run_script: impl Fn(&Script) -> Result<()>,
+) -> Result<(), (String, Error)> {
     let mut model = Model::new(start.clone());
     let mut steps = Vec::new();
     for command in commands {
@@ -92,10 +102,14 @@ fn check(seed: u64, start: &Draft, commands: &[RandomCommand]) -> Result<(), (St
         return Ok(());
     }
     let printed = script.to_string();
-    run_printed(&script, &printed).map_err(|error| (printed, error))
+    run_printed(&script, &printed, run_script).map_err(|error| (printed, error))
 }
 
-fn run_printed(script: &Script, printed: &str) -> Result<()> {
+fn run_printed(
+    script: &Script,
+    printed: &str,
+    run_script: impl Fn(&Script) -> Result<()>,
+) -> Result<()> {
     let parsed = script::parse(printed)?;
     let [parsed] = parsed.as_slice() else {
         bail!("the printed script reads as {} scripts", parsed.len());
@@ -114,7 +128,8 @@ fn run_printed(script: &Script, printed: &str) -> Result<()> {
         contents(parsed) == contents(script),
         "the printed script doesn't mean what it should"
     );
-    panic::catch_unwind(|| parsed.run()).unwrap_or_else(|_| bail!("running the script panicked"))
+    panic::catch_unwind(AssertUnwindSafe(|| run_script(parsed)))
+        .unwrap_or_else(|_| bail!("running the script panicked"))
 }
 
 /// Leaves out every command that isn't needed for the failure.
@@ -492,11 +507,62 @@ mod tests {
 
     #[test]
     fn random_edits_change_only_the_intended_text_and_undo_exactly() {
-        if let Err(failure) = run(0..1000) {
+        if let Err(failure) = run(0..1000, Script::run) {
             panic!(
                 "seed {}: {:#}\n\n{}",
                 failure.seed, failure.error, failure.script
             );
+        }
+    }
+
+    #[test]
+    fn a_failure_gives_the_shortest_script_that_repeats_it() {
+        let fails_at_backspace = |script: &Script| {
+            script.run()?;
+            let is_backspace = |step: &Step| step.action == Action::Run(Command::Backspace);
+            ensure!(
+                !script.steps.iter().any(is_backspace),
+                "backspace is broken"
+            );
+            Ok(())
+        };
+
+        let failure = run(0..1000, fails_at_backspace).err().unwrap();
+
+        assert_eq!(failure.error.to_string(), "backspace is broken");
+        let [script] = &script::parse(&failure.script).unwrap()[..] else {
+            panic!("this isn't one script:\n{}", failure.script);
+        };
+        assert_eq!(script.steps.len(), 1);
+        assert!(fails_at_backspace(script).is_err());
+    }
+
+    #[test]
+    fn a_panic_is_a_failure() {
+        let failure = run(0..1, |_| panic!("on purpose")).err().unwrap();
+
+        assert_eq!(failure.error.to_string(), "running the script panicked");
+    }
+
+    #[test]
+    fn a_printed_script_has_to_pass_and_mean_the_same() {
+        let parse = |file| script::parse(file).unwrap().remove(0);
+        let right = "title\n\n⟦⟧a\n> edit.delete\n⟦⟧\n";
+        let wrong = "title\n\n⟦⟧a\n> edit.delete\n⟦⟧a\n";
+        let result = |script, printed| {
+            run_printed(&parse(script), printed, Script::run).map_err(|error| error.to_string())
+        };
+
+        assert_eq!(result(right, right), Ok(()));
+        assert!(result(wrong, wrong).unwrap_err().contains("should give"));
+        for other in [
+            wrong,
+            "title\n\n⟦⟧b\n> edit.delete\n⟦⟧\n",
+            "title\n\n⟦⟧a\n> test.change \"command\"\n⟦⟧\n",
+            "title\n\n⟦⟧a\n> edit.delete\n⟦⟧\n> test.pause\n⟦⟧\n",
+        ] {
+            let error = result(right, other).unwrap_err();
+            assert!(error.contains("doesn't mean"), "{error}");
         }
     }
 

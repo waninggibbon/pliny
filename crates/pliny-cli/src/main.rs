@@ -22,6 +22,8 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_core as _;
 
+use crate::script::Script;
+
 const USAGE: &str = "\
 Usage:
   pliny-cli scripts <file or folder>...
@@ -44,7 +46,7 @@ fn main() -> ExitCode {
 fn run(arguments: &[OsString]) -> Result<()> {
     match arguments.split_first() {
         Some((command, paths)) if command == "scripts" && !paths.is_empty() => run_scripts(paths),
-        Some((command, options)) if command == "random" => run_random(options),
+        Some((command, options)) if command == "random" => run_random(options, Script::run),
         _ => bail!("can't read the arguments\n\n{USAGE}"),
     }
 }
@@ -104,7 +106,7 @@ fn find_scripts(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn run_random(options: &[OsString]) -> Result<()> {
+fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<()>) -> Result<()> {
     let mut seed: u64 = 0;
     let mut count: u64 = 1000;
     for option in options.chunks(2) {
@@ -118,7 +120,7 @@ fn run_random(options: &[OsString]) -> Result<()> {
     let last = seed
         .checked_add(after_first)
         .with_context(|| format!("there aren't {count} seeds from {seed} up"))?;
-    if let Err(failure) = random::run(seed..=last) {
+    if let Err(failure) = random::run(seed..=last, run_script) {
         let summary = format!("random edits from seed {} failed", failure.seed);
         write!(io::stdout(), "{}", failure.script)
             .with_context(|| format!("{summary}, and couldn't print the script that repeats it"))?;
@@ -135,4 +137,20 @@ fn parse_number(value: &OsStr) -> Result<u64> {
         .to_str()
         .and_then(|value| value.parse().ok())
         .with_context(|| format!("{} isn't a whole number", value.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_random_failure_is_an_error() {
+        let options = ["--seed", "3", "--count", "2"].map(OsString::from);
+
+        let error = run_random(&options, |_| bail!("broken")).unwrap_err();
+
+        let error = format!("{error:#}");
+        assert!(error.contains("seed 3 failed"), "{error}");
+        assert!(error.contains("broken"), "{error}");
+    }
 }

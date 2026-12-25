@@ -75,6 +75,10 @@ fn a_wrong_script_fails() {
             PASSING.replace("edit.type", "edit.typo"),
             "there is no command with this name",
         ),
+        (
+            format!("{PASSING}> edit.type \"b\"\nac⟦⟧\n"),
+            "line 6: edit.type \"b\" should give",
+        ),
         (PASSING.replace("a⟦⟧", "a"), "a text needs ⟦ and ⟧"),
         (
             PASSING.replace("a⟦⟧", "a⟦⟧\r"),

@@ -270,6 +270,24 @@ impl Action {
                     Ok(Command::Type(key.into()).run(document, selection)?)
                 })
             }
+            Self::Run(command @ (Command::Undo | Command::Redo)) => {
+                let mut copy = document.clone();
+                let changes = if *command == Command::Undo {
+                    copy.clone().undo()?
+                } else {
+                    copy.clone().redo()?
+                };
+                let selection = command.run(document, selection)?;
+                changes
+                    .into_iter()
+                    .try_for_each(|change| copy.apply(change))
+                    .context("the changes it returns don't fit the text")?;
+                ensure!(
+                    file_texts(&copy) == file_texts(document),
+                    "the changes it returns don't lead to the text it leaves"
+                );
+                Ok(selection)
+            }
             Self::Run(command) => Ok(command.run(document, selection)?),
             Self::Select => {
                 ensure!(

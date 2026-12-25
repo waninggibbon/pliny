@@ -72,3 +72,26 @@ two⟨cr⟩
 > edit.undo
 one⟨cr⟩
 two⟦⟧
+⟨script⟩
+typing any line break uses the file's own line ending
+
+one
+⟦⟧
+> edit.type "a⟨U+000D⟩b⟨U+000D⟩⟨U+000A⟩c"
+one
+a
+b
+c⟦⟧
+> edit.undo
+one
+a
+b
+⟦⟧
+> edit.undo
+one
+a
+b⟦⟧
+> edit.undo
+one
+a
+⟦⟧
