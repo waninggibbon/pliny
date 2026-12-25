@@ -271,7 +271,7 @@ fn frontmatter(text: &str) -> Option<Range<usize>> {
 }
 
 /// The length of the line break that starts at an offset, or 0.
-fn line_break(text: &str, offset: usize) -> usize {
+pub(crate) fn line_break(text: &str, offset: usize) -> usize {
     match text.as_bytes().get(offset..) {
         Some([b'\r', b'\n', ..]) => 2,
         Some([b'\r' | b'\n', ..]) => 1,
@@ -279,7 +279,7 @@ fn line_break(text: &str, offset: usize) -> usize {
     }
 }
 
-fn line_start(text: &str, offset: usize) -> usize {
+pub(crate) fn line_start(text: &str, offset: usize) -> usize {
     text.get(..offset)
         .and_then(|before| before.rfind(['\n', '\r']))
         .map_or(0, |line_break| line_break + 1)

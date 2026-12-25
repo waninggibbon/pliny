@@ -121,10 +121,7 @@ impl Command {
             }
             Self::Backspace | Self::Delete => {
                 if selection.is_cursor() {
-                    let is_backspace = *self == Self::Backspace;
-                    let (range, mode) = character_beside(document, viewpoint, is_backspace)?;
-                    let nothing = Typed::Nothing;
-                    replace(document, viewpoint, range, mode, nothing, Origin::Deleting)?;
+                    delete_beside(document, viewpoint, *self == Self::Backspace)?;
                 } else {
                     replace_selection(document, viewpoint, Typed::Nothing, Origin::Deleting)?;
                 }
@@ -177,27 +174,42 @@ fn section(document: &Document, position: Position) -> Result<Section, EditError
         .ok_or(EditError::NoSuchPosition(position))
 }
 
-/// The range that Backspace or Delete removes when nothing is selected, and the mode to remove it
-/// in. Where a block's own symbols are in the way, it removes those as faded mode would.
-fn character_beside(
-    document: &Document,
-    viewpoint: &Viewpoint,
+/// Deletes the character before or after the cursor. Where a block's own symbols are in the way, it
+/// deletes those as faded mode would.
+fn delete_beside(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
     is_before: bool,
-) -> Result<((Position, Position), ViewMode), EditError> {
+) -> Result<(), EditError> {
     let cursor = viewpoint.selection.head;
-    if viewpoint.mode == ViewMode::Hidden
-        && let Some(range) = section(document, cursor)?.character_beside(cursor.offset, is_before)
-    {
-        let position = |offset| Position { offset, ..cursor };
-        let range = (position(range.start), position(range.end));
-        return Ok((range, ViewMode::Hidden));
+    let formats = viewpoint.formats;
+    if viewpoint.mode == ViewMode::Hidden {
+        let section = section(document, cursor)?;
+        if let Some(deletion) = section.delete_beside(cursor.offset, is_before, formats) {
+            return apply(
+                document,
+                viewpoint,
+                cursor,
+                deletion,
+                Vec::new(),
+                Origin::Deleting,
+            );
+        }
     }
     let range = if is_before {
         (document.previous_character(cursor)?, cursor)
     } else {
         (cursor, document.next_character(cursor)?)
     };
-    Ok((range, ViewMode::Faded))
+    let mode = ViewMode::Faded;
+    replace(
+        document,
+        viewpoint,
+        range,
+        mode,
+        Typed::Nothing,
+        Origin::Deleting,
+    )
 }
 
 fn replace_selection(
@@ -219,13 +231,6 @@ fn replace(
     typed: Typed<'_>,
     origin: Origin,
 ) -> Result<(), EditError> {
-    let to_edits = |index: usize, edits: Edits| {
-        edits.into_iter().map(move |(range, text)| Edit {
-            section: index,
-            range,
-            text,
-        })
-    };
     let formats = viewpoint.formats;
     let replace_in_section = |index, typed| -> Result<Replacement, EditError> {
         let range = offsets_in_section(document, (start, end), index)?;
@@ -236,24 +241,46 @@ fn replace(
         Ok(section(document, position)?.replace(range, typed, mode, formats))
     };
     let first = replace_in_section(start.section, typed)?;
-    let mut edits: Vec<Edit> = to_edits(start.section, first.edits).collect();
+    let mut rest = Vec::new();
     for index in start.section.saturating_add(1)..=end.section {
-        let rest = replace_in_section(index, Typed::Nothing)?;
-        edits.extend(to_edits(index, rest.edits));
+        let replacement = replace_in_section(index, Typed::Nothing)?;
+        rest.extend(edits_in(index, replacement.edits));
     }
+    apply(document, viewpoint, start, first, rest, origin)
+}
+
+fn edits_in(section: usize, edits: Edits) -> impl Iterator<Item = Edit> {
+    edits.into_iter().map(move |(range, text)| Edit {
+        section,
+        range,
+        text,
+    })
+}
+
+/// `rest` has the edits to later sections.
+fn apply(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    start: Position,
+    replacement: Replacement,
+    rest: Vec<Edit>,
+    origin: Origin,
+) -> Result<(), EditError> {
     let cursor = |offset| Selection::cursor(Position { offset, ..start });
-    let typed = cursor(first.cursor);
+    let typed = cursor(replacement.cursor);
     document.apply(Change {
-        edits,
+        edits: edits_in(start.section, replacement.edits)
+            .chain(rest)
+            .collect(),
         origin,
         selection_before: viewpoint.selection,
         selection_after: typed,
     })?;
     viewpoint.select(typed);
-    if let Some((edits, offset)) = first.substitution {
+    if let Some((edits, offset)) = replacement.substitution {
         let finished = cursor(offset);
         document.apply(Change {
-            edits: to_edits(start.section, edits).collect(),
+            edits: edits_in(start.section, edits).collect(),
             origin: Origin::Substitution,
             selection_before: typed,
             selection_after: finished,
@@ -261,7 +288,7 @@ fn replace(
         viewpoint.select(finished);
     }
     let cursor = viewpoint.selection.head;
-    if let Some(formats) = first.formats {
+    if let Some(formats) = replacement.formats {
         let around = section(document, cursor)?.formats_at(cursor.offset, viewpoint.mode);
         viewpoint.formats = (formats != around).then_some(formats);
     }

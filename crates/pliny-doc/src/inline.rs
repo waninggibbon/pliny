@@ -2,7 +2,9 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::markdown::{Block, BlockKind, Format, Formats, Link, NodeKind, RunKind, Shown};
+use crate::markdown::{
+    self, Block, BlockKind, ContainerKind, Format, Formats, Link, NodeKind, RunKind, Shown,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AtomKind {
@@ -33,6 +35,9 @@ pub(crate) struct Atom {
     pub source: Option<Range<usize>>,
     /// The offset in the draft where its place on screen starts, if it was there.
     pub screen_start: usize,
+    /// Set for a space that doesn't show, because it's between a block's symbols and its text, or
+    /// starts a later line of a list item. An edit beside it can make it show.
+    pub is_hidden: bool,
 }
 
 impl Atom {
@@ -50,6 +55,7 @@ impl Atom {
             literal: None,
             source: None,
             screen_start: 0,
+            is_hidden: false,
         }
     }
 
@@ -133,13 +139,13 @@ impl Inline {
             atoms: Vec::new(),
             links: Vec::new(),
             stops: Vec::new(),
-            source: first.content.start..last.content.end,
+            source: room(text, first).start..room(text, last).end,
             is_in_table: matches!(first.kind, BlockKind::TableCell { .. }),
         };
         let mut previous: Option<&Block> = None;
         for block in blocks {
             if let Some(previous) = previous {
-                let source = previous.content.end..block.content.start;
+                let source = room(text, previous).end..room(text, block).start;
                 inline.atoms.push(Atom {
                     kind: AtomKind::BlockBreak,
                     shown: "\n".into(),
@@ -162,11 +168,13 @@ impl Inline {
     fn push_block(&mut self, text: &str, block: &Block) -> Option<()> {
         let first_link = self.links.len();
         let is_fixed = !block.holds_formatting();
+        let room = room(text, block);
         self.stops.push(Stop {
-            offset: block.content.start,
+            offset: room.start,
             formats: Formats::default(),
             link: None,
         });
+        self.push_hidden_spaces(room.start..block.content.start, Formats::default(), None);
         // Symbols that belong to the next atom, such as a backslash.
         let mut symbols_start = None;
         let mut follows_line_break = false;
@@ -184,9 +192,14 @@ impl Inline {
                     // A quote's symbols belong to the line break, and a backslash to what's next.
                     let prefix = source.strip_suffix('\\').unwrap_or(source);
                     let end = span.source.start + prefix.len();
+                    let symbols = prefix.trim_end_matches(' ');
+                    let needed = usize::from(!symbols.is_empty() && symbols.len() < prefix.len());
+                    let symbols = prefix.get(..symbols.len() + needed)?;
                     let line_break = self.atoms.last_mut()?;
-                    line_break.text.push_str(prefix);
-                    line_break.source.as_mut()?.end = end;
+                    line_break.text.push_str(symbols);
+                    let start = span.source.start + symbols.len();
+                    line_break.source.as_mut()?.end = start;
+                    self.push_hidden_spaces(start..end, span.formats, link);
                     if end < span.source.end {
                         symbols_start = Some(end);
                         follows_line_break = false;
@@ -237,6 +250,7 @@ impl Inline {
                             literal,
                             source: Some(source),
                             screen_start,
+                            is_hidden: false,
                         });
                         Some(())
                     };
@@ -270,7 +284,17 @@ impl Inline {
                 link,
             });
         }
+        self.push_hidden_spaces(block.content.end..room.end, Formats::default(), None);
         symbols_start.is_none().then_some(())
+    }
+
+    fn push_hidden_spaces(&mut self, source: Range<usize>, formats: Formats, link: Option<usize>) {
+        self.atoms.extend(source.map(|start| Atom {
+            source: Some(start..start + 1),
+            screen_start: start,
+            is_hidden: true,
+            ..Atom::new(AtomKind::Text, " ".into(), formats, link)
+        }));
     }
 
     /// How many atoms come before a place in the draft.
@@ -322,16 +346,24 @@ impl Inline {
 
     /// What to type with between two atoms in hidden mode.
     pub fn formats_before(&self, atom: usize) -> Formats {
-        let like = atom.checked_sub(1).unwrap_or(atom);
-        let formats = self
-            .atoms
-            .get(like)
-            .map_or(Formats::default(), |atom| atom.formats);
+        let is_shown = |atom: &&Atom| !atom.is_hidden;
+        let before = self.atoms.iter().take(atom).rfind(is_shown);
+        let like = before.or_else(|| self.atoms.iter().skip(atom).find(is_shown));
+        let formats = like.map_or(Formats::default(), |atom| atom.formats);
         if self.is_inside_code(atom) {
             formats
         } else {
             formats.without(Format::Code)
         }
+    }
+
+    /// The formatting of the last atom before a place in the same block, not counting spaces.
+    pub fn last_formats(&self, atom: usize) -> Option<Formats> {
+        let before = self.atoms.iter().take(atom).rev();
+        let mut in_block = before.take_while(|atom| atom.kind != AtomKind::BlockBreak);
+        in_block
+            .find(|atom| !atom.is_space())
+            .map(|atom| atom.formats)
     }
 
     pub fn replace(&mut self, removed: Range<usize>, atoms: Vec<Atom>) {
@@ -373,6 +405,18 @@ impl Inline {
                 .filter(in_link)
                 .take_while(is_space);
             last.for_each(|atom| atom.link = None);
+        }
+        // Before a blank line, a line break's backslash would show.
+        let mut is_before_blank = true;
+        for atom in self.atoms.iter_mut().rev() {
+            if atom.is_break() {
+                if is_before_blank && let Some(line_break) = atom.text.strip_prefix('\\') {
+                    atom.text = line_break.into();
+                }
+                is_before_blank = !atom.text.starts_with('\\');
+            } else if !matches!(atom.shown.as_str(), " " | "\t") {
+                is_before_blank = false;
+            }
         }
     }
 
@@ -507,4 +551,46 @@ impl Inline {
         }
         joined
     }
+}
+
+/// The source of a block's content with the spaces on either side that don't show, except the ones
+/// its symbols need.
+pub(crate) fn room(text: &str, block: &Block) -> Range<usize> {
+    if !block.holds_formatting() {
+        return block.content.clone();
+    }
+    let part = |range: Range<usize>| text.get(range).unwrap_or("");
+    let lead = part(block.source.start..block.content.start);
+    let symbols = lead.trim_end_matches(' ').len();
+    let needed = if symbols > 0 {
+        symbols + 1
+    } else {
+        indentation(text, block)
+    };
+    let tail = part(block.content.end..block.source.end);
+    let spaces = tail.len() - tail.trim_start_matches(' ').len();
+    let start = block.content.start.min(block.source.start + needed);
+    let mut end = block.content.end + spaces.saturating_sub(1);
+    // The spaces in an empty table cell all come before its content.
+    if matches!(block.kind, BlockKind::TableCell { .. }) && block.content.is_empty() {
+        end = end.saturating_sub(1).max(start);
+    }
+    start..end
+}
+
+/// How far the text of a list item or footnote is from the start of its first line.
+fn indentation(text: &str, block: &Block) -> usize {
+    let mut containers = block.containers.iter().rev();
+    let length = containers.find_map(|container| {
+        let start = container.source.start;
+        let marker = match &container.kind {
+            ContainerKind::Item { number: None, .. } => "- ".len(),
+            ContainerKind::Item { .. } => text.get(start..)?.find(['.', ')'])? + ". ".len(),
+            // CommonMark has no footnotes. The parser wants four spaces, whatever the label.
+            ContainerKind::Footnote { .. } => 4,
+            ContainerKind::Quote | ContainerKind::Table => return None,
+        };
+        Some(start - markdown::line_start(text, start) + marker)
+    });
+    length.unwrap_or(0)
 }
