@@ -121,6 +121,7 @@ const PROSE: &[&str] = &[
     "**bold with *italic* inside** ",
     "[titled](a.md \"A title\") ",
     "&copy; ",
+    "noted.[^1] ",
 ];
 
 const CODE: &[&str] = &["let a = 1;", "one\n\ntwo", "- [ ] three"];
@@ -173,6 +174,7 @@ const JAPANESE: &[&str] = &[
     "`コード`",
     "[リンク](a.md)",
     "**太字と*強調*です**",
+    "注[^1]",
 ];
 
 const TYPED_JAPANESE: &[&str] = &[
@@ -351,10 +353,11 @@ fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     // The document stores a long text in several parts, so some drafts need to be long. Most
     // are short, and so are the first ones, to keep a printed script readable.
     let most_pieces = if seed % 50 == 49 { 600 } else { 8 };
+    let has_windows_line_endings = text != Text::Hard && rng.u8(..) < 30;
     let sections: Vec<Section> = (0..rng.usize(1..=3))
         .map(|_| {
             let has_byte_order_mark = rng.u8(..) < 50;
-            let mut text = text.draft(rng, most_pieces);
+            let mut text = text.draft(rng, most_pieces, has_windows_line_endings);
             if !has_byte_order_mark {
                 // Opening a file takes this character at the start as its byte order mark.
                 text = text.trim_start_matches('\u{feff}').into();
@@ -435,9 +438,14 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
         }
         _ => {
             let mut after = draft.clone();
+            let has_windows_line_endings = text != Text::Hard
+                && draft
+                    .sections
+                    .iter()
+                    .any(|section| section.text.contains("\r\n"));
             for _ in 0..rng.usize(1..=3) {
                 let (start, end) = text.selection(rng, &after, mode)?;
-                after = after.replace(start, end, &text.draft(rng, 2))?;
+                after = after.replace(start, end, &text.draft(rng, 2, has_windows_line_endings))?;
             }
             (after.start, after.end) = text.selection(rng, &after, mode)?;
             let origin = rng.choice([
@@ -459,7 +467,7 @@ fn on_screen(document: &Document, position: Position) -> Option<Position> {
 }
 
 impl Text {
-    fn draft(self, rng: &mut Rng, most_pieces: usize) -> String {
+    fn draft(self, rng: &mut Rng, most_pieces: usize, has_windows_line_endings: bool) -> String {
         let words = match self {
             Self::Hard => return hard_text(rng, most_pieces, true),
             Self::Prose => PROSE,
@@ -469,6 +477,9 @@ impl Text {
         let mut draft = String::new();
         for _ in 0..count {
             draft.push_str(&block(rng, words));
+        }
+        if has_windows_line_endings {
+            draft = draft.replace('\n', "\r\n");
         }
         if rng.bool() {
             draft.trim_end().into()
@@ -545,20 +556,26 @@ fn block(rng: &mut Rng, words: &[&str]) -> String {
     };
     let (short, long, other) = (text(3), text(12), text(5));
     let block = match rng.u8(0..100) {
-        0..30 => long,
-        30..34 => format!("{long}\n{other}"),
-        34..42 => format!("## {short}"),
-        42..46 => format!("{short}\n==="),
-        46..50 => format!("{short}\n---"),
-        50..56 => format!("> {long}"),
-        56..60 => format!("> {other}\n>\n> {short}"),
-        60..80 => return list(rng, words),
-        80..85 => "---".into(),
-        85..90 => format!("```\n{}\n```", rng.choice(CODE).unwrap_or(&"")),
-        90..95 => format!("| {short} | {other} |\n| --- | --- |\n| {other} | {short} |"),
+        0..27 => long,
+        27..30 => format!("{long}\n{other}"),
+        30..32 => format!("{long}\\\n{other}"),
+        32..34 => format!("{long}  \n{other}"),
+        34..41 => format!("## {short}"),
+        41..45 => format!("{short}\n==="),
+        45..49 => format!("{short}\n---"),
+        49..54 => format!("> {long}"),
+        54..58 => format!("> {other}\n>\n> {short}"),
+        58..78 => return list(rng, words),
+        78..82 => "---".into(),
+        82..87 => format!("```\n{}\n```", rng.choice(CODE).unwrap_or(&"")),
+        // Right under a paragraph, it would be part of that.
+        87..90 => format!("\n{}", indented(rng.choice(CODE).unwrap_or(&""), "    ")),
+        90..94 => format!("| {short} | {other} |\n| --- | --- |\n| {other} | {short} |"),
+        94..96 => format!("[^{}]: {long}", rng.u8(1..=2)),
+        96..97 => format!("[^1]: {other}\n\n    {long}"),
         // What's left while writing: a line that was just started.
-        95..97 => "- ".into(),
-        97..98 => "## ".into(),
+        97..98 => "- ".into(),
+        98..99 => "## ".into(),
         _ => return "\n".into(),
     };
     // Text often comes right under a heading, and a list right under the text that introduces it.
@@ -592,6 +609,15 @@ fn list(rng: &mut Rng, words: &[&str]) -> String {
             )),
             30..45 => list.push_str(&format!("{indentation}1. {inside}\n")),
             45..70 => list.push_str(&format!("\n{indentation}{inside}\n\n")),
+            70..80 => {
+                let code = format!("```\n{}\n```", rng.choice(CODE).unwrap_or(&""));
+                list.push_str(&format!("{}\n", indented(&code, indentation)));
+            }
+            80..84 => {
+                let code = indented(rng.choice(CODE).unwrap_or(&""), "    ");
+                list.push_str(&format!("\n{}\n\n", indented(&code, indentation)));
+            }
+            84..94 => list.push_str(&format!("{indentation}> {inside}\n")),
             _ if is_loose => list.push('\n'),
             _ => {}
         }
@@ -600,6 +626,15 @@ fn list(rng: &mut Rng, words: &[&str]) -> String {
         list.push('\n');
     }
     list
+}
+
+/// Puts something before every line that isn't blank.
+fn indented(text: &str, indentation: &str) -> String {
+    let lines = text.split('\n').map(|line| match line {
+        "" => String::new(),
+        line => format!("{indentation}{line}"),
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 fn pieces(rng: &mut Rng, pieces: &[&str], count: usize) -> String {
@@ -882,12 +917,23 @@ mod tests {
     use super::*;
 
     fn check_random_edits(text: Text) {
-        if let Err(failure) = run(text, 0..400, Script::run) {
-            panic!(
-                "seed {}: {:#}\n\n{}",
-                failure.seed, failure.error, failure.script
-            );
-        }
+        let failures = (0..400).filter_map(|seed| run(text, [seed], Script::run).err());
+        let failures: Vec<Failure> = failures.collect();
+        let seeds: Vec<u64> = failures.iter().map(|failure| failure.seed).collect();
+        let details = failures.iter().map(|failure| {
+            let Failure {
+                seed,
+                script,
+                error,
+            } = failure;
+            format!("seed {seed}: {error:#}\n\n{script}")
+        });
+        assert!(
+            failures.is_empty(),
+            "{} seeds fail: {seeds:?}\n\n{}",
+            seeds.len(),
+            details.collect::<Vec<_>>().join("\n\n")
+        );
     }
 
     #[test]
