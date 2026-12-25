@@ -9,8 +9,13 @@ use crate::{
 pub enum Command {
     /// Types one key press, which can hold more than one character.
     Type(String),
+    /// Starts a paragraph or a list item, as Enter does. On an empty list item or an empty line of
+    /// a quote, it leaves that instead.
     NewLine,
-    /// Deletes the selection, or the character before the cursor.
+    /// Starts a line in the same paragraph or list item, as Shift+Enter does.
+    LineBreak,
+    /// Deletes the selection, or the character before the cursor. Right after a new paragraph or a
+    /// line break, it takes that back.
     Backspace,
     /// Deletes the selection, or the character after the cursor.
     Delete,
@@ -67,6 +72,7 @@ impl Command {
                 return Ok(Self::Type(text.ok_or(CommandError::NeedsText)?.into()));
             }
             "edit.new_line" => Self::NewLine,
+            "edit.line_break" => Self::LineBreak,
             "edit.backspace" => Self::Backspace,
             "edit.delete" => Self::Delete,
             "edit.undo" => Self::Undo,
@@ -89,6 +95,7 @@ impl Command {
         match self {
             Self::Type(_) => "edit.type",
             Self::NewLine => "edit.new_line",
+            Self::LineBreak => "edit.line_break",
             Self::Backspace => "edit.backspace",
             Self::Delete => "edit.delete",
             Self::Undo => "edit.undo",
@@ -115,10 +122,8 @@ impl Command {
             Self::Type(text) if !matches!(text.as_str(), "\n" | "\r" | "\r\n") => {
                 replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing)?;
             }
-            Self::Type(_) | Self::NewLine => {
-                let line_ending = Typed::LineBreak(document.line_ending(selection.start())?);
-                replace_selection(document, viewpoint, line_ending, Origin::Command)?;
-            }
+            Self::Type(_) | Self::NewLine => end_line(document, viewpoint, false)?,
+            Self::LineBreak => end_line(document, viewpoint, true)?,
             Self::Backspace | Self::Delete => {
                 if selection.is_cursor() {
                     delete_beside(document, viewpoint, *self == Self::Backspace)?;
@@ -185,7 +190,11 @@ fn delete_beside(
     let formats = viewpoint.formats;
     if viewpoint.mode == ViewMode::Hidden {
         let section = section(document, cursor)?;
-        let deletion = section.delete_beside(cursor.offset, is_before, formats);
+        let line = document.line_before(cursor).filter(|_| is_before);
+        let deletion = match line {
+            Some((change, place)) => Section::take_back(change, place.offset, formats),
+            None => section.delete_beside(cursor.offset, is_before, formats),
+        };
         return apply(
             document,
             viewpoint,
@@ -209,6 +218,49 @@ fn delete_beside(
         Typed::Nothing,
         Origin::Deleting,
     )
+}
+
+/// Deletes the selection, and starts a new line where it was. That is one undo step.
+fn end_line(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    is_line_break: bool,
+) -> Result<(), EditError> {
+    let selection = viewpoint.selection;
+    let ending_before = document.line_ending(selection.start())?;
+    let start = document.line_start();
+    let has_selection = !selection.is_cursor();
+    if has_selection {
+        replace_selection(document, viewpoint, Typed::Nothing, Origin::Command)?;
+    }
+    let cursor = viewpoint.selection.head;
+    let section = section(document, cursor)?;
+    if has_selection && section.is_in_table(cursor.offset) {
+        return Ok(());
+    }
+    // The selection can hold the only line endings.
+    let line_ending = match document.line_ending(cursor)? {
+        "\n" => ending_before,
+        ending => ending,
+    };
+    let mode = viewpoint.mode;
+    let line = section.end_line(
+        cursor.offset,
+        line_ending,
+        mode,
+        viewpoint.formats,
+        is_line_break,
+    );
+    apply(
+        document,
+        viewpoint,
+        cursor,
+        line,
+        Vec::new(),
+        Origin::Command,
+    )?;
+    document.finish_line(start, selection, cursor);
+    Ok(())
 }
 
 fn replace_selection(

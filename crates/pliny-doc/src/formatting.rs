@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, ops::Range};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    Container, ContainerKind, ViewMode,
+    Change, Container, ContainerKind, ViewMode,
     blocks::{Frame, Plan, Symbols, can_join, has_marker, is_cell, table_in},
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, RunKind, Shown, Span},
@@ -64,8 +64,17 @@ struct Rewrite<'a> {
     code_lost: u32,
     /// Whether code has to end and start again on either side of them.
     splits_code: bool,
-    /// Whether a line that the edit leaves without text can still have symbols on it.
-    can_have_symbols: bool,
+    leeway: Leeway,
+}
+
+/// How much the blocks that change can differ from the plan.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Leeway {
+    None,
+    /// A line that the edit leaves without text can still have symbols on it.
+    Symbols,
+    /// Any blocks will do.
+    Blocks,
 }
 
 /// Markdown for some blocks. Ranges count from its start.
@@ -105,17 +114,13 @@ impl Section {
         })
     }
 
-    fn block_at(&self, offset: usize) -> usize {
+    pub fn block_at(&self, offset: usize) -> usize {
         markdown::block_at(&self.blocks, offset)
     }
 
     /// Where two table cells meet, a cursor is in the first, but a selection starts in the second.
     pub fn blocks_in(&self, range: &Range<usize>) -> Range<usize> {
-        let first = self.block_at(range.start);
-        let next = self.blocks.get(first + 1);
-        let is_next =
-            !range.is_empty() && next.is_some_and(|next| next.source.start == range.start);
-        first + usize::from(is_next)..self.block_at(range.end) + 1
+        self.block_at(range.start)..self.block_at(range.end) + 1
     }
 
     /// What to type with at a place, going by the text around it.
@@ -169,13 +174,25 @@ impl Section {
             (is_before && can_join(block) && inline.source.start > start)
                 .then_some(end - last.len()..end)
         });
-        let deletion = symbols.map(|symbol| (self.delete_symbol(&symbol), symbol));
-        match deletion {
-            Some((Some(deletion), _)) => return deletion,
-            // Without its symbol, a blank line would split the quote it's in.
-            Some((None, _)) if block.is_some_and(is_blank) => {}
-            Some((None, symbol)) => return plain(symbol, Typed::Nothing),
-            None => {}
+        // Without its symbols, a blank line would split the quote it's in. Its indentation doesn't
+        // show.
+        let is_line = block.is_some_and(|block| {
+            let next = self.next_shown(index);
+            let below = self
+                .blocks
+                .get(next)
+                .map_or(&[][..], |below| &below.containers);
+            let last = block.containers.last();
+            let is_shared = |last| below.contains(last) && !self.starts_at(next, last);
+            let is_indentation = symbols.clone().is_some_and(|symbol| {
+                let lead = self.text.get(block.source.start..symbol.end);
+                lead.is_some_and(|lead| lead.trim().is_empty())
+            });
+            is_blank(block) && (is_indentation || last.is_some_and(is_shared))
+        });
+        if let Some(symbol) = symbols.filter(|_| !is_line) {
+            let deletion = self.delete_symbol(&symbol);
+            return deletion.unwrap_or_else(|| plain(symbol, Typed::Nothing));
         }
         let above = if is_before {
             index.checked_sub(1)
@@ -189,8 +206,8 @@ impl Section {
         })
     }
 
-    /// Deletes the line break after a block. If the blank line below it has to stay, Delete goes on
-    /// to the text below that.
+    /// Deletes the line break after a block. If the blank line there has to stay, that joins the text
+    /// on both sides of it.
     fn delete_line_break(
         &self,
         index: usize,
@@ -205,24 +222,35 @@ impl Section {
         {
             return None;
         }
-        let delete_to = |below: &Block| {
+        let delete = |above: &Block, below: &Block| {
             let range = above.source.end..below.source.start;
             let deletion =
                 self.replace_formatted(&range, Typed::Nothing, ViewMode::Hidden, formats)?;
             Some(self.finished(&range, Typed::Nothing, ViewMode::Hidden, formats, deletion))
         };
-        let deletion = delete_to(below)?;
-        let has_to_stay = deletion.edits.is_empty() && is_blank(below) && !is_blank(above);
-        let next = self.blocks.get(index + 2).filter(|next| can_join(next));
-        match next.filter(|_| has_to_stay && !is_before && can_join(above)) {
-            Some(next) => delete_to(next),
-            None if deletion.edits.is_empty() && !is_before && !can_join(below) => {
-                Some(Replacement {
-                    cursor: above.source.end,
-                    ..deletion
-                })
+        let deletion = delete(above, below);
+        if deletion
+            .as_ref()
+            .is_some_and(|deletion| !deletion.edits.is_empty())
+        {
+            return deletion;
+        }
+        let other = if is_before {
+            index.checked_sub(1)
+        } else {
+            Some(index + 2)
+        };
+        let other = other.and_then(|other| self.blocks.get(other));
+        match other.filter(|other| can_join(other) && !is_blank(other)) {
+            Some(other) if is_before && is_blank(above) && can_join(below) => delete(other, below),
+            Some(other) if !is_before && is_blank(below) && !is_blank(above) => {
+                delete(above, other).filter(|_| can_join(above))
             }
-            None => Some(deletion),
+            _ if !is_before && !can_join(below) => deletion.map(|deletion| Replacement {
+                cursor: above.source.end,
+                ..deletion
+            }),
+            _ => deletion.filter(|_| !is_before || can_join(above) && !is_blank(above)),
         }
     }
 
@@ -351,7 +379,113 @@ impl Section {
         if is_enter && first.is_some_and(is_row) {
             return self.replace(range, Typed::Nothing, mode, formats);
         }
-        self.replace_plainly(range, typed, mode, formats)
+        let shown = typed.text();
+        let place = [shown.to_string(), escaped(shown)]
+            .into_iter()
+            .find(|text| self.is_readable_after(&range, text, shown));
+        match place {
+            Some(text) => self.replace_plainly(range, Typed::Text(&text), mode, formats),
+            None if blocks.len() > 1 => self.replace_in_steps(&range, blocks, typed, formats),
+            // No text goes in place of the selection, so it stays.
+            None if shown.is_empty() => Replacement {
+                edits: Edits::new(),
+                cursor: range.start,
+                substitution: None,
+                formats,
+            },
+            None => self.replace_plainly(range, typed, mode, formats),
+        }
+    }
+
+    /// Whether changing only a range leaves the other text as it is, without symbols that show or
+    /// text that doesn't. `markdown` goes in its place, and should show as `shown`.
+    fn is_readable_after(&self, range: &Range<usize>, markdown: &str, shown: &str) -> bool {
+        let text = |section: &Self| {
+            let inline = section.inline(&(0..section.blocks.len()))?;
+            let atoms = inline.atoms.iter().map(|atom| atom.shown.clone());
+            Some((atoms.collect::<Vec<_>>(), inline))
+        };
+        let after = self.with_edits(&vec![(range.clone(), markdown.into())]);
+        let Some(((mut wanted, inline), (actual, _))) = text(self).zip(text(&after)) else {
+            return false;
+        };
+        wanted.splice(
+            inline.index_at(range.start)..inline.index_at(range.end),
+            [shown.into()],
+        );
+        let is_text = |character: &char| !character.is_whitespace();
+        let text = |atoms: Vec<String>| atoms.concat().chars().filter(is_text).collect::<String>();
+        text(wanted) == text(actual)
+    }
+
+    /// Replaces a selection of several blocks in steps, for when that can't be done at once without
+    /// symbols that show.
+    ///
+    /// The selected parts of code and raw source go first, because links elsewhere can depend on
+    /// them. If there are none, the first and last block lose what's selected but don't join. What's
+    /// between them goes too, or stays without its text if the last one can't do without it.
+    fn replace_in_steps(
+        &self,
+        range: &Range<usize>,
+        blocks: Range<usize>,
+        typed: Typed<'_>,
+        formats: Option<Formats>,
+    ) -> Replacement {
+        let part_of = |index: usize| {
+            let room = inline::room(&self.text, self.blocks.get(index)?);
+            let start = range.start.max(room.start);
+            Some(start..range.end.min(room.end).max(start)).filter(|part| !part.is_empty())
+        };
+        let is_source = |index: &usize| {
+            let block = self.blocks.get(*index);
+            block.is_some_and(|block| {
+                !block.holds_formatting() && block.kind != BlockKind::SceneBreak
+            })
+        };
+        let source = blocks.clone().filter(is_source).filter_map(part_of);
+        // What's left of raw source, such as `>`, can be a symbol by itself.
+        let backslash = |part: &Range<usize>| {
+            let ways = ["", "\\"].into_iter();
+            let mut ways = ways.filter(|_| part.end == range.end);
+            ways.find(|text| self.is_readable_after(part, text, ""))
+        };
+        let source = source.map(|part| (part.clone(), backslash(&part).unwrap_or("").into()));
+        let source: Edits = source.collect();
+        let last = blocks.end - 1;
+        let mut section;
+        let mut rest = range.clone();
+        if source.is_empty() {
+            let delete = |section: &mut Self, index: usize| {
+                if let Some(part) = part_of(index) {
+                    let deletion = section.replace(part, Typed::Nothing, ViewMode::Hidden, formats);
+                    *section = section.with_edits(&deletion.edits);
+                }
+            };
+            section = Self::new(self.text.clone());
+            delete(&mut section, last);
+            let ends = self.blocks.get(blocks.start).zip(self.blocks.get(last));
+            let between = ends.map_or(0..0, |(first, last)| first.source.end..last.source.start);
+            let ending = self.line_ending_beside(blocks.start);
+            let whole = [ending.to_string(), ending.repeat(2)]
+                .into_iter()
+                .find(|line_break| section.is_readable_after(&between, line_break, ""));
+            match whole.filter(|_| blocks.len() > 2) {
+                Some(line_break) => section = section.with_edits(&vec![(between, line_break)]),
+                None => (blocks.start + 1..last)
+                    .rev()
+                    .for_each(|index| delete(&mut section, index)),
+            }
+            rest = part_of(blocks.start).unwrap_or(range.start..range.start);
+        } else {
+            rest.end -= source.iter().map(|(part, _)| part.len()).sum::<usize>();
+            section = self.with_edits(&source);
+        }
+        let replacement = section.replace(rest, typed, ViewMode::Hidden, formats);
+        section = section.with_edits(&replacement.edits);
+        Replacement {
+            edits: vec![smallest_edit(0, &self.text, &section.text)],
+            ..replacement
+        }
     }
 
     /// Code, frontmatter and raw source change as they are.
@@ -427,7 +561,7 @@ impl Section {
             .into()
     }
 
-    /// The line break before or after a block.
+    /// The line break before or after a block, or else the first one in the text.
     pub fn line_ending_beside(&self, block: usize) -> &str {
         let after = self.blocks.get(block).map(|block| block.source.end);
         let before = block
@@ -440,7 +574,12 @@ impl Section {
             let length = markdown::line_break(&self.text, place);
             self.text.get(place..place + length)
         });
-        found.find(|found| !found.is_empty()).unwrap_or("\n")
+        let beside = found.find(|found| matches!(*found, "\n" | "\r\n"));
+        beside.unwrap_or_else(|| {
+            let first = self.text.split_inclusive('\n').next();
+            let is_windows = first.is_some_and(|first| first.ends_with("\r\n"));
+            if is_windows { "\r\n" } else { "\n" }
+        })
     }
 
     fn is_inside_symbol(&self, offset: usize) -> bool {
@@ -577,20 +716,180 @@ impl Section {
             .into_iter()
             .filter(|is_short| is_hidden || !is_short)
             .filter_map(|is_short| self.plan(range, typed, formats, mode, is_short))
-            .find_map(|plan| {
-                let frames = self.frames(&plan, is_hidden);
-                let mut rewrites = frames.iter().map(|frame| self.rewrite_in(&plan, frame));
-                let write =
-                    |rewrite: Rewrite<'_>| self.write(&rewrite, range, typed, mode, formats);
-                rewrites.clone().find_map(write).or_else(|| {
-                    rewrites.find_map(|rewrite| {
-                        write(Rewrite {
-                            can_have_symbols: true,
-                            ..rewrite
-                        })
-                    })
-                })
+            .find_map(|plan| self.write_plan(&plan, range, typed, mode, formats))
+    }
+
+    /// Finds the plainest markdown for a plan.
+    ///
+    /// If there is none, the text that changes loses its code, and then all of its formatting. If
+    /// that doesn't help either, the blocks that change can become others. No words are lost, no
+    /// symbols show and no other blocks change, or this returns `None`.
+    fn write_plan(
+        &self,
+        plan: &Plan,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+        mode: ViewMode,
+        formats: Formats,
+    ) -> Option<Replacement> {
+        let is_hidden = mode == ViewMode::Hidden;
+        let write = |plan: &Plan, leeway: Leeway, formats: Formats| {
+            let frames = self.frames(plan, is_hidden);
+            frames.iter().find_map(|frame| {
+                let rewrite = Rewrite {
+                    leeway,
+                    ..self.rewrite_in(plan, frame)
+                };
+                self.write(&rewrite, range, typed, mode, formats)
             })
+        };
+        let exact = write(plan, Leeway::None, formats);
+        if exact.is_some() || !is_hidden {
+            return exact.or_else(|| write(plan, Leeway::Symbols, formats));
+        }
+        let simplest = [formats, formats.without(Format::Code), Formats::default()];
+        let plans = [
+            None,
+            plan.without_formatting(true),
+            plan.without_formatting(false),
+        ];
+        let ways = plans.iter().zip(simplest);
+        // A line break in a table's cell would only split the table, and what's beside a blank line
+        // that goes has to stay as it is.
+        let most = match typed {
+            Typed::LineBreak(_) => Leeway::Symbols,
+            Typed::Nothing if range.is_empty() => Leeway::Symbols,
+            _ => Leeway::Blocks,
+        };
+        let mut ways = [Leeway::Symbols, Leeway::Blocks]
+            .into_iter()
+            .filter(|leeway| *leeway <= most)
+            .flat_map(|leeway| ways.clone().map(move |way| (leeway, way)));
+        ways.find_map(|(leeway, (simpler, formats))| {
+            write(simpler.as_ref().unwrap_or(plan), leeway, formats)
+        })
+    }
+
+    fn is_empty_item(&self, offset: usize) -> bool {
+        let index = self.block_at(offset);
+        let block = self.blocks.get(index);
+        let text = block.and_then(|block| self.text.get(block.content.clone()));
+        text.is_some_and(|text| text.trim().is_empty()) && self.has_marker_at(index)
+    }
+
+    pub fn is_in_table(&self, offset: usize) -> bool {
+        let block = self.blocks.get(self.block_at(offset));
+        block.is_some_and(|block| table_in(&block.containers).is_some())
+    }
+
+    /// Adds a line break, or starts a paragraph or list item.
+    ///
+    /// A list item without text can't have a line break, because markdown would end the item there,
+    /// so that starts another one too.
+    pub fn end_line(
+        &self,
+        offset: usize,
+        line_ending: &str,
+        mode: ViewMode,
+        formats: Option<Formats>,
+        is_line_break: bool,
+    ) -> Replacement {
+        let start_line = || {
+            let offset = match mode {
+                ViewMode::Hidden => self.on_screen(offset),
+                ViewMode::Faded => offset,
+            };
+            let block = self.blocks.get(self.block_at(offset))?;
+            let is_text = can_join(block) || block.kind == BlockKind::SceneBreak;
+            if is_line_break && (mode == ViewMode::Faded || !self.is_empty_item(offset)) || !is_text
+            {
+                return None;
+            }
+            if mode == ViewMode::Faded {
+                return self.continue_line(offset, line_ending, formats);
+            }
+            let formats = formats.unwrap_or_else(|| self.formats_at(offset, mode));
+            let plan = self.plan_new_line(offset, line_ending)?;
+            self.write_plan(&plan, &(offset..offset), Typed::Nothing, mode, formats)
+        };
+        start_line().unwrap_or_else(|| {
+            let line_break = Typed::LineBreak(line_ending);
+            self.replace(offset..offset, line_break, mode, formats)
+        })
+    }
+
+    /// Starts a line in the source with the symbols that the one before it has, such as the next
+    /// number of a list. On a line that has nothing else, the last of them goes away instead.
+    ///
+    /// Returns `None` if there are no such symbols before the place.
+    fn continue_line(
+        &self,
+        offset: usize,
+        line_ending: &str,
+        formats: Option<Formats>,
+    ) -> Option<Replacement> {
+        let block = self.blocks.get(self.block_at(offset))?;
+        let start = markdown::line_start(&self.text, offset);
+        let line_end = markdown::line_end(&self.text, offset);
+        let end = if start == block.source.start {
+            start + self.prefix_length(block)
+        } else {
+            markdown::skip_line_prefix(&self.text, start, &block.containers)
+        };
+        let lead = self.text.get(start..end).filter(|_| end <= offset)?;
+        let item = block.containers.iter().rev().find(|container| {
+            matches!(container.kind, ContainerKind::Item { .. }) && start <= container.source.start
+        });
+        let last = item.map(|item| item.source.start - start);
+        let is_empty = self.text.get(end..line_end)?.trim().is_empty();
+        if let Some(last) = last.or(lead.rfind('>')).filter(|_| is_empty) {
+            let rest = lead.get(..last)?;
+            let is_indentation = rest.trim().is_empty();
+            let rest = if is_indentation { "" } else { rest };
+            return Some(Replacement {
+                edits: vec![(start..line_end, rest.into())],
+                cursor: start + rest.len(),
+                substitution: None,
+                formats,
+            });
+        }
+        // More text in a footnote needs no indentation, but a list does.
+        let quotes = lead.find('[').unwrap_or(lead.len());
+        let (outer, marker) = match last {
+            Some(last) => lead.split_at_checked(last)?,
+            None => (lead.get(..quotes)?, ""),
+        };
+        let is_kept = |character: char| matches!(character, '>' | ' ' | '\t');
+        let outer = outer.chars();
+        let outer = outer.map(|character| if is_kept(character) { character } else { ' ' });
+        let symbols = marker.trim_start_matches(|character: char| character.is_ascii_digit());
+        let number = marker.strip_suffix(symbols)?.parse::<u64>().ok();
+        let number = number.map(|number| number.saturating_add(1).to_string());
+        let symbols = symbols.replace("[x]", "[ ]").replace("[X]", "[ ]");
+        let text = [
+            line_ending,
+            &outer.collect::<String>(),
+            &number.unwrap_or_default(),
+            &symbols,
+        ]
+        .concat();
+        Some(Replacement {
+            formats,
+            ..plain(offset..offset, Typed::Text(&text))
+        })
+    }
+
+    /// Makes a change that takes back a new line.
+    pub fn take_back(change: &Change, place: usize, formats: Option<Formats>) -> Replacement {
+        let edits = change.edits.iter();
+        Replacement {
+            edits: edits
+                .map(|edit| (edit.range.clone(), edit.text.clone()))
+                .collect(),
+            cursor: place,
+            substitution: None,
+            formats,
+        }
     }
 
     /// The ways to write the symbols around some text, from the plainest change on.
@@ -637,7 +936,7 @@ impl Section {
             wanted,
             code_lost: 0,
             splits_code: false,
-            can_have_symbols: false,
+            leeway: Leeway::None,
         }
     }
 
@@ -713,28 +1012,11 @@ impl Section {
         });
         let start = rewrite.source.start + rewrite.frame.lead.len();
         let edits = rewrite.edits(&self.text, &literal.written)?;
-        if !self.leaves_unchanged(rewrite.plan, &edits) {
-            return None;
-        }
         Some(Replacement {
             edits,
             cursor: cursor.map_or(start, |atom| atom.end),
             substitution,
             formats: Some(formats),
-        })
-    }
-
-    /// Whether some edits leave the text of the blocks alone that a plan only has because they are
-    /// beside the ones that change.
-    fn leaves_unchanged(&self, plan: &Plan, edits: &Edits) -> bool {
-        let unchanged = plan.unchanged();
-        let blocks = unchanged.filter_map(|index| self.blocks.get(index));
-        let mut sources = blocks.map(|block| &block.source);
-        sources.all(|source| {
-            let is_outside = |(range, _): &(Range<usize>, String)| {
-                range.end <= source.start || source.end <= range.start
-            };
-            edits.iter().all(is_outside)
         })
     }
 
@@ -956,16 +1238,25 @@ impl Section {
             let actual = rewrite.without_padding(actual, &written);
             let is_same = wanted.atoms.len() == actual.atoms.len()
                 && (0..wanted.atoms.len()).all(|index| {
+                    // Raw HTML that starts a block shows as it is.
+                    let becomes_source = || {
+                        let atoms = wanted.atoms.get(index).zip(actual.atoms.get(index));
+                        atoms.is_some_and(|(wanted, actual)| {
+                            actual.kind == AtomKind::Fixed && wanted.shown == actual.shown
+                        })
+                    };
                     let becomes_literal = || {
                         let is_literal = |inline: &Inline| -> Option<bool> {
                             Some(inline.atoms.get(index)?.literal.is_some())
                         };
                         is_literal(wanted) == Some(false) && is_literal(&actual) == Some(true)
                     };
-                    is_same_atom(wanted, index, &actual, index)
-                        && (can_become_literal || !becomes_literal())
+                    let is_same = is_same_atom(wanted, index, &actual, index)
+                        || rewrite.leeway == Leeway::Blocks && becomes_source();
+                    is_same && (can_become_literal || !becomes_literal())
                 })
-                && self.has_pieces(rewrite, &actual, &after, &blocks);
+                && (rewrite.leeway == Leeway::Blocks
+                    || self.has_pieces(rewrite, &actual, &after, &blocks));
             let atoms = actual.atoms.into_iter().map(|atom| atom.source);
             let atoms = is_same.then(|| atoms.collect::<Option<Vec<_>>>())??;
             Some((atoms, blocks.iter().map(shape).collect()))
@@ -1048,7 +1339,8 @@ impl Section {
     }
 
     /// Whether the blocks outside a region are the same in other markdown. The first one below has
-    /// to start the list items and quotes it's in if `starts_below` says so.
+    /// to start the list items it's in if `starts_below` says so. Quotes beside each other look
+    /// like one, so they can become one, and the other way around.
     fn is_rest_same(
         &self,
         region: &Range<usize>,
@@ -1073,14 +1365,16 @@ impl Section {
                 region.start <= end
                     && before.zip(&after.blocks).all(is_same_block)
                     && rest.iter().zip(after.blocks.get(end..)?).all(is_same_block)
-                    && pairs.all(|(old, new)| starts_below(old) == after.starts_at(place, new)),
+                    && pairs.all(|(old, new)| {
+                        !has_marker(old) || starts_below(old) == after.starts_at(place, new)
+                    }),
             )
         };
         same().unwrap_or(false)
     }
 
     /// The first block from some place on that isn't a blank line.
-    fn next_shown(&self, index: usize) -> usize {
+    pub fn next_shown(&self, index: usize) -> usize {
         let rest = self.blocks.iter().skip(index);
         index + rest.take_while(|block| is_blank(block)).count()
     }
@@ -1110,7 +1404,7 @@ impl Section {
             // A line with nothing but symbols on it is still part of its block.
             let is_line = piece.is_blank()
                 && is_joined(index)
-                && (piece.is_old_line || rewrite.can_have_symbols);
+                && (piece.is_old_line || rewrite.leeway >= Leeway::Symbols);
             current.is_some_and(|block| {
                 is_line || self.is_piece(plan, index, is_joined_above, after, block)
             })
@@ -1134,7 +1428,15 @@ impl Section {
             return false;
         }
         if piece.kind == BlockKind::Blank {
-            return is_joined || is_blank(block);
+            let is_shown = |container: &&Container| {
+                matches!(
+                    container.kind,
+                    ContainerKind::Quote | ContainerKind::Footnote { .. }
+                )
+            };
+            let depth = |containers: &[Container]| containers.iter().filter(is_shown).count();
+            let is_in_place = !piece.is_new || depth(&piece.containers) == depth(&block.containers);
+            return is_joined || is_blank(block) && is_in_place;
         }
         if !is_kind(&piece.kind, &block.kind) {
             return false;
@@ -1167,7 +1469,9 @@ impl Section {
         is_part_of(&piece.containers)
             && (piece.can_leave || piece.containers.len() == block.containers.len())
             && (is_joined
-                || pairs.all(|(wanted, container)| starts_piece(wanted) == starts(container)))
+                || pairs.all(|(wanted, container)| {
+                    !has_marker(wanted) || starts_piece(wanted) == starts(container)
+                }))
     }
 
     /// Whether every character in a range that can have a format has it. Returns `None` if none
@@ -1550,6 +1854,17 @@ fn can_escape(atom: &Atom) -> bool {
         && !atom.is_code()
         && atom.text == atom.shown
         && matches!(atom.text.as_bytes(), [character] if character.is_ascii_punctuation())
+}
+
+/// Some text as markdown that can't be a symbol or make a block. A tab still can, because typing one
+/// makes code.
+fn escaped(text: &str) -> String {
+    let characters = text.chars().map(|character| match character {
+        ' ' => "&#32;".into(),
+        _ if character.is_ascii_punctuation() => format!("\\{character}"),
+        _ => character.to_string(),
+    });
+    characters.collect()
 }
 
 /// Every choice of some places, with the smallest first.

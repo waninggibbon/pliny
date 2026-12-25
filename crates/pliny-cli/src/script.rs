@@ -330,7 +330,7 @@ impl Action {
                 })?;
                 viewpoint.select(selection_after);
                 if let Some(checker) = checker {
-                    checker.forget_formats();
+                    checker.forget();
                 }
             }
         }

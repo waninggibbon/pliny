@@ -44,10 +44,9 @@ impl Atom {
     pub fn new(kind: AtomKind, text: String, formats: Formats, link: Option<usize>) -> Self {
         Self {
             kind,
-            shown: if kind == AtomKind::LineBreak {
-                "\n".into()
-            } else {
-                text.clone()
+            shown: match kind {
+                AtomKind::LineBreak | AtomKind::BlockBreak => "\n".into(),
+                _ => text.clone(),
             },
             text,
             formats,

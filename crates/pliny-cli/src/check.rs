@@ -2,14 +2,14 @@ use std::{collections::BTreeMap, fmt, ops::Range};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
-    BlockKind, Command, ContainerKind, Document, Format, Formats, Link, Outcome, Position, RunKind,
-    Selection, ViewBlock, ViewMode, Viewpoint,
+    BlockKind, Command, Container, ContainerKind, Document, Format, Formats, Link, Outcome,
+    Position, RunKind, Selection, ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     lines::{self, Change, Fit, Plan},
-    screen::{self, Letter, LetterKind, Miss, SPACE_CODE, Screen},
+    screen::{self, Letter, LetterKind, Miss, Screen},
     search,
 };
 
@@ -89,13 +89,66 @@ fn count(tally: &mut u64) {
 pub struct Checker {
     /// What the next letter should be formatted with, if the text around it doesn't say.
     next: Option<Formats>,
+    /// The draft before and after the last command, if that added a line break or a new block.
+    line: Option<(Draft, Draft)>,
     pub tally: Tally,
+}
+
+/// The text of each section, and the selection.
+type Draft = (Vec<Option<String>>, Selection);
+
+fn draft(document: &Document, selection: Selection) -> Draft {
+    let sections = 0..document.section_count();
+    let texts = sections.map(|section| document.section_text(section));
+    (texts.collect(), selection)
+}
+
+/// The text of each section with every line ending as `\n`, and where the cursor is in that.
+fn lines_in(document: &Document, cursor: Position) -> Result<(Vec<String>, Position)> {
+    let lines = |text: &str| text.replace("\r\n", "\n");
+    let text = document.section_text(cursor.section);
+    let text = text.context("the cursor is in no section")?;
+    let above = text.get(..cursor.offset);
+    let above = above.context("the cursor is inside a character")?;
+    let sections = (0..document.section_count()).filter_map(|index| document.section_text(index));
+    let cursor = Position {
+        offset: lines(above).len(),
+        ..cursor
+    };
+    Ok((sections.map(|text| lines(&text)).collect(), cursor))
+}
+
+/// `edges` is where the selection starts and ends.
+fn check_line_endings(before: &str, after: &str, ending: &str, edges: [usize; 2]) -> Result<()> {
+    // Half of a line ending that the selection splits stays.
+    let is_split = edges
+        .iter()
+        .any(|edge| is_inside_line_ending(before, *edge));
+    ensure!(
+        is_split || keeps_line_endings(before, after, ending),
+        "it adds a line ending that doesn't match the draft's, in {after:?}"
+    );
+    Ok(())
+}
+
+fn ends_line(command: &Command) -> bool {
+    match command {
+        Command::Type(text) => matches!(text.as_str(), "\n" | "\r" | "\r\n"),
+        Command::NewLine | Command::LineBreak => true,
+        _ => false,
+    }
 }
 
 impl Checker {
     /// Call this when something other than a command moves the cursor.
     pub fn forget_formats(&mut self) {
         self.next = None;
+    }
+
+    /// Call this when something other than a command changes the text.
+    pub fn forget(&mut self) {
+        self.next = None;
+        self.line = None;
     }
 
     pub fn run(
@@ -107,6 +160,10 @@ impl Checker {
         let before = document.clone();
         let from = viewpoint.clone();
         let outcome = command.run(document, viewpoint)?;
+        if ends_line(command) && !from.selection().is_cursor() {
+            self.check_line_in_place(command, (before, from), (document, viewpoint))?;
+            return Ok(outcome);
+        }
         let step = Step {
             before: &before,
             after: document,
@@ -114,12 +171,79 @@ impl Checker {
             to: viewpoint.selection(),
             mode: from.mode(),
         };
-        self.check(command, &step, outcome)?;
+        let line = self.line.take();
+        let (old, new) = (draft(&before, step.from), draft(step.after, step.to));
+        let is_text_same = old.0 == new.0;
+        match line {
+            Some((first, last))
+                if *command == Command::Backspace
+                    && step.mode == ViewMode::Hidden
+                    && last == old =>
+            {
+                ensure!(
+                    new == first,
+                    "Backspace right after Enter should give back {first:?}, but it gives {new:?}"
+                );
+                self.keep_formats(&step)?;
+            }
+            line => {
+                self.check(command, &step, outcome)?;
+                self.line = line.filter(|_| is_text_same);
+            }
+        }
+        if ends_line(command) && !is_text_same {
+            self.line = Some((old, new));
+        }
         ensure!(
             viewpoint.mode() == step.mode || matches!(command, Command::View(_)),
             "it changed the view mode"
         );
         Ok(outcome)
+    }
+
+    /// Checks Enter over a selection, which should delete it and then do what Enter does there. The
+    /// line ending is the one that the draft had there before.
+    fn check_line_in_place(
+        &mut self,
+        command: &Command,
+        (mut document, mut viewpoint): (Document, Viewpoint),
+        (after, to): (&Document, &Viewpoint),
+    ) -> Result<()> {
+        let ending = document.line_ending(viewpoint.selection().start())?;
+        for section in 0..document.section_count() {
+            let texts = document
+                .section_text(section)
+                .zip(after.section_text(section));
+            let (before, after) = texts.context("a section is gone")?;
+            let selected = selected_part(&document, viewpoint.selection(), section)?;
+            check_line_endings(&before, &after, ending, [selected.start, selected.end])?;
+        }
+        let deletion = self.run(&Command::Backspace, &mut document, &mut viewpoint);
+        let mut outcome = deletion.context("deleting the selection went wrong")?;
+        let cursor = viewpoint.selection().head;
+        let screen = Screen::new(&document, cursor.section)?;
+        let mut blocks = screen.blocks_in(&(cursor.offset..cursor.offset));
+        if !blocks.any(is_in_table) {
+            outcome = self.run(command, &mut document, &mut viewpoint)?;
+        }
+        let intended = lines_in(&document, viewpoint.selection().head)?;
+        let actual = lines_in(after, to.selection().head)?;
+        ensure!(
+            outcome == Outcome::Done && intended == actual,
+            "it should do the same as deleting the selection first, which gives {intended:?}, but \
+             it gives {actual:?}"
+        );
+        let line = self.line.take();
+        self.line = line.map(|(first, _)| (first, draft(after, to.selection())));
+        Ok(())
+    }
+
+    fn keep_formats(&mut self, step: &Step<'_>) -> Result<()> {
+        let cursor = step.to.head;
+        let after = Screen::new(step.after, cursor.section)?;
+        let (around, _) = around(&after, cursor.offset, step.mode)?;
+        self.next = self.next.filter(|next| *next != around);
+        Ok(())
     }
 
     fn check(&mut self, command: &Command, step: &Step<'_>, outcome: Outcome) -> Result<()> {
@@ -139,9 +263,11 @@ impl Checker {
                 self.toggle_typing_format(*format, step, outcome)
             }
             Command::Format(format) => self.check_format(*format, step, outcome),
-            Command::Type(_) | Command::NewLine | Command::Backspace | Command::Delete => {
-                self.check_edit(command, step)
-            }
+            Command::Type(_)
+            | Command::NewLine
+            | Command::LineBreak
+            | Command::Backspace
+            | Command::Delete => self.check_edit(command, step),
         }
     }
 
@@ -239,26 +365,6 @@ impl Checker {
                 == Some(Miss::Nothing)
                 && before.kinds().eq(after.kinds());
             ensure!(is_right, "{}", difference(&intended, after));
-            let blocks = before.faded.blocks().iter();
-            let has_change = |block: &&ViewBlock| {
-                let mut letters = before.letters.iter().enumerate();
-                letters.any(|(index, letter)| {
-                    selected.contains(&index)
-                        && counts(letter)
-                        && block.source.start <= letter.source.start
-                        && letter.source.end <= block.source.end
-                })
-            };
-            let changed: Vec<bool> = blocks.clone().map(|block| has_change(&block)).collect();
-            let blocks_after = after.faded.blocks().iter();
-            for ((old, new), has_changed) in blocks.zip(blocks_after).zip(changed) {
-                ensure!(
-                    has_changed || old.text == new.text,
-                    "it changed a block that isn't selected, from {:?} to {:?}",
-                    old.text,
-                    new.text
-                );
-            }
         }
         let words = |document: &Document, selection: Selection| -> Result<Vec<String>> {
             let mut words = Vec::new();
@@ -287,7 +393,9 @@ impl Checker {
     fn check_edit(&mut self, command: &Command, step: &Step<'_>) -> Result<()> {
         let key = match command {
             Command::Type(text) if !matches!(text.as_str(), "\n" | "\r" | "\r\n") => text.as_str(),
-            Command::Type(_) | Command::NewLine => step.before.line_ending(step.from.start())?,
+            Command::Type(_) | Command::NewLine | Command::LineBreak => {
+                step.before.line_ending(step.from.start())?
+            }
             _ => "",
         };
         ensure!(step.to.is_cursor(), "it leaves something selected");
@@ -302,16 +410,10 @@ impl Checker {
             let after = Screen::new(step.after, section)?;
             let after = after.without_padding(&before)?;
             let is_first = section == step.from.start().section;
-            ensure!(
-                keeps_line_endings(
-                    &before.text,
-                    &after.text,
-                    step.before.line_ending(step.from.start())?
-                ),
-                "it adds a line ending that doesn't match the draft's, in {:?}",
-                after.text
-            );
+            let ending = step.before.line_ending(step.from.start())?;
             let selected = step.selected(section)?;
+            let edges = [selected.start, selected.end];
+            check_line_endings(&before.text, &after.text, ending, edges)?;
             let is_line_break = is_first
                 && matches!(key, "\n" | "\r\n")
                 && (step.mode == ViewMode::Faded || can_have_break(&before, &selected));
@@ -322,6 +424,12 @@ impl Checker {
                     ""
                 },
                 is_line_break,
+                is_new_block: is_line_break
+                    && (*command != Command::LineBreak
+                        || step.mode == ViewMode::Hidden && is_empty_item(&before, selected.start))
+                    && before.blocks_in(&selected).next().is_some_and(|block| {
+                        can_join(block) || block.kind == BlockKind::SceneBreak
+                    }),
                 removed: selected.clone(),
                 exception: (step.mode == ViewMode::Faded).then_some(Exception::Faded),
                 selected,
@@ -348,11 +456,14 @@ impl Checker {
                 }
                 edit.selected = edit.removed.clone();
             }
-            let formats = match edit.joined()? {
-                Some(joined) if *command == Command::Delete => {
-                    self.check_delete(&edit, &joined, step, &state)?
-                }
-                _ => self.check_replacement(&edit, step, &state)?,
+            let joined = if matches!(command, Command::Backspace | Command::Delete) {
+                edit.joined(*command == Command::Backspace)?
+            } else {
+                None
+            };
+            let formats = match joined {
+                Some(joined) => self.check_beside_blank(&edit, &joined, step, &state)?,
+                None => self.check_replacement(&edit, step, &state)?,
             };
             if is_first {
                 let last = last_formats(&after, step.to.head.offset);
@@ -370,9 +481,10 @@ impl Checker {
         Ok(())
     }
 
-    /// Checks Delete at the end of some text with a blank line below it. If the blank line can't go,
-    /// because the text above and below would turn into something else, the two are joined.
-    fn check_delete(
+    /// Checks Delete at the end of some text with a blank line below it, and Backspace at the start of
+    /// some with one above. If the blank line can't go, because the text above and below would turn
+    /// into something else, the two are joined.
+    fn check_beside_blank(
         &mut self,
         edit: &Edit<'_>,
         joined: &Edit<'_>,
@@ -381,7 +493,7 @@ impl Checker {
     ) -> Result<Option<Formats>> {
         let unchanged = State {
             screen: &edit.before,
-            cursor: Some(edit.removed.start),
+            cursor: None,
         };
         let tally = self.tally;
         let deleted = self.check_replacement(edit, step, state);
@@ -389,7 +501,19 @@ impl Checker {
             return deleted;
         }
         self.tally = tally;
-        let can_go = self.check_replacement(edit, step, &unchanged).is_err();
+        let below = edit
+            .before
+            .blocks_in(&(joined.removed.end..joined.removed.end));
+        // Only an underline makes a heading of several lines, and it would take in the text above.
+        let is_long_heading = below.last().is_some_and(|below| {
+            let text = edit
+                .before
+                .text
+                .get(edit.before.content_at(below.source.end));
+            matches!(below.kind, BlockKind::Heading(_))
+                && text.is_some_and(|text| text.contains(['\n', '\r']))
+        });
+        let can_go = !is_long_heading && self.check_replacement(edit, step, &unchanged).is_err();
         self.tally = tally;
         if can_go {
             deleted
@@ -397,6 +521,24 @@ impl Checker {
             self.check_replacement(joined, step, state)
                 .context("the blank line can't go, so the text on both sides should be joined")
         }
+    }
+
+    /// Checks that what's typed on the empty line after Enter is in the quotes and list items that
+    /// the line should be in, and no others.
+    fn check_empty_line(plan: &Plan, state: &State<'_>) -> Result<()> {
+        let Some((containers, cursor)) = plan.empty_line().zip(state.cursor) else {
+            return Ok(());
+        };
+        let text = replaced(&state.screen.text, &(cursor..cursor), "x");
+        let typed = Screen::of_text(&text)?;
+        let block = typed.blocks_in(&(cursor..cursor.saturating_add(1))).next();
+        let actual = block.map(|block| kinds(block).1);
+        ensure!(
+            actual.as_ref() == Some(&containers),
+            "a letter typed after Enter should be in {containers:?}, but it's in {actual:?} in \
+             {text:?}"
+        );
+        Ok(())
     }
 
     /// Returns the formatting of what was typed, or of what would be typed in its place, unless the
@@ -410,14 +552,14 @@ impl Checker {
         let before = &edit.before;
         let after = state.screen;
         let removed = edit.removed_letters();
-        let mut replaced = before
+        let mut gone = before
             .letters
             .iter()
             .skip(removed.start)
             .take(removed.len());
-        let replaced = replaced.find(|letter| !letter.is_space());
+        let first = gone.find(|letter| !letter.is_space());
         let (formats_around, link) = around(before, edit.removed.start, step.mode)?;
-        let formats = replaced.map(|letter| letter.formats).or(self.next);
+        let formats = first.map(|letter| letter.formats).or(self.next);
         let formats = formats.unwrap_or(formats_around);
         let is_source = step.mode == ViewMode::Faded && !matches!(edit.blocks(), Touched::Text);
         if edit.exception == Some(Exception::BlockSymbol) {
@@ -425,14 +567,18 @@ impl Checker {
             return Ok(self.next.filter(|_| edit.removed.is_empty()));
         }
         if is_source || edit.is_literal(self.next) {
-            let plain = edit.plain(edit.removed.clone());
+            let (range, text) = if edit.is_new_block {
+                continued_line(before, edit.removed.start, edit.typed)
+            } else {
+                (edit.removed.clone(), edit.typed.into())
+            };
+            let plain = replaced(&before.text, &range, &text);
             ensure!(
                 after.text == plain,
                 "it should give {plain:?} but it gives {:?}",
                 after.text
             );
-            let place = edit.removed.start.saturating_add(edit.typed.len());
-            ensure_cursor(state.cursor, place)?;
+            ensure_cursor(state.cursor, range.start.saturating_add(text.len()))?;
             return Ok(self.next.filter(|_| edit.removed.is_empty()));
         }
         let link = match before.letters.get(removed.start) {
@@ -460,6 +606,9 @@ impl Checker {
                 intended.kind == LetterKind::Text && actual.kind == LetterKind::Literal
             })
         });
+        if let Some(plan) = intent.plans.first().filter(|_| edit.is_new_block) {
+            Self::check_empty_line(plan, state)?;
+        }
         let Err(error) = self.check_letters(edit, &intent, &raw, step.mode, state) else {
             return Ok(Some(formats));
         };
@@ -493,27 +642,10 @@ impl Checker {
     ) -> Result<()> {
         let after = state.screen;
         let is_raw = raw.iter().any(|raw| raw.screen.text == after.text);
-        let symbol_lines = lines::count_symbol_lines(after);
-        let works: Vec<&str> = raw
-            .iter()
-            .filter(|raw| raw.only_letters)
-            .filter(|raw| intent.first_miss(edit, &raw.screen) == Some(Miss::Nothing))
-            // Symbols without any text left between them can go.
-            .filter(|raw| lines::count_symbol_lines(&raw.screen) <= symbol_lines)
-            .map(|raw| raw.screen.text.as_str())
-            .collect();
-        // A space that needed a character code may not need it any more.
-        let codes = |text: &str| text.matches(SPACE_CODE).count();
-        let is_plainer = works.iter().any(|works| codes(&after.text) < codes(works));
-        ensure!(
-            works.is_empty() || is_raw || is_plainer,
-            "it should only change the letters, which gives {works:?}, but it gives {:?}",
-            after.text
-        );
-        let miss_of = |screen: &Screen| intent.miss(edit, screen);
+        let miss_of = |screen: &Screen| intent.miss(screen);
         let better =
             |miss| search::find_better(&edit.before, &intent.letters, &intent.near, miss, miss_of);
-        let Some(fit) = intent.fit(edit, state) else {
+        let Some(fit) = intent.fit(state) else {
             if is_raw
                 && (edit.exception == Some(Exception::Faded) || edit.makes_indented_code(after))
             {
@@ -534,14 +666,12 @@ impl Checker {
             );
         };
         if fit.is_different() {
-            let raw = raw
-                .iter()
-                .find(|raw| intent.miss(edit, &raw.screen).is_some());
+            let raw = raw.iter().find(|raw| intent.miss(&raw.screen).is_some());
             let without = raw.map(|raw| raw.screen.text.clone());
             if let Some(without) = without.map_or_else(|| better(None), |raw| Ok(Some(raw)))? {
                 bail!("it doesn't need a blank line, because {without:?} is right");
             }
-            intent.check_blank_lines(edit, &fit, after, false)?;
+            intent.check_blank_lines(&fit, after, false)?;
         }
         if let Some(cursor) = state.cursor {
             let typed = fit.near.end.checked_sub(1);
@@ -554,7 +684,7 @@ impl Checker {
         }
         if fit.miss != Miss::Nothing {
             let miss_of = |screen: &Screen| {
-                let fits = intent.fits(edit, screen).into_iter();
+                let fits = intent.fits(screen).into_iter();
                 fits.filter(|other| (other.added, other.missing) == (fit.added, fit.missing))
                     .map(|fit| fit.miss)
                     .min()
@@ -797,9 +927,19 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
             let has_line = |place: &usize| {
                 let gives = |line: &str| {
                     let end = place.saturating_add(edit.typed.len());
+                    // In a quote or list item, the new line starts with its symbols.
+                    let start = place.saturating_add(line.len());
+                    let rest = after.text.get(start..).unwrap_or("");
+                    let lead = rest.find(edit.typed).and_then(|lead| rest.get(..lead));
+                    let is_symbol = |character| matches!(character, ' ' | '\t' | '>');
+                    let lead = lead.filter(|lead| lead.chars().all(is_symbol));
+                    let line_start = [line, lead.unwrap_or("")].concat();
                     [
                         ([edit.typed, line].concat(), end),
-                        ([line, edit.typed].concat(), end.saturating_add(line.len())),
+                        (
+                            [&line_start, edit.typed].concat(),
+                            end.saturating_add(line_start.len()),
+                        ),
                     ]
                     .iter()
                     .any(|(typed, cursor)| {
@@ -876,12 +1016,15 @@ fn check_several(
         .next()
         .is_some_and(|block| has_own_text(block) && !edit.is_whole(block));
     let intent = edit.intent(formats, link, is_source)?;
-    let fit = intent.fit(edit, state);
+    let fit = intent.fit(state);
     let fit = fit.filter(|fit| fit.miss <= Miss::Typed);
     let Some(fit) = fit else {
         bail!("{}", intent.difference(after));
     };
-    intent.check_blank_lines(edit, &fit, after, true)?;
+    if let Some(plan) = intent.plans.first().filter(|_| edit.is_new_block) {
+        Checker::check_empty_line(plan, state)?;
+    }
+    intent.check_blank_lines(&fit, after, true)?;
     state
         .cursor
         .map_or(Ok(()), |cursor| check_cursor(&fit, cursor, after))
@@ -889,8 +1032,10 @@ fn check_several(
 
 fn check_cursor(fit: &Fit, cursor: usize, after: &Screen) -> Result<()> {
     let index = after.index_at(cursor);
+    let between = index.min(fit.near.end)..index.max(fit.near.end);
+    let between = after.letters.get(between).unwrap_or(&[]);
     ensure!(
-        index == fit.near.end,
+        between.iter().all(|letter| letter.is_hidden),
         "the cursor should be after {} letters, but it's after {index}, at {cursor} in {:?}",
         fit.near.end,
         after.text
@@ -916,6 +1061,104 @@ fn continues_block(before: &Screen, removed: &Range<usize>, after: &str, place: 
     })
 }
 
+/// What Enter puts where in faded mode. The new line starts with the quote marks and the marker of
+/// a list item that the one before it has. If there is nothing else on that one, it loses the last.
+fn continued_line(before: &Screen, offset: usize, line_ending: &str) -> (Range<usize>, String) {
+    let nothing = (offset..offset, line_ending.to_string());
+    let (above, below) = before.text.split_at_checked(offset).unwrap_or_default();
+    let start = above
+        .rfind(['\n', '\r'])
+        .map_or(0, |end| end.saturating_add(1));
+    let end = offset.saturating_add(below.find(['\n', '\r']).unwrap_or(below.len()));
+    let Some(block) = before.blocks_in(&(offset..offset)).next() else {
+        return nothing;
+    };
+    let mut rest = before.text.get(start..end).unwrap_or("");
+    let mut take = |is_taken: &dyn Fn(char) -> bool, most: usize| -> String {
+        let taken: String = rest
+            .chars()
+            .take(most)
+            .take_while(|next| is_taken(*next))
+            .collect();
+        rest = rest.get(taken.len()..).unwrap_or("");
+        taken
+    };
+    let is_space = |character: char| matches!(character, ' ' | '\t');
+    // What each container has on the line, and what goes on the next one instead.
+    let mut parts: Vec<(String, String)> = Vec::new();
+    let mut is_after_marker = false;
+    // The last lines of a paragraph can do without the marks of the quote it's in.
+    let line = before.text.get(start..end).unwrap_or("");
+    let marks = line.trim_start_matches([' ', '\t', '>']);
+    let marks = line.len().saturating_sub(marks.len());
+    let marks = line.get(..marks).unwrap_or("").matches('>').count();
+    let has_marks = |nth| block.source.start >= start || nth < marks;
+    let mut quotes = 0_usize..;
+    for container in &block.containers {
+        if container.kind == ContainerKind::Quote && !quotes.next().is_some_and(has_marks) {
+            break;
+        }
+        let spaces = take(&is_space, usize::MAX);
+        match container.kind {
+            ContainerKind::Quote => {
+                let mark = take(&|next| next == '>', 1);
+                let mark = [spaces, mark, take(&is_space, 1)].concat();
+                parts.push((mark.clone(), mark));
+            }
+            ContainerKind::Item { done, .. } if start <= container.source.start => {
+                let digits = take(&|next| next.is_ascii_digit(), usize::MAX);
+                let number = digits.parse::<u64>().ok();
+                let number = number.map(|number| number.saturating_add(1).to_string());
+                let symbol = take(&|_| true, 1);
+                let gap = done
+                    .map(|_| take(&is_space, usize::MAX))
+                    .unwrap_or_default();
+                let mark = done.map(|_| take(&|_| true, 3)).unwrap_or_default();
+                let new_mark = if mark.is_empty() { "" } else { "[ ]" }.to_string();
+                let number = number.unwrap_or_default();
+                let space = take(&is_space, 1);
+                for (_, outer) in &mut parts {
+                    let is_kept = |character: char| character == '>' || is_space(character);
+                    let kept = outer.chars();
+                    *outer = kept
+                        .map(|character| if is_kept(character) { character } else { ' ' })
+                        .collect();
+                }
+                parts.push((spaces.clone(), spaces));
+                parts.push((
+                    format!("{digits}{symbol}{gap}{mark}{space}"),
+                    format!("{number}{symbol}{gap}{new_mark}{space}"),
+                ));
+                is_after_marker = true;
+            }
+            _ => parts.push((spaces.clone(), spaces)),
+        }
+    }
+    let is_list = |container: &Container| container.kind != ContainerKind::Quote;
+    if !is_after_marker && block.containers.iter().any(is_list) {
+        let spaces = take(&is_space, usize::MAX);
+        parts.push((spaces.clone(), spaces));
+    }
+    let length: usize = parts.iter().map(|(old, _)| old.len()).sum();
+    if offset < start.saturating_add(length) {
+        return nothing;
+    }
+    let has_symbol = |(old, _): &(String, String)| !old.trim().is_empty();
+    let last = parts.iter().rposition(has_symbol);
+    if let Some(last) = last.filter(|_| rest.trim().is_empty()) {
+        let left = parts.iter().take(last).map(|(old, _)| old.as_str());
+        let left: String = left.collect();
+        let left = if left.trim().is_empty() {
+            String::new()
+        } else {
+            left
+        };
+        return (start..end, left);
+    }
+    let new: String = parts.into_iter().map(|(_, new)| new).collect();
+    (offset..offset, [line_ending, &new].concat())
+}
+
 fn replaced(text: &str, range: &Range<usize>, new: &str) -> String {
     let (start, end) = (text.get(..range.start), text.get(range.end..));
     [start.unwrap_or(""), new, end.unwrap_or("")].concat()
@@ -930,6 +1173,23 @@ fn kinds(block: &ViewBlock) -> (BlockKind, Vec<ContainerKind>) {
 fn described(block: &ViewBlock) -> (BlockKind, Vec<ContainerKind>, String) {
     let (kind, containers) = kinds(block);
     (kind, containers, block.text.clone())
+}
+
+/// Whether a place is in a list item without text on its first line, which can't have a line break.
+fn is_empty_item(screen: &Screen, offset: usize) -> bool {
+    let place = screen.view.screen_position(offset);
+    screen.view.blocks().get(place.block).is_some_and(|block| {
+        let starts = |container: &Container| {
+            !matches!(container.kind, ContainerKind::Quote | ContainerKind::Table)
+                && block.source.start <= container.source.start
+        };
+        can_join(block) && block.text.trim().is_empty() && block.containers.iter().any(starts)
+    })
+}
+
+fn is_in_table(block: &ViewBlock) -> bool {
+    let mut containers = block.containers.iter();
+    containers.any(|container| container.kind == ContainerKind::Table)
 }
 
 fn is_cell(block: &ViewBlock) -> bool {
@@ -949,7 +1209,7 @@ fn can_have_break(screen: &Screen, selected: &Range<usize>) -> bool {
     let index = blocks.iter().take_while(|other| *other != block).count();
     let above = index.checked_sub(1).and_then(|above| blocks.get(above));
     let below = blocks.get(index.saturating_add(1));
-    let is_table = |block: &&ViewBlock| is_cell(block) || block.kind == BlockKind::TableRule;
+    let is_table = |block: &&ViewBlock| is_in_table(block);
     let content = screen.content_at(block.source.end);
     // Spaces that don't show count as nothing.
     let index = |offset: usize| {
@@ -993,8 +1253,6 @@ struct State<'a> {
 struct Raw {
     screen: Screen,
     cursor: usize,
-    /// Whether the selected symbols stay too.
-    only_letters: bool,
 }
 
 /// What a key press does to one section.
@@ -1002,6 +1260,7 @@ struct Edit<'a> {
     before: Screen,
     typed: &'a str,
     is_line_break: bool,
+    is_new_block: bool,
     /// Where the selection is exactly.
     selected: Range<usize>,
     /// The same, or what Backspace or Delete removes.
@@ -1064,8 +1323,9 @@ impl Edit<'_> {
                 .all(|letter| letter.kind == LetterKind::BlockBreak || letter.is_hidden)
     }
 
-    /// The same with the text below the blank lines joined too, for Delete at the end of some text.
-    fn joined(&self) -> Result<Option<Self>> {
+    /// The same with the text on the other side of the blank lines joined too, for Delete at the end
+    /// of some text and Backspace at the start of some.
+    fn joined(&self, is_backspace: bool) -> Result<Option<Self>> {
         let before = &self.before;
         let blocks = before.faded.blocks();
         let is_end = self.selected == self.removed && self.is_break() && !self.removed.is_empty();
@@ -1075,23 +1335,30 @@ impl Edit<'_> {
         else {
             return Ok(None);
         };
-        let mut below = blocks.iter().skip(above.saturating_add(1)).peekable();
-        let is_blank = |block: &&ViewBlock| block.kind == BlockKind::Blank;
-        let has_text = blocks.get(above).is_some_and(|above| !is_blank(&above));
-        if !has_text || !below.peek().is_some_and(is_blank) {
-            return Ok(None);
-        }
-        let Some(below) = below
-            .find(|block| !is_blank(block))
-            .filter(|below| can_join(below))
-        else {
+        let below = above.saturating_add(1);
+        let (blank, other) = if is_backspace {
+            (above, below)
+        } else {
+            (below, above)
+        };
+        let is_blank = |block: &ViewBlock| block.kind == BlockKind::Blank;
+        let is_beside = blocks.get(blank).is_some_and(is_blank)
+            && blocks.get(other).is_some_and(|other| !is_blank(other));
+        let is_text = |block: &&ViewBlock| !is_blank(block);
+        let above = blocks.iter().take(below).rfind(is_text);
+        let below = blocks.iter().skip(below).find(is_text);
+        let sides = above.zip(below).filter(|(above, below)| {
+            is_beside && can_join(below) && (!is_backspace || can_join(above))
+        });
+        let Some((above, below)) = sides else {
             return Ok(None);
         };
-        let removed = self.removed.start..before.content_at(below.source.end).start;
+        let removed = above.source.end..before.content_at(below.source.end).start;
         Ok(Some(Self {
             before: Screen::of_text(&before.text)?,
             typed: self.typed,
             is_line_break: false,
+            is_new_block: false,
             selected: removed.clone(),
             removed,
             exception: self.exception,
@@ -1124,8 +1391,8 @@ impl Edit<'_> {
         };
         // In a block without text, every place looks the same.
         let is_empty = has_own_text(first) && all.is_empty() && blocks.len() == 1;
-        if is_empty && self.removed.start <= first.source.start {
-            return first.source.start < self.removed.end;
+        if is_empty {
+            return self.removed.contains(&first.source.start);
         }
         let is_inside = all == self.removed && blocks.len() == 1 && has_text;
         self.removed.start <= all.start && all.end <= self.removed.end && !is_inside
@@ -1190,7 +1457,7 @@ impl Edit<'_> {
                 let look = letters.map(|letter| (letter.shown.clone(), letter.formats));
                 look.collect()
             };
-            let is_right = intent.fits(self, &without).iter().any(|other| {
+            let is_right = intent.fits(&without).iter().any(|other| {
                 (other.added, other.missing, other.miss) == (fit.added, fit.missing, fit.miss)
             });
             ensure!(
@@ -1205,11 +1472,12 @@ impl Edit<'_> {
     /// Checks that a space is a character code only where a plain one would change the block.
     fn check_space_codes(&self, intent: &Intent, fit: &Fit, after: &Screen) -> Result<()> {
         for (intended, actual) in fit.letters.iter().zip(&after.letters) {
-            if actual.markdown != SPACE_CODE || intended.markdown == SPACE_CODE {
+            let code = screen::space_code(&actual.shown);
+            if Some(&*actual.markdown) != code || Some(&*intended.markdown) == code {
                 continue;
             }
-            let without = Screen::of_text(&replaced(&after.text, &actual.source, " "))?;
-            let is_right = intent.fits(self, &without).iter().any(|other| {
+            let without = Screen::of_text(&replaced(&after.text, &actual.source, &actual.shown))?;
+            let is_right = intent.fits(&without).iter().any(|other| {
                 (other.added, other.missing, other.miss) == (fit.added, fit.missing, fit.miss)
             });
             ensure!(!is_right, "a space doesn't need a code in {:?}", after.text);
@@ -1326,11 +1594,10 @@ impl Edit<'_> {
             start.saturating_sub(usize::from(before.is_after_escape(start)))..end
         };
         let mut results = Vec::new();
-        let mut push = |text: &str, place: usize, only_letters: bool| -> Result<()> {
+        let mut push = |text: &str, place: usize| -> Result<()> {
             results.push(Raw {
                 screen: Screen::of_text(text)?,
                 cursor: place.saturating_add(self.typed.len()),
-                only_letters,
             });
             Ok(())
         };
@@ -1343,15 +1610,15 @@ impl Edit<'_> {
                 end = source.end.max(end);
             }
             text.push_str(before.text.get(end..).unwrap_or(""));
-            push(&text, place, true)?;
+            push(&text, place)?;
         } else {
             for place in self.places() {
-                push(&self.plain(place..place), place, true)?;
+                push(&self.plain(place..place), place)?;
             }
         }
         if !self.selected.is_empty() {
             for removed in [&self.selected, &self.removed] {
-                push(&self.plain(removed.clone()), removed.start, false)?;
+                push(&self.plain(removed.clone()), removed.start)?;
             }
         }
         Ok(results)
@@ -1434,6 +1701,7 @@ impl Edit<'_> {
             removed,
             typed: if self.is_line_break { &[] } else { &typed },
             line_break,
+            is_new_block: self.is_new_block,
             symbols_from: None,
         };
         let is_whole = |source: &Range<usize>| {
@@ -1457,6 +1725,8 @@ impl Edit<'_> {
         if has_symbols {
             plans.extend(Plan::new(&with_symbols, is_whole));
         }
+        let others = plans.iter().filter_map(Plan::without_indentation);
+        plans.extend(others.collect::<Vec<_>>());
         let exact = plans.first().and_then(Plan::exact);
         let (letters, near) = exact.context("the cursor is on no line")?;
         Ok(Intent {
@@ -1473,17 +1743,17 @@ struct Intent {
     letters: Vec<Letter>,
     /// The letters that are new.
     near: Range<usize>,
-    /// The lines that are right. There are two if the selection has symbols that don't show.
+    /// The lines that are right. There are several if some symbols or spaces don't show.
     plans: Vec<Plan>,
     /// Whether the change alone turns some text into raw HTML or math, which looks the same.
     can_become_literal: bool,
 }
 
 impl Intent {
-    fn fits(&self, edit: &Edit<'_>, after: &Screen) -> Vec<Fit> {
+    fn fits(&self, after: &Screen) -> Vec<Fit> {
         let plans = self.plans.iter();
         plans
-            .flat_map(|plan| plan.fits(&edit.before, after, self.can_become_literal))
+            .flat_map(|plan| plan.fits(after, self.can_become_literal))
             .collect()
     }
 
@@ -1498,9 +1768,9 @@ impl Intent {
     }
 
     /// The best match, and one that has the cursor in the right place if there is any.
-    fn fit(&self, edit: &Edit<'_>, state: &State<'_>) -> Option<Fit> {
+    fn fit(&self, state: &State<'_>) -> Option<Fit> {
         let cursor = state.cursor.map(|cursor| state.screen.index_at(cursor));
-        let fits = self.fits(edit, state.screen).into_iter();
+        let fits = self.fits(state.screen).into_iter();
         fits.min_by_key(|fit| {
             let is_right = cursor.is_none_or(|cursor| cursor == fit.near.end);
             (!is_right, fit.miss)
@@ -1508,31 +1778,16 @@ impl Intent {
     }
 
     /// How well a screen without any more blank lines than it should have matches.
-    fn miss(&self, edit: &Edit<'_>, after: &Screen) -> Option<Miss> {
-        let fits = self.fits(edit, after).into_iter();
+    fn miss(&self, after: &Screen) -> Option<Miss> {
+        let fits = self.fits(after).into_iter();
         fits.filter(|fit| !fit.is_different())
             .map(|fit| fit.miss)
             .min()
     }
 
-    /// The same for the first plan only, which is the one with every symbol that isn't selected for
-    /// sure.
-    fn first_miss(&self, edit: &Edit<'_>, after: &Screen) -> Option<Miss> {
-        let plan = self.plans.first()?;
-        let fits = plan.fits(&edit.before, after, self.can_become_literal);
-        let fits = fits.into_iter().filter(|fit| !fit.is_different());
-        fits.map(|fit| fit.miss).min()
-    }
-
     /// Checks that each blank line that was added or left out is one that markdown needs. With
     /// `can_separate`, it can also be there to keep apart lines that could be one paragraph.
-    fn check_blank_lines(
-        &self,
-        edit: &Edit<'_>,
-        fit: &Fit,
-        after: &Screen,
-        can_separate: bool,
-    ) -> Result<()> {
+    fn check_blank_lines(&self, fit: &Fit, after: &Screen, can_separate: bool) -> Result<()> {
         if !fit.is_different() {
             return Ok(());
         }
@@ -1565,7 +1820,7 @@ impl Intent {
                     && (!can_separate || other.joined == fit.joined)
             };
             ensure!(
-                !self.fits(edit, &screen).iter().any(is_better),
+                !self.fits(&screen).iter().any(is_better),
                 "the blank lines aren't needed, because {other:?} is right, but it gives {:?}",
                 after.text
             );
@@ -1882,9 +2137,15 @@ fn beside(screen: &Screen, offset: usize, is_before: bool, mode: ViewMode) -> Re
             offset
         };
         let symbol = beside_in_source(&screen.text, end, true)?;
-        // Without its symbol, a blank line can split the quote it's in.
-        let without = replaced(&screen.text, &symbol, "");
-        if shown.kind != BlockKind::Blank || keeps_rest(screen, place.block, &without)? {
+        // Without its symbols, a blank line can split the quote it's in. Its indentation doesn't
+        // show.
+        let symbols = shown.source.start..end;
+        let is_indentation = screen.text.get(symbols.clone());
+        let is_indentation = is_indentation.is_some_and(|symbols| symbols.trim().is_empty());
+        let without = replaced(&screen.text, &symbols, "");
+        if shown.kind != BlockKind::Blank
+            || !is_indentation && keeps_rest(screen, place.block, &without)?
+        {
             return Ok(Beside::BlockSymbol(symbol));
         }
     }
@@ -1979,6 +2240,32 @@ mod tests {
                 "one:\n- ⟦two⟧\n- three\n> edit.backspace\none:\n\n- ⟦⟧\n- three",
                 ViewMode::Hidden,
             ),
+            // Only the letters and how they look matter, not which symbols do it.
+            (
+                "one⟦⟧ _two_\n> edit.type \"x\"\nonex⟦⟧ *two*",
+                ViewMode::Hidden,
+            ),
+            (
+                "one⟦⟧\n\n_two_\n> edit.type \"x\"\nonex⟦⟧\n\n*two*",
+                ViewMode::Hidden,
+            ),
+            (
+                "__a__\n\n⟦b⟧\n> format.bold\n**a**\n\n**⟦b⟧**",
+                ViewMode::Hidden,
+            ),
+            // The blank line can't go, so the text on both sides joins.
+            (
+                "- one⟦⟧\n\n  two\n> edit.delete\n- one⟦⟧\ntwo",
+                ViewMode::Hidden,
+            ),
+            (
+                "- [x] one⟦⟧\n  - two\n> edit.new_line\n- [x] one\n- [ ] ⟦⟧\n  - two",
+                ViewMode::Hidden,
+            ),
+            (
+                "> one\n>\n> ⟦⟧\n> edit.new_line\n> one\n\n⟦⟧",
+                ViewMode::Hidden,
+            ),
         ] {
             check(script, mode).unwrap();
         }
@@ -2013,29 +2300,14 @@ mod tests {
                 "is better",
             ),
             (
-                "one⟦⟧ _two_\n> edit.type \"x\"\nonex⟦⟧ *two*",
-                ViewMode::Hidden,
-                "only change the letters",
-            ),
-            (
                 "one⟦⟧ two\n> edit.type \"x\"\nonex⟦⟧ too",
                 ViewMode::Hidden,
-                "which gives",
-            ),
-            (
-                "one⟦⟧\n\n_two_\n> edit.type \"x\"\nonex⟦⟧\n\n*two*",
-                ViewMode::Hidden,
-                "only change the letters",
+                "it should show",
             ),
             (
                 "one⟦⟧\n⟨section⟩\ntwo\n> edit.type \"x\"\nonex⟦⟧\n⟨section⟩\ntwo\\.",
                 ViewMode::Hidden,
                 "it changed section 1",
-            ),
-            (
-                "__a__\n\n⟦b⟧\n> format.bold\n**a**\n\n**⟦b⟧**",
-                ViewMode::Hidden,
-                "it changed a block that isn't selected",
             ),
             (
                 "one ⟦two⟧ three\n> format.bold\none **⟦two⟧ three**",
@@ -2050,12 +2322,12 @@ mod tests {
             (
                 "- ⟦⟧ text\n> edit.type \"N\"\n- \\*\\*N⟦⟧\\*\\* text",
                 ViewMode::Hidden,
-                "which gives [\"- N text\"]",
+                "it should show",
             ),
             (
                 "- ⟦⟧ milk\n> edit.type \"G\"\n-  G⟦⟧milk",
                 ViewMode::Hidden,
-                "which gives [\"- G milk\"]",
+                "it should show",
             ),
             (
                 "- one **two⟦⟧** three\n> edit.new_line\n- one **two\n⟦⟧** three",
@@ -2065,17 +2337,17 @@ mod tests {
             (
                 "---\na: b\n---\n⟦⟧Two\n> edit.backspace\n---\na: b\n---⟦⟧Two",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it should show",
             ),
             (
                 "```\none\n```\n⟦⟧Two\n> edit.backspace\n```\none\n```⟦⟧Two",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it should show",
             ),
             (
                 "```\none\n```\n\n⟦⟧Two\n> edit.backspace\n```\none\n```\n\n⟦⟧Two",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it doesn't need a blank line",
             ),
             (
                 "on⟦e\n\n```\ntw⟧o\n```\n> edit.backspace\non⟦⟧o\n```",
@@ -2105,12 +2377,12 @@ mod tests {
             (
                 "one\n⟦⟧\ntwo\n> edit.type \"x\"\none\nx⟦⟧\n\ntwo",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it doesn't need a blank line",
             ),
             (
                 "\"One\", two. ⟦⟧---\n> edit.new_line\n\\\"One\\\"\\, two\\. \n⟦⟧\\-\\-\\-",
                 ViewMode::Hidden,
-                "doesn't need a backslash",
+                "it should show",
             ),
             (
                 "> ```\n> one⟦⟧two\n> ```\n> edit.new_line\n> ```\n> one\n⟦⟧two\n> ```",
@@ -2120,7 +2392,7 @@ mod tests {
             (
                 "&copy; **one⟦⟧**\n> edit.type \".\"\n© **one.⟦⟧**",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it should show",
             ),
             (
                 "on⟦e\n\n## tw⟧o\nthree\n> edit.backspace\non⟦⟧o\nthree",
@@ -2135,12 +2407,12 @@ mod tests {
             (
                 "on⟦e\n\n## tw⟧o\n- three\n> edit.backspace\non⟦⟧o\nthree",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it should show",
             ),
             (
                 "on⟦e\n\n## tw⟧o\n> three\n> edit.backspace\non⟦⟧o\nthree",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it should show",
             ),
             (
                 "on⟦e\n---\n\ntw⟧o\n> edit.backspace\non⟦⟧o",
@@ -2155,12 +2427,12 @@ mod tests {
             (
                 "one⟦⟧\n\ntwo\n> edit.delete\none⟦⟧\n\ntwo",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it doesn't need a blank line",
             ),
             (
                 "one\n\n⟦⟧two\n> edit.backspace\none\n\n⟦⟧two",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it doesn't need a blank line",
             ),
             (
                 "one⟦⟧\n\n2. two\n> edit.delete\none⟦⟧\n\n2. two",
@@ -2200,17 +2472,17 @@ mod tests {
             (
                 "- ⟦⟧one\n> edit.type \"x\"\n- x⟦⟧one&#32;two",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it should show",
             ),
             (
                 "one⟦⟧two\n> edit.type \" \"\none&#32;⟦⟧two",
                 ViewMode::Hidden,
-                "only change the letters",
+                "a space doesn't need a code",
             ),
             (
                 "- on⟦e\n- tw⟧o\n- three\n> edit.backspace\n-    on⟦⟧o\n- three",
                 ViewMode::Hidden,
-                "only change the letters",
+                "it should show",
             ),
             (
                 "- **⟦one⟧**\n  - two\n> edit.backspace\n- **⟦⟧**\n  - two",
@@ -2223,12 +2495,42 @@ mod tests {
                 "it should only delete the symbol",
             ),
             (
-                "- one⟦⟧\n\n  two\n> edit.delete\n- one⟦⟧\ntwo",
+                "**on⟦e** [two](a \"b\") three⟧\n> format.bold\n**on⟦e [two](a) three⟧**",
                 ViewMode::Hidden,
-                "the blank line can't go",
+                "it should show",
             ),
             (
-                "**on⟦e** [two](a \"b\") three⟧\n> format.bold\n**on⟦e [two](a) three⟧**",
+                "one⟦⟧two\n> edit.new_line\none\n⟦⟧two",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "- [x] one⟦⟧\n> edit.new_line\n- [x] one\n- [x] ⟦⟧",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "> one⟦⟧\n> edit.new_line\n> one\n\n⟦⟧",
+                ViewMode::Hidden,
+                "a letter typed after Enter should be in",
+            ),
+            (
+                "- one\n- ⟦⟧\n> edit.new_line\n- one\n-\n- ⟦⟧",
+                ViewMode::Hidden,
+                "a letter typed after Enter should be in",
+            ),
+            (
+                "- o⟦⟧ne\n  - two\n> edit.new_line\n- o\n  - two\n- ⟦⟧ne",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "# o⟦⟧ne\n> edit.new_line\n# o\n\n# ⟦⟧ne",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "- one\n  - ⟦two⟧\n  - three\n> edit.backspace\n- one\n- ⟦⟧\n  - three",
                 ViewMode::Hidden,
                 "it should show",
             ),

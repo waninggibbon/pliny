@@ -825,11 +825,11 @@ Shopping list:
 - ⟦milk⟧
 - eggs
 ⟨script⟩
-Enter in a heading leaves the text under it apart
+a line break in a heading leaves the text under it apart
 
 # On⟦⟧e
 two
-> edit.new_line
+> edit.line_break
 # On
 ⟦⟧e
 

@@ -78,7 +78,14 @@ impl Letter {
 /// below isn't in the item.
 const PADDING: usize = 3;
 
-pub const SPACE_CODE: &str = "&#32;";
+/// The character code that a space or tab can be written as.
+pub fn space_code(shown: &str) -> Option<&'static str> {
+    match shown {
+        " " => Some("&#32;"),
+        "\t" => Some("&#9;"),
+        _ => None,
+    }
+}
 
 /// How many of an intended text's letters have the wrong formatting, or rather which ones. From
 /// the best to the worst.
@@ -172,7 +179,7 @@ impl Screen {
                 continue;
             }
             let part = |range: Range<usize>| self.text.get(range).unwrap_or("");
-            let symbols = part(block.source.start..first.source.end);
+            let symbols = part(block.source.start..padding.end);
             let mut blocks = before.view.blocks().iter();
             let had_spaces = blocks.any(|block| {
                 let source = before.text.get(block.source.clone());
@@ -512,10 +519,12 @@ pub fn miss(
             letter.shown == "\n" && letter.kind == LetterKind::Text && !letter.is_code()
         };
         // A space that would change its block can be a character code.
-        let is_plain = |letter: &Letter| matches!(letter.markdown.as_str(), "" | SPACE_CODE);
+        let code = space_code(&intended.shown);
+        let is_plain =
+            |letter: &Letter| letter.markdown.is_empty() || Some(&*letter.markdown) == code;
         if intended.shown != actual.shown
             || (intended.markdown != actual.markdown
-                && !(intended.shown == " " && is_plain(intended) && is_plain(actual))
+                && !(code.is_some() && is_plain(intended) && is_plain(actual))
                 && !actual.is_code()
                 && !(intended.shown == "\n" && !(is_line_break(intended) && is_line_break(actual))))
         {

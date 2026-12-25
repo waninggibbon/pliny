@@ -74,12 +74,12 @@ one⟦⟧
 > edit.undo
 ⟦⟧
 ⟨script⟩
-a new line ends a run and is a step by itself
+a line break ends a run and is a step by itself
 
 ⟦⟧
 > edit.type "one"
 one⟦⟧
-> edit.new_line
+> edit.line_break
 one
 ⟦⟧
 > edit.type "two"

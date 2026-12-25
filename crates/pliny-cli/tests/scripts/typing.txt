@@ -34,26 +34,26 @@ typing quote marks
 > edit.type "she said "hi""
 she said "hi"⟦⟧
 ⟨script⟩
-a new line
+a line break
 
 one⟦⟧two
-> edit.new_line
+> edit.line_break
 one
 ⟦⟧two
 ⟨script⟩
-a new line in place of a selection
+a line break in place of a selection
 
 one⟦ and ⟧two
-> edit.new_line
+> edit.line_break
 one
 ⟦⟧two
 > edit.undo
 one⟦ and ⟧two
 ⟨script⟩
-a new line at the end of a draft
+a line break at the end of a draft
 
 one⟦⟧
-> edit.new_line
+> edit.line_break
 one
 ⟦⟧
 ⟨script⟩
@@ -64,10 +64,12 @@ two⟦⟧
 > edit.type "⟨U+000A⟩three"
 one⟨cr⟩
 two⟨cr⟩
+⟨cr⟩
 three⟦⟧
 > edit.undo
 one⟨cr⟩
 two⟨cr⟩
+⟨cr⟩
 ⟦⟧
 > edit.undo
 one⟨cr⟩
@@ -80,20 +82,26 @@ one
 > edit.type "a⟨U+000D⟩b⟨U+000D⟩⟨U+000A⟩c"
 one
 a
+
 b
+
 c⟦⟧
 > edit.undo
 one
 a
+
 b
+
 ⟦⟧
 > edit.undo
 one
 a
+
 b⟦⟧
 > edit.undo
 one
 a
+
 ⟦⟧
 ⟨script⟩
 a tab at the start of a paragraph makes it code, as in other markdown editors
@@ -107,7 +115,7 @@ typing a table keeps the text as it was typed
 ⟦⟧
 > edit.type "| a | b |"
 | a | b |⟦⟧
-> edit.new_line
+> edit.line_break
 | a | b |
 ⟦⟧
 > edit.type "| - | - |"

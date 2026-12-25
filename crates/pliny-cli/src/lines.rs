@@ -49,11 +49,6 @@ impl Line {
         matches!(self.kind, BlockKind::TableCell { .. })
     }
 
-    fn table(&self) -> Option<&Container> {
-        let mut containers = self.containers.iter();
-        containers.find(|container| container.kind == ContainerKind::Table)
-    }
-
     fn describe(&self, is_joined: Option<bool>) -> String {
         let containers = self.containers.iter();
         let containers: String = containers
@@ -75,16 +70,49 @@ impl Line {
         };
         format!("{joined}{containers}{:?}", self.kind)
     }
-
-    fn is_in_block_of(&self, other: &Self) -> bool {
-        self.block == other.block || self.table().is_some() && self.table() == other.table()
-    }
 }
 
 /// Markdown counts only these spaces as nothing.
 fn has_text(letters: &[Letter]) -> bool {
     let is_space = |letter: &Letter| matches!(letter.shown.as_str(), " " | "\t");
     !letters.iter().all(is_space)
+}
+
+/// The indexes of the letters that aren't spaces at the start or the end of a line of text.
+fn without_edge_spaces(letters: &[Letter]) -> Vec<usize> {
+    let is_space = |index: &usize| {
+        let letter = letters.get(*index);
+        letter.is_some_and(|letter| {
+            letter.kind != LetterKind::Fixed && matches!(letter.shown.as_str(), " " | "\t")
+        })
+    };
+    let mut kept = Vec::new();
+    let mut start = 0_usize;
+    for line in letters.split_inclusive(|letter| letter.shown == "\n") {
+        let end = start.saturating_add(line.len());
+        let has_break = line.last().is_some_and(|last| last.shown == "\n");
+        let text = start..end.saturating_sub(usize::from(has_break));
+        let first = text.clone().find(|index| !is_space(index));
+        let last = text.rev().find(|index| !is_space(index));
+        if let Some((first, last)) = first.zip(last) {
+            kept.extend(first..=last);
+        }
+        kept.extend(has_break.then_some(end.saturating_sub(1)));
+        start = end;
+    }
+    kept
+}
+
+/// The line that a letter is on, and how many letters are before it there.
+fn line_at(lines: &[Line], index: usize) -> (usize, usize) {
+    let mut column = index;
+    for (line, letters) in lines.iter().map(|line| line.letters.len()).enumerate() {
+        match column.checked_sub(letters.saturating_add(1)) {
+            Some(rest) if line.saturating_add(1) < lines.len() => column = rest,
+            _ => return (line, column),
+        }
+    }
+    (0, column)
 }
 
 /// The lines on screen, in order.
@@ -114,12 +142,6 @@ fn split_lines(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
         lines.push(line);
     }
     lines
-}
-
-/// How many lines have nothing but the symbols of some formatting on them.
-pub fn count_symbol_lines(screen: &Screen) -> usize {
-    let lines = split_lines(screen, &screen.letters).into_iter();
-    lines.filter(Line::has_only_symbols).count()
 }
 
 /// The same, but a line of some text can have only symbols on it, and counts as blank.
@@ -155,21 +177,25 @@ pub struct Change<'a> {
     pub typed: &'a [Letter],
     /// The line break, if that's what was typed.
     pub line_break: Option<&'a Letter>,
+    /// Whether that's Enter, which starts a paragraph or a list item, and not only a line break.
+    pub is_new_block: bool,
     /// Where the selection starts in the source, if the symbols after it go too. They don't show,
     /// so only a selection of everything is sure to have them.
     pub symbols_from: Option<usize>,
 }
 
 /// The lines that an edit should leave on screen.
+#[derive(Clone)]
 pub struct Plan {
     lines: Vec<Planned>,
     /// The line that the cursor is on, and how many of its letters are before it.
     cursor: (usize, usize),
     typed: usize,
+    /// Whether spaces at the start and the end of a line can be there or not. They don't show, and
+    /// the plan has none.
+    ignores_spaces: bool,
     /// Which of the lines are different from the ones before the edit.
     changed: Range<usize>,
-    /// How much of the source above and below the edit has to stay the same.
-    kept: (usize, usize),
 }
 
 #[derive(Clone)]
@@ -240,23 +266,11 @@ impl Plan {
     /// `is_whole` says whether all of a block is selected.
     pub fn new(change: &Change<'_>, is_whole: impl Fn(&Range<usize>) -> bool) -> Option<Self> {
         let old = lines_of(change.before, change.letters);
-        let mut start = 0_usize;
-        let starts: Vec<usize> = old
-            .iter()
-            .map(|line| {
-                let this = start;
-                start = start.saturating_add(line.letters.len()).saturating_add(1);
-                this
-            })
-            .collect();
-        let line_at = |index: usize| {
-            let count = starts.iter().take_while(|start| **start <= index).count();
-            let line = count.saturating_sub(1);
-            let column = index.saturating_sub(starts.get(line).copied().unwrap_or(0));
-            (line, column)
-        };
-        let (first, start) = line_at(change.removed.start);
-        let (last, end) = line_at(change.removed.end);
+        let (first, start) = line_at(&old, change.removed.start);
+        let (last, end) = line_at(&old, change.removed.end);
+        if let Some(line_break) = change.line_break.filter(|_| change.is_new_block) {
+            return Self::with_new_block(&old, (first, start), line_break);
+        }
         let (above, below) = (old.get(first)?, old.get(last)?);
         let without_symbols = change.symbols_from.map(|start| {
             let is_outside = |container: &&Container| container.source.start < start;
@@ -316,6 +330,8 @@ impl Plan {
         let cursor;
         // Set if the text on both sides becomes one line.
         let mut joined: Option<Line> = None;
+        // The containers of the last line, if it stays apart.
+        let mut kept: Option<Vec<Container>> = None;
         let mut takes_place_of_last = false;
         if above.can_join() || above_goes {
             let has_tail = has_text(&tail);
@@ -324,8 +340,7 @@ impl Plan {
             let hidden = below.letters.iter().take_while(|letter| letter.is_hidden);
             let is_whole_line =
                 is_selection && end <= hidden.count() && has_tail && below.can_join();
-            takes_place_of_last =
-                is_whole_line && !has_head && (typed.is_empty() || change.line_break.is_some());
+            takes_place_of_last = is_whole_line && !has_head && typed.is_empty();
             let mut line = if takes_place_of_last {
                 Line {
                     line_break: above.line_break.clone(),
@@ -340,7 +355,9 @@ impl Plan {
                 let before = first.checked_sub(1).and_then(|before| old.get(before));
                 let is_inside = before.is_some_and(|line| line.block == above.block);
                 let gone = first.saturating_add(usize::from(is_inside));
-                renumber(&mut line, old.get(gone..last).unwrap_or(&[]));
+                let gone = old.get(gone..last).unwrap_or(&[]);
+                leave_items(&mut line, gone);
+                renumber(&mut line, gone);
             }
             let column = if above_goes { 0 } else { head.len() };
             let mut letters = if above_goes { Vec::new() } else { head };
@@ -366,23 +383,15 @@ impl Plan {
             joined = Some(line.clone());
             match change.line_break {
                 Some(line_break) => {
-                    let is_one_block = takes_place_of_last || above.block == below.block;
                     // Spaces that don't show stay with the text after them.
                     let hidden = line.letters.iter().take(column).rev();
                     let hidden = hidden.take_while(|letter| letter.is_hidden).count();
-                    let column = if change.removed.is_empty() {
-                        column.saturating_sub(hidden)
-                    } else {
-                        column
-                    };
-                    let (upper, mut lower) = split(&line, column, line_break, change.before);
+                    let column = column.saturating_sub(hidden);
+                    let (upper, lower) = split(&line, column, line_break, change.before);
                     // The text is still in the block that it was in.
                     let line_above = first.checked_sub(1).and_then(|before| old.get(before));
                     let continues = line_above.is_some_and(|line| line.block == above.block);
                     let can_leave = !upper.is_blank() || continues;
-                    if !is_one_block && can_leave {
-                        lower.kind = BlockKind::Paragraph;
-                    }
                     lines.push(Planned {
                         line: upper,
                         is_joined,
@@ -411,7 +420,7 @@ impl Plan {
                 if let Some(line) = lines.last_mut() {
                     line.can_go = true;
                 }
-                push_cells(&mut lines, &old, first..last, &is_whole, change);
+                push_cells(&mut lines, &old, first..last, &is_whole);
                 lines.push(planned(with(below, tail), Some(false)));
             }
         } else {
@@ -497,27 +506,26 @@ impl Plan {
                     cursor = (index.saturating_add(1), place);
                 }
             }
+            if !takes_tail {
+                push_cells(&mut lines, &old, first..last, &is_whole);
+            }
             if !takes_tail && !below_goes {
-                push_cells(&mut lines, &old, first..last, &is_whole, change);
+                let mut line = with(below, tail);
+                let gone = old.get(first.saturating_add(1)..last).unwrap_or(&[]);
+                leave_items(&mut line, gone);
+                kept = Some(line.containers.clone());
                 lines.push(Planned {
                     can_go: true,
-                    ..planned(with(below, tail), Some(false))
+                    ..planned(line, Some(false))
                 });
             }
         }
 
-        for planned in lines.iter_mut().skip(first) {
-            let line = &mut planned.line;
-            if is_row_of_text(line, change.before) && !line.has_text() {
-                line.kind = BlockKind::Blank;
-                line.containers.clear();
-                planned.can_go = is_selection;
-            }
-        }
         let changed = first..lines.len();
         let is_filled = first == last && above.is_blank();
-        let joined = joined.filter(|_| !takes_place_of_last && first != last && below.can_join());
+        let joined = joined.filter(|_| first != last && below.can_join());
         let (source, kind) = joined.map(|line| (line.containers, line.kind)).unzip();
+        let source = source.or(kept);
         let mut is_under = true;
         let mut rest = old.iter().skip(last.saturating_add(1)).peekable();
         let is_next_joined = match rest.peek() {
@@ -526,28 +534,17 @@ impl Plan {
             None => Some(false),
         };
         let mut is_joined = Some(is_next_joined);
-        let mut kept_from = change.before.text.len();
-        let mut is_kept = false;
         for next in rest {
             let mut line = next.clone();
-            let is_moved = source
-                .as_ref()
-                .is_some_and(|source| move_containers(&mut line, below, source));
-            if !is_kept
-                && !is_moved
-                && !next.is_blank()
-                && !next.is_in_block_of(below)
-                && !next.is_in_block_of(above)
-            {
-                is_kept = true;
-                let text = change.before.text.get(..next.block.start).unwrap_or("");
-                kept_from = text
-                    .rfind(['\n', '\r'])
-                    .map_or(0, |end| end.saturating_add(1));
-            }
             let is_same_block = next.block == below.block && !next.is_blank();
+            match &source {
+                Some(source) if is_same_block => line.containers.clone_from(source),
+                Some(source) => move_containers(&mut line, below, source),
+                None => {}
+            }
             let mut is_joined = is_joined.take().unwrap_or(Some(next.continues));
-            let is_below_other = is_same_block && above.block != below.block;
+            let is_below_other =
+                is_same_block && above.block != below.block && !takes_place_of_last;
             if let Some(kind) = kind.as_ref().filter(|_| is_below_other) {
                 let is_heading = matches!(kind, BlockKind::Heading(_));
                 if is_heading && is_under {
@@ -565,11 +562,6 @@ impl Plan {
                 ..planned(line, is_joined)
             });
         }
-        let kept_to = old
-            .iter()
-            .take(first)
-            .rfind(|line| !line.is_blank() && !line.is_in_block_of(above));
-        let kept_to = kept_to.map_or(0, |line| line.block.end);
         let mut plan = Self {
             lines,
             cursor,
@@ -578,11 +570,195 @@ impl Plan {
             } else {
                 change.typed.len()
             },
+            ignores_spaces: false,
             changed,
-            kept: (kept_to, kept_from),
         };
         plan.settle();
         Some(plan)
+    }
+
+    /// The lines after Enter. A list item makes another one, and takes what's below the cursor
+    /// along. Other text makes a paragraph in the same quotes, with a blank line between, and one
+    /// more past an empty paragraph. An empty line leaves the quote or list item it's in.
+    fn with_new_block(
+        old: &[Line],
+        (index, column): (usize, usize),
+        line_break: &Letter,
+    ) -> Option<Self> {
+        let line = old.get(index)?;
+        let (above, below) = (old.get(..index)?, old.get(index.saturating_add(1)..)?);
+        let is_filled = |line: Option<&Line>| line.is_some_and(|line| !line.is_blank());
+        let (head, tail) = line.letters.split_at_checked(column)?;
+        let is_heading = matches!(line.kind, BlockKind::Heading(_));
+        let is_in_block =
+            |other: Option<&Line>| other.is_some_and(|other| other.block == line.block);
+        let goes_on = is_in_block(below.first());
+        // A line of some text can have only the symbols of its formatting.
+        let continues = is_in_block(above.last());
+        let is_empty = !has_text(&line.letters) && !continues && !goes_on && line.can_join();
+        let is_at_end = !has_text(tail);
+        let is_at_start = line.can_join()
+            && !continues
+            && !has_text(head)
+            && !(is_heading && is_at_end && !goes_on);
+
+        let starts = |container: &Container| line.block.start <= container.source.start;
+        let is_last = |container: &Container| {
+            let mut below = below.iter().filter(|below| !below.is_blank());
+            !below.any(|below| below.containers.contains(container))
+        };
+        let is_alone = |container: &Container| match container.kind {
+            ContainerKind::Quote => true,
+            ContainerKind::Item { .. } => starts(container) && is_last(container),
+            ContainerKind::Footnote { .. } => !starts(container) && is_last(container),
+            ContainerKind::Table => false,
+        };
+        let mut containers = line.containers.clone();
+        let leaves = is_empty && !is_heading && containers.last().is_some_and(is_alone);
+        if leaves {
+            containers.pop();
+        }
+        let is_item = |container: &&Container| matches!(container.kind, ContainerKind::Item { .. });
+        let item = containers.last().filter(is_item).cloned();
+        let next = item.as_ref().map(|item| {
+            let mut next = item.clone();
+            next.source.end = next.source.start;
+            if let ContainerKind::Item { number, done } = &mut next.kind {
+                *number = number.map(|number| number.saturating_add(1));
+                *done = done.map(|_| false);
+            }
+            next
+        });
+        let after = |containers: &[Container]| -> Vec<Container> {
+            let containers = containers.iter();
+            let containers = containers.map(|container| match &next {
+                Some(next) if Some(container) == item.as_ref() => next.clone(),
+                _ => container.clone(),
+            });
+            containers.collect()
+        };
+
+        let planned = |line: Line, is_joined| Planned {
+            line,
+            is_joined,
+            is_new: false,
+            can_leave: false,
+            can_go: false,
+        };
+        let new = |kind: &BlockKind, containers: Vec<Container>, letters: &[Letter]| {
+            let line = Line {
+                letters: letters.to_vec(),
+                line_break: Some(line_break.clone()),
+                kind: kind.clone(),
+                containers,
+                block: line.block.clone(),
+                continues: false,
+            };
+            planned(line, Some(false))
+        };
+        let blank = || new(&BlockKind::Blank, containers.clone(), &[]);
+        let is_under_text = is_filled(above.last());
+        let mut lines: Vec<Planned> = above
+            .iter()
+            .map(|line| planned(line.clone(), Some(line.continues)))
+            .collect();
+        if !is_at_start {
+            let line = Line {
+                letters: head.to_vec(),
+                ..line.clone()
+            };
+            let is_joined = Some(line.continues);
+            lines.push(planned(line, is_joined));
+        } else if leaves {
+        } else if let Some(item) = &item {
+            let empty = new(&BlockKind::Paragraph, line.containers.clone(), &[]);
+            lines.extend(starts(item).then_some(empty));
+        } else {
+            let is_apart = line.is_blank() || line.has_marker();
+            lines.extend((is_under_text && !is_apart).then(blank));
+            lines.push(blank());
+        }
+        let has_blank = if leaves {
+            is_under_text
+        } else {
+            !line.is_blank() || continues
+        };
+        lines.extend((item.is_none() && has_blank).then(blank));
+
+        let cursor = (lines.len(), 0);
+        let keeps_kind = is_at_start && !(is_at_end && !goes_on);
+        let kind = if keeps_kind {
+            &line.kind
+        } else {
+            &BlockKind::Paragraph
+        };
+        lines.push(new(kind, after(&containers), tail));
+        if item.is_none() && is_at_end && !goes_on {
+            lines.extend(is_filled(below.first()).then(blank));
+        }
+        let changed = above.len()..lines.len();
+        for (index, old) in below.iter().enumerate() {
+            let is_rest = old.block == line.block && !old.is_blank();
+            let line = Line {
+                kind: if is_rest { kind } else { &old.kind }.clone(),
+                containers: after(&old.containers),
+                ..old.clone()
+            };
+            // Markdown ends a list item at a blank line right after an empty first one.
+            let mut between = below.iter().take(index.saturating_add(1));
+            let is_gone = is_at_end && between.all(Line::is_blank) && {
+                let next = below.iter().find(|below| !below.is_blank());
+                next.is_some_and(|next| {
+                    item.as_ref()
+                        .is_some_and(|item| next.containers.contains(item))
+                })
+            };
+            if !is_gone {
+                lines.push(planned(line, Some(old.continues)));
+            }
+        }
+        let mut plan = Self {
+            lines,
+            cursor,
+            typed: 1,
+            ignores_spaces: true,
+            changed,
+        };
+        for planned in &mut plan.lines {
+            let shown = without_edge_spaces(&planned.line.letters);
+            let shown = shown
+                .iter()
+                .filter_map(|index| planned.line.letters.get(*index));
+            planned.line.letters = shown.cloned().collect();
+        }
+        plan.settle();
+        Some(plan)
+    }
+
+    /// The same without the spaces that don't show at the start of the changed lines, if there are
+    /// any.
+    pub fn without_indentation(&self) -> Option<Self> {
+        let mut plan = self.clone();
+        let mut has_any = false;
+        let lines = plan.lines.iter_mut().enumerate();
+        for (index, planned) in lines.take(self.changed.end).skip(self.changed.start) {
+            let letters = &mut planned.line.letters;
+            let hidden = letters.iter().take_while(|letter| letter.is_hidden).count();
+            letters.drain(..hidden);
+            has_any |= hidden > 0;
+            if index == plan.cursor.0 {
+                plan.cursor.1 = plan.cursor.1.saturating_sub(hidden);
+            }
+        }
+        has_any.then_some(plan)
+    }
+
+    /// The containers of the line that the cursor should be on, if nothing is on it.
+    pub fn empty_line(&self) -> Option<Vec<ContainerKind>> {
+        let planned = self.lines.get(self.cursor.0)?;
+        let containers = planned.line.containers.iter();
+        let containers = containers.map(|container| container.kind.clone()).collect();
+        planned.line.is_blank().then_some(containers)
     }
 
     /// Works out which lines are blank now, and which of the ones below them can't be joined to
@@ -633,22 +809,13 @@ impl Plan {
         }
     }
 
-    /// Every way to match the lines on screen with the planned ones. There can be one blank line
-    /// more in each place beside the edit, and one less after a list item without text.
-    pub fn fits(&self, before: &Screen, after: &Screen, can_become_literal: bool) -> Vec<Fit> {
-        self.try_fits(before, after, can_become_literal)
-            .unwrap_or_default()
+    /// Every way to match the lines on screen with the planned ones. There can be one more blank
+    /// line between any two lines with text, and none after a list item without text.
+    pub fn fits(&self, after: &Screen, can_become_literal: bool) -> Vec<Fit> {
+        self.try_fits(after, can_become_literal).unwrap_or_default()
     }
 
-    fn try_fits(
-        &self,
-        before: &Screen,
-        after: &Screen,
-        can_become_literal: bool,
-    ) -> Option<Vec<Fit>> {
-        let (kept_to, kept_from) = self.kept;
-        let rest = after.text.strip_prefix(before.text.get(..kept_to)?)?;
-        rest.strip_suffix(before.text.get(kept_from..)?)?;
+    fn try_fits(&self, after: &Screen, can_become_literal: bool) -> Option<Vec<Fit>> {
         let actual = lines_of(after, &after.letters);
         let actual = groups(&actual, |line| line.is_blank());
         let planned = groups(&self.lines, |planned| planned.line.is_blank());
@@ -657,14 +824,6 @@ impl Plan {
         }
         let joined = self.match_lines(&planned, &actual)?;
 
-        let place_of = |index: usize| {
-            let lines = self.lines.iter().take(index);
-            lines.filter(|planned| !planned.line.is_blank()).count()
-        };
-        let below = self.lines.iter().skip(self.changed.end);
-        let below = below.take_while(|planned| planned.is_joined == Some(true));
-        let end = self.changed.end.saturating_add(below.count());
-        let near = place_of(self.changed.start)..=place_of(end);
         let (mut added, mut missing) = (0_usize, 0_usize);
         // Each way to add or leave out blank lines: the places of the added ones, and the lines
         // left out.
@@ -679,50 +838,54 @@ impl Plan {
             if others.len() == length {
                 continue;
             }
-            if !near.contains(&index) {
-                return None;
-            }
-            let combine = |ways: &[(Vec<usize>, Vec<usize>)], is_added: bool| {
-                let mut combined = Vec::new();
-                for (more, less) in ways {
-                    for place in places
-                        .clone()
-                        .take(length.saturating_add(usize::from(is_added)))
-                    {
-                        let (mut more, mut less) = (more.clone(), less.clone());
-                        if is_added {
-                            more.push(place);
-                        } else {
-                            less.push(place);
-                        }
-                        combined.push((more, less));
-                    }
-                }
-                combined
-            };
             let is_shorter = others.len().saturating_add(1) == length;
             if let Some(going) = going.filter(|_| is_shorter) {
                 let going = places.start().saturating_add(going);
                 ways.iter_mut().for_each(|(_, less)| less.push(going));
             } else if others.len() == length.saturating_add(1) {
                 added = added.saturating_add(1);
-                ways = combine(&ways, true);
-            } else if is_shorter {
+                let all = std::mem::take(&mut ways).into_iter();
+                let all = all.flat_map(|(more, less)| {
+                    places.clone().map(move |place| {
+                        let mut more = more.clone();
+                        more.push(place);
+                        (more, less.clone())
+                    })
+                });
+                ways = all.collect();
+            } else {
                 let above = index.checked_sub(1).and_then(|above| planned.get(above));
                 let is_empty = above
                     .and_then(|(_, line)| *line)
                     .is_some_and(|above| !above.line.has_text());
-                if !is_empty {
+                if !is_empty || !others.is_empty() || length == 0 {
                     return None;
                 }
-                missing = missing.saturating_add(1);
-                ways = combine(&ways, false);
-            } else {
-                return None;
+                missing = missing.saturating_add(length);
+                let all = places.take(length);
+                ways.iter_mut()
+                    .for_each(|(_, less)| less.extend(all.clone()));
             }
         }
+        let kept: Vec<usize> = if self.ignores_spaces {
+            without_edge_spaces(&after.letters)
+        } else {
+            (0..after.letters.len()).collect()
+        };
         let fits = ways.iter().filter_map(|(more, less)| {
-            let (letters, near) = self.letters(more, less)?;
+            let (planned, near) = self.letters(more, less)?;
+            if planned.len() != kept.len() {
+                return None;
+            }
+            let mut letters = after.letters.clone();
+            for (index, letter) in kept.iter().zip(planned) {
+                *letters.get_mut(*index)? = letter;
+            }
+            let place = |count: usize| {
+                let last = count.checked_sub(1).and_then(|last| kept.get(last));
+                last.map_or(0, |last| last.saturating_add(1))
+            };
+            let near = place(near.start)..place(near.end);
             Some(Fit {
                 miss: miss(&letters, &near, &after.letters, can_become_literal)?,
                 letters,
@@ -815,8 +978,9 @@ impl Plan {
                         .iter()
                         .zip(&line.containers)
                         .all(|(container, other)| {
+                            // Quotes beside each other look like one.
                             planned_starts(container) == starts(other)
-                                || new.is_joined.is_none() && container.kind == ContainerKind::Quote
+                                || container.kind == ContainerKind::Quote
                         });
                 let is_changed = self
                     .changed_lines()
@@ -957,11 +1121,10 @@ fn push_cells(
     old: &[Line],
     selected: Range<usize>,
     is_whole: impl Fn(&Range<usize>) -> bool,
-    change: &Change<'_>,
 ) {
     let between = old.get(selected.start.saturating_add(1)..selected.end);
     for line in between.unwrap_or(&[]) {
-        if line.is_cell() && !is_whole(&line.block) && !is_row_of_text(line, change.before) {
+        if line.is_cell() && !is_whole(&line.block) {
             lines.push(Planned {
                 line: Line {
                     letters: Vec::new(),
@@ -976,15 +1139,21 @@ fn push_cells(
     }
 }
 
-/// Whether a line is a row of a table that has no pipes, and so goes away with its text.
-fn is_row_of_text(line: &Line, before: &Screen) -> bool {
-    let above = before.text.get(..line.block.start).unwrap_or("");
-    let below = before.text.get(line.block.start..).unwrap_or("");
-    let row = [
-        above.rsplit(['\n', '\r']).next(),
-        below.split(['\n', '\r']).next(),
-    ];
-    line.is_cell() && !row.into_iter().flatten().any(|part| part.contains('|'))
+/// Takes a line that starts an item out of the items around it that lose their first line.
+fn leave_items(line: &mut Line, gone: &[Line]) {
+    let is_marker = |container: &Container| starts_with_marker(&container.kind);
+    let Some(own) = line.containers.iter().rfind(|own| is_marker(own)).cloned() else {
+        return;
+    };
+    line.containers.retain(|container| {
+        let mut gone = gone.iter();
+        let is_gone = gone.any(|gone| {
+            gone.containers.contains(container)
+                && gone.has_marker()
+                && gone.block.start <= container.source.start
+        });
+        *container == own || !is_marker(container) || !is_gone
+    });
 }
 
 /// Gives a numbered item the number of the first one in its list that goes.
@@ -1011,7 +1180,6 @@ fn renumber(line: &mut Line, gone: &[Line]) {
         }) = gone.containers.get(parents)
             && !gone.continues
             && gone.block.start <= source.start
-            && first < number
         {
             *number = *first;
             return;
@@ -1026,10 +1194,9 @@ fn has_same_numbers(planned: &[Container], actual: &[Container]) -> bool {
 }
 
 /// Puts a line in the containers that the text above it is in now, in place of the list items it was
-/// in together with the last selected line. Returns whether that changes them.
-fn move_containers(line: &mut Line, last: &Line, joined: &[Container]) -> bool {
+/// in together with the last selected line.
+fn move_containers(line: &mut Line, last: &Line, joined: &[Container]) {
     let mut moved = Vec::new();
-    let mut is_moved = false;
     let mut is_shared = true;
     for (depth, container) in line.containers.iter().enumerate() {
         is_shared = is_shared && last.containers.get(depth) == Some(container);
@@ -1043,10 +1210,8 @@ fn move_containers(line: &mut Line, last: &Line, joined: &[Container]) -> bool {
             None if starts_with_marker(&container.kind) => {}
             None => moved.push(container.clone()),
         }
-        is_moved = true;
     }
     line.containers = moved;
-    is_moved
 }
 
 fn is_same_variant(first: &ContainerKind, second: &ContainerKind) -> bool {

@@ -1,0 +1,894 @@
+Enter in the middle of a paragraph, then Backspace
+
+on⟦⟧e
+> edit.new_line
+on
+
+⟦⟧e
+> edit.backspace
+on⟦⟧e
+> edit.undo
+on
+
+⟦⟧e
+> edit.undo
+on⟦⟧e
+⟨script⟩
+Enter at the end of a paragraph, then typing
+
+one⟦⟧
+
+two
+> edit.new_line
+one
+
+⟦⟧
+
+two
+> edit.type "x"
+one
+
+x⟦⟧
+
+two
+⟨script⟩
+Enter at the end of a draft, then Backspace
+
+one⟦⟧
+> edit.new_line
+one
+
+⟦⟧
+> edit.backspace
+one⟦⟧
+⟨script⟩
+Enter at the start of a paragraph
+
+one
+
+⟦⟧two
+> edit.new_line
+one
+
+
+
+⟦⟧two
+> edit.backspace
+one
+
+⟦⟧two
+⟨script⟩
+Enter on an empty paragraph adds another
+
+one
+
+⟦⟧
+> edit.new_line
+one
+
+
+⟦⟧
+> edit.type "x"
+one
+
+
+x⟦⟧
+⟨script⟩
+Enter in a paragraph between other blocks
+
+- item
+
+on⟦⟧e
+# Title
+> edit.new_line
+- item
+
+on
+
+⟦⟧e
+# Title
+⟨script⟩
+Enter at the end of a paragraph with a list right under it
+
+one⟦⟧
+- two
+> edit.new_line
+one
+
+⟦⟧
+
+- two
+> edit.backspace
+one⟦⟧
+- two
+⟨script⟩
+Enter at the end of a line that has more of its paragraph below
+
+one⟦⟧
+two
+> edit.new_line
+one
+
+⟦⟧
+two
+> edit.backspace
+one⟦⟧
+two
+⟨script⟩
+Enter keeps Windows line endings
+
+one⟦⟧⟨cr⟩
+⟨cr⟩
+two
+> edit.new_line
+one⟨cr⟩
+⟨cr⟩
+⟦⟧⟨cr⟩
+⟨cr⟩
+two
+⟨script⟩
+Enter in the middle of a list item
+
+- on⟦⟧e
+- two
+> edit.new_line
+- on
+- ⟦⟧e
+- two
+> edit.backspace
+- on⟦⟧e
+- two
+⟨script⟩
+Enter at the end of a list item, then typing
+
+- one⟦⟧
+- two
+> edit.new_line
+- one
+- ⟦⟧
+- two
+> edit.type "x"
+- one
+- x⟦⟧
+- two
+⟨script⟩
+Enter at the start of a list item
+
+- one
+- ⟦⟧two
+> edit.new_line
+- one
+-⟨U+0020⟩
+- ⟦⟧two
+> edit.backspace
+- one
+- ⟦⟧two
+⟨script⟩
+Enter in a list item takes what's nested below along
+
+- on⟦⟧e
+  - nested
+- two
+> edit.new_line
+- on
+- ⟦⟧e
+  - nested
+- two
+⟨script⟩
+Enter at the end of an item with a nested list
+
+- one⟦⟧
+  - nested
+> edit.new_line
+- one
+- ⟦⟧
+  - nested
+> edit.type "x"
+- one
+- x⟦⟧
+  - nested
+⟨script⟩
+Enter in a nested item
+
+- one
+  - tw⟦⟧o
+  - three
+> edit.new_line
+- one
+  - tw
+  - ⟦⟧o
+  - three
+⟨script⟩
+Enter in the second paragraph of an item
+
+- one
+
+  tw⟦⟧o
+> edit.new_line
+- one
+
+  tw
+- ⟦⟧o
+⟨script⟩
+Enter in the first paragraph of an item with a second one
+
+1. on⟦⟧e
+
+   two
+> edit.new_line
+1. on
+2. ⟦⟧e
+
+   two
+⟨script⟩
+Enter in a numbered list goes on with the number
+
+1. one
+2. two⟦⟧
+> edit.new_line
+1. one
+2. two
+3. ⟦⟧
+> edit.type "x"
+1. one
+2. two
+3. x⟦⟧
+⟨script⟩
+Enter where the number gets longer keeps what's nested in the item
+
+9. on⟦⟧e
+   - nested
+> edit.new_line
+9. on
+10. ⟦⟧e
+    - nested
+⟨script⟩
+Enter in a finished task starts an unfinished one
+
+- [x] one⟦⟧
+> edit.new_line
+- [x] one
+- [ ] ⟦⟧
+> edit.type "x"
+- [x] one
+- [ ] x⟦⟧
+⟨script⟩
+Enter in the middle of a finished task
+
+- [x] on⟦⟧e
+> edit.new_line
+- [x] on
+- [ ] ⟦⟧e
+⟨script⟩
+Enter on an empty item leaves the list, and Backspace goes back to it
+
+- one
+- ⟦⟧
+> edit.new_line
+- one
+
+⟦⟧
+> edit.backspace
+- one
+- ⟦⟧
+> edit.new_line
+- one
+
+⟦⟧
+> edit.type "x"
+- one
+
+x⟦⟧
+⟨script⟩
+Enter on an empty item in the middle of a list
+
+1. one
+2. ⟦⟧
+3. three
+> edit.new_line
+1. one
+
+⟦⟧
+
+3. three
+> edit.type "x"
+1. one
+
+x⟦⟧
+
+3. three
+⟨script⟩
+Enter on an empty nested item leaves one list at a time
+
+- one
+  - two
+  - ⟦⟧
+> edit.new_line
+- one
+  - two
+- ⟦⟧
+> edit.new_line
+- one
+  - two
+
+⟦⟧
+⟨script⟩
+Enter on an empty nested item with others below it
+
+- one
+  - two
+  - ⟦⟧
+  - three
+> edit.new_line
+- one
+  - two
+- ⟦⟧
+  - three
+⟨script⟩
+Enter on an empty item that has a list in it adds an item
+
+- ⟦⟧
+  - nested
+> edit.new_line
+-⟨U+0020⟩
+- ⟦⟧
+  - nested
+⟨script⟩
+Enter on the only item of a list
+
+- ⟦⟧
+> edit.new_line
+⟦⟧
+> edit.type "x"
+x⟦⟧
+⟨script⟩
+Enter twice at the end of a list goes on after it
+
+- one
+- two⟦⟧
+> edit.new_line
+- one
+- two
+- ⟦⟧
+> edit.new_line
+- one
+- two
+
+⟦⟧
+> edit.type "x"
+- one
+- two
+
+x⟦⟧
+⟨script⟩
+Enter in a quote
+
+> on⟦⟧e
+> edit.new_line
+> on
+>
+> ⟦⟧e
+> edit.backspace
+> on⟦⟧e
+⟨script⟩
+Enter at the end of a quote, and again
+
+> one⟦⟧
+
+two
+> edit.new_line
+> one
+>
+> ⟦⟧
+
+two
+> edit.new_line
+> one
+>
+⟦⟧
+
+two
+> edit.type "x"
+> one
+>
+x⟦⟧
+
+two
+⟨script⟩
+typing in the empty paragraph of a quote
+
+> one⟦⟧
+> edit.new_line
+> one
+>
+> ⟦⟧
+> edit.type "x"
+> one
+>
+> x⟦⟧
+⟨script⟩
+Enter in a list in a quote
+
+> - one⟦⟧
+> edit.new_line
+> - one
+> - ⟦⟧
+> edit.new_line
+> - one
+>
+> ⟦⟧
+⟨script⟩
+Enter in a quote in a list item
+
+- > one⟦⟧
+> edit.new_line
+- > one
+  >
+  > ⟦⟧
+> edit.new_line
+- > one
+  >
+- ⟦⟧
+⟨script⟩
+Enter at the end of a heading
+
+# One⟦⟧
+two
+> edit.new_line
+# One
+
+⟦⟧
+
+two
+> edit.backspace
+# One⟦⟧
+two
+⟨script⟩
+Enter in the middle of a heading
+
+# On⟦⟧e
+two
+> edit.new_line
+# On
+
+⟦⟧e
+
+two
+⟨script⟩
+Enter at the start of a heading
+
+one
+
+# ⟦⟧Two
+> edit.new_line
+one
+
+
+
+# ⟦⟧Two
+> edit.backspace
+one
+
+# ⟦⟧Two
+⟨script⟩
+Enter in a heading with a line under it
+
+On⟦⟧e
+===
+> edit.new_line
+On
+===
+
+⟦⟧e
+⟨script⟩
+Enter at the start of a heading with a line under it
+
+⟦⟧One
+===
+> edit.new_line
+
+
+⟦⟧One
+===
+⟨script⟩
+Enter at a scene break
+
+one
+
+---⟦⟧
+
+two
+> edit.new_line
+one
+
+---
+
+⟦⟧
+
+two
+⟨script⟩
+Enter in bold text goes on in bold
+
+**on⟦⟧e** two
+> edit.new_line
+**on**
+
+⟦⟧**e** two
+⟨script⟩
+Enter at the end of bold text in a list item, then typing
+
+- **one⟦⟧**
+> edit.new_line
+- **one**
+- ⟦⟧
+> edit.type "x"
+- **one**
+- **x⟦⟧**
+⟨script⟩
+Enter in a link
+
+[on⟦⟧e](a.md)
+> edit.new_line
+[on](a.md)
+
+⟦⟧[e](a.md)
+⟨script⟩
+Enter over a selection in one paragraph
+
+o⟦n⟧e
+> edit.new_line
+o
+
+⟦⟧e
+> edit.backspace
+o⟦⟧e
+> edit.undo
+o
+
+⟦⟧e
+> edit.undo
+o⟦n⟧e
+⟨script⟩
+Enter over a selection from a paragraph into a list
+
+on⟦e
+
+- tw⟧o
+- three
+> edit.new_line
+on
+
+⟦⟧o
+- three
+> edit.undo
+on⟦e
+
+- tw⟧o
+- three
+⟨script⟩
+Enter over a selection across list items
+
+- on⟦e
+- two
+  - th⟧ree
+- four
+> edit.new_line
+- on
+- ⟦⟧ree
+- four
+⟨script⟩
+Enter over all the text of an item leaves the list, as on an empty item
+
+- one
+- ⟦two⟧
+> edit.new_line
+- one
+
+⟦⟧
+> edit.undo
+- one
+- ⟦two⟧
+⟨script⟩
+Enter over a selection from a heading into a quote
+
+# On⟦e
+
+> tw⟧o
+> edit.new_line
+# On
+
+⟦⟧o
+⟨script⟩
+typing a line break does the same as Enter
+
+- one⟦⟧
+> edit.type "⟨U+000A⟩x"
+- one
+- x⟦⟧
+⟨script⟩
+Enter in text that looks like a list after it's split
+
+one ⟦⟧- two
+> edit.new_line
+one⟨U+0020⟩
+
+⟦⟧\- two
+⟨script⟩
+a line break in a list item, then Backspace
+
+- on⟦⟧e
+  - nested
+> edit.line_break
+- on
+⟦⟧e
+  - nested
+> edit.backspace
+- on⟦⟧e
+  - nested
+⟨script⟩
+a line break in a quote
+
+> on⟦⟧e
+> edit.line_break
+> on
+⟦⟧e
+⟨script⟩
+a line break at the end of a paragraph, then typing
+
+one⟦⟧
+
+two
+> edit.line_break
+one
+⟦⟧
+
+two
+> edit.type "x"
+one
+x⟦⟧
+
+two
+⟨script⟩
+a line break in a table cell does nothing
+
+| a⟦⟧b | c |
+| - | - |
+> edit.line_break
+| a⟦⟧b | c |
+| - | - |
+⟨script⟩
+a line break in code
+
+```
+on⟦⟧e
+```
+> edit.line_break
+```
+on
+⟦⟧e
+```
+⟨script⟩
+a line break over a selection across list items
+
+- on⟦e
+- tw⟧o
+> edit.line_break
+- on
+⟦⟧o
+> edit.undo
+- on⟦e
+- tw⟧o
+⟨script⟩
+Enter in a paragraph in faded mode adds one line
+
+on⟦⟧e
+> view.faded
+on⟦⟧e
+> edit.new_line
+on
+⟦⟧e
+⟨script⟩
+Enter in a list in faded mode goes on with the list
+
+- one⟦⟧
+> view.faded
+- one⟦⟧
+> edit.new_line
+- one
+- ⟦⟧
+> edit.new_line
+- one
+⟦⟧
+> edit.new_line
+- one
+
+⟦⟧
+⟨script⟩
+Enter in a numbered list in faded mode
+
+> 3) on⟦⟧e
+> view.faded
+> 3) on⟦⟧e
+> edit.new_line
+> 3) on
+> 4) ⟦⟧e
+⟨script⟩
+Enter in a nested task in faded mode
+
+- one
+  - [x] two⟦⟧
+> view.faded
+- one
+  - [x] two⟦⟧
+> edit.new_line
+- one
+  - [x] two
+  - [ ] ⟦⟧
+> edit.new_line
+- one
+  - [x] two
+⟦⟧
+⟨script⟩
+Enter in a quote in faded mode
+
+> one⟦⟧
+> view.faded
+> one⟦⟧
+> edit.new_line
+> one
+> ⟦⟧
+> edit.new_line
+> one
+⟦⟧
+⟨script⟩
+Enter before the symbols of a line in faded mode
+
+⟦⟧- one
+> view.faded
+⟦⟧- one
+> edit.new_line
+
+⟦⟧- one
+⟨script⟩
+a line break in faded mode is only a line ending
+
+- on⟦⟧e
+> view.faded
+- on⟦⟧e
+> edit.line_break
+- on
+⟦⟧e
+⟨script⟩
+Enter in a link that has a line break at its end
+
+[one⟦⟧ two
+](a.md)
+> edit.new_line
+[one](a.md)
+
+⟦⟧[ two](a.md)
+
+⟨script⟩
+Enter in code before a line break
+
+one `two⟦⟧
+three` four
+> edit.new_line
+one `two`
+
+⟦⟧
+`three` four
+⟨script⟩
+Enter at the start of text in a quote that starts a list item
+
+- > ⟦⟧one
+> edit.new_line
+- >⟨U+0020⟩
+  >⟨U+0020⟩
+  > ⟦⟧one
+⟨script⟩
+Enter in a table row without pipes changes nothing
+
+| a | b |
+| - | - |
+| c | d |
+on⟦⟧e
+> edit.new_line
+| a | b |
+| - | - |
+| c | d |
+on⟦⟧e
+⟨script⟩
+Enter in the last cell changes nothing if there is text after it
+
+| a | b |
+| - | - |
+| c | d⟦⟧ | e
+> edit.new_line
+| a | b |
+| - | - |
+| c | d⟦⟧ | e
+⟨script⟩
+Enter after a carriage return by itself
+
+⟨U+000D⟩⟦⟧
+> edit.new_line
+⟨U+000D⟩⟨cr⟩
+⟦⟧
+⟨script⟩
+Shift+Enter after a carriage return by itself
+
+one⟨U+000D⟩⟦⟧two
+> edit.line_break
+one⟨U+000D⟩⟨cr⟩
+⟦⟧two
+⟨script⟩
+Enter at the end of a footnote starts a paragraph in it, and Enter on that leaves it
+
+one[^1]
+
+[^1]: two⟦⟧
+> edit.new_line
+one[^1]
+
+[^1]: two
+
+   ⟨U+0020⟩⟦⟧
+> edit.new_line
+one[^1]
+
+[^1]: two
+
+⟦⟧
+> edit.type "three"
+one[^1]
+
+[^1]: two
+
+three⟦⟧
+⟨script⟩
+Enter at the end of a footnote, then typing
+
+one[^1]
+
+[^1]: two⟦⟧
+> edit.new_line
+one[^1]
+
+[^1]: two
+
+   ⟨U+0020⟩⟦⟧
+> edit.type "three"
+one[^1]
+
+[^1]: two
+
+    three⟦⟧
+⟨script⟩
+Enter in the middle of a footnote, then Backspace
+
+one[^1]
+
+[^1]: two ⟦⟧three
+> edit.new_line
+one[^1]
+
+[^1]: two⟨U+0020⟩
+
+    ⟦⟧three
+> edit.backspace
+one[^1]
+
+[^1]: two ⟦⟧three
+⟨script⟩
+Enter in a footnote in faded mode adds one line
+
+[^1]: one⟦⟧
+> view.faded
+[^1]: one⟦⟧
+> edit.new_line
+[^1]: one
+⟦⟧
+> edit.type "two"
+[^1]: one
+two⟦⟧
