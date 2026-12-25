@@ -1013,3 +1013,19 @@ Enter at the end of a cell that another follows does nothing
 | one | two |
 | --- | --- |
 | three⟦⟧ | four |
+⟨script⟩
+Enter in an empty heading with a space left in it
+
+#⟨U+0020⟩⟨U+0020⟩⟦⟧
+> edit.new_line
+#⟨U+0020⟩⟨U+0020⟩
+
+⟦⟧
+⟨script⟩
+Enter before a space left in an empty heading
+
+#⟨U+0020⟩⟦⟧⟨U+0020⟩
+> edit.new_line
+#⟨U+0020⟩⟨U+0020⟩
+
+⟦⟧

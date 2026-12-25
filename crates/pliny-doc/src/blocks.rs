@@ -684,9 +684,14 @@ impl Section {
         let block = self.blocks.get(index)?;
         let narrow = self.inline(&(index..index + 1))?;
         let mut place = narrow.index_at(offset);
-        // Spaces that don't show stay with the text after them.
-        let before = part(&narrow.atoms, 0..place).iter().rev();
-        place -= before.take_while(|atom| atom.is_hidden).count();
+        // Spaces that don't show stay with the text after them. On an empty line they would show.
+        let (before, after) = narrow.atoms.split_at_checked(place)?;
+        if is_blank(after) {
+            place += after.iter().take_while(|atom| atom.is_hidden).count();
+        } else {
+            let hidden = before.iter().rev().take_while(|atom| atom.is_hidden);
+            place -= hidden.count();
+        }
         let (head, tail) = narrow.atoms.split_at_checked(place)?;
         let is_blank_line = block.kind == BlockKind::Blank;
         let is_heading = matches!(block.kind, BlockKind::Heading(_));
