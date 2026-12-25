@@ -61,7 +61,7 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 
 A setting picks the default, and a shortcut switches the current tab. Both modes use the same code. Faded mode hides nothing. In either mode, text moves only when you change it.
 
-**Commands turn into small text edits. (test)** "Toggle bold" or "split this list item" edits only the characters it needs. Text you didn't touch keeps its exact bytes, always. Pliny may tidy only the table or list you're changing.
+**An edit changes only the blocks it touches. (test)** Typing, "toggle bold" or "split this list item" may rewrite the markdown symbols in the paragraphs, lists or tables it touches, so that they say what the writer sees. It doesn't change their words beyond what the writer or an automatic substitution asked for. Every other block keeps its exact bytes, and so does frontmatter unless you edit it.
 
 Rules that hidden mode needs:
 

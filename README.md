@@ -28,7 +28,7 @@ sudo apt-get install build-essential pkg-config libfontconfig-dev libxcb1-dev li
 cargo xtask check
 ```
 
-This runs every check a merge needs, and pull requests run it on Mac, Linux and Windows. The first run downloads and builds everything, so it takes a few minutes.
+This runs every check a merge needs, and pull requests run it on a Mac. The first run downloads and builds everything, so it takes a few minutes.
 
 To see the editor in a window without the rest of Pliny:
 

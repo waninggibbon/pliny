@@ -30,11 +30,13 @@ It may say that a passage isn't earning its place, or that a word is wrong and w
 
 No setting turns this off. The official plugin directory rejects any plugin that generates prose into a draft.
 
+This rule is about the tutor. The editor may do what people expect from any word processor, such as correcting a misspelling as you type. It never makes a writing choice for you, such as swapping an adjective for a stronger one.
+
 The tutor can still help with ideas by asking questions, pushing back, and pointing out gaps or connections in notes you already wrote.
 
 ## Writing and organizing
 
-**Files.** Pliny opens any folder of markdown. Your draft stays readable markdown, including footnotes and tables, and Pliny never reformats your prose or frontmatter. When you edit a table or list, it may tidy that table or list and nothing else. It keeps its own data in a `.pliny/` folder beside your files, or in Pliny's app folder when the project is a git repo.
+**Files.** Pliny opens any folder of markdown. Your draft stays readable markdown, including footnotes and tables, and opening a file never changes it. When you edit a paragraph, list or table, Pliny may rewrite the markdown symbols in it. The rest of the file stays exactly as it was. It keeps its own data in a `.pliny/` folder beside your files, or in Pliny's app folder when the project is a git repo.
 
 **The editor.** It works like a word processor in one continuous column. Markdown symbols are hidden by default. A setting shows them faded instead, and a shortcut switches between the two. Formatting is limited to what markdown can hold. Font, size, line spacing, column width, light or dark, and the accent color are settings for the whole view and are never saved in a draft. Work saves automatically.
 
@@ -143,7 +145,7 @@ The code is open from the start, and the public v1 comes after the last stage. I
 
 ## Not in v1
 
-- finished Linux and Windows versions, though both keep building and passing tests
+- finished Linux and Windows versions
 - live collaboration
 - a page view while writing
 - custom themes, though the design leaves room for them

@@ -18,7 +18,7 @@ This page plans 0.5 in detail. Tutor work starts once 0.5 is finished and the ma
 - habits, skills, practice and progress
 - import and export, beyond pasting from other apps
 - plugins
-- finished Linux and Windows versions. Both keep building and passing tests, so they don't fall behind.
+- finished Linux and Windows versions. Pull requests don't check them, so either one can stop building without anyone noticing.
 
 Unfinished features don't appear in the app, not even as disabled buttons.
 
@@ -49,7 +49,7 @@ Before any feature code:
 
 - the crates, with the dependency rules from [the architecture](architecture.md#shape) checked automatically
 - one command that runs every check a merge needs: formatting, lints, tests, dependency rules and licenses. The lints reject code that can panic, as [AGENTS.md](../AGENTS.md) requires
-- the same command on Mac, Linux and Windows for every pull request
+- the same command on a Mac for every pull request
 - an empty GPUI window that opens in a test
 - a check that `pliny-doc` and `pliny-editor` build and run without the rest of Pliny
 
@@ -59,7 +59,7 @@ Before any feature code:
 
 Each answers one question before we build on the answer. The layout test needs the view modes from the editing test, then runs alongside the rest of it. The iPhone test uses the result of the editing test.
 
-### 1. Editing: can hidden markdown work as small text edits?
+### 1. Editing: can hidden markdown work?
 
 Build the text, edits, undo, view modes and commands in `pliny-doc`, with no window. Build `pliny-cli` and the [test scripts](architecture.md#testing) alongside it, and write each hard case as a script before the code that handles it:
 
@@ -72,9 +72,9 @@ Build the text, edits, undo, view modes and commands in `pliny-doc`, with no win
 - pasting formatted text into the middle of a list
 - a selection that crosses two sections
 
-**Passes if** every script passes, and 100,000 random command sequences change only the intended text, give the intended structure when parsed again, and undo exactly.
+**Passes if** every script passes, and 100,000 random command sequences give the intended words, formatting and structure when parsed again, leave every block they don't touch exactly as it was, and undo exactly.
 
-**If it fails** because special cases keep multiplying, we stop and decide between two fallbacks: Pliny may reformat the paragraph you're editing, or faded mode becomes the default.
+**If it fails** because special cases keep multiplying, we stop and decide whether faded mode becomes the default, with typing saved exactly as typed.
 
 **Also measure** parsing, commands and undo on 150,000 words, both as one file and as 40 sections. These measurements stay on as the first speed checks.
 
@@ -205,7 +205,7 @@ Import and export with the PDF preview, idea capture and brainstorming on the iP
 
 | Risk | What we do about it |
 | --- | --- |
-| Hidden markdown needs endless special cases | The editing test, with two fallbacks to choose from |
+| Hidden markdown needs endless special cases | The editing test, with a fallback if it fails |
 | GPUI changes break us, or GPUI Kit holds back an upgrade | Pinned versions, both kept out of the core |
 | GPUI is poor on Linux | v1 doesn't need Linux. We try a real Linux machine before any Linux work starts |
 | We rebuild a lot that system text views give for free | Milestone 2 covers only what daily writing needs |

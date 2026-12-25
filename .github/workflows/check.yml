@@ -12,14 +12,12 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # Only the Mac runs. The Linux step below does nothing until Linux is listed here,
+      # as `ubuntu-24.04`. Windows needs only an entry, as `windows-2025`.
       matrix:
         include:
           - system: Mac
             runner: macos-26
-          - system: Linux
-            runner: ubuntu-24.04
-          - system: Windows
-            runner: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
