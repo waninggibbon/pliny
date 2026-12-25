@@ -1108,12 +1108,19 @@ impl Section {
                 let space = usize::from(quotes > 0);
                 let prefix = prefix.get(..quotes + space).unwrap_or("");
                 let atoms = plan.wanted.atoms.iter().enumerate().take(end).skip(start);
-                let lines = atoms.filter(|(_, atom)| atom.kind == AtomKind::LineBreak);
-                frame.texts.extend(lines.map(|(index, atom)| {
-                    let line = markdown::line_start(&atom.text, atom.text.len());
-                    let line_break = atom.text.get(..line).unwrap_or("");
-                    (index, [line_break, prefix].concat())
-                }));
+                let mut is_start = false;
+                for (index, atom) in atoms {
+                    if atom.kind == AtomKind::LineBreak {
+                        let line = markdown::line_start(&atom.text, atom.text.len());
+                        let line_break = atom.text.get(..line).unwrap_or("");
+                        frame.texts.push((index, [line_break, prefix].concat()));
+                        is_start = true;
+                    } else if is_start && atom.is_hidden {
+                        frame.texts.push((index, String::new()));
+                    } else {
+                        is_start = false;
+                    }
+                }
             }
             if let Some(piece) = piece.filter(|piece| piece.is_moved && is_plain) {
                 let start = line_break.map_or(0, |line_break| line_break + 1);
@@ -1493,8 +1500,8 @@ impl Section {
         );
         // The parser wants four spaces before code without a fence.
         let is_code = matches!(block.kind, BlockKind::Code { .. });
-        let end = if is_code && end == block.content.start {
-            end.saturating_sub(4)
+        let end = if is_code && end >= block.content.start {
+            block.content.start.saturating_sub(4)
         } else {
             end
         };

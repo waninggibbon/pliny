@@ -1120,7 +1120,6 @@ Delete after code that isn't closed
 > edit.delete
 ~~~~
 ⟦⟧
-
 ⟨script⟩
 Typing spaces at the end of code that isn't closed
 

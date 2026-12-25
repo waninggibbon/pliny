@@ -915,11 +915,28 @@ impl Builder<'_> {
         } else {
             without_line_break(self.text, &leaf.range)
         };
-        let source = line_start(self.text, leaf.range.start)..line_end(self.text, end);
+        let mut source = line_start(self.text, leaf.range.start)..line_end(self.text, end);
         if matches!(leaf.kind, BlockKind::Code { .. }) {
-            self.drop_last_line_break(&mut leaf);
+            if self.is_open_fence(&leaf) {
+                source.end = self.text.len();
+            } else {
+                self.drop_last_line_break(&mut leaf);
+            }
         }
         self.push_block(leaf, source);
+    }
+
+    /// Whether the last line of the text is an empty line of some code that has no closing fence. The
+    /// parser leaves that out.
+    fn is_open_fence(&self, leaf: &Leaf) -> bool {
+        let line = leaf.spans.last().map_or(0, |last| last.source.end);
+        let is_fenced = leaf
+            .spans
+            .first()
+            .is_some_and(|span| line_end(self.text, leaf.range.start) < span.source.start);
+        let start = skip_line_prefix(self.text, line, &self.containers);
+        let is_empty = self.text.get(start..).is_some_and(is_only_spaces);
+        is_fenced && is_empty && (self.containers.is_empty() || start > line)
     }
 
     /// The line break after the last line of code belongs to the fence, or to nothing.
@@ -1373,17 +1390,20 @@ impl Filler<'_> {
                 self.push_gap(kind, gap.clone());
                 return gap.end;
             }
-            // The parser leaves out the last line of code that isn't closed if it's only spaces.
-            BlockKind::Code { .. } if gap.end == self.text.len() => {
-                let line = (gap.start + line_break(self.text, gap.start)).min(gap.end);
-                let start = skip_line_prefix(self.text, line, self.containers).min(gap.end);
-                if line < gap.end && self.text.get(line..).is_some_and(is_only_spaces) {
-                    self.push(gap.start..line, Shown::Replaced("\n".into()));
-                    self.push(line..start, Shown::Symbol);
-                    self.push(start..gap.end, Shown::Text);
-                    return gap.end;
-                }
-                gap.start
+            // The symbols before the last line of code are part of the line break above it.
+            BlockKind::Code { .. } if line_start(self.text, gap.start) == gap.start => {
+                let line = skip_line_prefix(self.text, gap.start, self.containers).min(gap.end);
+                let rest = self.text.get(line..gap.end);
+                let (line, end) = if rest.is_some_and(is_only_spaces) {
+                    (line, gap.end)
+                } else {
+                    let line = skip_spaces(self.text, line).min(gap.end);
+                    (line, line)
+                };
+                self.push(gap.start..line, Shown::Symbol);
+                self.push(line..end, Shown::Text);
+                self.push(end..gap.end, Shown::Symbol);
+                return end;
             }
             _ => gap.start,
         };

@@ -240,3 +240,89 @@ Backspace at the start of a draft has nothing to delete
 ⟦⟧one
 > edit.backspace
 ⟦⟧one
+⟨script⟩
+Joining an item with lines that are indented to the paragraph above
+
+q*⟦é*
+1. ⟧y
+ z
+> edit.backspace
+q⟦⟧y
+z
+⟨script⟩
+Deleting up to code that starts with a space keeps it code
+
+a⟦
+- b
+
+      ⟧ c
+> edit.backspace
+a⟦⟧
+-      c
+⟨script⟩
+Backspace on the empty last line of code in a quote
+
+> ```
+> one
+> ⟦⟧
+> ```
+> edit.backspace
+> ```
+> one⟦⟧
+> ```
+⟨script⟩
+Backspace on the empty last line of code in a list item
+
+- one
+  ```
+  two
+  ⟦⟧
+  ```
+> edit.backspace
+- one
+  ```
+  two⟦⟧
+  ```
+⟨script⟩
+Backspace on the empty last line of code that isn't closed yet
+
+> ```
+> one
+> ⟦⟧
+> edit.backspace
+> ```
+> one⟦⟧
+⟨script⟩
+Backspace takes back each empty line of code that isn't closed yet
+
+```
+one
+
+
+⟦⟧
+> edit.backspace
+```
+one
+
+⟦⟧
+> edit.backspace
+```
+one
+⟦⟧
+> edit.backspace
+```
+one⟦⟧
+⟨script⟩
+Backspace takes back each empty line of code that isn't closed in a quote
+
+> ```
+> one
+> 
+> ⟦⟧
+> edit.backspace
+> ```
+> one
+> ⟦⟧
+> edit.backspace
+> ```
+> one⟦⟧
