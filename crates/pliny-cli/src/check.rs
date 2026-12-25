@@ -2274,13 +2274,22 @@ impl Step<'_> {
         let note = screen.index_at(removed.start).checked_sub(1);
         let note = note.and_then(|note| screen.letters.get(note));
         let next = screen.letters.get(screen.index_at(removed.end));
+        let below = screen.letters.iter().skip(screen.index_at(removed.end));
         Ok(note.zip(next).is_some_and(|(note, next)| {
+            // Formatting that only one of them has puts symbols between them. Code goes inside the
+            // link.
+            let linked: Vec<&Letter> = below.take_while(|it| it.link == next.link).collect();
+            let has_same = |format: Format| {
+                let has_format = linked.iter().all(|letter| letter.formats.contains(format));
+                note.formats.contains(format) == has_format
+            };
+            let mut formats = Format::ALL.into_iter();
             note.kind == LetterKind::Object
                 && note.markdown.starts_with("[^")
                 && next.link.is_some()
                 && next.kind != LetterKind::Literal
                 && note.link != next.link
-                && note.formats == next.formats
+                && formats.all(|format| format == Format::Code || has_same(format))
         }))
     }
 

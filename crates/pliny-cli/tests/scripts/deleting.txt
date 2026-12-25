@@ -617,3 +617,17 @@ one
 ⟦⟧two
 >
 > three
+⟨script⟩
+A footnote reference can't be right before a link that is only partly bold or that has code
+
+[^1]: a[^1]⟦b⟧[**f** g](a.md) c[^1]d[`e`](a.md)
+> edit.backspace
+[^1]: a[^1]⟦b⟧[**f** g](a.md) c[^1]d[`e`](a.md)
+> test.refused
+[^1]: a[^1]⟦b⟧[**f** g](a.md) c[^1]d[`e`](a.md)
+> test.select
+[^1]: a[^1]b[**f** g](a.md) c[^1]⟦d⟧[`e`](a.md)
+> edit.backspace
+[^1]: a[^1]b[**f** g](a.md) c[^1]⟦d⟧[`e`](a.md)
+> test.refused
+[^1]: a[^1]b[**f** g](a.md) c[^1]⟦d⟧[`e`](a.md)
