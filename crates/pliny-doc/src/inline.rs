@@ -298,22 +298,6 @@ impl Inline {
         symbols_start.is_none().then_some(())
     }
 
-    /// Makes the spaces from an atom on part of the break before them.
-    pub fn hide_indentation(&mut self, first: usize) {
-        let is_space = |atom: &&Atom| matches!(atom.shown.as_str(), " " | "\t");
-        let spaces = self.atoms.iter().skip(first).take_while(is_space).count();
-        let spaces: Vec<Atom> = self.atoms.drain(first..first + spaces).collect();
-        let before = first.checked_sub(1);
-        if let Some(before) = before.and_then(|before| self.atoms.get_mut(before)) {
-            for space in spaces {
-                before.text.push_str(&space.text);
-                if let (Some(source), Some(space)) = (&mut before.source, space.source) {
-                    source.end = space.end;
-                }
-            }
-        }
-    }
-
     /// Makes the indentation of each line the same as in some wanted text. It doesn't show, and
     /// which of it belongs to a list item depends on what's around it.
     pub fn match_indentation(&mut self, wanted: &Self) {

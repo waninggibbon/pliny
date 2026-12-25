@@ -127,13 +127,11 @@ impl Command {
             }
             Self::Type(_) | Self::NewLine => return end_line(document, viewpoint, false),
             Self::LineBreak => return end_line(document, viewpoint, true),
+            Self::Backspace | Self::Delete if selection.is_cursor() => {
+                return delete_beside(document, viewpoint, *self == Self::Backspace);
+            }
             Self::Backspace | Self::Delete => {
-                if selection.is_cursor() {
-                    delete_beside(document, viewpoint, *self == Self::Backspace)?;
-                } else {
-                    let origin = Origin::Deleting;
-                    return replace_selection(document, viewpoint, Typed::Nothing, origin);
-                }
+                return replace_selection(document, viewpoint, Typed::Nothing, Origin::Deleting);
             }
             Self::Undo => viewpoint.follow(&document.undo()?),
             Self::Redo => viewpoint.follow(&document.redo()?),
@@ -189,7 +187,7 @@ fn delete_beside(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
     is_before: bool,
-) -> Result<(), EditError> {
+) -> Result<Outcome, EditError> {
     let cursor = viewpoint.selection.head;
     let formats = viewpoint.formats;
     if viewpoint.mode == ViewMode::Hidden {
@@ -199,14 +197,15 @@ fn delete_beside(
             Some((change, place)) => Section::take_back(change, place.offset, formats),
             None => section.delete_beside(cursor.offset, is_before, formats),
         };
-        return apply(
+        apply(
             document,
             viewpoint,
             cursor,
             deletion,
             Vec::new(),
             Origin::Deleting,
-        );
+        )?;
+        return Ok(Outcome::Done);
     }
     let range = if is_before {
         (document.previous_character(cursor)?, cursor)
@@ -221,8 +220,7 @@ fn delete_beside(
         mode,
         Typed::Nothing,
         Origin::Deleting,
-    )?;
-    Ok(())
+    )
 }
 
 /// Deletes the selection, and starts a new line where it was. That is one undo step.
