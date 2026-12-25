@@ -1,0 +1,528 @@
+use std::ops::Range;
+
+use crate::{
+    Document,
+    markdown::{self, Block, BlockKind, Container, Formats, Link, RunKind, Shown},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ViewMode {
+    /// Leaves markdown symbols out.
+    #[default]
+    Hidden,
+    /// Shows the whole source, and says which parts are symbols.
+    Faded,
+}
+
+/// A place in the text of a view's block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScreenPosition {
+    pub block: usize,
+    /// Counts bytes of UTF-8 from the start of the block's text.
+    pub offset: usize,
+}
+
+/// What one section shows on screen.
+///
+/// It describes the text at the time it was made, and doesn't follow later changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    blocks: Vec<ViewBlock>,
+}
+
+/// A paragraph, heading, table cell or other piece that starts on its own line or in its own cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewBlock {
+    pub kind: BlockKind,
+    /// The quotes, list items, footnotes and tables it's inside, from the outside in.
+    pub containers: Vec<Container>,
+    pub source: Range<usize>,
+    /// Can have line breaks in it, which are always `\n` in hidden mode.
+    pub text: String,
+    /// Covers the text in order. A run can be empty only if the block's text is.
+    pub runs: Vec<Run>,
+    pub links: Vec<Link>,
+    places: Vec<Place>,
+}
+
+/// A stretch of a block's text that looks the same throughout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub screen: Range<usize>,
+    pub source: Range<usize>,
+    pub kind: RunKind,
+    pub formats: Formats,
+    /// Which of the block's links this is part of.
+    pub link: Option<usize>,
+}
+
+/// Where a piece of the source is on screen. Symbols that are hidden have an empty range there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Place {
+    screen: Range<usize>,
+    source: Range<usize>,
+}
+
+impl View {
+    /// Returns `None` if the section doesn't exist.
+    pub fn new(document: &Document, section: usize, mode: ViewMode) -> Option<Self> {
+        let text = document.section_text(section)?;
+        let blocks = markdown::parse(&text)
+            .into_iter()
+            .filter(|block| mode == ViewMode::Faded || block.kind != BlockKind::TableRule)
+            .map(|block| ViewBlock::new(&text, block, mode))
+            .collect();
+        Some(Self { blocks })
+    }
+
+    /// There is always at least one block.
+    pub fn blocks(&self) -> &[ViewBlock] {
+        &self.blocks
+    }
+
+    /// Where a byte offset in the section is on screen. An offset inside something hidden gives
+    /// the nearest place that shows.
+    pub fn screen_position(&self, source: usize) -> ScreenPosition {
+        let index = self
+            .blocks
+            .partition_point(|block| block.source.end < source)
+            .min(self.blocks.len().saturating_sub(1));
+        let offset = self
+            .blocks
+            .get(index)
+            .map_or(0, |block| block.screen_offset(source));
+        ScreenPosition {
+            block: index,
+            offset,
+        }
+    }
+
+    /// The byte offset in the section of a place on screen, or `None` if there is no such place.
+    ///
+    /// Several offsets can look like the same place in hidden mode. This gives the one right
+    /// after the character before it. A place inside something that stands for other text, such as
+    /// a footnote's label, gives the end of it.
+    pub fn source_offset(&self, position: ScreenPosition) -> Option<usize> {
+        self.blocks
+            .get(position.block)?
+            .source_offset(position.offset)
+    }
+}
+
+impl ViewBlock {
+    fn new(text: &str, block: Block, mode: ViewMode) -> Self {
+        let mut shown = String::new();
+        let mut runs = Vec::new();
+        let mut places = Vec::new();
+        for span in block.spans {
+            let start = shown.len();
+            let source = text.get(span.source.clone()).unwrap_or("");
+            match (&span.shown, mode) {
+                (Shown::Text, _) | (_, ViewMode::Faded) => shown.push_str(source),
+                (Shown::Replaced(replacement), ViewMode::Hidden) => shown.push_str(replacement),
+                (Shown::Symbol | Shown::Open(_) | Shown::Close(_), ViewMode::Hidden) => {}
+            }
+            let screen = start..shown.len();
+            places.push(Place {
+                screen: screen.clone(),
+                source: span.source.clone(),
+            });
+            if !screen.is_empty() {
+                runs.push(Run {
+                    screen,
+                    source: span.source,
+                    kind: span.kind,
+                    formats: span.formats,
+                    link: span.link,
+                });
+            }
+        }
+        if places.iter().all(|place| place.screen.is_empty()) {
+            places = vec![Place {
+                screen: 0..0,
+                source: block.content.start..block.content.start,
+            }];
+        }
+        Self {
+            kind: block.kind,
+            containers: block.containers,
+            source: block.source,
+            text: shown,
+            runs,
+            links: block.links,
+            places,
+        }
+    }
+
+    fn screen_offset(&self, source: usize) -> usize {
+        let place = self
+            .places
+            .iter()
+            .find(|place| source <= place.source.end)
+            .or(self.places.last());
+        place.map_or(0, |place| {
+            let inside = source.saturating_sub(place.source.start);
+            if inside == 0 {
+                place.screen.start
+            } else if place.source.len() == place.screen.len() {
+                (place.screen.start + inside).min(place.screen.end)
+            } else {
+                place.screen.end
+            }
+        })
+    }
+
+    fn source_offset(&self, screen: usize) -> Option<usize> {
+        if screen > self.text.len() {
+            return None;
+        }
+        let shown = |place: &&Place| !place.screen.is_empty() || self.text.is_empty();
+        let mut places = self.places.iter().filter(shown);
+        if screen == 0 {
+            return Some(places.next()?.source.start);
+        }
+        let place = places.find(|place| screen <= place.screen.end)?;
+        Some(if place.source.len() == place.screen.len() {
+            place.source.start + (screen - place.screen.start)
+        } else {
+            place.source.end
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, PoisonError};
+
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+    use super::*;
+    use crate::Format;
+
+    const PIECES: &[&str] = &[
+        "a",
+        "b c",
+        "word",
+        " ",
+        "  ",
+        "é",
+        "日本",
+        "👍🏽",
+        ".",
+        "\"",
+        "*",
+        "**",
+        "***",
+        "_",
+        "__",
+        "~~",
+        "~",
+        "`",
+        "``",
+        "\\",
+        "\\*",
+        "[",
+        "](u)",
+        "![",
+        "](",
+        ")",
+        "<b>",
+        "<https://a.b>",
+        "&amp;",
+        "[^1]",
+        "$",
+        "|",
+        "\0",
+        "\u{a0}",
+        "- ",
+        "[ ] ",
+        "1. ",
+        "> ",
+        "# ",
+        " #",
+        "\t",
+        "    ",
+        "```",
+        "---",
+        "|-|-|",
+        "===",
+        "[^1]: ",
+        "[a]: u",
+        "<div>",
+        "\n",
+        "\n",
+        "\n",
+        "\r\n",
+        "\n\n",
+        "\n> ",
+        "\n- ",
+        "\n  ",
+        "\r",
+    ];
+
+    fn drafts() -> Vec<String> {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../pliny-cli/tests/markdown");
+        let files: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert!(!files.is_empty());
+        let mut drafts = Vec::new();
+        let mut rng = fastrand::Rng::with_seed(7);
+        let count = std::env::var("DRAFTS").map_or(4000, |count| count.parse().unwrap());
+        for _ in 0..count {
+            let length = rng.usize(0..16);
+            drafts.push((0..length).map(|_| *rng.choice(PIECES).unwrap()).collect());
+        }
+        drafts.extend(files);
+        drafts
+    }
+
+    /// Panics with the shortest part of a draft that fails.
+    fn check_drafts(check: fn(&str)) {
+        static HOOK: Mutex<()> = Mutex::new(());
+        let lock = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
+        std::panic::set_hook(Box::new(|_| {}));
+        let fails = |draft: &str| std::panic::catch_unwind(|| check(draft)).is_err();
+        let failure = drafts()
+            .into_iter()
+            .map(|draft| draft.trim_start_matches('\u{feff}').to_string())
+            .find(|draft| fails(draft));
+        let shortest = failure.map(|mut draft| {
+            let mut length = draft.len();
+            while length > 0 {
+                let shorter = (0..draft.len()).step_by(length).find_map(|start| {
+                    let end = (start + length).min(draft.len());
+                    let shorter = [draft.get(..start)?, draft.get(end..)?].concat();
+                    fails(&shorter).then_some(shorter)
+                });
+                match shorter {
+                    Some(shorter) => draft = shorter,
+                    None => length /= 2,
+                }
+            }
+            draft
+        });
+        drop(std::panic::take_hook());
+        drop(lock);
+        if let Some(draft) = shortest {
+            eprintln!("{draft:?} fails");
+            check(&draft);
+        }
+    }
+
+    fn view(draft: &str, mode: ViewMode) -> View {
+        View::new(&Document::new([draft]), 0, mode).unwrap()
+    }
+
+    #[test]
+    fn faded_mode_shows_the_whole_source() {
+        check_drafts(|draft| {
+            let view = view(draft, ViewMode::Faded);
+            let mut end = 0;
+            for block in view.blocks() {
+                let between = &draft[end..block.source.start];
+                assert!(
+                    matches!(between, "" | "\n" | "\r\n" | "\r"),
+                    "{between:?} is in no block of {draft:?}"
+                );
+                assert_eq!(block.text, draft[block.source.clone()], "{draft:?}");
+                let runs: Vec<_> = block.runs.iter().map(|run| run.source.clone()).collect();
+                assert!(
+                    runs.windows(2).all(|pair| pair[0].end == pair[1].start),
+                    "{draft:?}"
+                );
+                end = block.source.end;
+            }
+            assert_eq!(end, draft.len(), "{draft:?}");
+        });
+    }
+
+    #[test]
+    fn every_position_maps_to_the_source_and_back() {
+        check_drafts(|draft| {
+            for mode in [ViewMode::Hidden, ViewMode::Faded] {
+                let view = view(draft, mode);
+                let mut last = None;
+                for (index, block) in view.blocks().iter().enumerate() {
+                    for (offset, _) in block.text.char_indices().chain([(block.text.len(), ' ')]) {
+                        let position = ScreenPosition {
+                            block: index,
+                            offset,
+                        };
+                        let source = view.source_offset(position).unwrap();
+                        assert!(draft.is_char_boundary(source), "{draft:?}");
+                        let back = view.screen_position(source);
+                        let same_place = back == position
+                            || view.source_offset(back) == Some(source) && {
+                                let run = |run: &&Run| {
+                                    (run.screen.start + 1..run.screen.end).contains(&offset)
+                                };
+                                let is_inside_a_label = block
+                                    .runs
+                                    .iter()
+                                    .find(run)
+                                    .is_some_and(|run| run.source.len() != run.screen.len());
+                                let is_cell_start = offset == 0
+                                    && index > 0
+                                    && view.blocks()[index - 1].source.end == block.source.start;
+                                is_inside_a_label || is_cell_start
+                            };
+                        assert!(
+                            same_place,
+                            "{draft:?} {mode:?}: {position:?} is at {source}, which is at {back:?}"
+                        );
+                        assert!(last <= Some(source), "{draft:?} {mode:?} {position:?}");
+                        last = Some(source);
+                    }
+                }
+                let places: Vec<ScreenPosition> = draft
+                    .char_indices()
+                    .map(|(offset, _)| offset)
+                    .chain([draft.len()])
+                    .map(|offset| view.screen_position(offset))
+                    .collect();
+                assert!(places.is_sorted(), "{draft:?} {mode:?}");
+                for place in places {
+                    let text = &view.blocks()[place.block].text;
+                    assert!(text.is_char_boundary(place.offset), "{draft:?} {mode:?}");
+                }
+            }
+        });
+    }
+
+    type Letters = Vec<(char, Formats)>;
+
+    fn letters(text: &str, formats: Formats) -> impl Iterator<Item = (char, Formats)> {
+        text.chars()
+            .filter(|character| !character.is_whitespace())
+            .map(move |character| (character, formats))
+    }
+
+    /// The text and formatting the parser reports, without using any positions.
+    fn expected_blocks(draft: &str) -> Vec<(String, Letters)> {
+        let options = Options::ENABLE_TABLES
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_MATH;
+        let mut blocks: Vec<(String, Letters)> = Vec::new();
+        let mut open: Vec<Format> = Vec::new();
+        let mut is_open = false;
+        let mut in_image = 0;
+        let mut added = 0;
+        let mut link_starts = Vec::new();
+        for (event, range) in Parser::new_ext(draft, options).into_offset_iter() {
+            let formats = open
+                .iter()
+                .fold(Formats::default(), |formats, format| formats.with(*format));
+            let is_inline = matches!(
+                event,
+                Event::Text(_)
+                    | Event::Code(_)
+                    | Event::InlineHtml(_)
+                    | Event::InlineMath(_)
+                    | Event::DisplayMath(_)
+                    | Event::FootnoteReference(_)
+                    | Event::Start(
+                        Tag::Emphasis
+                            | Tag::Strong
+                            | Tag::Strikethrough
+                            | Tag::Link { .. }
+                            | Tag::Image { .. }
+                    )
+            );
+            if is_inline && !is_open {
+                blocks.push(("Paragraph".into(), Vec::new()));
+                is_open = true;
+            }
+            let mut add = |text: &str, formats| {
+                added += 1;
+                if in_image == 0 {
+                    blocks.last_mut().unwrap().1.extend(letters(text, formats));
+                }
+            };
+            match event {
+                Event::Text(text) => add(&text, formats),
+                Event::Code(text) => add(&text, formats.with(Format::Code)),
+                Event::InlineHtml(text) => add(&text, formats),
+                Event::InlineMath(text) => add(&format!("${text}$"), formats),
+                Event::DisplayMath(text) => add(&format!("$${text}$$"), formats),
+                Event::FootnoteReference(label) => add(&label, formats),
+                Event::Start(Tag::Image { .. }) => {
+                    added += 1;
+                    in_image += 1;
+                }
+                Event::End(TagEnd::Image) => {
+                    in_image -= 1;
+                    if in_image == 0 {
+                        blocks.last_mut().unwrap().1.push(('\u{fffc}', formats));
+                    }
+                }
+                Event::Start(Tag::Link { .. }) => link_starts.push(added),
+                Event::End(TagEnd::Link) => {
+                    if link_starts.pop() == Some(added) && in_image == 0 {
+                        let source = letters(&draft[range], formats);
+                        blocks.last_mut().unwrap().1.extend(source);
+                    }
+                }
+                Event::Start(Tag::Emphasis) => open.push(Format::Italic),
+                Event::Start(Tag::Strong) => open.push(Format::Bold),
+                Event::Start(Tag::Strikethrough) => open.push(Format::Strikethrough),
+                Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => {
+                    open.pop();
+                }
+                Event::Start(Tag::Paragraph | Tag::TableCell) => {
+                    blocks.push(("Paragraph".into(), Vec::new()));
+                    is_open = true;
+                }
+                Event::Start(Tag::Heading { level, .. }) => {
+                    blocks.push((format!("Heading({})", level as u8), Vec::new()));
+                    is_open = true;
+                }
+                Event::Start(Tag::CodeBlock(_)) => {
+                    blocks.push(("Code".into(), Vec::new()));
+                    is_open = true;
+                }
+                Event::Rule => {
+                    blocks.push(("SceneBreak".into(), Vec::new()));
+                    is_open = false;
+                }
+                Event::Start(_) | Event::End(_) => is_open = false,
+                _ => {}
+            }
+        }
+        blocks.retain(|(kind, letters)| kind != "Paragraph" || !letters.is_empty());
+        blocks
+    }
+
+    #[test]
+    fn hidden_mode_shows_what_the_parser_reports() {
+        check_drafts(|draft| {
+            let view = view(draft, ViewMode::Hidden);
+            let mut start = 0;
+            let mut actual = Vec::new();
+            for block in view.blocks() {
+                let kind = match &block.kind {
+                    BlockKind::Properties => {
+                        start = block.source.end;
+                        continue;
+                    }
+                    BlockKind::Source | BlockKind::Blank | BlockKind::TableRule => continue,
+                    BlockKind::Paragraph | BlockKind::TableCell { .. } => "Paragraph".into(),
+                    BlockKind::Code { .. } => "Code".into(),
+                    kind => format!("{kind:?}"),
+                };
+                let letters: Letters = block
+                    .runs
+                    .iter()
+                    .flat_map(|run| letters(&block.text[run.screen.clone()], run.formats))
+                    .collect();
+                if kind != "Paragraph" || !letters.is_empty() {
+                    actual.push((kind, letters));
+                }
+            }
+            assert_eq!(actual, expected_blocks(&draft[start..]), "{draft:?}");
+        });
+    }
+}

@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-fastrand = "2.5"
+fastrand.workspace = true
 pliny-core.workspace = true
 pliny-doc.workspace = true
 unicode-segmentation.workspace = true

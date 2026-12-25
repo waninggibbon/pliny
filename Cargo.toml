@@ -15,6 +15,7 @@ pliny-doc = { path = "crates/pliny-doc" }
 pliny-editor = { path = "crates/pliny-editor" }
 
 anyhow = "1"
+fastrand = "2.5"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 unicode-segmentation = "1.12"

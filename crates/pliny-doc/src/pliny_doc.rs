@@ -9,6 +9,14 @@
 
 mod command;
 mod document;
+mod formatting;
+mod inline;
+mod markdown;
+mod view;
 
-pub use command::{Command, CommandError};
+pub use command::{Command, CommandError, Outcome, Viewpoint};
 pub use document::{Change, Document, Edit, EditError, Origin, Position, Selection};
+pub use markdown::{
+    Alignment, BlockKind, Container, ContainerKind, Format, Formats, Link, RunKind,
+};
+pub use view::{Run, ScreenPosition, View, ViewBlock, ViewMode};

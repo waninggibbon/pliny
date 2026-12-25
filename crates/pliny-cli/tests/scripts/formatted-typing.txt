@@ -1,0 +1,293 @@
+typing at both ends of bold text
+
+one **two**⟦⟧ three
+> edit.type "x"
+one **twox⟦⟧** three
+> test.select
+one ⟦⟧**twox** three
+> edit.type "y"
+one y⟦⟧**twox** three
+⟨script⟩
+which side of a hidden symbol the cursor is on doesn't matter
+
+one **two⟦⟧** three
+> edit.type "x"
+one **twox⟦⟧** three
+> test.select
+one **⟦⟧twox** three
+> edit.type "y"
+one y⟦⟧**twox** three
+⟨script⟩
+it matters in faded mode, where the symbols show
+
+one **two**⟦⟧ three
+> view.faded
+one **two**⟦⟧ three
+> edit.type "x"
+one **two**x⟦⟧ three
+> test.select
+one **⟦⟧two**x three
+> edit.type "y"
+one **y⟦⟧two**x three
+⟨script⟩
+typing at both ends of a link goes outside it
+
+a [b](c)⟦⟧ d
+> edit.type "x"
+a [b](c)x⟦⟧ d
+> test.select
+a [b⟦⟧](c)x d
+> edit.type "y"
+a [b](c)y⟦⟧x d
+> test.select
+a [⟦⟧b](c)yx d
+> edit.type "z"
+a z⟦⟧[b](c)yx d
+⟨script⟩
+typing inside a link
+
+a [b⟦⟧c](d)
+> edit.type "x"
+a [bx⟦⟧c](d)
+⟨script⟩
+typing at both ends of inline code goes outside it
+
+a `b⟦⟧` c
+> edit.type "x"
+a `b`x⟦⟧ c
+> test.select
+a `⟦⟧b`x c
+> edit.type "y"
+a y⟦⟧`b`x c
+⟨script⟩
+typing after a bold link stays bold
+
+**a [b](c⟦⟧)** d
+> edit.type "x"
+**a [b](c)x⟦⟧** d
+⟨script⟩
+typing at the start of a bold paragraph is bold
+
+⟦⟧**one**
+> edit.type "x"
+**x⟦⟧one**
+⟨script⟩
+a space at the end of bold text waits outside for the next letter
+
+**one⟦⟧**
+> edit.type " "
+**one** ⟦⟧
+> edit.type "t"
+**one t⟦⟧**
+> edit.undo
+**one⟦⟧**
+⟨script⟩
+several spaces at the end of bold text
+
+**one⟦⟧** two
+> edit.type "  "
+**one**  ⟦⟧ two
+> edit.backspace
+**one** ⟦⟧ two
+> edit.type "x"
+**one x⟦⟧** two
+⟨script⟩
+moving the cursor away forgets the bold
+
+**one⟦⟧**
+> edit.type " "
+**one** ⟦⟧
+> test.select
+**one** ⟦⟧
+> edit.type "t"
+**one** t⟦⟧
+⟨script⟩
+a space at the end of bold text in faded mode
+
+**one⟦⟧**
+> view.faded
+**one⟦⟧**
+> edit.type " t"
+**one t⟦⟧**
+⟨script⟩
+bold with nothing selected waits for the first letter
+
+one ⟦⟧
+> format.bold
+one ⟦⟧
+> edit.type "two"
+one **two⟦⟧**
+> format.bold
+one **two⟦⟧**
+> edit.type " three"
+one **two** three⟦⟧
+⟨script⟩
+bold turned on and off again leaves no trace
+
+one ⟦⟧
+> format.bold
+one ⟦⟧
+> format.bold
+one ⟦⟧
+> edit.type "two"
+one two⟦⟧
+⟨script⟩
+moving the cursor cancels bold that waits
+
+one ⟦⟧two
+> format.bold
+one ⟦⟧two
+> test.select
+one two⟦⟧
+> edit.type "s"
+one twos⟦⟧
+⟨script⟩
+bold off in the middle of a bold word
+
+**on⟦⟧e**
+> format.bold
+**on⟦⟧e**
+> edit.type "x"
+**on**x⟦⟧**e**
+⟨script⟩
+code with nothing selected
+
+one ⟦⟧
+> format.code
+one ⟦⟧
+> edit.type "a*b*"
+one `a*b*⟦⟧`
+> format.code
+one `a*b*⟦⟧`
+> edit.type "."
+one `a*b*`.⟦⟧
+⟨script⟩
+finishing bold by hand, then undoing it
+
+one ⟦⟧
+> edit.type "**two**"
+one **two**⟦⟧
+> edit.undo
+one \*\*two\*\*⟦⟧
+> edit.undo
+one ⟦⟧
+> edit.redo
+one \*\*two\*\*⟦⟧
+> edit.redo
+one **two**⟦⟧
+⟨script⟩
+typing goes on without the bold after finishing it by hand
+
+⟦⟧
+> edit.type "**two** x"
+**two** x⟦⟧
+> test.select
+**two**⟦⟧ x
+> edit.backspace
+**tw⟦⟧** x
+⟨script⟩
+finishing italic, strikethrough and code by hand
+
+⟦⟧
+> edit.type "*a*"
+*a*⟦⟧
+> edit.undo
+\*a\*⟦⟧
+> edit.type " ~~b~~"
+\*a\* ~~b~~⟦⟧
+> edit.undo
+\*a\* \~\~b\~\~⟦⟧
+> edit.type " `c`"
+\*a\* \~\~b\~\~ `c`⟦⟧
+> edit.undo
+\*a\* \~\~b\~\~ \`c\`⟦⟧
+⟨script⟩
+a star that formats nothing stays as typed
+
+⟦⟧
+> edit.type "2 * 3 * 4"
+2 * 3 * 4⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+finishing bold by hand in faded mode is plain typing
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "**two**"
+**two**⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+a star typed inside italic text is only a star
+
+*a⟦⟧b*
+> edit.type "*"
+*a\*⟦⟧b*
+⟨script⟩
+a full stop that can't be bold here goes outside
+
+**one**⟦⟧ly
+> edit.type "."
+**one**.⟦⟧ly
+⟨script⟩
+deleting bold text a letter at a time
+
+a **bc**⟦⟧
+> edit.backspace
+a **b⟦⟧**
+> edit.backspace
+a ⟦⟧
+> edit.undo
+a **bc**⟦⟧
+⟨script⟩
+deleting past a symbol deletes the character on screen
+
+a**⟦⟧b**
+> edit.backspace
+⟦⟧**b**
+> edit.delete
+⟦⟧
+⟨script⟩
+deleting back to a space in bold text
+
+**one t⟦⟧**
+> edit.backspace
+**one** ⟦⟧
+> edit.type "x"
+**one x⟦⟧**
+⟨script⟩
+deleting the end of bold text and the start of italic text
+
+**on⟦e** and *tw⟧o*
+> edit.delete
+**on⟦⟧***o*
+⟨script⟩
+typing over a bold word keeps it bold
+
+one **⟦two⟧** three
+> edit.type "x"
+one **x⟦⟧** three
+⟨script⟩
+deleting from one bold paragraph into another
+
+**on⟦e**
+
+**t⟧wo**
+> edit.backspace
+**on⟦⟧wo**
+⟨script⟩
+Enter in the middle of bold text, twice
+
+**on⟦⟧e**
+> edit.new_line
+**on
+⟦⟧e**
+> edit.new_line
+**on**
+
+⟦⟧**e**
+> edit.undo
+**on
+⟦⟧e**

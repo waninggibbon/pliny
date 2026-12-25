@@ -1,0 +1,1235 @@
+use std::ops::Range;
+
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+
+/// Formatting that a command can turn on and off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Format {
+    Bold,
+    Italic,
+    Strikethrough,
+    Code,
+}
+
+impl Format {
+    pub const ALL: [Self; 4] = [Self::Bold, Self::Italic, Self::Strikethrough, Self::Code];
+
+    fn bit(self) -> u8 {
+        match self {
+            Self::Bold => 1,
+            Self::Italic => 2,
+            Self::Strikethrough => 4,
+            Self::Code => 8,
+        }
+    }
+}
+
+/// A set of formats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Formats(u8);
+
+impl Formats {
+    pub fn contains(self, format: Format) -> bool {
+        self.0 & format.bit() != 0
+    }
+
+    #[must_use]
+    pub fn with(self, format: Format) -> Self {
+        Self(self.0 | format.bit())
+    }
+
+    #[must_use]
+    pub fn without(self, format: Format) -> Self {
+        Self(self.0 & !format.bit())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alignment {
+    Default,
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    Paragraph,
+    /// From 1 to 6.
+    Heading(u8),
+    Code {
+        language: String,
+    },
+    /// The header is row 0.
+    TableCell {
+        row: usize,
+        column: usize,
+        alignment: Alignment,
+    },
+    /// The line under a table's header. It's in the view only when symbols show.
+    TableRule,
+    SceneBreak,
+    /// A line with nothing on it.
+    Blank,
+    /// Frontmatter.
+    Properties,
+    /// Markdown that shows as its source, such as raw HTML or the address a link refers to.
+    Source,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContainerKind {
+    Quote,
+    Item {
+        /// The number to show, or `None` for a bullet.
+        number: Option<u64>,
+        /// Whether a to-do item is done, or `None` if it isn't one.
+        done: Option<bool>,
+    },
+    Footnote {
+        label: String,
+    },
+    Table,
+}
+
+/// A quote, list item, footnote or table that a block is inside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Container {
+    pub kind: ContainerKind,
+    /// Two blocks are in the same container only if this is the same too.
+    pub source: Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub address: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunKind {
+    /// Text that spelling, quotes and writing checks can read.
+    Prose,
+    /// Code, frontmatter, an address, or markdown that shows as its source.
+    Literal,
+    /// Markdown symbols, which only faded mode shows.
+    Symbol,
+    /// One character stands for the whole image.
+    Image {
+        address: String,
+        description: String,
+    },
+    /// The text is the footnote's label.
+    FootnoteReference,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// The source itself.
+    Text,
+    /// This text in place of the source.
+    Replaced(String),
+    Symbol,
+    /// The symbols that start one of the block's nodes.
+    Open(usize),
+    /// The symbols that end one of the block's nodes.
+    Close(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub source: Range<usize>,
+    pub shown: Shown,
+    pub kind: RunKind,
+    pub formats: Formats,
+    pub link: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NodeKind {
+    Format(Format),
+    Link,
+    /// Raw HTML, math or a bare address. Symbols inside one mean nothing.
+    Literal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Node {
+    pub kind: NodeKind,
+    pub link: Option<usize>,
+}
+
+/// The spans of all blocks cover the source in order, except for the line breaks between blocks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Block {
+    pub kind: BlockKind,
+    /// From the outside in.
+    pub containers: Vec<Container>,
+    pub source: Range<usize>,
+    /// The source without the symbols that start and end the block, such as a heading's `#`.
+    pub content: Range<usize>,
+    pub spans: Vec<Span>,
+    pub nodes: Vec<Node>,
+    pub links: Vec<Link>,
+}
+
+impl Block {
+    /// Whether the content is text that can hold bold, links and so on.
+    pub fn holds_formatting(&self) -> bool {
+        matches!(
+            self.kind,
+            BlockKind::Paragraph
+                | BlockKind::Heading(_)
+                | BlockKind::TableCell { .. }
+                | BlockKind::Blank
+        )
+    }
+}
+
+/// The block at a position. Where two table cells meet, it's the first.
+pub(crate) fn block_at(blocks: &[Block], offset: usize) -> usize {
+    blocks
+        .partition_point(|block| block.source.end < offset)
+        .min(blocks.len().saturating_sub(1))
+}
+
+const IMAGE: &str = "\u{fffc}";
+
+pub(crate) fn parse(text: &str) -> Vec<Block> {
+    let mut builder = Builder {
+        text,
+        base: 0,
+        blocks: Vec::new(),
+        containers: Vec::new(),
+        every_container: Vec::new(),
+        list_numbers: Vec::new(),
+        leaf: None,
+        table: Table::default(),
+    };
+    let frontmatter = frontmatter(text);
+    if let Some(range) = frontmatter.clone() {
+        builder.properties(range.clone());
+        builder.base = range.end;
+    }
+    let base = builder.base;
+    // The parser would treat a scene break as the start of frontmatter anywhere in the draft.
+    let options = options();
+    for (event, range) in
+        Parser::new_ext(text.get(base..).unwrap_or(""), options).into_offset_iter()
+    {
+        builder.event(event, range.start + base..range.end + base);
+    }
+    builder.finish_leaf();
+    fill_lines(text, builder.blocks, &builder.every_container)
+}
+
+fn options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+}
+
+fn frontmatter(text: &str) -> Option<Range<usize>> {
+    if !text.starts_with("---") {
+        return None;
+    }
+    let options = options() | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    let (event, range) = Parser::new_ext(text, options).into_offset_iter().next()?;
+    (matches!(event, Event::Start(Tag::MetadataBlock(_))) && range.start == 0).then_some(range)
+}
+
+/// The length of the line break that starts at an offset, or 0.
+fn line_break(text: &str, offset: usize) -> usize {
+    match text.as_bytes().get(offset..) {
+        Some([b'\r', b'\n', ..]) => 2,
+        Some([b'\r' | b'\n', ..]) => 1,
+        _ => 0,
+    }
+}
+
+fn line_start(text: &str, offset: usize) -> usize {
+    text.get(..offset)
+        .and_then(|before| before.rfind(['\n', '\r']))
+        .map_or(0, |line_break| line_break + 1)
+}
+
+/// The end of a line, before its line break.
+fn line_end(text: &str, offset: usize) -> usize {
+    text.get(offset..)
+        .and_then(|after| after.find(['\n', '\r']))
+        .map_or(text.len(), |length| offset + length)
+}
+
+fn without_line_break(text: &str, range: &Range<usize>) -> usize {
+    let line = text.get(range.clone()).unwrap_or("");
+    let length = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix(['\n', '\r']))
+        .map_or(line.len(), str::len);
+    range.start + length
+}
+
+fn skip_spaces(text: &str, offset: usize) -> usize {
+    let after = text.get(offset..).unwrap_or("");
+    offset + (after.len() - after.trim_start_matches([' ', '\t']).len())
+}
+
+fn byte(text: &str, offset: usize) -> Option<u8> {
+    text.as_bytes().get(offset).copied()
+}
+
+fn is_only_spaces(text: &str) -> bool {
+    text.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+fn is_indented(containers: &[Container]) -> bool {
+    containers
+        .iter()
+        .any(|container| !matches!(container.kind, ContainerKind::Quote | ContainerKind::Table))
+}
+
+/// Skips a quote's `>` and the space after it.
+fn skip_quote_marker(text: &str, offset: usize) -> Option<usize> {
+    let marker = skip_spaces(text, offset);
+    if byte(text, marker) != Some(b'>') {
+        return None;
+    }
+    let after = marker + 1;
+    let has_space = matches!(byte(text, after), Some(b' ' | b'\t'));
+    Some(after + usize::from(has_space))
+}
+
+/// Skips the quote markers and list indentation that start a later line of a block.
+fn skip_line_prefix(text: &str, line_start: usize, containers: &[Container]) -> usize {
+    let mut offset = line_start;
+    for container in containers {
+        match container.kind {
+            ContainerKind::Quote => match skip_quote_marker(text, offset) {
+                Some(after) => offset = after,
+                None => break,
+            },
+            ContainerKind::Item { .. } | ContainerKind::Footnote { .. } => {
+                offset = skip_spaces(text, offset);
+            }
+            ContainerKind::Table => {}
+        }
+    }
+    if is_indented(containers) {
+        offset = skip_spaces(text, offset);
+    }
+    offset
+}
+
+#[derive(Default)]
+struct Table {
+    alignments: Vec<Alignment>,
+    row: usize,
+    cells: Vec<Leaf>,
+}
+
+/// A block whose text is still being read.
+struct Leaf {
+    kind: BlockKind,
+    /// The text of a tight list item has no paragraph of its own.
+    is_implicit: bool,
+    range: Range<usize>,
+    spans: Vec<Span>,
+    nodes: Vec<Node>,
+    open_nodes: Vec<usize>,
+    links: Vec<Link>,
+    /// The end of the last thing the parser reported.
+    read_to: usize,
+    image: Option<Image>,
+}
+
+struct Image {
+    depth: usize,
+    range: Range<usize>,
+    address: String,
+    description: String,
+}
+
+impl Leaf {
+    fn new(kind: BlockKind, range: Range<usize>) -> Self {
+        Self {
+            kind,
+            is_implicit: false,
+            read_to: range.start,
+            range,
+            spans: Vec::new(),
+            nodes: Vec::new(),
+            open_nodes: Vec::new(),
+            links: Vec::new(),
+            image: None,
+        }
+    }
+
+    fn formats(&self) -> Formats {
+        self.open_nodes
+            .iter()
+            .filter_map(|node| self.nodes.get(*node))
+            .fold(Formats::default(), |formats, node| match node.kind {
+                NodeKind::Format(format) => formats.with(format),
+                _ => formats,
+            })
+    }
+
+    fn link(&self) -> Option<usize> {
+        self.open_nodes
+            .iter()
+            .rev()
+            .find_map(|node| self.nodes.get(*node)?.link)
+    }
+
+    fn push(&mut self, source: Range<usize>, shown: Shown, kind: RunKind) {
+        self.read_to = self.read_to.max(source.end);
+        self.spans.push(Span {
+            source,
+            shown,
+            kind,
+            formats: self.formats(),
+            link: self.link(),
+        });
+    }
+
+    fn open(&mut self, kind: NodeKind, symbols: Range<usize>, link: Option<Link>) {
+        let node = self.nodes.len();
+        let link = link.map(|link| {
+            self.links.push(link);
+            self.links.len() - 1
+        });
+        self.nodes.push(Node { kind, link });
+        self.open_nodes.push(node);
+        self.push(symbols, Shown::Open(node), RunKind::Symbol);
+    }
+
+    fn close(&mut self, symbols: Range<usize>) {
+        if let Some(node) = self.open_nodes.pop() {
+            self.push(symbols, Shown::Close(node), RunKind::Symbol);
+        }
+    }
+
+    /// Adds text that can cross lines, without the symbols that start each line.
+    fn push_lines(&mut self, text: &str, range: Range<usize>, containers: &[Container]) {
+        let mut offset = range.start;
+        while offset < range.end {
+            let end = line_end(text, offset).min(range.end);
+            if offset < end {
+                self.push(offset..end, Shown::Text, RunKind::Literal);
+            }
+            let after = (end + line_break(text, end)).min(range.end);
+            if end < after {
+                self.push_line_break(text, end..after, RunKind::Literal);
+                let start = skip_line_prefix(text, after, containers).min(range.end);
+                if after < start {
+                    self.push(after..start, Shown::Symbol, RunKind::Symbol);
+                }
+                offset = start;
+            } else {
+                offset = end;
+            }
+        }
+    }
+
+    fn push_line_break(&mut self, text: &str, range: Range<usize>, kind: RunKind) {
+        let shown = if text.get(range.clone()) == Some("\n") {
+            Shown::Text
+        } else {
+            Shown::Replaced("\n".into())
+        };
+        self.push(range, shown, kind);
+    }
+
+    fn literal(&mut self, text: &str, range: Range<usize>, containers: &[Container]) {
+        self.open(NodeKind::Literal, range.start..range.start, None);
+        self.push_lines(text, range.clone(), containers);
+        self.close(range.end..range.end);
+    }
+
+    /// `shown` is the code as the parser reports it.
+    fn code(&mut self, text: &str, shown: &str, range: Range<usize>, containers: &[Container]) {
+        let source = text.get(range.clone()).unwrap_or("");
+        let ticks = source.len() - source.trim_start_matches('`').len();
+        let mut inner = range.start + ticks..range.end.saturating_sub(ticks);
+        let has_text = shown.bytes().any(|byte| byte != b' ');
+        if has_text && let Some(unpadded) = without_padding(text, &inner, containers) {
+            inner = unpadded;
+        }
+        self.open(
+            NodeKind::Format(Format::Code),
+            range.start..inner.start,
+            None,
+        );
+        if matches!(self.kind, BlockKind::TableCell { .. }) {
+            let mut start = inner.start;
+            let content = text.get(inner.clone()).unwrap_or("");
+            for (escape, _) in content.match_indices("\\|") {
+                let escape = inner.start + escape;
+                self.push_lines(text, start..escape, containers);
+                self.push(escape..escape + 1, Shown::Symbol, RunKind::Symbol);
+                start = escape + 1;
+            }
+            self.push_lines(text, start..inner.end, containers);
+        } else {
+            self.push_lines(text, inner.clone(), containers);
+        }
+        self.close(inner.end..range.end);
+    }
+}
+
+/// Leaves out the one space or line break at each end that inline code drops.
+fn without_padding(
+    text: &str,
+    code: &Range<usize>,
+    containers: &[Container],
+) -> Option<Range<usize>> {
+    let break_length = line_break(text, code.start);
+    let start = if break_length > 0 {
+        skip_line_prefix(text, code.start + break_length, containers)
+    } else if byte(text, code.start) == Some(b' ') {
+        code.start + 1
+    } else {
+        return None;
+    };
+    let last_line = line_start(text, code.end);
+    let has_only_prefix =
+        code.start < last_line && skip_line_prefix(text, last_line, containers) >= code.end;
+    let end = if has_only_prefix {
+        without_line_break(text, &(code.start..last_line))
+    } else if text.get(code.clone())?.ends_with(' ') {
+        code.end - 1
+    } else {
+        return None;
+    };
+    (start <= end).then_some(start..end)
+}
+
+struct Builder<'a> {
+    text: &'a str,
+    /// Where the text after the frontmatter starts.
+    base: usize,
+    blocks: Vec<Block>,
+    containers: Vec<Container>,
+    every_container: Vec<Container>,
+    list_numbers: Vec<Option<u64>>,
+    leaf: Option<Leaf>,
+    table: Table,
+}
+
+impl Builder<'_> {
+    fn event(&mut self, event: Event<'_>, range: Range<usize>) {
+        if let Some(leaf) = &mut self.leaf
+            && let Some(image) = &mut leaf.image
+        {
+            match event {
+                Event::Start(Tag::Image { .. }) => image.depth += 1,
+                Event::End(TagEnd::Image) if image.depth == 0 => {
+                    if let Some(image) = leaf.image.take() {
+                        leaf.push(
+                            image.range,
+                            Shown::Replaced(IMAGE.into()),
+                            RunKind::Image {
+                                address: image.address,
+                                description: image.description,
+                            },
+                        );
+                    }
+                }
+                Event::End(TagEnd::Image) => image.depth -= 1,
+                Event::Text(text) | Event::Code(text) => image.description.push_str(&text),
+                _ => {}
+            }
+            return;
+        }
+        match event {
+            Event::Start(tag) => self.start(tag, range),
+            Event::End(tag) => self.end(tag, range),
+            Event::Text(text) => self.push_text(&text, range),
+            Event::Code(code) => {
+                let (text, containers) = (self.text, self.containers.clone());
+                self.leaf(&range).code(text, &code, range, &containers);
+            }
+            Event::InlineMath(_) | Event::DisplayMath(_) | Event::InlineHtml(_) => {
+                let (text, containers) = (self.text, self.containers.clone());
+                self.leaf(&range).literal(text, range, &containers);
+            }
+            Event::FootnoteReference(label) => self.leaf(&range).push(
+                range,
+                Shown::Replaced(label.into_string()),
+                RunKind::FootnoteReference,
+            ),
+            Event::SoftBreak | Event::HardBreak => {
+                let leaf = self.leaf(&range);
+                leaf.read_to = leaf.read_to.max(range.end);
+            }
+            Event::Rule => {
+                self.finish_leaf();
+                let source = line_start(self.text, range.start)
+                    ..line_end(self.text, without_line_break(self.text, &range));
+                self.blocks.push(symbol_block(source, &self.containers));
+            }
+            Event::TaskListMarker(is_done) => {
+                if let Some(Container {
+                    kind: ContainerKind::Item { done, .. },
+                    source,
+                }) = self.containers.last_mut()
+                {
+                    *done = Some(is_done);
+                    let source = source.clone();
+                    let item = self
+                        .every_container
+                        .iter_mut()
+                        .rev()
+                        .find(|container| container.source == source);
+                    if let Some(Container {
+                        kind: ContainerKind::Item { done, .. },
+                        ..
+                    }) = item
+                    {
+                        *done = Some(is_done);
+                    }
+                }
+            }
+            Event::Html(_) => {}
+        }
+    }
+
+    /// The block being read, which starts here if a tight list item has none yet.
+    fn leaf(&mut self, range: &Range<usize>) -> &mut Leaf {
+        self.leaf.get_or_insert_with(|| Leaf {
+            is_implicit: true,
+            ..Leaf::new(BlockKind::Paragraph, range.clone())
+        })
+    }
+
+    fn start(&mut self, tag: Tag<'_>, range: Range<usize>) {
+        let first = |length: usize| range.start..range.start + length;
+        match tag {
+            Tag::Emphasis => {
+                self.leaf(&range)
+                    .open(NodeKind::Format(Format::Italic), first(1), None);
+            }
+            Tag::Strong => {
+                self.leaf(&range)
+                    .open(NodeKind::Format(Format::Bold), first(2), None);
+            }
+            Tag::Strikethrough => {
+                let length = self.strikethrough_length(&range);
+                self.leaf(&range).open(
+                    NodeKind::Format(Format::Strikethrough),
+                    first(length),
+                    None,
+                );
+            }
+            Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                ..
+            } => {
+                let kind = match link_type {
+                    LinkType::Autolink | LinkType::Email => NodeKind::Literal,
+                    _ => NodeKind::Link,
+                };
+                let link = Link {
+                    address: dest_url.into_string(),
+                    title: title.into_string(),
+                };
+                self.leaf(&range).open(kind, first(1), Some(link));
+            }
+            Tag::Image { dest_url, .. } => {
+                self.leaf(&range).image = Some(Image {
+                    depth: 0,
+                    range: range.clone(),
+                    address: dest_url.into_string(),
+                    description: String::new(),
+                });
+            }
+            Tag::Paragraph => self.start_leaf(BlockKind::Paragraph, range),
+            Tag::Heading { level, .. } => {
+                self.start_leaf(BlockKind::Heading(level as u8), range);
+            }
+            Tag::CodeBlock(kind) => {
+                let language = match kind {
+                    CodeBlockKind::Fenced(language) => language.into_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                self.start_leaf(BlockKind::Code { language }, range);
+            }
+            Tag::HtmlBlock => {
+                self.finish_leaf();
+                let end = line_end(self.text, without_line_break(self.text, &range));
+                self.push_source_lines(line_start(self.text, range.start)..end);
+            }
+            Tag::BlockQuote(_) => self.start_container(ContainerKind::Quote, range),
+            Tag::List(number) => {
+                self.finish_leaf();
+                self.list_numbers.push(number);
+            }
+            Tag::Item => {
+                let number = self.list_numbers.last().copied().flatten();
+                if let Some(Some(next)) = self.list_numbers.last_mut() {
+                    *next = next.saturating_add(1);
+                }
+                self.start_container(ContainerKind::Item { number, done: None }, range);
+            }
+            Tag::FootnoteDefinition(label) => {
+                let label = label.into_string();
+                self.start_container(ContainerKind::Footnote { label }, range);
+            }
+            Tag::Table(alignments) => {
+                self.start_container(ContainerKind::Table, range);
+                self.table = Table {
+                    alignments: alignments.into_iter().map(Alignment::from).collect(),
+                    row: 0,
+                    cells: Vec::new(),
+                };
+            }
+            Tag::TableHead | Tag::TableRow => self.finish_leaf(),
+            Tag::TableCell => {
+                let column = self.table.cells.len();
+                let kind = BlockKind::TableCell {
+                    row: self.table.row,
+                    column,
+                    alignment: self
+                        .table
+                        .alignments
+                        .get(column)
+                        .copied()
+                        .unwrap_or(Alignment::Default),
+                };
+                self.start_leaf(kind, range);
+            }
+            Tag::DefinitionList
+            | Tag::DefinitionListTitle
+            | Tag::DefinitionListDefinition
+            | Tag::Superscript
+            | Tag::Subscript
+            | Tag::MetadataBlock(_) => {}
+        }
+    }
+
+    fn end(&mut self, tag: TagEnd, range: Range<usize>) {
+        let last = |length: usize| range.end.saturating_sub(length)..range.end;
+        match tag {
+            TagEnd::Emphasis => self.leaf(&range).close(last(1)),
+            TagEnd::Strong => self.leaf(&range).close(last(2)),
+            TagEnd::Strikethrough => {
+                let length = self.strikethrough_length(&range);
+                self.leaf(&range).close(last(length));
+            }
+            TagEnd::Link => {
+                let (text, containers) = (self.text, self.containers.clone());
+                let leaf = self.leaf(&range);
+                let is_empty = leaf
+                    .spans
+                    .last()
+                    .is_some_and(|span| matches!(span.shown, Shown::Open(_)));
+                if is_empty {
+                    // Nothing on screen would stand for a link without text.
+                    leaf.spans.pop();
+                    leaf.open_nodes.pop();
+                    leaf.nodes.pop();
+                    leaf.links.pop();
+                    leaf.literal(text, range, &containers);
+                } else {
+                    let end = skip_spaces(text, leaf.read_to).min(range.end.saturating_sub(1));
+                    leaf.close(end..range.end);
+                }
+            }
+            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock => self.finish_leaf(),
+            TagEnd::BlockQuote(_) | TagEnd::Item | TagEnd::FootnoteDefinition | TagEnd::Table => {
+                self.finish_leaf();
+                self.containers.pop();
+            }
+            TagEnd::List(_) => {
+                self.list_numbers.pop();
+            }
+            TagEnd::TableCell => {
+                if let Some(leaf) = self.leaf.take() {
+                    self.table.cells.push(leaf);
+                }
+            }
+            TagEnd::TableHead | TagEnd::TableRow => {
+                self.finish_row(&range);
+                self.table.row += 1;
+            }
+            TagEnd::HtmlBlock
+            | TagEnd::Image
+            | TagEnd::DefinitionList
+            | TagEnd::DefinitionListTitle
+            | TagEnd::DefinitionListDefinition
+            | TagEnd::Superscript
+            | TagEnd::Subscript
+            | TagEnd::MetadataBlock(_) => {}
+        }
+    }
+
+    fn strikethrough_length(&self, range: &Range<usize>) -> usize {
+        let source = self.text.get(range.clone()).unwrap_or("");
+        if source.starts_with("~~") { 2 } else { 1 }
+    }
+
+    fn start_container(&mut self, kind: ContainerKind, source: Range<usize>) {
+        self.finish_leaf();
+        let container = Container { kind, source };
+        self.containers.push(container.clone());
+        self.every_container.push(container);
+    }
+
+    fn start_leaf(&mut self, kind: BlockKind, range: Range<usize>) {
+        self.finish_leaf();
+        self.leaf = Some(Leaf::new(kind, range));
+    }
+
+    fn push_text(&mut self, shown: &str, range: Range<usize>) {
+        // The parser reports part of a tab, or indentation before raw HTML, as text from nowhere.
+        if range.is_empty() {
+            return;
+        }
+        let text = self.text;
+        let leaf = self.leaf(&range);
+        let is_code = matches!(leaf.kind, BlockKind::Code { .. });
+        let is_literal = is_code
+            || leaf.open_nodes.iter().any(|node| {
+                leaf.nodes
+                    .get(*node)
+                    .is_some_and(|node| node.kind == NodeKind::Literal)
+            });
+        let kind = if is_literal {
+            RunKind::Literal
+        } else {
+            RunKind::Prose
+        };
+        let has_carriage_return = is_code && shown == "\n" && range.start > leaf.read_to && {
+            let before = range.start.saturating_sub(1);
+            byte(text, before) == Some(b'\r')
+        };
+        if has_carriage_return {
+            leaf.push(
+                range.start - 1..range.end,
+                Shown::Replaced("\n".into()),
+                kind,
+            );
+        } else if text.get(range.clone()) == Some(shown) {
+            leaf.push(range, Shown::Text, kind);
+        } else {
+            leaf.push(range, Shown::Replaced(shown.into()), kind);
+        }
+    }
+
+    fn properties(&mut self, range: Range<usize>) {
+        let first_end = line_end(self.text, range.start);
+        let start = first_end + line_break(self.text, first_end);
+        let last = line_start(self.text, without_line_break(self.text, &range));
+        let mut leaf = Leaf::new(BlockKind::Properties, range);
+        if start < last {
+            let end = without_line_break(self.text, &(start..last));
+            leaf.push_lines(self.text, start..end, &[]);
+        }
+        self.leaf = Some(leaf);
+        self.finish_leaf();
+    }
+
+    fn push_source_lines(&mut self, source: Range<usize>) {
+        let containers = &self.containers;
+        self.blocks
+            .push(source_block(self.text, source, containers));
+    }
+
+    fn finish_leaf(&mut self) {
+        let Some(mut leaf) = self.leaf.take() else {
+            return;
+        };
+        let end = if leaf.is_implicit {
+            leaf.read_to
+        } else {
+            without_line_break(self.text, &leaf.range)
+        };
+        let source = line_start(self.text, leaf.range.start)..line_end(self.text, end);
+        if matches!(leaf.kind, BlockKind::Code { .. }) {
+            self.drop_last_line_break(&mut leaf);
+        }
+        self.push_block(leaf, source);
+    }
+
+    /// The line break after the last line of code belongs to the fence, or to nothing.
+    fn drop_last_line_break(&self, leaf: &mut Leaf) {
+        let Some(last) = leaf.spans.last_mut() else {
+            return;
+        };
+        let end = without_line_break(self.text, &last.source);
+        if end == last.source.start {
+            leaf.spans.pop();
+        } else {
+            last.source.end = end;
+        }
+    }
+
+    fn finish_row(&mut self, row: &Range<usize>) {
+        let cells = std::mem::take(&mut self.table.cells);
+        let row_end = line_end(self.text, without_line_break(self.text, row));
+        // The parser adds the cells a short row leaves out, after the end of the row.
+        let cells: Vec<Leaf> = cells
+            .into_iter()
+            .enumerate()
+            .filter(|(index, cell)| {
+                let is_written =
+                    byte(self.text, cell.range.start) == Some(b'|') || !cell.range.is_empty();
+                *index == 0 || (is_written && cell.range.start < row_end)
+            })
+            .map(|(_, cell)| cell)
+            .collect();
+        let mut starts: Vec<usize> = cells
+            .iter()
+            .skip(1)
+            .map(|cell| cell.range.start.saturating_sub(1))
+            .collect();
+        let last_end = cells.last().map_or(row_end, |cell| cell.range.end);
+        let rest = last_end.min(row_end)..row_end;
+        let has_more_cells = self
+            .text
+            .get(rest.clone())
+            .is_some_and(|rest| rest.contains(|character| !matches!(character, '|' | ' ' | '\t')));
+        starts.push(if has_more_cells { rest.start } else { row_end });
+        let mut start = line_start(self.text, row.start);
+        for (cell, end) in cells.into_iter().zip(starts) {
+            self.push_block(cell, start..end);
+            start = end;
+        }
+        if has_more_cells {
+            self.push_source_lines(rest);
+        }
+    }
+
+    /// Fills in what the parser left out, which is spaces, line breaks and symbols.
+    fn push_block(&mut self, leaf: Leaf, source: Range<usize>) {
+        let containers = self.containers.clone();
+        let mut filler = Filler {
+            text: self.text,
+            containers: &containers,
+            formats: Formats::default(),
+            link: None,
+            spans: Vec::new(),
+        };
+        let is_empty = leaf.spans.is_empty();
+        let mut offset = source.start;
+        let mut content = source.end..source.end;
+        for (index, span) in leaf.spans.into_iter().enumerate() {
+            let gap = offset..span.source.start.max(offset);
+            if index == 0 {
+                content.start = filler.push_lead(&leaf.kind, gap);
+            } else {
+                filler.push_gap(&leaf.kind, gap);
+            }
+            offset = span.source.end;
+            filler.formats = span.formats;
+            filler.link = span.link;
+            filler.spans.push(span);
+        }
+        if is_empty {
+            content.start = filler.push_empty(&leaf.kind, source.clone());
+            content.end = content.start;
+        } else {
+            content.end = filler.push_tail(&leaf.kind, offset..source.end);
+        }
+        self.blocks.push(Block {
+            kind: leaf.kind,
+            spans: filler.spans,
+            nodes: leaf.nodes,
+            links: leaf.links,
+            containers,
+            source,
+            content,
+        });
+    }
+}
+
+/// Adds a block for each line that no block has yet.
+fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> Vec<Block> {
+    let mut filled: Vec<Block> = Vec::with_capacity(blocks.len());
+    let mut blocks = blocks.into_iter().peekable();
+    let mut offset = 0;
+    let mut open: Vec<&Container> = Vec::new();
+    let mut later = every_container.iter().peekable();
+    loop {
+        if let Some(block) = blocks.next_if(|block| block.source.start <= offset) {
+            let end = block.source.end;
+            filled.push(block);
+            let after = end + line_break(text, end);
+            if after == end && blocks.peek().is_none() {
+                return filled;
+            }
+            offset = after;
+            continue;
+        }
+        let end = line_end(text, offset);
+        while let Some(container) = later.next_if(|container| container.source.start <= end) {
+            open.push(container);
+        }
+        open.retain(|container| container.source.end > offset);
+        let next = blocks.peek().map_or(&[][..], |block| &block.containers);
+        filled.push(line_block(text, offset..end, &open, next));
+        let after = end + line_break(text, end);
+        if after == end {
+            return filled;
+        }
+        offset = after;
+    }
+}
+
+/// `open` is every container whose source reaches this line, and `next` the containers of the
+/// block after it.
+fn line_block(text: &str, line: Range<usize>, open: &[&Container], next: &[Container]) -> Block {
+    let mut containers = Vec::new();
+    let mut start = line.start;
+    let mut starts_item = false;
+    for container in open {
+        let starts_here = container.source.start >= line.start;
+        let after = match &container.kind {
+            ContainerKind::Quote => skip_quote_marker(text, start),
+            ContainerKind::Table => {
+                containers.push((*container).clone());
+                return Block {
+                    kind: BlockKind::TableRule,
+                    ..symbol_block(line, &containers)
+                };
+            }
+            kind if starts_here => {
+                starts_item = true;
+                Some(skip_item_marker(text, container.source.start, kind))
+            }
+            _ => {
+                let after = skip_spaces(text, start).min(line.end);
+                (after < line.end || next.contains(container)).then_some(after)
+            }
+        };
+        let Some(after) = after else {
+            break;
+        };
+        start = after.min(line.end);
+        containers.push((*container).clone());
+    }
+    if !text.get(start..line.end).is_some_and(is_only_spaces) {
+        return source_block(text, line, &containers);
+    }
+    let mut block = symbol_block(line.start..start, &containers);
+    if start < line.end {
+        block.spans.push(Span {
+            source: start..line.end,
+            shown: Shown::Text,
+            kind: RunKind::Prose,
+            formats: Formats::default(),
+            link: None,
+        });
+    }
+    Block {
+        kind: if starts_item {
+            BlockKind::Paragraph
+        } else {
+            BlockKind::Blank
+        },
+        content: start..line.end,
+        source: line,
+        ..block
+    }
+}
+
+/// Skips the symbols that start a list item or footnote, and the space after them.
+fn skip_item_marker(text: &str, start: usize, kind: &ContainerKind) -> usize {
+    let after = text.get(start..line_end(text, start)).unwrap_or("");
+    let length = match kind {
+        ContainerKind::Footnote { .. } => after.find("]:").map_or(0, |length| length + 2),
+        _ => {
+            let digits = after.len()
+                - after
+                    .trim_start_matches(|character: char| character.is_ascii_digit())
+                    .len();
+            digits + 1
+        }
+    };
+    let marker = start + length;
+    let end = if matches!(kind, ContainerKind::Item { done: Some(_), .. }) {
+        skip_spaces(text, marker) + "[ ]".len()
+    } else {
+        marker
+    };
+    end + usize::from(matches!(byte(text, end), Some(b' ' | b'\t')))
+}
+
+fn symbol_block(source: Range<usize>, containers: &[Container]) -> Block {
+    let mut spans = Vec::new();
+    if !source.is_empty() {
+        spans.push(Span {
+            source: source.clone(),
+            shown: Shown::Symbol,
+            kind: RunKind::Symbol,
+            formats: Formats::default(),
+            link: None,
+        });
+    }
+    Block {
+        kind: BlockKind::SceneBreak,
+        containers: containers.to_vec(),
+        content: source.end..source.end,
+        source,
+        spans,
+        nodes: Vec::new(),
+        links: Vec::new(),
+    }
+}
+
+fn source_block(text: &str, source: Range<usize>, containers: &[Container]) -> Block {
+    let mut leaf = Leaf::new(BlockKind::Source, source.clone());
+    let start = skip_line_prefix(text, source.start, containers).min(source.end);
+    if source.start < start {
+        leaf.push(source.start..start, Shown::Symbol, RunKind::Symbol);
+    }
+    leaf.push_lines(text, start..source.end, containers);
+    Block {
+        kind: BlockKind::Source,
+        containers: containers.to_vec(),
+        content: start..source.end,
+        source,
+        spans: leaf.spans,
+        nodes: Vec::new(),
+        links: Vec::new(),
+    }
+}
+
+struct Filler<'a> {
+    text: &'a str,
+    containers: &'a [Container],
+    formats: Formats,
+    link: Option<usize>,
+    spans: Vec<Span>,
+}
+
+impl Filler<'_> {
+    fn push(&mut self, source: Range<usize>, shown: Shown) {
+        if source.is_empty() {
+            return;
+        }
+        let kind = if shown == Shown::Symbol {
+            RunKind::Symbol
+        } else {
+            RunKind::Prose
+        };
+        self.spans.push(Span {
+            source,
+            shown,
+            kind,
+            formats: self.formats,
+            link: self.link,
+        });
+    }
+
+    /// Returns where the content starts.
+    fn push_lead(&mut self, kind: &BlockKind, gap: Range<usize>) -> usize {
+        let source = self.text.get(gap.clone()).unwrap_or("");
+        let end = gap.end - usize::from(source.ends_with('\\'));
+        let mut start = end;
+        if *kind == BlockKind::Paragraph && !is_indented(self.containers) {
+            let prefix = skip_line_prefix(self.text, gap.start, self.containers);
+            if self.text.get(prefix..end).is_some_and(is_only_spaces) {
+                start = prefix;
+            }
+        }
+        self.push(gap.start..start, Shown::Symbol);
+        self.push(start..end, Shown::Text);
+        self.push(end..gap.end, Shown::Symbol);
+        start
+    }
+
+    /// Returns where the content is, for a block without any.
+    fn push_empty(&mut self, kind: &BlockKind, source: Range<usize>) -> usize {
+        let content = match kind {
+            BlockKind::TableCell { .. } => {
+                let pipe = self
+                    .text
+                    .get(source.clone())
+                    .and_then(|cell| cell.find('|'))
+                    .map_or(source.start, |pipe| source.start + pipe + 1);
+                pipe + usize::from(byte(self.text, pipe) == Some(b' ') && pipe < source.end)
+            }
+            BlockKind::Heading(_) | BlockKind::Paragraph => source.end,
+            _ => {
+                let first = line_end(self.text, source.start);
+                (first + line_break(self.text, first)).min(source.end)
+            }
+        };
+        self.push(source.start..content, Shown::Symbol);
+        self.push(content..source.end, Shown::Symbol);
+        content
+    }
+
+    fn push_gap(&mut self, kind: &BlockKind, gap: Range<usize>) {
+        if matches!(kind, BlockKind::Code { .. }) {
+            // The parser leaves out a carriage return that ends a line of code by itself.
+            let after_break = (gap.start + line_break(self.text, gap.start)).min(gap.end);
+            self.push(gap.start..after_break, Shown::Replaced("\n".into()));
+            self.push(after_break..gap.end, Shown::Symbol);
+            return;
+        }
+        let mut offset = gap.start;
+        while offset < gap.end {
+            let after_break = offset + line_break(self.text, offset);
+            let after_spaces = skip_spaces(self.text, offset).min(gap.end);
+            if offset < after_break {
+                let shown = if self.text.get(offset..after_break) == Some("\n") {
+                    Shown::Text
+                } else {
+                    Shown::Replaced("\n".into())
+                };
+                self.push(offset..after_break, shown);
+                offset = skip_line_prefix(self.text, after_break, self.containers).min(gap.end);
+                self.push(after_break..offset, Shown::Symbol);
+            } else if offset < after_spaces {
+                self.push(offset..after_spaces, Shown::Text);
+                offset = after_spaces;
+            } else {
+                let after = self
+                    .text
+                    .get(offset..gap.end)
+                    .and_then(|rest| rest.find([' ', '\t', '\r', '\n']))
+                    .map_or(gap.end, |length| offset + length);
+                self.push(offset..after, Shown::Symbol);
+                offset = after;
+            }
+        }
+    }
+
+    /// Returns where the content ends.
+    fn push_tail(&mut self, kind: &BlockKind, gap: Range<usize>) -> usize {
+        let spaces = skip_spaces(self.text, gap.start).min(gap.end);
+        let end = match kind {
+            BlockKind::Heading(_) if spaces < gap.end && line_break(self.text, spaces) == 0 => {
+                gap.start
+            }
+            BlockKind::Heading(_) => spaces,
+            BlockKind::TableCell { .. } if gap.start < spaces && spaces < gap.end => spaces - 1,
+            BlockKind::TableCell { .. } => spaces,
+            BlockKind::Paragraph => {
+                self.push_gap(kind, gap.clone());
+                return gap.end;
+            }
+            _ => gap.start,
+        };
+        self.push(gap.start..end, Shown::Text);
+        self.push(end..gap.end, Shown::Symbol);
+        end
+    }
+}
+
+impl From<pulldown_cmark::Alignment> for Alignment {
+    fn from(alignment: pulldown_cmark::Alignment) -> Self {
+        match alignment {
+            pulldown_cmark::Alignment::None => Self::Default,
+            pulldown_cmark::Alignment::Left => Self::Left,
+            pulldown_cmark::Alignment::Center => Self::Center,
+            pulldown_cmark::Alignment::Right => Self::Right,
+        }
+    }
+}
