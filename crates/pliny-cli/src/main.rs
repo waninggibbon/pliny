@@ -8,6 +8,7 @@
 )]
 
 mod check;
+mod lines;
 mod random;
 mod screen;
 mod script;
