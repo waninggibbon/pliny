@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fmt, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    ops::Range,
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
@@ -602,7 +606,7 @@ impl Checker {
         }
 
         count(&mut self.tally.edits);
-        let mut intent = edit.intent(formats, link, false)?;
+        let mut intent = edit.intent(formats, link, false, after)?;
         let raw = edit.raw_results()?;
         intent.can_become_literal = raw.iter().any(|raw| {
             let mut pairs = intent.letters.iter().zip(&raw.screen.letters);
@@ -1019,7 +1023,7 @@ fn check_several(
         .blocks_in(&edit.removed)
         .next()
         .is_some_and(|block| has_own_text(block) && !edit.is_whole(block));
-    let intent = edit.intent(formats, link, is_source)?;
+    let intent = edit.intent(formats, link, is_source, after)?;
     let fit = intent.fit(state);
     let fit = fit.filter(|fit| fit.miss <= Miss::Typed);
     let Some(fit) = fit else {
@@ -1221,6 +1225,22 @@ fn is_empty_item(screen: &Screen, offset: usize) -> bool {
         };
         can_join(block) && block.text.trim().is_empty() && block.containers.iter().any(starts)
     })
+}
+
+/// The labels of the footnotes that a screen has. Capitals make no difference.
+fn footnotes(screen: &Screen) -> BTreeSet<String> {
+    let mut labels = BTreeSet::new();
+    for container in screen
+        .view
+        .blocks()
+        .iter()
+        .flat_map(|block| &block.containers)
+    {
+        if let ContainerKind::Footnote { label } = &container.kind {
+            labels.insert(label.to_lowercase());
+        }
+    }
+    labels
 }
 
 fn is_in_table(block: &ViewBlock) -> bool {
@@ -1675,12 +1695,13 @@ impl Edit<'_> {
     }
 
     /// `is_source` says that what's typed goes into code or something else that can't hold
-    /// formatting.
+    /// formatting. References to a footnote that isn't in `after` any more are only text.
     fn intent(
         &self,
         formats: Formats,
         link: Option<(usize, Link)>,
         is_source: bool,
+        after: &Screen,
     ) -> Result<Intent> {
         let before = &self.before;
         let removed = self.removed_letters();
@@ -1777,6 +1798,11 @@ impl Edit<'_> {
         }
         let others = plans.iter().filter_map(Plan::without_indentation);
         plans.extend(others.collect::<Vec<_>>());
+        let mut gone = footnotes(before);
+        gone.retain(|label| !footnotes(after).contains(label));
+        for plan in &mut plans {
+            plan.spell_references(&gone);
+        }
         let exact = plans.first().and_then(Plan::exact);
         let (letters, near) = exact.context("the cursor is on no line")?;
         Ok(Intent {

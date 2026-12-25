@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
 use pliny_doc::{BlockKind, Container, ContainerKind};
 
@@ -775,6 +775,39 @@ impl Plan {
         }
         plan.settle();
         Some(plan)
+    }
+
+    /// Writes the references to some footnotes as text, which is what markdown makes of them without
+    /// the footnote.
+    pub fn spell_references(&mut self, labels: &BTreeSet<String>) {
+        let is_gone = |letter: &Letter| {
+            let label = letter.markdown.strip_prefix("[^");
+            let label = label.and_then(|label| label.strip_suffix(']'));
+            label.is_some_and(|label| labels.contains(&label.to_lowercase()))
+        };
+        let spelled = |letters: &[Letter]| -> Vec<Letter> {
+            let letters = letters.iter().flat_map(|letter| {
+                let spelled = is_gone(letter).then(|| {
+                    let characters = letter.markdown.chars().map(|character| Letter {
+                        shown: character.into(),
+                        kind: LetterKind::Text,
+                        markdown: String::new(),
+                        ..letter.clone()
+                    });
+                    characters.collect()
+                });
+                spelled.unwrap_or_else(|| vec![letter.clone()])
+            });
+            letters.collect()
+        };
+        let (line, column) = self.cursor;
+        for (index, planned) in self.lines.iter_mut().enumerate() {
+            let letters = &mut planned.line.letters;
+            if index == line {
+                self.cursor.1 = spelled(letters.get(..column).unwrap_or(&[])).len();
+            }
+            *letters = spelled(letters);
+        }
     }
 
     /// The same without the spaces that don't show at the start of the changed lines, if there are

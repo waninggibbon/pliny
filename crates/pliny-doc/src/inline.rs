@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -92,6 +92,12 @@ impl Atom {
             AtomKind::BlockBreak | AtomKind::Fixed => false,
         }
     }
+}
+
+/// The label of a footnote reference such as `[^1]`. Capitals make no difference.
+pub(crate) fn reference_label(markdown: &str) -> Option<String> {
+    let label = markdown.strip_prefix("[^")?.strip_suffix(']')?;
+    Some(label.to_lowercase())
 }
 
 /// Whether this is an accent, or something else that a reader sees as part of another character.
@@ -417,6 +423,34 @@ impl Inline {
                 is_before_blank = false;
             }
         }
+    }
+
+    /// Writes the references to some footnotes as text, which is what markdown makes of them without
+    /// the footnote. Returns the new index of each atom, and of the end.
+    pub fn spell_references(&mut self, labels: &BTreeSet<String>) -> Vec<usize> {
+        let mut atoms = Vec::with_capacity(self.atoms.len());
+        let mut places = Vec::with_capacity(self.atoms.len() + 1);
+        for atom in &self.atoms {
+            places.push(atoms.len());
+            let label = reference_label(&atom.text).filter(|_| atom.kind == AtomKind::Object);
+            match label.filter(|label| labels.contains(label)) {
+                Some(_) => atoms.extend(atom.text.char_indices().map(|(offset, character)| {
+                    let source = atom.source.as_ref().map(|source| source.start + offset);
+                    Atom {
+                        kind: AtomKind::Text,
+                        text: character.into(),
+                        shown: character.into(),
+                        source: source.map(|start| start..start + character.len_utf8()),
+                        screen_start: atom.screen_start + offset,
+                        ..atom.clone()
+                    }
+                })),
+                None => atoms.push(atom.clone()),
+            }
+        }
+        places.push(atoms.len());
+        self.atoms = atoms;
+        places
     }
 
     pub fn set_format(&mut self, atoms: &Range<usize>, format: Format, is_on: bool) {

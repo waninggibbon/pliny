@@ -87,3 +87,35 @@ Joining two lines of code in a list item
 - ```
   one⟦⟧two
   ```
+⟨script⟩
+Deleting everything up to the end of a footnote
+
+one[^1]⟦
+
+0) two
+
+    > three
+[^1]:
+⟧
+> edit.backspace
+one[^1]⟦⟧
+> edit.undo
+one[^1]⟦
+
+0) two
+
+    > three
+[^1]:
+⟧
+⟨script⟩
+Deleting a footnote that another paragraph refers to
+
+one **two[^1]**
+
+thr⟦ee
+
+[^1]: four⟧
+> edit.backspace
+one **two[^1]**
+
+thr⟦⟧

@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     Change, Container, ContainerKind, ViewMode,
-    blocks::{Frame, Plan, Symbols, can_join, has_marker, is_cell, table_in},
+    blocks::{Frame, Plan, Symbols, can_join, footnotes, has_marker, is_cell, table_in},
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, RunKind, Shown, Span},
     symbols::{self, Loss},
@@ -1387,16 +1387,31 @@ impl Section {
             let containers = after.blocks.get(place);
             let containers = containers.map_or(&[][..], |block| &block.containers);
             let mut pairs = below.iter().zip(containers);
+            let is_same = |(old, new)| is_same_block(old, new) || self.loses_note(old, after, new);
             Some(
                 region.start <= end
-                    && before.zip(&after.blocks).all(is_same_block)
-                    && rest.iter().zip(after.blocks.get(end..)?).all(is_same_block)
+                    && before.zip(&after.blocks).all(is_same)
+                    && rest.iter().zip(after.blocks.get(end..)?).all(is_same)
                     && pairs.all(|(old, new)| {
                         !has_marker(old) || starts_below(old) == after.starts_at(place, new)
                     }),
             )
         };
         same().unwrap_or(false)
+    }
+
+    /// Whether a block that an edit didn't touch differs only in a reference to a footnote that's
+    /// gone, which is text now.
+    fn loses_note(&self, old: &Block, after: &Self, new: &Block) -> bool {
+        let labels = old.spans.iter().filter_map(|span| {
+            let source = self.text.get(span.source.clone())?;
+            inline::reference_label(source).filter(|_| span.kind == RunKind::FootnoteReference)
+        });
+        let mut labels = labels.peekable();
+        labels.peek().is_some() && is_same_kind(old, new) && {
+            let kept = footnotes(after.blocks.iter().map(|block| &block.containers));
+            labels.any(|label| !kept.contains(&label))
+        }
     }
 
     /// The first block from some place on that isn't a blank line.
@@ -1911,7 +1926,19 @@ fn is_blank(block: &Block) -> bool {
 }
 
 /// Whether a block that an edit didn't touch is still the same.
-fn is_same_block((old, new): (&Block, &Block)) -> bool {
+fn is_same_block(old: &Block, new: &Block) -> bool {
+    is_same_kind(old, new)
+        && old.spans.len() == new.spans.len()
+        && old.spans.iter().zip(&new.spans).all(|(old, new)| {
+            old.source.len() == new.source.len()
+                && old.shown == new.shown
+                && old.kind == new.kind
+                && old.formats == new.formats
+        })
+}
+
+/// Whether two blocks are of the same kind, in the same quotes and list items.
+fn is_same_kind(old: &Block, new: &Block) -> bool {
     // Whether a blank line is in a list item depends on what's below it, and doesn't show.
     let shown = |block: &Block| {
         let containers = block.containers.iter();
@@ -1925,13 +1952,6 @@ fn is_same_block((old, new): (&Block, &Block)) -> bool {
     is_kind(&old.kind, &new.kind)
         && containers.len() == others.len()
         && same_containers.all(|(first, second)| is_container(first, second, false))
-        && old.spans.len() == new.spans.len()
-        && old.spans.iter().zip(&new.spans).all(|(old, new)| {
-            old.source.len() == new.source.len()
-                && old.shown == new.shown
-                && old.kind == new.kind
-                && old.formats == new.formats
-        })
 }
 
 fn shape(block: &Block) -> (BlockKind, Vec<ContainerKind>) {

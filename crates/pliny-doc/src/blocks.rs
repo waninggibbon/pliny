@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
 use crate::{
     Container, ContainerKind, ViewMode,
@@ -145,6 +145,17 @@ pub(crate) fn has_marker(container: &Container) -> bool {
     )
 }
 
+/// The labels of the footnotes among some containers.
+pub(crate) fn footnotes<'a>(
+    containers: impl Iterator<Item = &'a Vec<Container>>,
+) -> BTreeSet<String> {
+    let label = |container: &Container| match &container.kind {
+        ContainerKind::Footnote { label } => Some(label.to_lowercase()),
+        _ => None,
+    };
+    containers.flatten().filter_map(label).collect()
+}
+
 fn starts_in(container: &Container, block: &Block) -> bool {
     block.source.start <= container.source.start
 }
@@ -160,6 +171,23 @@ fn part(atoms: &[Atom], range: Range<usize>) -> &[Atom] {
 }
 
 impl Plan {
+    /// Writes the references to some footnotes as text.
+    fn spell_references(&mut self, labels: &BTreeSet<String>) {
+        if labels.is_empty() {
+            return;
+        }
+        let draft = self.draft.spell_references(labels);
+        let wanted = self.wanted.spell_references(labels);
+        let move_to = |range: &mut Range<usize>, places: &[usize]| {
+            let place = |index: usize| places.get(index).copied().unwrap_or(index);
+            *range = place(range.start)..place(range.end);
+        };
+        move_to(&mut self.removed, &draft);
+        for range in [&mut self.added, &mut self.typed, &mut self.spaces] {
+            move_to(range, &wanted);
+        }
+    }
+
     /// The same without the formatting and links of the blocks that change, or only without their
     /// code. Returns `None` if they have none.
     pub fn without_formatting(&self, is_only_code: bool) -> Option<Self> {
@@ -570,7 +598,10 @@ impl Section {
             .iter()
             .filter(|atom| is_block_break(atom))
             .count();
-        (count + 1 == pieces.len()).then_some(Plan {
+        if count + 1 != pieces.len() {
+            return None;
+        }
+        let mut plan = Plan {
             region,
             draft,
             wanted,
@@ -582,7 +613,23 @@ impl Section {
             link,
             is_short,
             ending,
-        })
+        };
+        plan.spell_references(&self.footnotes_gone(&plan));
+        Some(plan)
+    }
+
+    /// The labels of the footnotes that a plan leaves nothing of.
+    fn footnotes_gone(&self, plan: &Plan) -> BTreeSet<String> {
+        let mut labels = footnotes(self.blocks.iter().map(|block| &block.containers));
+        if !labels.is_empty() {
+            let above = self.blocks.iter().take(plan.region.start);
+            let below = self.blocks.iter().skip(plan.region.end);
+            let rest = above.chain(below).map(|block| &block.containers);
+            let pieces = plan.pieces.iter().map(|piece| &piece.containers);
+            let kept = footnotes(rest.chain(pieces));
+            labels.retain(|label| !kept.contains(label));
+        }
+        labels
     }
 
     /// Works out what Enter should leave.
