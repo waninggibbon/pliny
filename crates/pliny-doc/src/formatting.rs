@@ -875,6 +875,20 @@ impl Section {
         text.is_some_and(|text| text.trim().is_empty()) && self.has_marker_at(index)
     }
 
+    /// Whether there is any text in a range, not counting line breaks.
+    pub fn shows_text(&self, range: &Range<usize>, mode: ViewMode) -> bool {
+        if mode == ViewMode::Faded {
+            return !range.is_empty();
+        }
+        let inline = self.inline(&self.blocks_in(range));
+        let shown = inline.and_then(|inline| {
+            let atoms = inline.index_at(range.start)..inline.index_at(range.end);
+            let mut atoms = inline.atoms.get(atoms)?.iter();
+            Some(atoms.any(|atom| !atom.is_break() && !atom.is_hidden))
+        });
+        shown.unwrap_or(false)
+    }
+
     pub fn is_in_table(&self, offset: usize) -> bool {
         let block = self.blocks.get(self.block_at(offset));
         block.is_some_and(|block| table_in(&block.containers).is_some())

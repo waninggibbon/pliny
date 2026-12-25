@@ -95,6 +95,9 @@ pub struct Checker {
     next: Option<Formats>,
     /// The draft before and after the last command, if that added a line break or a new block.
     line: Option<(Draft, Draft)>,
+    /// Whether it's right that the next deletion says no. A script can say so, for text that markdown
+    /// can't write.
+    pub can_refuse: bool,
     pub tally: Tally,
 }
 
@@ -164,7 +167,8 @@ impl Checker {
         let before = document.clone();
         let from = viewpoint.clone();
         let outcome = command.run(document, viewpoint)?;
-        if ends_line(command) && !from.selection().is_cursor() {
+        let is_edit = outcome != Outcome::CannotDelete;
+        if ends_line(command) && !from.selection().is_cursor() && is_edit {
             self.check_line_in_place(command, (before, from), (document, viewpoint))?;
             return Ok(outcome);
         }
@@ -271,7 +275,17 @@ impl Checker {
             | Command::NewLine
             | Command::LineBreak
             | Command::Backspace
-            | Command::Delete => self.check_edit(command, step),
+            | Command::Delete => {
+                if outcome == Outcome::Done {
+                    return self.check_edit(command, step);
+                }
+                ensure!(
+                    step.changed_nothing(),
+                    "it said no, but it changed the draft"
+                );
+                ensure!(self.can_refuse, "it said no, but a deletion should work");
+                Ok(())
+            }
         }
     }
 

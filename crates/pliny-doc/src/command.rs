@@ -34,6 +34,9 @@ pub enum Outcome {
     /// Nothing changed, because markdown has no way to format this selection, or because nothing
     /// in it can be formatted.
     CannotFormat,
+    /// Nothing changed, because markdown has no way to write what would be left without the
+    /// selection.
+    CannotDelete,
 }
 
 /// Where a writer is in a document, and how they see it. Several can share one document.
@@ -120,15 +123,16 @@ impl Command {
         document.check_selection(selection)?;
         match self {
             Self::Type(text) if !matches!(text.as_str(), "\n" | "\r" | "\r\n") => {
-                replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing)?;
+                return replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing);
             }
-            Self::Type(_) | Self::NewLine => end_line(document, viewpoint, false)?,
-            Self::LineBreak => end_line(document, viewpoint, true)?,
+            Self::Type(_) | Self::NewLine => return end_line(document, viewpoint, false),
+            Self::LineBreak => return end_line(document, viewpoint, true),
             Self::Backspace | Self::Delete => {
                 if selection.is_cursor() {
                     delete_beside(document, viewpoint, *self == Self::Backspace)?;
                 } else {
-                    replace_selection(document, viewpoint, Typed::Nothing, Origin::Deleting)?;
+                    let origin = Origin::Deleting;
+                    return replace_selection(document, viewpoint, Typed::Nothing, origin);
                 }
             }
             Self::Undo => viewpoint.follow(&document.undo()?),
@@ -217,7 +221,8 @@ fn delete_beside(
         mode,
         Typed::Nothing,
         Origin::Deleting,
-    )
+    )?;
+    Ok(())
 }
 
 /// Deletes the selection, and starts a new line where it was. That is one undo step.
@@ -225,18 +230,21 @@ fn end_line(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
     is_line_break: bool,
-) -> Result<(), EditError> {
+) -> Result<Outcome, EditError> {
     let selection = viewpoint.selection;
     let ending_before = document.line_ending(selection.start())?;
     let start = document.line_start();
     let has_selection = !selection.is_cursor();
     if has_selection {
-        replace_selection(document, viewpoint, Typed::Nothing, Origin::Command)?;
+        let outcome = replace_selection(document, viewpoint, Typed::Nothing, Origin::Command)?;
+        if outcome != Outcome::Done {
+            return Ok(outcome);
+        }
     }
     let cursor = viewpoint.selection.head;
     let section = section(document, cursor)?;
     if has_selection && section.is_in_table(cursor.offset) {
-        return Ok(());
+        return Ok(Outcome::Done);
     }
     // The selection can hold the only line endings.
     let line_ending = match document.line_ending(cursor)? {
@@ -260,7 +268,7 @@ fn end_line(
         Origin::Command,
     )?;
     document.finish_line(start, selection, cursor);
-    Ok(())
+    Ok(Outcome::Done)
 }
 
 fn replace_selection(
@@ -268,7 +276,7 @@ fn replace_selection(
     viewpoint: &mut Viewpoint,
     typed: Typed<'_>,
     origin: Origin,
-) -> Result<(), EditError> {
+) -> Result<Outcome, EditError> {
     let range = (viewpoint.selection.start(), viewpoint.selection.end());
     replace(document, viewpoint, range, viewpoint.mode, typed, origin)
 }
@@ -281,15 +289,21 @@ fn replace(
     mode: ViewMode,
     typed: Typed<'_>,
     origin: Origin,
-) -> Result<(), EditError> {
+) -> Result<Outcome, EditError> {
     let formats = viewpoint.formats;
-    let replace_in_section = |index, typed| -> Result<Replacement, EditError> {
+    let mut shows_text = false;
+    let mut is_stuck = matches!(typed, Typed::Nothing);
+    let mut replace_in_section = |index, typed| -> Result<Replacement, EditError> {
         let range = offsets_in_section(document, (start, end), index)?;
         let position = Position {
             section: index,
             offset: range.start,
         };
-        Ok(section(document, position)?.replace(range, typed, mode, formats))
+        let section = section(document, position)?;
+        let replacement = section.replace(range.clone(), typed, mode, formats);
+        is_stuck &= replacement.edits.is_empty();
+        shows_text |= section.shows_text(&range, mode);
+        Ok(replacement)
     };
     let first = replace_in_section(start.section, typed)?;
     let mut rest = Vec::new();
@@ -297,7 +311,11 @@ fn replace(
         let replacement = replace_in_section(index, Typed::Nothing)?;
         rest.extend(edits_in(index, replacement.edits));
     }
-    apply(document, viewpoint, start, first, rest, origin)
+    if is_stuck && shows_text {
+        return Ok(Outcome::CannotDelete);
+    }
+    apply(document, viewpoint, start, first, rest, origin)?;
+    Ok(Outcome::Done)
 }
 
 fn edits_in(section: usize, edits: Edits) -> impl Iterator<Item = Edit> {

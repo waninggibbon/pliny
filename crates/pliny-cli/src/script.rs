@@ -360,14 +360,16 @@ impl Script {
         let (mut document, mut viewpoint) = self.before.open()?;
         let mut checker = Checker::default();
         let mut outcome = Outcome::Done;
-        for Step {
-            line,
-            action,
-            after,
-        } in &self.steps
-        {
+        let next = self.steps.iter().skip(1).map(Some).chain([None]);
+        for (step, next) in self.steps.iter().zip(next) {
+            let Step {
+                line,
+                action,
+                after,
+            } = step;
+            checker.can_refuse = next.is_some_and(|next| next.action == Action::Refused);
             ensure!(
-                *action != Action::Refused || outcome == Outcome::CannotFormat,
+                *action != Action::Refused || outcome != Outcome::Done,
                 "line {line}: the command before {action} worked"
             );
             outcome = action

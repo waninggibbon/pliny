@@ -222,3 +222,21 @@ Enter over part of some raw HTML keeps the rest
 
 
 ⟦⟧\>
+⟨script⟩
+Deleting what markdown can't write without the selection
+
+- <b>⟦one⟧
+> edit.backspace
+- <b>⟦one⟧
+> test.refused
+- <b>⟦one⟧
+> edit.new_line
+- <b>⟦one⟧
+> test.refused
+- <b>⟦one⟧
+⟨script⟩
+Backspace at the start of a draft has nothing to delete
+
+⟦⟧one
+> edit.backspace
+⟦⟧one
