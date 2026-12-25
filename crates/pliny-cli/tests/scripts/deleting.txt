@@ -354,3 +354,9 @@ Deleting the last letter of a list item under a line of spaces
 - one
 ⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩
   ⟦⟧
+⟨script⟩
+Deleting a word before a space at the end of a line
+
+⟦one⟧⟨U+0020⟩
+> edit.backspace
+⟦⟧⟨U+0020⟩
