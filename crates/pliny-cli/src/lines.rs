@@ -244,6 +244,8 @@ pub struct Plan {
     ignores_spaces: bool,
     /// Which of the lines are different from the ones before the edit.
     changed: Range<usize>,
+    /// Whether the edit deletes a line break, which can make two lists one.
+    joins_lines: bool,
 }
 
 #[derive(Clone)]
@@ -633,6 +635,7 @@ impl Plan {
             },
             ignores_spaces: false,
             changed,
+            joins_lines: first != last,
         };
         plan.settle();
         Some(plan)
@@ -787,6 +790,7 @@ impl Plan {
             typed: 1,
             ignores_spaces: true,
             changed,
+            joins_lines: false,
         };
         for planned in &mut plan.lines {
             let shown = without_edge_spaces(&planned.line.letters);
@@ -1173,7 +1177,7 @@ impl Plan {
                                 || container.kind == ContainerKind::Quote
                         });
                 // Markdown counts the items below the first one of a list itself.
-                let is_counted = line.first_numbers.is_empty();
+                let is_counted = self.joins_lines && line.first_numbers.is_empty();
                 let has_same_numbers =
                     || is_counted || has_same_numbers(containers, &line.containers);
                 if !is_same || is_changed(new) && !has_same_numbers() {
