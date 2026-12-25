@@ -141,3 +141,15 @@ Typing in empty code in a list item
 - ```
   x⟦⟧
   ```
+⟨script⟩
+Typing in an empty item keeps an indented paragraph below out of the list
+
+-    one
+- ⟦⟧
+
+  two
+> edit.type "x"
+-    one
+-    x⟦⟧
+
+  two
