@@ -1042,6 +1042,8 @@ impl Plan {
         let mut seen: Vec<&Container> = Vec::new();
         let mut seen_actual: Vec<&Container> = Vec::new();
         let mut above: Option<(&Planned, &Line)> = None;
+        // Whether the block above has a line that changed.
+        let mut is_block_changed = false;
         let mut joined = Vec::new();
         let is_changed = |line: &Planned| {
             let mut changed = self.changed_lines();
@@ -1058,8 +1060,8 @@ impl Plan {
                     let above = above.map(|(above, _)| &above.line);
                     line.first_numbers.is_empty() || !first_numbers_on(&new.line, above).is_empty()
                 } else {
-                    let mut beside = old_blanks.iter().copied().chain(above.map(|(new, _)| new));
-                    let can_join = line.first_numbers.is_empty() && beside.any(is_changed);
+                    let is_beside = is_block_changed || old_blanks.iter().copied().any(is_changed);
+                    let can_join = line.first_numbers.is_empty() && is_beside;
                     can_join || *numbers == line.first_numbers
                 };
                 if !is_right {
@@ -1146,6 +1148,7 @@ impl Plan {
                 seen_actual.extend(&line.containers);
             }
             joined.push(is_joined);
+            is_block_changed = is_changed(new) || is_joined && is_block_changed;
             above = Some((new, line));
         }
         Some(joined)

@@ -360,3 +360,15 @@ Deleting a word before a space at the end of a line
 ⟦one⟧⟨U+0020⟩
 > edit.backspace
 ⟦⟧⟨U+0020⟩
+⟨script⟩
+Joining several lines to a list item above another list
+
+3. one⟦⟧
+
+two
+three
+1. four
+> edit.delete
+3. one⟦⟧two
+three
+1. four
