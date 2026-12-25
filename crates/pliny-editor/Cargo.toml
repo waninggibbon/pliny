@@ -10,13 +10,20 @@ publish.workspace = true
 path = "src/pliny_editor.rs"
 
 [dependencies]
+anyhow.workspace = true
 gpui.workspace = true
+gpui-base.workspace = true
 pliny-doc.workspace = true
+unicode-linebreak.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
-anyhow.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-gpui_platform.workspace = true
+gpui = { workspace = true, features = ["bench-support", "test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+image.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple.workspace = true
 
 [lints]
 workspace = true
