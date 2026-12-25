@@ -368,6 +368,7 @@ impl Plan {
             let gone = old.get(first.saturating_add(1)..last).unwrap_or(&[]);
             leave_items(&mut line, gone);
             renumber(&mut line, gone);
+            remove_check_box(&mut line, gone);
             line
         };
         let is_selection = first != last;
@@ -483,8 +484,9 @@ impl Plan {
                     line.can_go = true;
                 }
                 push_cells(&mut lines, &old, first..last, &is_whole);
-                let line = with(below, tail);
-                lines.push(planned(line_below(line), Some(false)));
+                let line = line_below(with(below, tail));
+                kept = Some(line.containers.clone());
+                lines.push(planned(line, Some(false)));
             }
         } else {
             let index = lines.len();
@@ -1327,6 +1329,21 @@ fn leave_items(line: &mut Line, gone: &[Line]) {
         });
         *container == own || !is_marker(container) || !is_gone
     });
+}
+
+/// Takes the check box from the item of some code if the text after it goes. Markdown only has one
+/// before text.
+fn remove_check_box(line: &mut Line, gone: &[Line]) {
+    let last = line.containers.last_mut();
+    let is_start = |item: &Container| {
+        let mut gone = gone.iter();
+        gone.any(|gone| gone.containers.contains(item) && gone.has_marker())
+    };
+    if let Some(item) = last.filter(|item| is_start(item))
+        && let ContainerKind::Item { done, .. } = &mut item.kind
+    {
+        *done = None;
+    }
 }
 
 /// Gives a numbered item the number of the first one in its list that goes.

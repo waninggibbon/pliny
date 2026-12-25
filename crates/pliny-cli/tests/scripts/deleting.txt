@@ -530,3 +530,30 @@ two
 ⟧three
 > edit.backspace
 ~~*on*e⟦⟧~~three
+⟨script⟩
+A task that only has code left loses its check box
+
+- [ ] one⟦
+- [ ] two
+  ```
+  three
+  ⟧four
+  ```
+
+  five
+> edit.backspace
+- [ ] one⟦⟧
+- ```
+  four
+  ```
+
+  five
+> edit.undo
+- [ ] one⟦
+- [ ] two
+  ```
+  three
+  ⟧four
+  ```
+
+  five

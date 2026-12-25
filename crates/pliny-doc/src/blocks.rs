@@ -366,13 +366,22 @@ impl Section {
             }
         }
 
+        // Markdown only has a check box before text, so it goes with the text.
+        let mut loses_box = false;
         let last_piece = Piece::of(below, last);
         let new_containers = if is_merged {
             main.containers.clone()
         } else {
             let start = self.blocks.get(first + 1)?.source.start;
             let containers = without_emptied(&below.containers, start);
-            self.renumbered(&containers, first + 1..last)
+            let mut containers = self.renumbered(&containers, first + 1..last);
+            let item = containers.last_mut().filter(|item| {
+                !can_join(below) && item.source.start >= start && !self.starts_at(last, item)
+            });
+            if let Some(ContainerKind::Item { done, .. }) = item.map(|item| &mut item.kind) {
+                loses_box = done.take().is_some();
+            }
+            containers
         };
         // An emptied line beside a block that stays doesn't need to.
         let is_above_empty = has_place && !has_text && !has_symbols && !kept.is_empty();
@@ -419,7 +428,7 @@ impl Section {
             for blank in (last + 1..next_shown).filter(|_| !is_short) {
                 around.push(Piece::of(self.blocks.get(blank)?, blank));
             }
-        } else if can_join(below) {
+        } else if can_join(below) || loses_box {
             let is_gone = |container: &Container| {
                 below.containers.contains(container) && !new_containers.contains(container)
             };
