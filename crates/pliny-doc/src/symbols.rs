@@ -51,8 +51,7 @@ impl Atom {
 ///
 /// If markdown can't say all of it, the characters that lose something are as few as possible.
 /// Punctuation goes first, then the atoms in `typed`, and other letters only if nothing else works.
-/// With `is_exact`, it returns `None` instead. What's outside the range has to be plain. With
-/// `splits_code`, the code in `typed` can't be part of the code around it.
+/// With `is_exact`, it returns `None` instead. What's outside the range has to be plain.
 ///
 /// It follows the rules `pulldown-cmark` pairs symbols by, one character at a time, and tries the
 /// cheapest way so far first.
@@ -61,10 +60,9 @@ pub(crate) fn place(
     atoms: &Range<usize>,
     typed: &Range<usize>,
     is_exact: bool,
-    splits_code: bool,
     found: &mut Found,
 ) -> Option<Placed> {
-    let steps = steps(inline, atoms, typed, splits_code);
+    let steps = steps(inline, atoms, typed);
     let key = (steps, is_exact);
     if !found.0.contains_key(&key) {
         let way = find(&key.0, is_exact);
@@ -318,9 +316,6 @@ impl State {
             return None;
         }
         let stays_in_code = runs.is_empty() && sides.starts_code;
-        if stays_in_code && self.is_in_code && sides.splits_code {
-            return None;
-        }
         let mut before = if self.is_in_code && !stays_in_code {
             Beside::Punctuation
         } else {
@@ -417,8 +412,6 @@ struct Sides {
     after: Beside,
     /// Whether the next character is code, which gets symbols of its own if it follows any others.
     starts_code: bool,
-    /// Whether code can't go on from the character before to the next.
-    splits_code: bool,
     must_be_closed: bool,
 }
 
@@ -468,12 +461,7 @@ enum Step {
     Atom(Letter),
 }
 
-fn steps(
-    inline: &Inline,
-    atoms: &Range<usize>,
-    typed: &Range<usize>,
-    splits_code: bool,
-) -> Vec<Step> {
+fn steps(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Vec<Step> {
     let character_after = |index: usize| -> Option<char> {
         let atom = inline.atoms.get(index)?;
         if atom.kind == AtomKind::BlockBreak {
@@ -516,8 +504,6 @@ fn steps(
             before: Beside::new(before),
             after: Beside::new(after),
             starts_code: code.is_some_and(|index| is_code(inline, index)),
-            splits_code: splits_code
-                && code.is_some_and(|index| typed.start == index || typed.end == index),
             must_be_closed: is_last,
         }));
     };

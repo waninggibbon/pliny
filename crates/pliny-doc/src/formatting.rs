@@ -68,10 +68,6 @@ struct Rewrite<'a> {
     source: Range<usize>,
     /// What the blocks should show, with the frame's markdown.
     wanted: Inline,
-    /// How many of the new atoms should be code but aren't.
-    code_lost: u32,
-    /// Whether code has to end and start again on either side of them.
-    splits_code: bool,
     leeway: Leeway,
     /// Set once something shows the right text but needs more leeway.
     needs_leeway: &'a Cell<bool>,
@@ -1143,8 +1139,6 @@ impl Section {
             frame,
             source: start..end,
             wanted,
-            code_lost: 0,
-            splits_code: false,
             leeway,
             needs_leeway,
         }
@@ -1191,17 +1185,11 @@ impl Section {
                     Some((rewrite, gaps, attempt, loss))
                 };
                 let mut written = write(rewrite.clone());
-                for simpler in [
-                    Rewrite::leave_spaces,
-                    Rewrite::split_code,
-                    Rewrite::leave_code,
-                ] {
-                    let has_loss = |(.., loss): &(_, _, _, Loss)| *loss != Loss::default();
-                    if written.as_ref().is_none_or(has_loss) {
-                        let other = simpler(rewrite).and_then(write);
-                        let all = written.into_iter().chain(other);
-                        written = all.min_by_key(|(.., loss)| *loss);
-                    }
+                let has_loss = |(.., loss): &(_, _, _, Loss)| *loss != Loss::default();
+                if written.as_ref().is_none_or(has_loss) {
+                    let other = rewrite.leave_spaces().and_then(write);
+                    let all = written.into_iter().chain(other);
+                    written = all.min_by_key(|(.., loss)| *loss);
                 }
                 let (rewrite, gaps, attempt, _) = written?;
                 (rewrite, gaps, attempt)
@@ -1342,13 +1330,9 @@ impl Section {
             &stretch,
             &rewrite.plan.typed,
             is_exact,
-            rewrite.splits_code,
             &mut self.placed.borrow_mut(),
         )?;
-        let loss = Loss {
-            typed: placed.loss.typed + rewrite.code_lost,
-            ..placed.loss
-        };
+        let loss = placed.loss;
         let mut wanted = rewrite.wanted.clone();
         for (atom, formats) in wanted
             .atoms
@@ -1825,35 +1809,6 @@ impl Rewrite<'_> {
         Some(simpler)
     }
 
-    /// The same with symbols on either side of new code, so that it can't start a list, a quote or
-    /// another block. A backslash doesn't stop that in code.
-    fn split_code(&self) -> Option<Self> {
-        let mut near = self
-            .wanted
-            .atoms
-            .iter()
-            .skip(self.plan.typed.start)
-            .take(self.plan.typed.len());
-        near.any(Atom::is_code).then(|| Self {
-            splits_code: true,
-            ..self.clone()
-        })
-    }
-
-    /// The same with the new atoms outside the code around them, where a backslash works.
-    fn leave_code(&self) -> Option<Self> {
-        let mut simpler = self.clone();
-        let atoms = simpler.wanted.atoms.iter_mut().skip(self.plan.typed.start);
-        for atom in atoms
-            .take(self.plan.typed.len())
-            .filter(|atom| atom.is_code())
-        {
-            atom.formats = atom.formats.without(Format::Code);
-            simpler.code_lost += 1;
-        }
-        (simpler.code_lost > 0).then_some(simpler)
-    }
-
     /// What is before each wanted atom, and after the last, if nothing changes but the atoms.
     ///
     /// New atoms go at `place`. What was around the removed ones stays.
@@ -2065,9 +2020,9 @@ fn is_same_atom(
         return false;
     };
     let is_kind = |kind| (wanted_atom.kind == kind) == (atom.kind == kind);
-    let is_same_break = wanted_atom.kind != AtomKind::LineBreak
-        || atom.kind != AtomKind::LineBreak
-        || wanted_atom.text == atom.text && wanted_atom.is_code() == atom.is_code();
+    let is_same_break = atom.kind != AtomKind::LineBreak
+        || wanted_atom.is_code() == atom.is_code()
+            && (wanted_atom.kind != AtomKind::LineBreak || wanted_atom.text == atom.text);
     let link = |inline: &Inline, atom: &Atom| {
         let link = inline.links.get(atom.link?)?;
         let address = (!link.is_address).then(|| link.link.clone());

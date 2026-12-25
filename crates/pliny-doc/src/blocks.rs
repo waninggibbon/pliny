@@ -623,6 +623,7 @@ impl Section {
         if count + 1 != pieces.len() {
             return None;
         }
+        clear_empty_lines(&mut wanted, &pieces);
         let mut plan = Plan {
             region,
             draft,
@@ -896,15 +897,7 @@ impl Section {
         let added_atoms = removed.start..removed.start + added.len();
         wanted.replace(removed.clone(), added);
         wanted.end_code_at_breaks(&added_atoms);
-        let lines = wanted
-            .atoms
-            .split_mut(|atom| atom.kind == AtomKind::BlockBreak);
-        let empty = lines.zip(&pieces);
-        let empty = empty.filter(|(line, piece)| piece.is_changed && is_blank(line));
-        for atom in empty.flat_map(|(line, _)| line) {
-            atom.formats = Formats::default();
-            atom.link = None;
-        }
+        clear_empty_lines(&mut wanted, &pieces);
         // A line can have only the symbols of a link or some code, which it may not keep.
         let mut lines = Vec::new();
         for piece in pieces {
@@ -1791,6 +1784,20 @@ fn break_beside_cell(
         Some(vec![blank, cell])
     } else {
         is_last.then(|| vec![cell, blank])
+    }
+}
+
+/// Leaves out the formatting of the spaces on a line that has nothing else, because symbols there
+/// would keep it from being blank.
+fn clear_empty_lines(wanted: &mut Inline, pieces: &[Piece]) {
+    let lines = wanted
+        .atoms
+        .split_mut(|atom| atom.kind == AtomKind::BlockBreak);
+    let empty = lines.zip(pieces);
+    let empty = empty.filter(|(line, piece)| piece.is_changed && is_blank(line));
+    for atom in empty.flat_map(|(line, _)| line) {
+        atom.formats = Formats::default();
+        atom.link = None;
     }
 }
 

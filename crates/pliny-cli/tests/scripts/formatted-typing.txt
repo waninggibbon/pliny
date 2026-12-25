@@ -850,3 +850,13 @@ three` four⟧
 > format.bold
 **⟦one `two`
 `three` four⟧**
+⟨script⟩
+Typing a space and then a letter over all of some code stays in code
+
+one
+
+`⟦two⟧`
+> edit.type " t"
+one
+
+ `t⟦⟧`
