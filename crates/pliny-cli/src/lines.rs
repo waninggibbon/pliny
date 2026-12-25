@@ -824,7 +824,7 @@ impl Plan {
     /// much a line needs depends on the list item it's in.
     fn with_indentation(&self, actual: &[Line]) -> Self {
         let mut plan = self.clone();
-        let (cursor, column) = plan.cursor;
+        let cursor = plan.cursor.0;
         // Spaces on a blank line show only if that isn't in a list item.
         let mut blanks = actual.iter().filter(|line| line.is_blank());
         for (index, planned) in plan.lines.iter_mut().enumerate() {
