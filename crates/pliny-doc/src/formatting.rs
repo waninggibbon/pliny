@@ -183,11 +183,12 @@ impl Section {
         let inline = self.inline(&(index..index + 1));
         let symbols = block.zip(inline).and_then(|(block, inline)| {
             let start = block.source.start;
-            // Before all of the symbols, the cursor looks the same as after them.
+            // Before all of the symbols, the cursor looks the same as after them, and so it does
+            // after the symbols of formatting that starts the text.
             let end = if offset <= start {
                 inline.source.start
             } else {
-                offset
+                offset.min(inline.source.start)
             };
             let symbols = self.text.get(start..end)?;
             let last = symbols.graphemes(true).next_back()?;

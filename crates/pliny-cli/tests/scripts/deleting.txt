@@ -557,3 +557,15 @@ A task that only has code left loses its check box
   ```
 
   five
+⟨script⟩
+Backspace at the start of an item that starts with bold leaves that alone
+
+- **⟦⟧one** two
+> edit.backspace
+-⟦⟧**one** two
+⟨script⟩
+Backspace at the start of a quote that starts with code leaves that alone
+
+> `⟦⟧one` two
+> edit.backspace
+>⟦⟧`one` two

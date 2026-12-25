@@ -2429,11 +2429,12 @@ fn beside(screen: &Screen, offset: usize, is_before: bool, mode: ViewMode) -> Re
         .context("the cursor is in no block")?;
     let content = screen.content_at(shown.source.end);
     if is_before && can_join(shown) && content.start != shown.source.start {
-        // Before all of the symbols, the cursor looks the same as after them.
+        // Before all of the symbols, the cursor looks the same as after them, and so it does after
+        // the symbols of formatting that starts the text.
         let end = if offset <= shown.source.start {
             content.start
         } else {
-            offset
+            offset.min(content.start)
         };
         let symbol = beside_in_source(&screen.text, end, true)?;
         // Without its symbols, a blank line can split the quote it's in. Its indentation doesn't
