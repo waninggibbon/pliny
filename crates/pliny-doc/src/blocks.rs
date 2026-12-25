@@ -4,7 +4,7 @@ use crate::{
     Container, ContainerKind, ViewMode,
     formatting::{Section, Typed, stop_at},
     inline::{self, Atom, AtomKind, Inline},
-    markdown::{self, Block, BlockKind, Format, Formats},
+    markdown::{self, Block, BlockKind, Formats},
 };
 
 /// A block as an edit should leave it.
@@ -197,9 +197,9 @@ impl Plan {
         }
     }
 
-    /// The same without the formatting and links of the blocks that change, or only without their
-    /// code. Returns `None` if they have none.
-    pub fn without_formatting(&self, is_only_code: bool) -> Option<Self> {
+    /// The same without the formatting and links of the blocks that change. Returns `None` if they
+    /// have none.
+    pub fn without_formatting(&self) -> Option<Self> {
         let mut wanted = self.wanted.clone();
         let mut pieces = self.pieces.iter();
         let mut is_changed = pieces.next()?.is_changed;
@@ -208,13 +208,8 @@ impl Plan {
             if atom.kind == AtomKind::BlockBreak {
                 is_changed = pieces.next()?.is_changed;
             } else if is_changed {
-                let (formats, link) = if is_only_code {
-                    (atom.formats.without(Format::Code), atom.link)
-                } else {
-                    (Formats::default(), None)
-                };
-                has_formatting |= (formats, link) != (atom.formats, atom.link);
-                (atom.formats, atom.link) = (formats, link);
+                has_formatting |= (atom.formats, atom.link) != (Formats::default(), None);
+                (atom.formats, atom.link) = (Formats::default(), None);
             }
         }
         has_formatting.then(|| Self {
@@ -226,7 +221,7 @@ impl Plan {
             added: self.added.clone(),
             typed: self.typed.clone(),
             spaces: self.typed.start..self.typed.start,
-            link: self.link.filter(|_| is_only_code),
+            link: None,
             is_short: self.is_short,
             ending: self.ending.clone(),
         })

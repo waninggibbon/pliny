@@ -875,9 +875,9 @@ impl Section {
     /// Finds the plainest markdown for a plan.
     ///
     /// If there is none, code beside it that has only indentation gets fences. If that doesn't help,
-    /// the text that changes loses its code, and then all of its formatting. After that, the blocks
-    /// that change can become others. No words are lost, no symbols show and no other blocks change,
-    /// or this returns `None`.
+    /// the text that changes loses its formatting and links. After that, the blocks that change can
+    /// become others. No words are lost, no symbols show and no other blocks change, or this returns
+    /// `None`.
     fn write_plan(
         &self,
         plan_for: impl Fn(&Self, &Range<usize>) -> Option<Plan>,
@@ -920,15 +920,10 @@ impl Section {
             Typed::Nothing if range.is_empty() => Leeway::Symbols,
             _ => Leeway::Blocks,
         };
-        let without_code = plan.without_formatting(true);
-        let without_formatting = plan.without_formatting(false);
-        let simpler = [
-            (&without_code, formats.without(Format::Code)),
-            (&without_formatting, Formats::default()),
-        ];
-        let simpler = simpler.into_iter();
-        let simpler = simpler.filter_map(|(plan, formats)| Some(way(plan.as_ref()?, formats)));
-        let mut ways: Vec<Way<'_>> = [as_planned].into_iter().chain(simpler).collect();
+        let without_formatting = plan.without_formatting();
+        let plain = without_formatting.as_ref();
+        let plain = plain.map(|plan| way(plan, Formats::default()));
+        let mut ways: Vec<Way<'_>> = [as_planned].into_iter().chain(plain).collect();
         [Leeway::Symbols, Leeway::Blocks]
             .into_iter()
             .filter(|leeway| *leeway <= most)
