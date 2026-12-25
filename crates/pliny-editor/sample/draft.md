@@ -18,4 +18,18 @@ The kettle clicked off before anyone in the workshop looked up from the bench. S
 
 Rain moved along the gutter. 雨の音がして、ラジオが止まった。 Nobody minded.
 
+> The lamp was *never* his to lend.
+>
+> It said so on the base.
+
+```
+top     12
+bottom  140
+```
+
+- [x] oil the runners
+- [ ] label the ~~drawers~~ boxes
+
+***
+
 [^1]: He counted them twice.
