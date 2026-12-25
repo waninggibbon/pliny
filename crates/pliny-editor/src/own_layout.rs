@@ -56,12 +56,17 @@ struct Line {
     /// The places a cursor can go, in order.
     stops: Vec<Stop>,
     breaks: Vec<Break>,
+    /// Whether some of the text runs from right to left. The line's rows can't be cut out of it
+    /// then, because each has its own order.
+    is_reordered: bool,
 }
 
 struct Stop {
     offset: usize,
     /// From the line's start.
     x: Pixels,
+    /// How wide the text before it is. It's `x` if the text runs from left to right.
+    advance: Pixels,
 }
 
 /// A place where a row can end.
@@ -178,7 +183,7 @@ impl Content {
             for (index, leaf) in piece.leaves.iter().enumerate() {
                 let lines = shaper.shape(leaf);
                 let start = point(px(0.), content.height);
-                let height = content.add_leaf(index, lines, start, width, &shaper);
+                let height = content.add_leaf((index, leaf), lines, start, width, &shaper);
                 content.height += height;
             }
         }
@@ -188,42 +193,64 @@ impl Content {
     /// Wraps a leaf's lines and returns their height.
     fn add_leaf(
         &mut self,
-        leaf: usize,
+        (index, leaf): (usize, &Leaf),
         lines: Vec<Line>,
         origin: Point<Pixels>,
         width: Pixels,
         shaper: &Shaper,
     ) -> Pixels {
-        let text_system = shaper.window.text_system();
-        let font = text_system.resolve_font(&shaper.font(&SpanStyle::default()));
-        let ascent = text_system.ascent(font, shaper.size);
-        let descent = text_system.descent(font, shaper.size).abs();
-        let below_baseline = (shaper.line_height - ascent - descent) / 2. + descent;
-        let mut top = origin.y;
+        let mut place = origin;
         for line in lines {
-            for range in line.wrap(width) {
-                let start = line.x_at(range.start);
-                let height = line
-                    .picture_height(&range)
-                    .map_or(px(0.), |picture| picture + below_baseline)
-                    .max(shaper.line_height);
-                self.rows.push(Row {
-                    leaf,
-                    bounds: Bounds::new(
-                        point(origin.x, top),
-                        size(line.x_at(range.end) - start, height),
-                    ),
-                    range,
-                });
-                self.drawn_rows.push(DrawnRow {
-                    line: self.lines.len(),
-                    line_x: origin.x - start,
-                    baseline: top + height - below_baseline,
-                });
-                top += height;
+            let rows = line.wrap(width);
+            let last = rows.len().saturating_sub(1);
+            if !line.is_reordered || last == 0 {
+                place.y += self.add_line(index, line, rows, place, shaper);
+                continue;
             }
-            self.lines.push(line);
+            for (row, range) in rows.into_iter().enumerate() {
+                let text = leaf.text.get(range.clone()).unwrap_or_default();
+                // The space that a row wraps at can be drawn at its left, and would push it over.
+                let text = if row == last { text } else { text.trim_end() };
+                let line = Line::new(leaf, range.start, text, shaper);
+                place.y += self.add_line(index, line, vec![range], place, shaper);
+            }
         }
+        place.y - origin.y
+    }
+
+    /// Adds rows that are parts of one line, and returns their height.
+    fn add_line(
+        &mut self,
+        leaf: usize,
+        line: Line,
+        rows: Vec<Range<usize>>,
+        origin: Point<Pixels>,
+        shaper: &Shaper,
+    ) -> Pixels {
+        let below_baseline = shaper.below_baseline();
+        let mut top = origin.y;
+        for range in rows {
+            let start = line.x_at(range.start);
+            let height = line
+                .picture_height(&range)
+                .map_or(px(0.), |picture| picture + below_baseline)
+                .max(shaper.line_height);
+            self.rows.push(Row {
+                leaf,
+                bounds: Bounds::new(
+                    point(origin.x, top),
+                    size(line.x_at(range.end) - start, height),
+                ),
+                range,
+            });
+            self.drawn_rows.push(DrawnRow {
+                line: self.lines.len(),
+                line_x: origin.x - start,
+                baseline: top + height - below_baseline,
+            });
+            top += height;
+        }
+        self.lines.push(line);
         top - origin.y
     }
 
@@ -259,7 +286,7 @@ impl Content {
                     _ => px(0.),
                 };
                 let origin = point(left + padding + shift, top + padding / 2.);
-                let height = self.add_leaf(index, lines, origin, inside, shaper);
+                let height = self.add_leaf((index, leaf), lines, origin, inside, shaper);
                 bottom = bottom.max(top + height + padding);
                 left += column;
             }
@@ -373,6 +400,15 @@ impl Shaper<'_> {
         font
     }
 
+    /// The space in a row under the baseline.
+    fn below_baseline(&self) -> Pixels {
+        let text_system = self.window.text_system();
+        let font = text_system.resolve_font(&self.font(&SpanStyle::default()));
+        let ascent = text_system.ascent(font, self.size);
+        let descent = text_system.descent(font, self.size).abs();
+        (self.line_height - ascent - descent) / 2. + descent
+    }
+
     fn span_size(&self, span: &SpanStyle) -> Pixels {
         let scaled = |size: Pixels| self.size * (size / self.tokens.text_size);
         if span.is_reference {
@@ -429,8 +465,10 @@ impl Line {
             stops: vec![Stop {
                 offset: start,
                 x: px(0.),
+                advance: px(0.),
             }],
             breaks: breaks(text, start),
+            is_reordered: false,
         };
         let mut x = px(0.);
         while let Some(first) = spans.next() {
@@ -444,6 +482,7 @@ impl Line {
                 line.stops.push(Stop {
                     offset: range.end,
                     x: x + segment_width,
+                    advance: x + segment_width,
                 });
                 SegmentContent::Picture(picture, size)
             } else {
@@ -480,15 +519,34 @@ impl Line {
     }
 
     fn add_stops(&mut self, text: &str, start: usize, x: Pixels, layout: &LineLayout) {
-        let glyphs = layout.runs.iter().flat_map(|run| run.glyphs.iter());
-        let mut glyphs = glyphs.peekable();
+        let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| &run.glyphs).collect();
+        let is_reordered = !glyphs.is_sorted_by_key(|glyph| glyph.index);
+        self.is_reordered |= is_reordered;
+        let mut widths = Vec::new();
+        if is_reordered {
+            let ends = glyphs.iter().skip(1).map(|next| next.position.x);
+            let glyphs = glyphs.iter().zip(ends.chain([layout.width]));
+            widths.extend(glyphs.map(|(glyph, end)| (glyph.index, end - glyph.position.x)));
+            widths.sort_by_key(|(index, _)| *index);
+        }
+        let mut widths = widths.into_iter().peekable();
+        let mut glyphs = glyphs.into_iter().peekable();
+        let mut advance = x;
         for (offset, character) in text.grapheme_indices(true) {
             let end = offset + character.len();
             while glyphs.next_if(|glyph| glyph.index < end).is_some() {}
-            let after = glyphs.peek().map_or(layout.width, |next| next.position.x);
+            let after = x + glyphs.peek().map_or(layout.width, |next| next.position.x);
+            if is_reordered {
+                while let Some((_, width)) = widths.next_if(|(index, _)| *index < end) {
+                    advance += width;
+                }
+            } else {
+                advance = after;
+            }
             self.stops.push(Stop {
                 offset: start + end,
-                x: x + after,
+                x: after,
+                advance,
             });
         }
     }
@@ -500,7 +558,7 @@ impl Line {
         let mut rows = Vec::new();
         let mut last_break = start;
         for next in &self.breaks {
-            while self.x_at(next.text_end) - self.x_at(start) > width {
+            while self.advance_at(next.text_end) - self.advance_at(start) > width {
                 let row_end = if last_break > start {
                     last_break
                 } else {
@@ -520,19 +578,26 @@ impl Line {
 
     /// Where to split a word that's wider than a row. It's always after `start`.
     fn last_stop_within(&self, start: usize, width: Pixels) -> usize {
-        let limit = self.x_at(start) + width;
+        let limit = self.advance_at(start) + width;
         let after = self.stops.partition_point(|stop| stop.offset <= start);
         let stops = self.stops.get(after..).unwrap_or_default();
-        let fitting = stops.iter().take_while(|stop| stop.x <= limit).last();
+        let fitting = stops.iter().take_while(|stop| stop.advance <= limit).last();
         fitting
             .or(stops.first())
             .map_or(usize::MAX, |stop| stop.offset)
     }
 
-    fn x_at(&self, offset: usize) -> Pixels {
+    fn stop_at(&self, offset: usize) -> Option<&Stop> {
         let index = self.stops.partition_point(|stop| stop.offset < offset);
-        let stop = self.stops.get(index).or(self.stops.last());
-        stop.map_or(px(0.), |stop| stop.x)
+        self.stops.get(index).or(self.stops.last())
+    }
+
+    fn x_at(&self, offset: usize) -> Pixels {
+        self.stop_at(offset).map_or(px(0.), |stop| stop.x)
+    }
+
+    fn advance_at(&self, offset: usize) -> Pixels {
+        self.stop_at(offset).map_or(px(0.), |stop| stop.advance)
     }
 
     /// The height of the tallest picture in a row.

@@ -20,9 +20,6 @@ use crate::{
     tokens::Tokens,
 };
 
-/// How far right to look for the end of a row. It's wider than any window.
-const FAR_RIGHT: Pixels = px(1_000_000.);
-
 /// `editor_host` leaves out spaces at the end of a cell when it measures the column, and then the
 /// text doesn't fit. A word joiner has no width and isn't a space. It comes after every offset
 /// that's used here.
@@ -223,12 +220,18 @@ fn image_uri(image: &RenderImage) -> SharedUri {
 }
 
 fn block_node(piece: &Piece, first_key: u64, width: Pixels) -> BlockNode {
-    let mut paragraphs = (first_key..)
+    let paragraphs = (first_key..)
         .zip(&piece.leaves)
         .map(|(key, leaf)| (leaf.row, paragraph(leaf, key, width)));
     let PieceKind::Table { alignments } = &piece.kind else {
-        let first = paragraphs.next().map(|(_, paragraph)| paragraph);
-        return BlockNode::Paragraph(first.unwrap_or_default());
+        return BlockNode::Root {
+            children: paragraphs
+                .map(|(_, paragraph)| BlockNode::Paragraph(paragraph))
+                .collect(),
+            align: None,
+            indent: false,
+            span: None,
+        };
     };
     let mut rows: Vec<Vec<Paragraph>> = Vec::new();
     for (row, mut paragraph) in paragraphs {
@@ -343,28 +346,31 @@ impl HostGeometry {
     }
 }
 
-/// `editor_host` doesn't list a leaf's rows, so this asks where each one ends.
+/// `editor_host` doesn't list a leaf's rows, so this looks for the places where a cursor moves down.
 fn row_ranges(leaf: &Leaf, geometry: &LeafGeometry) -> Vec<Range<usize>> {
     let half_line = geometry.line_height() / 2.;
-    let length = leaf.text.len();
+    let y = |offset: usize| geometry.position_for_caret(Caret::new(offset)).y;
     let mut rows = Vec::new();
-    let mut start = 0;
-    loop {
-        let rest = leaf.text.get(start..).unwrap_or_default();
-        let line_end = start + rest.find('\n').unwrap_or(rest.len());
-        let y = geometry.position_for_caret(Caret::new(start)).y + half_line;
-        let found = geometry.caret_for_position(point(FAR_RIGHT, y)).index;
-        let end = if found > start {
-            found.min(line_end)
-        } else {
-            line_end
-        };
-        rows.push(start..end);
-        if end == length {
-            return rows;
+    let mut line_start = 0;
+    for line in leaf.text.split('\n') {
+        let line_end = line_start + line.len();
+        let offsets: Vec<usize> = line.char_indices().map(|(at, _)| line_start + at).collect();
+        let mut start = line_start;
+        let mut rest = offsets.as_slice();
+        loop {
+            let limit = y(start) + half_line;
+            let count = rest.partition_point(|offset| y(*offset) < limit);
+            rest = rest.get(count.max(1)..).unwrap_or_default();
+            let Some(next) = rest.first() else {
+                break;
+            };
+            rows.push(start..*next);
+            start = *next;
         }
-        start = if end == line_end { end + 1 } else { end };
+        rows.push(start..line_end);
+        line_start = line_end + 1;
     }
+    rows
 }
 
 /// Code and raised numbers have their own height, so this looks at other text if there is any.

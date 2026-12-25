@@ -159,52 +159,76 @@ impl Piece {
         unfinished: Option<&Unfinished>,
         pictures: &Pictures,
     ) -> Self {
-        let mut leaves: Vec<Leaf> = Vec::new();
-        let mut alignments = Vec::new();
-        let mut kind = PieceKind::Body;
-        let mut last_row = None;
-        for (index, block) in blocks
-            .clone()
-            .zip(view.blocks().get(blocks).unwrap_or_default())
-        {
-            let relative = leaves.last().map_or(0, |leaf| leaf.block + 1);
+        let shown = view.blocks().get(blocks.clone()).unwrap_or_default();
+        let leaves = shown.iter().zip(blocks).enumerate();
+        let leaves = leaves.map(|(relative, (block, index))| {
             let unfinished = unfinished.filter(|unfinished| unfinished.position.block == index);
-            let mut leaf = leaf(block, relative, mode, unfinished, pictures);
-            let row = leaves.last().map_or(0, |leaf| leaf.row);
-            kind = match &block.kind {
-                BlockKind::TableCell {
-                    row: table_row,
-                    column,
-                    alignment,
-                } => {
-                    let is_new_row = last_row.is_some_and(|last| last != Some(*table_row));
-                    leaf.row = row + usize::from(is_new_row);
-                    leaf.column = *column;
-                    last_row = Some(Some(*table_row));
-                    if *table_row == 0 {
-                        alignments.push(*alignment);
-                    }
-                    PieceKind::Table {
-                        alignments: alignments.clone(),
-                    }
-                }
-                BlockKind::TableRule => {
-                    last_row = Some(None);
-                    leaf.row = row + 1;
-                    leaves.extend(rule_cells(&leaf, alignments.len()));
-                    continue;
-                }
-                BlockKind::Heading(level) => PieceKind::Heading(*level),
-                BlockKind::Code { .. } | BlockKind::Properties | BlockKind::Source => {
-                    PieceKind::Code
-                }
-                BlockKind::Blank if leaf.text.is_empty() => PieceKind::Blank,
-                BlockKind::Blank | BlockKind::Paragraph | BlockKind::SceneBreak => PieceKind::Body,
-            };
-            leaves.push(leaf);
+            leaf(block, relative, mode, unfinished, pictures)
+        });
+        let first = shown.first();
+        if first.and_then(table_of).is_some() {
+            return Self::table(shown.iter().zip(leaves));
         }
+        let leaves: Vec<Leaf> = leaves.collect();
+        let is_empty = leaves.iter().all(|leaf| leaf.text.is_empty());
+        let kind = match first.map(|block| &block.kind) {
+            Some(BlockKind::Heading(level)) => PieceKind::Heading(*level),
+            Some(BlockKind::Code { .. } | BlockKind::Properties | BlockKind::Source) => {
+                PieceKind::Code
+            }
+            Some(BlockKind::Blank) if is_empty => PieceKind::Blank,
+            _ => PieceKind::Body,
+        };
         Self { kind, leaves }
     }
+
+    fn table<'a>(cells: impl Iterator<Item = (&'a ViewBlock, Leaf)>) -> Self {
+        let mut leaves = Vec::new();
+        let mut alignments = Vec::new();
+        let mut last_kind = None;
+        let (mut row, mut column) = (0, 0);
+        for (block, mut leaf) in cells {
+            let row_kind = match &block.kind {
+                BlockKind::TableCell {
+                    row,
+                    column: cell_column,
+                    alignment,
+                } => {
+                    if *row == 0 {
+                        alignments.push(*alignment);
+                    }
+                    column = *cell_column;
+                    Some(TableRow::Cells(*row))
+                }
+                BlockKind::TableRule => Some(TableRow::Rule),
+                // A row can have more cells than the header. They come as one block of source,
+                // which gets a column of its own.
+                _ => {
+                    column += 1;
+                    last_kind
+                }
+            };
+            row += usize::from(last_kind.is_some() && row_kind != last_kind);
+            last_kind = row_kind;
+            leaf.row = row;
+            leaf.column = column;
+            if row_kind == Some(TableRow::Rule) {
+                leaves.extend(rule_cells(&leaf, alignments.len()));
+            } else {
+                leaves.push(leaf);
+            }
+        }
+        Self {
+            kind: PieceKind::Table { alignments },
+            leaves,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableRow {
+    Cells(usize),
+    Rule,
 }
 
 /// Splits the line under a table's header, so that each part goes in its column.
