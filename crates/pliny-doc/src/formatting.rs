@@ -1303,7 +1303,8 @@ impl Section {
         let find_atoms = || {
             let blocks = self.blocks_in_region(rewrite, &after, &written)?;
             let actual = Inline::new(&after.text, &blocks)?;
-            let actual = rewrite.without_padding(actual, &written);
+            let mut actual = rewrite.without_padding(actual, &written);
+            actual.match_indentation(wanted);
             let is_same = wanted.atoms.len() == actual.atoms.len()
                 && (0..wanted.atoms.len()).all(|index| {
                     // Raw HTML that starts a block shows as it is.

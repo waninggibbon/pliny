@@ -1221,3 +1221,79 @@ Enter on an empty item in an empty item leaves the inner one
 > edit.new_line
 1. one
 2.⟨U+0020⟩⟦⟧
+⟨script⟩
+Shift+Enter in a list item keeps the rest of the paragraph in it
+
+- one⟦⟧
+two
+> edit.line_break
+- one
+⟦⟧
+  two
+> edit.type "x"
+- one
+x⟦⟧
+  two
+⟨script⟩
+Shift+Enter in a list item keeps the indentation of the rest
+
+- one⟦⟧
+  two
+> edit.line_break
+- one
+⟦⟧
+  two
+> edit.type "x"
+- one
+x⟦⟧
+  two
+⟨script⟩
+Enter in a list item, then text before the rest of the paragraph
+
+- one⟦⟧
+  two
+> edit.new_line
+- one
+- ⟦⟧
+  two
+> edit.type "x"
+- one
+- x⟦⟧
+  two
+⟨script⟩
+Shift+Enter in a list item in a quote
+
+> - one⟦⟧
+>   two
+> edit.line_break
+> - one
+>⟦⟧
+>   two
+> edit.type "x"
+> - one
+>x⟦⟧
+>   two
+⟨script⟩
+Enter at the start of a quote below a footnote
+
+[^1]: one
+
+> ⟦⟧two
+> edit.new_line
+[^1]: one
+
+>⟨U+0020⟩
+>
+> ⟦⟧two
+⟨script⟩
+Typing over text that ended a list keeps an indented paragraph out of it
+
+- ⟦one
+
+two⟧
+
+  three
+> edit.type "x"
+- x⟦⟧
+
+three

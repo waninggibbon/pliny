@@ -1042,11 +1042,13 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
         // Only an indented line can go on with a footnote that has ended.
         let is_empty = |part: &str| part.trim_matches(['\n', '\r', ' ', '\t', '>']).is_empty();
         let mut is_inside = text.get(offset..end).is_some_and(is_empty);
+        let last_start = open.last().map_or(0, |last| last.source.start);
         open.retain(|container| {
             let is_blank = text.get(container.source.end..offset).is_some_and(is_empty);
             let is_open = container.source.end > offset
                 || is_inside
                     && is_blank
+                    && last_start < container.source.end
                     && matches!(container.kind, ContainerKind::Footnote { .. });
             is_inside &= is_open;
             is_open

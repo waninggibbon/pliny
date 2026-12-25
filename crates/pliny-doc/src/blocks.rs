@@ -23,8 +23,8 @@ pub(crate) struct Piece {
     /// Whether it's text where there was none, which can be in the same quote or list item as
     /// what's beside it.
     pub is_new: bool,
-    /// Whether it can end up outside the quotes and list items it's in, as the line after Enter
-    /// does.
+    /// Whether it can end up outside the quotes and list items it's in, as an empty line after
+    /// Enter does.
     pub can_leave: bool,
     /// Whether it's a line without text that the edit doesn't change, which can keep the symbols
     /// on it.
@@ -399,9 +399,11 @@ impl Section {
             let block = self.blocks.get(index);
             block.is_some_and(|block| can_join(block) && block.kind != BlockKind::Blank)
         };
-        let is_joined = has_text
-            && below.kind == BlockKind::Blank
-            && self.blocks.get(touched.clone())?.iter().all(can_join);
+        let is_empty_item =
+            first == last && below.kind == BlockKind::Paragraph && is_blank(&narrow.atoms);
+        let is_empty_line = below.kind == BlockKind::Blank || is_empty_item;
+        let is_joined =
+            has_text && is_empty_line && self.blocks.get(touched.clone())?.iter().all(can_join);
         if empties_item {
             region.end = next_shown;
             for blank in (last + 1..next_shown).filter(|_| !is_short) {
@@ -421,10 +423,19 @@ impl Section {
                     && containers.get(depth).is_some_and(has_marker)
                     && (new_containers.len() > depth || is_line_emptied)
             };
+            // The indentation of other text would put it in that item too.
+            let is_pulled_in = |block: &Block| {
+                let line = self.text.get(block.source.start..).unwrap_or("");
+                block.containers == below.containers
+                    && new_containers.get(depth).is_some_and(has_marker)
+                    && line.starts_with([' ', '\t'])
+            };
             let moves = |index: usize| {
                 let block = self.blocks.get(self.next_shown(index));
                 block.is_some_and(|block| {
-                    block.containers.iter().any(is_gone) || is_in_list(&block.containers)
+                    block.containers.iter().any(is_gone)
+                        || is_in_list(&block.containers)
+                        || is_pulled_in(block)
                 })
             };
             while let Some(block) = self.blocks.get(region.end).filter(|_| moves(region.end)) {
@@ -832,10 +843,7 @@ impl Section {
             pieces.push(piece);
         }
 
-        let mut draft = self.inline(&region)?;
-        if let Some(below) = indented.filter(|below| can_join(below)) {
-            draft.hide_indentation(draft.index_at(below.source.start));
-        }
+        let draft = self.inline(&region)?;
         let mut wanted = draft.clone();
         converted.extend(first.map(|first| place + first));
         for line_break in converted {
@@ -1118,6 +1126,24 @@ impl Section {
                 frame
                     .texts
                     .extend(lines.map(|(index, atom)| (index, text(atom))));
+            }
+            // A line that starts a block has the indentation of that instead of its own.
+            let line = piece.filter(|piece| {
+                let holds_formatting =
+                    matches!(piece.kind, BlockKind::Paragraph | BlockKind::Heading(_));
+                holds_formatting
+                    && symbols != Symbols::Left
+                    && (piece.is_moved && is_plain || piece.before.is_none())
+            });
+            if let Some((line_break, piece)) = line_break.zip(line) {
+                let atoms = plan.wanted.atoms.iter().enumerate().skip(line_break + 1);
+                let spaces = atoms.take_while(|(_, atom)| {
+                    let is_space = matches!(atom.shown.as_str(), " " | "\t");
+                    is_space && (atom.is_hidden || piece.is_moved)
+                });
+                frame
+                    .texts
+                    .extend(spaces.map(|(index, _)| (index, String::new())));
             }
             let is_left = symbols == Symbols::Left || !is_changed(above) && !is_changed(piece);
             let (mut trail, mut lead) = match (above, piece) {
@@ -1644,7 +1670,7 @@ impl Lines {
             if is_continued && line > lower && self.is_one_line {
                 new.containers.clone_from(&self.below);
             }
-            new.can_leave = self.is_enter && line >= lower && is_continued;
+            new.can_leave = self.is_enter && line >= lower && is_continued && is_blank;
             if line > 0 {
                 end_block(wanted, range.start.saturating_sub(1));
             }

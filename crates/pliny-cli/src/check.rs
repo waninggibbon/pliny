@@ -1835,8 +1835,6 @@ impl Edit<'_> {
         if has_symbols {
             plans.extend(Plan::new(&with_symbols, is_whole));
         }
-        let others = plans.iter().filter_map(Plan::without_indentation);
-        plans.extend(others.collect::<Vec<_>>());
         let mut gone = footnotes(before);
         gone.retain(|label| !footnotes(after).contains(label));
         for plan in &mut plans {

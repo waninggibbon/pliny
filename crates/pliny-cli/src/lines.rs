@@ -240,7 +240,7 @@ struct Planned {
     /// Whether it's text on a line that was blank, which can become part of what's beside it.
     is_new: bool,
     /// Whether it can end up outside the list items and quotes it's in, as when Enter is pressed
-    /// twice in one.
+    /// twice in one. Only an empty line can.
     can_leave: bool,
     /// Whether it's a blank line that doesn't have to be there.
     can_go: bool,
@@ -432,7 +432,7 @@ impl Plan {
                     // The text is still in the block that it was in.
                     let line_above = first.checked_sub(1).and_then(|before| old.get(before));
                     let continues = line_above.is_some_and(|line| line.block == above.block);
-                    let can_leave = !upper.is_blank() || continues;
+                    let can_leave = (!upper.is_blank() || continues) && !lower.has_text();
                     lines.push(Planned {
                         line: upper,
                         is_joined,
@@ -563,7 +563,8 @@ impl Plan {
         }
 
         let changed = first..lines.len();
-        let is_filled = first == last && above.is_blank();
+        let is_empty = above.can_join() && !above.has_text() && !above.continues;
+        let is_filled = first == last && is_empty && has_text(&typed);
         let joined = joined.filter(|_| first != last && below.can_join());
         let (source, kind) = joined.map(|line| (line.containers, line.kind)).unzip();
         let source = source.or(kept);
@@ -598,10 +599,7 @@ impl Plan {
                 };
             }
             is_under = false;
-            lines.push(Planned {
-                can_leave: change.line_break.is_some() && next.block == above.block,
-                ..planned(line, is_joined)
-            });
+            lines.push(planned(line, is_joined));
         }
         let mut plan = Self {
             lines,
@@ -812,22 +810,39 @@ impl Plan {
         }
     }
 
-    /// The same without the spaces that don't show at the start of the changed lines, if there are
-    /// any.
-    pub fn without_indentation(&self) -> Option<Self> {
+    /// The same with the indentation that each line has on screen now. It doesn't show, and how
+    /// much a line needs depends on the list item it's in.
+    fn with_indentation(&self, actual: &[Line]) -> Self {
         let mut plan = self.clone();
-        let mut has_any = false;
+        let (cursor, column) = plan.cursor;
         let lines = plan.lines.iter_mut().enumerate();
-        for (index, planned) in lines.take(self.changed.end).skip(self.changed.start) {
+        let lines = lines.filter(|(_, planned)| !planned.line.is_blank());
+        let actual = actual.iter().filter(|line| !line.is_blank());
+        for ((index, planned), line) in lines.zip(actual) {
             let letters = &mut planned.line.letters;
-            let hidden = letters.iter().take_while(|letter| letter.is_hidden).count();
-            letters.drain(..hidden);
-            has_any |= hidden > 0;
-            if index == plan.cursor.0 {
-                plan.cursor.1 = plan.cursor.1.saturating_sub(hidden);
+            let spaces = |letters: &[Letter]| letters.iter().take_while(|it| it.is_space()).count();
+            let hidden = |letters: &[Letter]| letters.iter().take_while(|it| it.is_hidden).count();
+            let is_changed = self.changed.contains(&index);
+            // More text than a list item shows its indentation.
+            let old = if is_changed {
+                hidden(letters)
+            } else {
+                spaces(letters)
+            };
+            let new = hidden(&line.letters);
+            let is_same = spaces(letters) == spaces(&line.letters) || spaces(letters) > old;
+            // After a marker, the spaces can be what the writer typed.
+            let is_left_out = new < old && is_changed;
+            let is_first = line.has_marker() || index == 0;
+            if is_same || is_first && !is_left_out {
+                continue;
+            }
+            letters.splice(..old, line.letters.iter().take(new).cloned());
+            if index == cursor {
+                plan.cursor.1 = column.saturating_sub(old).saturating_add(new);
             }
         }
-        has_any.then_some(plan)
+        plan
     }
 
     /// The containers of the line that the cursor should be on, if nothing is on it.
@@ -904,8 +919,8 @@ impl Plan {
     }
 
     fn try_fits(&self, after: &Screen, can_become_literal: bool) -> Option<Vec<Fit>> {
-        let actual = lines_of(after, &after.letters);
-        let actual = groups(&actual, |line| line.is_blank());
+        let lines = lines_of(after, &after.letters);
+        let actual = groups(&lines, |line| line.is_blank());
         let planned = groups(&self.lines, |planned| planned.line.is_blank());
         if actual.len() != planned.len() {
             return None;
@@ -960,8 +975,13 @@ impl Plan {
         } else {
             (0..after.letters.len()).collect()
         };
+        let indented = if self.ignores_spaces {
+            self.clone()
+        } else {
+            self.with_indentation(&lines)
+        };
         let fits = ways.iter().filter_map(|(more, less)| {
-            let (planned, near) = self.letters(more, less)?;
+            let (planned, near) = indented.letters(more, less)?;
             if planned.len() != kept.len() {
                 return None;
             }

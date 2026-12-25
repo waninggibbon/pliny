@@ -314,6 +314,32 @@ impl Inline {
         }
     }
 
+    /// Makes the indentation of each line the same as in some wanted text. It doesn't show, and
+    /// which of it belongs to a list item depends on what's around it.
+    pub fn match_indentation(&mut self, wanted: &Self) {
+        let mut atoms = std::mem::take(&mut self.atoms).into_iter().peekable();
+        let mut is_start = false;
+        for atom in &wanted.atoms {
+            let is_space = matches!(atom.shown.as_str(), " " | "\t");
+            let is_indented = atoms.peek().is_some_and(|next| next.is_hidden);
+            if is_start && !is_space {
+                while atoms.next_if(|atom| atom.is_hidden).is_some() {}
+            }
+            if is_start && is_space && !is_indented && (atom.is_hidden || atom.text.is_empty()) {
+                let before = self.atoms.last().and_then(|before| before.source.as_ref());
+                let place = before.map_or(self.source.start, |source| source.end);
+                self.atoms.push(Atom {
+                    source: Some(place..place),
+                    ..atom.clone()
+                });
+                continue;
+            }
+            is_start = atom.is_break() || is_start && is_space;
+            self.atoms.extend(atoms.next());
+        }
+        self.atoms.extend(atoms);
+    }
+
     fn push_hidden_spaces(&mut self, source: Range<usize>, formats: Formats, link: Option<usize>) {
         self.atoms.extend(source.map(|start| Atom {
             source: Some(start..start + 1),
