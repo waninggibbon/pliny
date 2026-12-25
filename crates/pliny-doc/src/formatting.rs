@@ -1361,6 +1361,11 @@ impl Section {
             place.is_some_and(|place| place.start == start)
         };
         let first = written.atoms.iter().position(is_first)?;
+        // `()` after a footnote reference would make a link of it.
+        let mut taken = wanted.atoms.get(first..typed.start.max(first))?.iter();
+        let takes_note = taken.any(|atom| {
+            atom.kind == AtomKind::Object && inline::reference_label(&atom.text).is_some()
+        });
         let is_half_done = first
             .checked_sub(1)
             .and_then(|before| wanted.atoms.get(before))
@@ -1375,7 +1380,8 @@ impl Section {
         let is_done = shorter > 0 && end + shorter == typed.end;
         let mut finished = actual.atoms.get(first..end)?.iter();
         let has_code_break = finished.any(|atom| atom.is_break() && atom.is_code());
-        (is_done && !is_half_done && is_only_change && !has_code_break).then_some((written, cursor))
+        (is_done && !is_half_done && !takes_note && is_only_change && !has_code_break)
+            .then_some((written, cursor))
     }
 
     /// Where the formatting, link, image or character code that ends at a place starts.
@@ -1660,7 +1666,20 @@ impl Section {
             let containers = after.blocks.get(place);
             let containers = containers.map_or(&[][..], |block| &block.containers);
             let mut pairs = below.iter().zip(containers);
-            let is_same = |(old, new)| is_same_block(old, new) || self.loses_note(old, after, new);
+            // Which spaces of a blank line are indentation depends on the list item it's in. A new
+            // item can start below it.
+            let has_text = after
+                .blocks
+                .get(region.start)
+                .is_some_and(|block| !is_blank(block));
+            let is_same_line = |old: &Block, new: &Block| {
+                has_text && is_blank(old) && is_blank(new) && old.source.len() == new.source.len()
+            };
+            let is_same = |(old, new)| {
+                is_same_block(old, new)
+                    || self.loses_note(old, after, new)
+                    || is_same_line(old, new) && is_same_kind(old, new)
+            };
             Some(
                 region.start <= end
                     && before.zip(&after.blocks).all(is_same)

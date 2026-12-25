@@ -1156,3 +1156,13 @@ Enter in a finished task without text that has a list in it
 - [x]⟨U+0020⟩
 - [ ]⟨U+0020⟩⟦⟧
   - two
+⟨script⟩
+Enter at the start of the second paragraph of a list item, with spaces on the line above
+
+- one
+⟨U+0020⟩⟨U+0020⟩
+  ⟦⟧two
+> edit.new_line
+- one
+ ⟨U+0020⟩
+- ⟦⟧two

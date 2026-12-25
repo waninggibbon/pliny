@@ -320,3 +320,13 @@ A space typed in a link between bold and other text keeps it one link
 [**one**⟦⟧two](a.md) three
 > edit.type " "
 [**one** ⟦⟧two](a.md) three
+⟨script⟩
+Brackets after a footnote reference don't make it a link
+
+One.[^1]⟦⟧ two
+
+[^1]: Three
+> edit.type "()"
+One.[^1](\)⟦⟧ two
+
+[^1]: Three
