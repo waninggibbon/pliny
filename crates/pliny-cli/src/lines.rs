@@ -859,9 +859,9 @@ impl Plan {
             let new = hidden(&line.letters);
             let is_same = spaces(letters) == spaces(&line.letters) || spaces(letters) > old;
             // After a marker, the spaces can be what the writer typed.
-            let is_not_typed = is_changed && (new < old || spaces(letters) == 0);
+            let is_left_out = new < old && is_changed;
             let is_first = line.has_marker() || index == 0;
-            if is_same || is_first && !is_not_typed {
+            if is_same || is_first && !is_left_out {
                 continue;
             }
             letters.splice(..old, line.letters.iter().take(new).cloned());
