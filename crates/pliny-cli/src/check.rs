@@ -715,22 +715,7 @@ impl Checker {
                 None => check_cursor(&fit, cursor, after)?,
             }
         }
-        if fit.miss != Miss::Nothing {
-            let miss_of = |screen: &Screen| {
-                let fits = intent.fits(screen).into_iter();
-                fits.filter(|other| (other.added, other.missing) == (fit.added, fit.missing))
-                    .map(|fit| fit.miss)
-                    .min()
-            };
-            let miss = Some(fit.miss);
-            let better = search::find_better(&edit.before, &fit.letters, &fit.near, miss, miss_of)?;
-            if let Some(better) = better {
-                bail!(
-                    "{}\n\nand {better:?} is better",
-                    difference(&fit.letters, after)
-                );
-            }
-        }
+        intent.check_formatting(edit, &fit, after)?;
         match fit.miss {
             Miss::Nothing => {}
             Miss::Punctuation => count(&mut self.tally.punctuation),
@@ -1128,10 +1113,16 @@ fn check_several(
         .is_some_and(|block| has_own_text(block) && !edit.is_whole(block));
     let intent = edit.intent(formats, link, is_source, after)?;
     let fit = intent.fit(state);
-    let fit = fit.filter(|fit| fit.miss <= Miss::Typed);
+    // The search can't write code and other text that shows as it is.
+    let has_source = |fit: &Fit| {
+        let mut letters = fit.letters.iter();
+        letters.any(|letter| letter.kind == LetterKind::Fixed)
+    };
+    let fit = fit.filter(|fit| fit.miss <= Miss::Typed || !has_source(fit));
     let Some(fit) = fit else {
         bail!("{}", intent.difference(after));
     };
+    intent.check_formatting(edit, &fit, after)?;
     if let Some(plan) = intent.plans.first().filter(|_| edit.is_new_block) {
         Checker::check_empty_line(plan, step)?;
     }
@@ -2015,6 +2006,28 @@ impl Intent {
         plans
             .flat_map(|plan| plan.fits(after, self.can_become_literal))
             .collect()
+    }
+
+    /// Checks that nothing gives the letters more of their formatting.
+    fn check_formatting(&self, edit: &Edit<'_>, fit: &Fit, after: &Screen) -> Result<()> {
+        if fit.miss == Miss::Nothing {
+            return Ok(());
+        }
+        let miss_of = |screen: &Screen| {
+            let fits = self.fits(screen).into_iter();
+            fits.filter(|other| (other.added, other.missing) == (fit.added, fit.missing))
+                .map(|fit| fit.miss)
+                .min()
+        };
+        let miss = Some(fit.miss);
+        let better = search::find_better(&edit.before, &fit.letters, &fit.near, miss, miss_of)?;
+        if let Some(better) = better {
+            bail!(
+                "{}\n\nand {better:?} is better",
+                difference(&fit.letters, after)
+            );
+        }
+        Ok(())
     }
 
     fn difference(&self, after: &Screen) -> String {

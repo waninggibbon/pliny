@@ -518,3 +518,15 @@ The quote below a check box without a space after it comes up too
   > one
 > edit.delete
 - [ ] ⟦⟧one
+⟨script⟩
+Formatting that markdown can't close before a letter goes when code between is deleted too
+
+~~*one*⟦~~
+
+```
+two
+```
+
+⟧three
+> edit.backspace
+~~*on*e⟦⟧~~three
