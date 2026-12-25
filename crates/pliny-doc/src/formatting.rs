@@ -4,6 +4,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     Container, ContainerKind, ViewMode,
+    blocks::{Frame, Plan, Symbols, can_join, has_marker, is_cell, table_in},
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, RunKind, Shown, Span},
     symbols::{self, Loss},
@@ -21,14 +22,14 @@ pub(crate) enum Typed<'a> {
 }
 
 impl<'a> Typed<'a> {
-    fn text(self) -> &'a str {
+    pub fn text(self) -> &'a str {
         match self {
             Self::Nothing => "",
             Self::Text(text) | Self::LineBreak(text) => text,
         }
     }
 
-    fn is_blank(self) -> bool {
+    pub fn is_blank(self) -> bool {
         self.text().chars().all(char::is_whitespace)
     }
 }
@@ -46,26 +47,25 @@ pub(crate) struct Replacement {
 
 /// One section's text, parsed.
 pub(crate) struct Section {
-    text: String,
-    blocks: Vec<Block>,
+    pub text: String,
+    pub blocks: Vec<Block>,
 }
 
-/// What some blocks should show.
+/// A way to write the blocks that an edit touches.
 #[derive(Clone)]
-struct Rewrite {
-    region: Range<usize>,
-    draft: Inline,
+struct Rewrite<'a> {
+    plan: &'a Plan,
+    frame: &'a Frame,
+    /// The part of the section that it replaces.
+    source: Range<usize>,
+    /// What the blocks should show, with the frame's markdown.
     wanted: Inline,
-    /// The atoms that changed.
-    near: Range<usize>,
-    /// Spaces before them that continue some formatting.
-    spaces: Range<usize>,
-    /// How many of them should be code but aren't.
+    /// How many of the new atoms should be code but aren't.
     code_lost: u32,
     /// Whether code has to end and start again on either side of them.
     splits_code: bool,
-    /// Whether the blocks have to stay as many and of the same kind.
-    keeps_blocks: bool,
+    /// Whether a line that the edit leaves without text can still have symbols on it.
+    can_have_symbols: bool,
 }
 
 /// Markdown for some blocks. Ranges count from its start.
@@ -81,6 +81,7 @@ struct Attempt {
     /// Where the parser finds each atom in the section. Of two equal characters side by side, it
     /// can take the other one as the symbol.
     atoms: Vec<Range<usize>>,
+    blocks: Vec<(BlockKind, Vec<ContainerKind>)>,
 }
 
 impl Section {
@@ -89,13 +90,13 @@ impl Section {
         Self { text, blocks }
     }
 
-    fn inline(&self, blocks: &Range<usize>) -> Option<Inline> {
+    pub fn inline(&self, blocks: &Range<usize>) -> Option<Inline> {
         Inline::new(&self.text, self.blocks.get(blocks.clone())?)
     }
 
     /// Whether a line break ends a block, as it does a table cell and a heading that starts with
     /// `#`.
-    fn is_one_line(&self, block: usize) -> bool {
+    pub fn is_one_line(&self, block: usize) -> bool {
         self.blocks.get(block).is_some_and(|block| {
             let symbols = self.text.get(block.source.start..block.content.start);
             is_cell(block)
@@ -109,7 +110,7 @@ impl Section {
     }
 
     /// Where two table cells meet, a cursor is in the first, but a selection starts in the second.
-    fn blocks_in(&self, range: &Range<usize>) -> Range<usize> {
+    pub fn blocks_in(&self, range: &Range<usize>) -> Range<usize> {
         let first = self.block_at(range.start);
         let next = self.blocks.get(first + 1);
         let is_next =
@@ -137,89 +138,127 @@ impl Section {
     /// Text joins only other text. Next to a table, a scene break, code and so on, this deletes
     /// blank lines for as long as the blocks beside them don't need one, and then nothing.
     ///
-    /// Returns `None` at the start of a block that has symbols there, such as a list item.
+    /// At the start of a block that has symbols there, such as a list item, it deletes the last one.
     pub fn delete_beside(
         &self,
         offset: usize,
         is_before: bool,
         formats: Option<Formats>,
-    ) -> Option<Replacement> {
+    ) -> Replacement {
         let offset = self.on_screen(offset);
         let index = self.block_at(offset);
-        let block = self.blocks.get(index)?;
-        let inline = self.inline(&(index..index + 1))?;
-        let place = inline.index_at(offset);
-        if let Some(range) = character_beside(&inline, place, is_before) {
-            return Some(self.replace(range, Typed::Nothing, ViewMode::Hidden, formats));
+        let block = self.blocks.get(index);
+        let inline = self.inline(&(index..index + 1));
+        let character = inline.as_ref().and_then(|inline| {
+            let place = inline.index_at(offset);
+            character_beside(inline, place, is_before)
+        });
+        if let Some(range) = character {
+            return self.replace(range, Typed::Nothing, ViewMode::Hidden, formats);
         }
-        let nothing = Replacement {
-            formats,
-            ..plain(offset..offset, Typed::Nothing)
-        };
-        if is_before && can_join(block) && inline.source.start > block.source.start {
-            return None;
+        let symbols = block.zip(inline).and_then(|(block, inline)| {
+            let start = block.source.start;
+            // Before all of the symbols, the cursor looks the same as after them.
+            let end = if offset <= start {
+                inline.source.start
+            } else {
+                offset
+            };
+            let symbols = self.text.get(start..end)?;
+            let last = symbols.graphemes(true).next_back()?;
+            (is_before && can_join(block) && inline.source.start > start)
+                .then_some(end - last.len()..end)
+        });
+        let deletion = symbols.map(|symbol| (self.delete_symbol(&symbol), symbol));
+        match deletion {
+            Some((Some(deletion), _)) => return deletion,
+            // Without its symbol, a blank line would split the quote it's in.
+            Some((None, _)) if block.is_some_and(is_blank) => {}
+            Some((None, symbol)) => return plain(symbol, Typed::Nothing),
+            None => {}
         }
-        let first = if is_before {
+        let above = if is_before {
             index.checked_sub(1)
         } else {
             Some(index)
         };
-        let pair = first.and_then(|first| {
-            let below = self.blocks.get(first + 1)?;
-            Some((first, self.blocks.get(first)?, below))
-        });
-        let Some((first, above, below)) = pair else {
-            return Some(nothing);
-        };
-        if can_join(above) && can_join(below) {
-            let range = above.source.end..below.source.start;
-            let (nothing_typed, mode) = (Typed::Nothing, ViewMode::Hidden);
-            let joined = self.replace_formatted(&range, nothing_typed, mode, formats);
-            let Some(joined) = joined else {
-                return Some(nothing);
-            };
-            let formats = self.formats_after_deleting(&range, mode, formats, &joined);
-            return Some(Replacement { formats, ..joined });
-        }
-        let is_blank = |block: &Block| block.kind == BlockKind::Blank;
-        let blank = if is_cell(above) || is_cell(below) {
-            None
-        } else if is_blank(above) {
-            Some(first)
-        } else {
-            is_blank(below).then_some(first + 1)
-        };
-        let removed = blank.and_then(|blank| Some((blank, self.without_line(blank)?)));
-        let Some((blank, range)) = removed else {
-            return Some(nothing);
-        };
-        let cursor = if blank != index {
-            offset - if blank < index { range.len() } else { 0 }
-        } else if is_before {
-            above.content.end
-        } else {
-            range.start + (below.content.start - below.source.start)
-        };
-        Some(Replacement {
-            cursor,
-            ..plain(range, Typed::Nothing)
+        let deletion = above.and_then(|above| self.delete_line_break(above, is_before, formats));
+        deletion.unwrap_or(Replacement {
+            formats,
+            ..plain(offset..offset, Typed::Nothing)
         })
     }
 
-    /// The source of a block with one of the line breaks beside it, if every other block stays
-    /// what it is without them.
-    fn without_line(&self, index: usize) -> Option<Range<usize>> {
-        let source = &self.blocks.get(index)?.source;
-        let range = match self.blocks.get(index + 1) {
-            Some(next) => source.start..next.source.start,
-            None => self.blocks.get(index.checked_sub(1)?)?.source.end..source.end,
+    /// Deletes the line break after a block. If the blank line below it has to stay, Delete goes on
+    /// to the text below that.
+    fn delete_line_break(
+        &self,
+        index: usize,
+        is_before: bool,
+        formats: Option<Formats>,
+    ) -> Option<Replacement> {
+        let (above, below) = (self.blocks.get(index)?, self.blocks.get(index + 1)?);
+        let is_beside_blank = is_blank(above) || is_blank(below);
+        if is_cell(above)
+            || is_cell(below)
+            || !(can_join(above) && can_join(below) || is_beside_blank)
+        {
+            return None;
+        }
+        let delete_to = |below: &Block| {
+            let range = above.source.end..below.source.start;
+            let deletion =
+                self.replace_formatted(&range, Typed::Nothing, ViewMode::Hidden, formats)?;
+            Some(self.finished(&range, Typed::Nothing, ViewMode::Hidden, formats, deletion))
         };
-        let after = Self::new(replaced(&self.text, &range, ""));
-        let before = self.blocks.get(..index)?.iter();
-        let rest = self.blocks.get(index + 1..)?.iter();
-        let is_same = after.blocks.len() + 1 == self.blocks.len()
-            && before.chain(rest).zip(&after.blocks).all(is_same_block);
-        is_same.then_some(range)
+        let deletion = delete_to(below)?;
+        let has_to_stay = deletion.edits.is_empty() && is_blank(below) && !is_blank(above);
+        let next = self.blocks.get(index + 2).filter(|next| can_join(next));
+        match next.filter(|_| has_to_stay && !is_before && can_join(above)) {
+            Some(next) => delete_to(next),
+            None if deletion.edits.is_empty() && !is_before && !can_join(below) => {
+                Some(Replacement {
+                    cursor: above.source.end,
+                    ..deletion
+                })
+            }
+            None => Some(deletion),
+        }
+    }
+
+    /// Deletes a symbol at the start of a block. That can change the block, but not the ones beside
+    /// it, or it returns `None`.
+    fn delete_symbol(&self, range: &Range<usize>) -> Option<Replacement> {
+        let index = self.block_at(range.start);
+        let source = self.blocks.get(index)?.source.clone();
+        let line_break = self.line_ending_beside(index);
+        let ways = [
+            ("", ""),
+            ("", line_break),
+            (line_break, ""),
+            (line_break, line_break),
+        ];
+        ways.into_iter().find_map(|(before, after)| {
+            let edits: Edits = [
+                (source.start..source.start, before.to_string()),
+                (range.clone(), String::new()),
+                (source.end..source.end, after.to_string()),
+            ]
+            .into_iter()
+            .filter(|(range, text)| !range.is_empty() || !text.is_empty())
+            .collect();
+            let after = self.with_edits(&edits);
+            let cursor = range.start + before.len();
+            let next = self.next_shown(index + 1);
+            let starts_below = |container: &Container| self.starts_at(next, container);
+            self.is_rest_same(&(index..index + 1), &after, starts_below)
+                .then_some(Replacement {
+                    edits,
+                    cursor,
+                    substitution: None,
+                    formats: None,
+                })
+        })
     }
 
     /// Puts what was typed in place of a range, and keeps the formatting of everything else.
@@ -232,13 +271,28 @@ impl Section {
         mode: ViewMode,
         formats: Option<Formats>,
     ) -> Replacement {
-        let mut replacement = self.find_replacement(range.clone(), typed, mode, formats);
-        if matches!(typed, Typed::Nothing) {
-            replacement.formats = self.formats_after_deleting(&range, mode, formats, &replacement);
-        }
+        let replacement = self.find_replacement(range.clone(), typed, mode, formats);
+        self.finished(&range, typed, mode, formats, replacement)
+    }
+
+    fn finished(
+        &self,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+        mode: ViewMode,
+        formats: Option<Formats>,
+        mut replacement: Replacement,
+    ) -> Replacement {
         let is_change =
             |(range, text): &(Range<usize>, String)| self.text.get(range.clone()) != Some(text);
         replacement.edits.retain(is_change);
+        if matches!(typed, Typed::Nothing) {
+            replacement.formats = if replacement.edits.is_empty() {
+                formats
+            } else {
+                self.formats_after_deleting(range, mode, formats, &replacement)
+            };
+        }
         replacement
     }
 
@@ -275,200 +329,29 @@ impl Section {
         typed: Typed<'_>,
         formats: Option<Formats>,
     ) -> Replacement {
+        let mode = ViewMode::Hidden;
         let blocks = self.blocks_in(&range);
-        let touched = self.blocks.get(blocks).unwrap_or(&[]);
-        let everything = self.on_screen(0)..self.on_screen(self.text.len());
-        let is_everything = range == everything && self.blocks.len() > 1;
-        let replacement = match touched {
-            _ if is_everything => self.replace_everything(typed, formats),
-            [block] if block.kind == BlockKind::SceneBreak && range.is_empty() => {
-                self.replace_after_line(range.start, typed, formats)
-            }
-            [block] if !block.holds_formatting() && block.kind != BlockKind::SceneBreak => {
-                return self.replace_source(range, typed);
-            }
-            blocks if blocks.iter().all(can_join) => self.replace_text(&range, typed, formats),
-            [block] if is_cell(block) => self.replace_text(&range, typed, formats),
-            _ => self.replace_blocks(&range, typed, formats),
-        };
-        replacement.unwrap_or_else(|| {
-            let place = self.before_symbols(&range).map(|start| start..start);
-            let range = place.unwrap_or(range);
-            self.replace_plainly(range, typed, ViewMode::Hidden, formats)
-        })
-    }
-
-    /// Where the text of a block starts, if a place looks like it's there.
-    fn before_symbols(&self, range: &Range<usize>) -> Option<usize> {
-        let index = self.blocks_in(range).start;
-        let inline = self.inline(&(index..index + 1))?;
-        let is_start = range.is_empty() && inline.index_at(range.start) == 0;
-        is_start.then_some(inline.source.start)
-    }
-
-    fn replace_text(
-        &self,
-        range: &Range<usize>,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let mode = ViewMode::Hidden;
-        self.break_outside(range, typed, formats)
-            .or_else(|| self.replace_in_cell(range, typed, formats))
-            .or_else(|| self.replace_formatted(range, typed, mode, formats))
-            .or_else(|| self.replace_with_space(range, typed, formats))
-            .or_else(|| self.replace_apart(range, typed, formats))
-            .or_else(|| self.replace_heading_text(range, typed, formats))
-    }
-
-    /// A table cell can't have a line break, so Enter there only deletes what's selected.
-    fn replace_in_cell(
-        &self,
-        range: &Range<usize>,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let block = self.blocks.get(self.blocks_in(range).start)?;
-        if !is_cell(block) || !matches!(typed, Typed::LineBreak(_)) {
-            return None;
+        let first = self.blocks.get(blocks.start);
+        let is_source =
+            |block: &Block| !block.holds_formatting() && block.kind != BlockKind::SceneBreak;
+        let is_row = |block: &Block| table_in(&block.containers).is_some();
+        let is_enter = matches!(typed, Typed::LineBreak(_));
+        if blocks.len() == 1 && first.is_some_and(is_source) {
+            // What's left of a row after its last cell can't have a line break either.
+            let typed = if is_enter && first.is_some_and(is_row) {
+                Typed::Nothing
+            } else {
+                typed
+            };
+            return self.replace_source(range, typed);
         }
-        Some(self.replace(range.clone(), Typed::Nothing, ViewMode::Hidden, formats))
-    }
-
-    /// The symbols of a table cell, a quote or an empty heading can lack the space that text needs.
-    fn replace_with_space(
-        &self,
-        range: &Range<usize>,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let index = self.blocks_in(range).start;
-        let block = self.blocks.get(index)?;
-        if !block.holds_formatting() || self.block_at(range.end) != index {
-            return None;
+        if let Some(replacement) = self.replace_formatted(&range, typed, mode, formats) {
+            return replacement;
         }
-        let room = inline::room(&self.text, block);
-        let is_space = |character: char| character.is_whitespace();
-        let symbols = self.text.get(block.source.start..room.start)?;
-        let lacks_before = !symbols.is_empty() && !symbols.ends_with(is_space);
-        let after = self.text.get(room.end..)?;
-        let lacks_after = is_cell(block) && !after.starts_with(is_space);
-        [(true, false), (false, true), (true, true)]
-            .into_iter()
-            .filter(|(before, after)| (!before || lacks_before) && (!after || lacks_after))
-            .find_map(|(before, after)| {
-                let mut steps = Steps::new(self);
-                if after {
-                    steps.edit(room.end..room.end, " ");
-                }
-                if before {
-                    steps.edit(room.start..room.start, " ");
-                }
-                let moved =
-                    |offset: usize| offset.clamp(room.start, room.end) + usize::from(before);
-                let moved = moved(range.start)..moved(range.end);
-                let section = &steps.section;
-                let replacement =
-                    section.replace_formatted(&moved, typed, ViewMode::Hidden, formats)?;
-                Some(steps.finish(replacement))
-            })
-    }
-
-    /// Adds as few blank lines around the text as keep it from joining or changing what's beside
-    /// it, such as a scene break.
-    fn replace_apart(
-        &self,
-        range: &Range<usize>,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let (first, last) = (self.blocks_in(range).start, self.block_at(range.end));
-        if self.blocks.get(first).is_some_and(is_cell) {
-            return None;
+        if is_enter && first.is_some_and(is_row) {
+            return self.replace(range, Typed::Nothing, mode, formats);
         }
-        let start = self.blocks.get(first)?.source.start;
-        let end = self.blocks.get(last)?.source.end;
-        let line = |block: usize| {
-            let block_start = self.blocks.get(block).map(|block| block.content.start);
-            let prefix = self.line_prefix(block_start.unwrap_or(0));
-            (self.line_ending_beside(block), prefix)
-        };
-        [(false, true), (true, false), (true, true)]
-            .into_iter()
-            .find_map(|(has_before, has_after)| {
-                let mut steps = Steps::new(self);
-                if has_after {
-                    let (line_break, prefix) = line(last);
-                    steps.edit(end..end, &[line_break, &prefix].concat());
-                }
-                let mut moved = range.clone();
-                if has_before {
-                    let (line_break, prefix) = line(first);
-                    let added = [&prefix, line_break].concat();
-                    steps.edit(start..start, &added);
-                    moved = range.start + added.len()..range.end + added.len();
-                }
-                let section = &steps.section;
-                let replacement =
-                    section.replace_formatted(&moved, typed, ViewMode::Hidden, formats)?;
-                Some(steps.finish(replacement))
-            })
-    }
-
-    /// A line under a heading marks the text above it, and turns into something else if that ends in
-    /// a blank line or joins another block. This puts `#` in front of the text instead.
-    fn replace_heading_text(
-        &self,
-        range: &Range<usize>,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let index = self.block_at(range.end);
-        let block = self.blocks.get(index)?;
-        let BlockKind::Heading(level) = block.kind else {
-            return None;
-        };
-        if self.is_one_line(index) {
-            return None;
-        }
-        let formats = self.formats_replaced(range).or(formats);
-        let room = inline::room(&self.text, block);
-        let mut steps = Steps::new(self);
-        steps.edit(room.end..block.source.end, "");
-        let mut selected = range.start.max(room.start)..range.end.min(room.end);
-        if selected == room {
-            // With `#`, the text can't have several lines.
-            steps.edit(room.clone(), "");
-            selected.end = selected.start;
-        }
-        let symbols = format!("{} ", "#".repeat(level.into()));
-        steps.edit(room.start..room.start, &symbols);
-        let is_kept = steps.section.blocks.len() == self.blocks.len()
-            && steps.section.blocks.get(index)?.kind == block.kind;
-        let is_only = self.blocks_in(range).start == index;
-        let start = range.start + if is_only { symbols.len() } else { 0 };
-        let moved = start..selected.end + symbols.len();
-        let mode = ViewMode::Hidden;
-        let section = &steps.section;
-        let replacement = section
-            .replace_formatted(&moved, typed, mode, formats)
-            .filter(|_| is_kept)?;
-        Some(steps.finish(replacement))
-    }
-
-    /// A selection of the whole section takes every symbol with it.
-    fn replace_everything(
-        &self,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let everything = 0..self.text.len();
-        let formats = self.formats_replaced(&everything).or(formats);
-        let mut replacement =
-            Self::new(String::new()).replace(0..0, typed, ViewMode::Hidden, formats);
-        let text: String = replacement.edits.drain(..).map(|(_, text)| text).collect();
-        replacement.edits = vec![(everything, text)];
-        Some(replacement)
+        self.replace_plainly(range, typed, mode, formats)
     }
 
     /// Code, frontmatter and raw source change as they are.
@@ -478,6 +361,18 @@ impl Section {
         let block = self.blocks.get(index);
         if matches!(typed, Typed::LineBreak(_)) {
             text.push_str(&self.line_prefix(range.start));
+        }
+        let is_info = |block: &Block| {
+            let start = markdown::line_start(&self.text, block.content.start);
+            let line = self.text.get(start..block.content.start).unwrap_or("");
+            matches!(block.kind, BlockKind::Code { .. })
+                && block.content.is_empty()
+                && line.contains(['`', '~'])
+        };
+        // Otherwise the first line of text would be part of the opening symbols.
+        if matches!(typed, Typed::Text(_)) && block.is_some_and(is_info) {
+            let line_break = self.line_ending_beside(index);
+            text = [line_break, &self.line_prefix(range.start), &text].concat();
         }
         let cursor = range.start + text.len();
         let is_fenced = |block: &&Block| {
@@ -533,7 +428,7 @@ impl Section {
     }
 
     /// The line break before or after a block.
-    fn line_ending_beside(&self, block: usize) -> &str {
+    pub fn line_ending_beside(&self, block: usize) -> &str {
         let after = self.blocks.get(block).map(|block| block.source.end);
         let before = block
             .checked_sub(1)
@@ -546,167 +441,6 @@ impl Section {
             self.text.get(place..place + length)
         });
         found.find(|found| !found.is_empty()).unwrap_or("\n")
-    }
-
-    /// Text typed at a scene break goes on a line of its own below it.
-    fn replace_after_line(
-        &self,
-        offset: usize,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let index = self.block_at(offset);
-        let end = self.blocks.get(index)?.source.end;
-        if matches!(typed, Typed::Nothing) {
-            return Some(plain(offset..offset, typed));
-        }
-        let line = [self.line_ending_beside(index), &self.line_prefix(end)].concat();
-        let mut steps = Steps::new(self);
-        steps.edit(end..end, &line);
-        let cursor = end + line.len();
-        if matches!(typed, Typed::LineBreak(_)) {
-            return Some(Replacement {
-                cursor,
-                ..steps.finish(plain(cursor..cursor, Typed::Nothing))
-            });
-        }
-        let next = self.blocks.get(index + 1);
-        if next.is_some_and(|next| next.kind != BlockKind::Blank) {
-            steps.edit(cursor..cursor, &line);
-        }
-        let replacement = steps
-            .section
-            .replace(cursor..cursor, typed, ViewMode::Hidden, formats);
-        Some(steps.finish(replacement))
-    }
-
-    /// Replaces a selection of several blocks when text can't join all of them.
-    ///
-    /// The ones that are selected whole go away. The others keep their symbols, and lose only the
-    /// text that's selected.
-    fn replace_blocks(
-        &self,
-        range: &Range<usize>,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let formats = self.formats_replaced(range).or(formats);
-        let mode = ViewMode::Hidden;
-        let is_deleted = matches!(typed, Typed::Nothing);
-        let mut touched = self.blocks.get(self.blocks_in(range))?.iter();
-        let first_shown =
-            touched.find(|block| block.kind != BlockKind::Blank && range.start < block.content.end);
-        let mut steps = Steps::new(self);
-        let selected = steps.remove_whole_blocks(range.clone(), is_deleted)?;
-        let mut selected = steps.remove_later_parts(selected, is_deleted)?;
-        if let Some(end) = steps.section.end_above_text(&selected) {
-            selected.end = end.max(selected.start);
-        }
-        if !is_deleted && !first_shown.is_some_and(can_join) {
-            // What's typed looks like the first block, not like the rest of the selection.
-            let rest = steps.section.replace(selected, Typed::Nothing, mode, None);
-            selected = rest.cursor..rest.cursor;
-            steps.apply(rest.edits);
-        }
-        let replacement = steps.section.replace(selected, typed, mode, formats);
-        Some(steps.finish(replacement))
-    }
-
-    /// Where a selection has to end to leave a blank line, if it ends in one right above some text.
-    fn end_above_text(&self, range: &Range<usize>) -> Option<usize> {
-        let last = self.blocks_in(range).last()?;
-        let is_blank = |block: &Block| block.kind == BlockKind::Blank;
-        let is_above_text =
-            is_blank(self.blocks.get(last)?) && !is_blank(self.blocks.get(last + 1)?);
-        let above = self.blocks.get(last.checked_sub(1)?)?;
-        is_above_text.then_some(above.source.end)
-    }
-
-    /// The last block in a selection that text can't join and that's selected whole.
-    fn whole_block(&self, range: &Range<usize>) -> Option<usize> {
-        self.blocks_in(range).rev().find_map(|index| {
-            let source = self.whole_source(index, range)?;
-            (!can_join(self.blocks.get(index)?) && !source.is_empty()).then_some(index)
-        })
-    }
-
-    /// The source of a block, or of the table it's in, if a selection covers all of it.
-    fn whole_source(&self, index: usize, range: &Range<usize>) -> Option<Range<usize>> {
-        let block = self.blocks.get(index)?;
-        let is_table = |container: &&Container| container.kind == ContainerKind::Table;
-        let table = block.containers.iter().find(is_table);
-        let is_same = |other: &&Block| match table {
-            Some(table) => other.containers.contains(table),
-            None => other.source == block.source,
-        };
-        let first = self.blocks.iter().find(is_same)?;
-        let last = self.blocks.iter().rfind(is_same)?;
-        let source = first.source.start..last.source.end;
-        let content = if block.kind == BlockKind::SceneBreak {
-            source.clone()
-        } else {
-            inline::room(&self.text, first).start..inline::room(&self.text, last).end
-        };
-        (range.start <= content.start && content.end <= range.end).then_some(source)
-    }
-
-    /// Puts a line break at the start or end of a block outside the block's own symbols, so that a
-    /// heading, list item or table stays whole.
-    fn break_outside(
-        &self,
-        range: &Range<usize>,
-        typed: Typed<'_>,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        if !matches!(typed, Typed::LineBreak(_)) {
-            return None;
-        }
-        let index = self.blocks_in(range).start;
-        let block = self
-            .blocks
-            .get(index)
-            .filter(|block| block.holds_formatting())?;
-        let inline = self.inline(&(index..index + 1))?;
-        if inline.index_at(range.start) != inline.index_at(range.end)
-            || self.block_at(range.end) != index
-        {
-            return None;
-        }
-        let (above, below) = inline
-            .atoms
-            .split_at_checked(inline.index_at(range.start))?;
-        let is_empty = |atoms: &[Atom]| atoms.iter().all(|atom| atom.is_hidden);
-        let (is_first, is_last) = (is_empty(above), is_empty(below));
-        if is_first && is_last && !is_cell(block) {
-            return None;
-        }
-        let is_first = is_first && (is_cell(block) || block.source.start < inline.source.start);
-        let is_last = is_last && (is_cell(block) || inline.source.end < block.source.end);
-        let before = is_first.then_some((block.source.start, index));
-        let after = is_last.then_some((block.source.end, index + 1));
-        let mut places = before.into_iter().chain(after);
-        let place = places
-            .find(|(place, blocks)| self.only_adds_blank(typed, *place, *blocks))?
-            .0;
-        Some(Replacement {
-            formats: Some(
-                formats.unwrap_or_else(|| self.formats_at(range.start, ViewMode::Hidden)),
-            ),
-            ..plain(place..place, typed)
-        })
-    }
-
-    /// Whether a line break between two blocks only adds an empty one there.
-    fn only_adds_blank(&self, typed: Typed<'_>, place: usize, blocks_before: usize) -> bool {
-        let part = |range: Range<usize>| self.text.get(range).unwrap_or("");
-        let (before, after) = (part(0..place), part(place..self.text.len()));
-        let after = Self::new([before, typed.text(), after].concat());
-        let is_new = |block: &Block| block.kind == BlockKind::Blank;
-        let mut rest = after.blocks.clone();
-        blocks_before < rest.len()
-            && is_new(&rest.remove(blocks_before))
-            && rest.len() == self.blocks.len()
-            && self.blocks.iter().zip(&rest).all(is_same_block)
     }
 
     fn is_inside_symbol(&self, offset: usize) -> bool {
@@ -752,7 +486,9 @@ impl Section {
         let inline = self.inline(&blocks)?;
         let replaced = inline.index_at(range.start)..inline.index_at(range.end);
         let mut atoms = inline.atoms.get(replaced)?.iter();
-        atoms.find(|atom| !atom.is_space()).map(|atom| atom.formats)
+        // A space can be written as a character code.
+        let is_text = |atom: &&Atom| !atom.shown.trim().is_empty();
+        atoms.find(is_text).map(|atom| atom.formats)
     }
 
     /// What to type with after some text is gone, unless the text around the cursor decides. If
@@ -771,17 +507,16 @@ impl Section {
             return (mode == ViewMode::Hidden).then_some(replaced);
         }
         let formats = formats?;
-        let mut after = Steps::new(self);
-        after.apply(replacement.edits.clone());
-        let index = after.section.block_at(replacement.cursor);
-        let inline = after.section.inline(&(index..index + 1))?;
+        let after = self.with_edits(&replacement.edits);
+        let index = after.block_at(replacement.cursor);
+        let inline = after.inline(&(index..index + 1))?;
         let last = inline.last_formats(inline.index_at(replacement.cursor));
         (last == Some(formats)).then_some(formats)
     }
 
     /// Moves a place out of the symbols around code, frontmatter and so on, and off the line under
     /// a table's headings, which doesn't show.
-    fn on_screen(&self, offset: usize) -> usize {
+    pub fn on_screen(&self, offset: usize) -> usize {
         let index = self.block_at(offset);
         let place = || {
             let block = self.blocks.get(index)?;
@@ -820,17 +555,8 @@ impl Section {
         place().unwrap_or(offset)
     }
 
-    /// Adds the blocks on either side of a region, which the text in it can join.
-    fn with_blocks_beside(&self, region: &Range<usize>) -> Range<usize> {
-        let can_join = |index: usize| self.blocks.get(index).is_some_and(can_join);
-        let before = region
-            .start
-            .checked_sub(1)
-            .filter(|before| can_join(*before));
-        let end = region.end + usize::from(can_join(region.end));
-        before.unwrap_or(region.start)..end
-    }
-
+    /// Finds the plainest way to write the blocks around a change that leaves each of them what it
+    /// should be, and the ones beside them what they were.
     fn replace_formatted(
         &self,
         range: &Range<usize>,
@@ -838,74 +564,124 @@ impl Section {
         mode: ViewMode,
         formats: Option<Formats>,
     ) -> Option<Replacement> {
-        let region = self.blocks_in(range);
-        if !self
-            .blocks
-            .get(region.clone())?
-            .iter()
-            .all(Block::holds_formatting)
-        {
+        let formats = self
+            .formats_replaced(range)
+            .or(formats)
+            .unwrap_or_else(|| self.formats_at(range.start, mode));
+        let is_hidden = mode == ViewMode::Hidden;
+        let mut touched = self.blocks.get(self.blocks_in(range))?.iter();
+        if !is_hidden && !touched.all(Block::holds_formatting) {
             return None;
         }
-        let draft = self.inline(&region)?;
-        let around = stop_at(&draft, range.start, mode)?;
-        let formats = self.formats_replaced(range).or(formats);
-        let formats = formats.unwrap_or(around.formats);
-        let replaced = draft.atoms.get(draft.index_at(range.start));
-        let replaced = replaced.filter(|_| draft.index_at(range.end) > draft.index_at(range.start));
-        let link = replaced.map_or(around.link, |atom| atom.link);
-        let stop = Stop {
-            offset: range.start,
+        [true, false]
+            .into_iter()
+            .filter(|is_short| is_hidden || !is_short)
+            .filter_map(|is_short| self.plan(range, typed, formats, mode, is_short))
+            .find_map(|plan| {
+                let frames = self.frames(&plan, is_hidden);
+                let mut rewrites = frames.iter().map(|frame| self.rewrite_in(&plan, frame));
+                let write =
+                    |rewrite: Rewrite<'_>| self.write(&rewrite, range, typed, mode, formats);
+                rewrites.clone().find_map(write).or_else(|| {
+                    rewrites.find_map(|rewrite| {
+                        write(Rewrite {
+                            can_have_symbols: true,
+                            ..rewrite
+                        })
+                    })
+                })
+            })
+    }
+
+    /// The ways to write the symbols around some text, from the plainest change on.
+    fn frames(&self, plan: &Plan, can_change: bool) -> Vec<Frame> {
+        if !can_change {
+            return vec![self.frame(plan, Symbols::Left, &[], &[])];
+        }
+        let blanks = subsets(self.places_for_blanks(plan));
+        let mut frames = Vec::new();
+        let mut wide = Vec::new();
+        for codes in &subsets(self.places_for_codes(plan)) {
+            for blanks in &blanks {
+                for symbols in [Symbols::Left, Symbols::Own, Symbols::Plain, Symbols::Wide] {
+                    if symbols == Symbols::Left && plan.is_short {
+                        continue;
+                    }
+                    let frame = self.frame(plan, symbols, codes, blanks);
+                    let is_wide = symbols == Symbols::Wide;
+                    let frames = if is_wide { &mut wide } else { &mut frames };
+                    if !frames.contains(&frame) {
+                        frames.push(frame);
+                    }
+                }
+            }
+        }
+        frames.append(&mut wide);
+        frames
+    }
+
+    fn rewrite_in<'a>(&self, plan: &'a Plan, frame: &'a Frame) -> Rewrite<'a> {
+        let mut wanted = plan.wanted.clone();
+        for (index, text) in &frame.texts {
+            if let Some(atom) = wanted.atoms.get_mut(*index) {
+                atom.text.clone_from(text);
+            }
+        }
+        let blocks = self.blocks.get(plan.region.clone()).unwrap_or(&[]);
+        let start = blocks.first().map_or(0, |block| block.source.start);
+        let end = blocks.last().map_or(start, |block| block.source.end);
+        Rewrite {
+            plan,
+            frame,
+            source: start..end,
+            wanted,
+            code_lost: 0,
+            splits_code: false,
+            can_have_symbols: false,
+        }
+    }
+
+    fn write<'a>(
+        &self,
+        rewrite: &Rewrite<'a>,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+        mode: ViewMode,
+        formats: Formats,
+    ) -> Option<Replacement> {
+        let (draft, removed) = (&rewrite.plan.draft, &rewrite.plan.removed);
+        let link = rewrite.plan.link;
+        let is_as_wanted = |place: &Stop| place.formats == formats && place.link == link;
+        let at = |offset| Stop {
+            offset,
             formats,
             link,
         };
-
-        let wider = self.with_blocks_beside(&region);
-        let regions = [
-            Some(region.clone()),
-            Some(wider).filter(|wider| *wider != region),
-        ];
-        let mut rewrites = Vec::new();
-        for region in regions.into_iter().flatten() {
-            rewrites.push(self.rewrite_with(region, range, typed, stop)?);
-        }
-        let mut found = None;
-        for (rewrite, removed) in &rewrites {
-            let places = match rewrite.draft.source_of(removed.start) {
-                _ if mode == ViewMode::Faded => vec![Stop {
-                    offset: range.start,
-                    ..around
-                }],
-                Some(source) if !removed.is_empty() => vec![Stop {
-                    offset: source.start,
-                    ..stop
-                }],
-                _ => rewrite.draft.stops_before(removed.start).collect(),
-            };
-            let is_as_wanted = |place: &&Stop| place.formats == formats && place.link == link;
-            let (first, rest): (Vec<&Stop>, Vec<&Stop>) = places.iter().partition(is_as_wanted);
-            let attempts = first.iter().chain(&rest).map(|place| {
-                let gaps = rewrite.gaps(&self.text, removed, place.offset);
-                let written = rewrite.write(&gaps, &BTreeSet::new());
-                let attempt = self.attempt(rewrite, &rewrite.wanted, written, true).ok()?;
-                Some((rewrite.clone(), gaps, attempt))
-            });
-            found = found.or_else(|| attempts.flatten().next());
-        }
-        let place = |rewrite: &Rewrite, removed: &Range<usize>| {
-            let mut stops = rewrite.draft.stops_before(removed.start);
-            let place = stops.find(|place| place.formats == formats && place.link == link);
-            place.map_or(range.start, |place| place.offset)
+        let places = match draft.source_of(removed.start) {
+            _ if mode == ViewMode::Faded => vec![at(range.start)],
+            Some(source) if !removed.is_empty() => vec![at(source.start)],
+            _ => draft.stops_before(removed.start).collect(),
         };
-        let write = |(rewrite, removed): &(Rewrite, Range<usize>)| {
-            let gaps = rewrite.gaps(&self.text, removed, place(rewrite, removed));
-            let (attempt, loss) = self.rewrite(rewrite, &gaps, false)?;
-            Some((rewrite.clone(), gaps, attempt, loss))
-        };
-        let (rewrite, gaps, literal) = match found {
+        let (first, rest): (Vec<Stop>, Vec<Stop>) =
+            places.into_iter().partition(|place| is_as_wanted(place));
+        let mut attempts = first.iter().chain(&rest).filter_map(|place| {
+            let gaps = rewrite.gaps(&self.text, removed, place.offset);
+            let written = rewrite.write(&gaps, &BTreeSet::new());
+            let attempt = self.attempt(rewrite, &rewrite.wanted, written, true).ok()?;
+            Some((rewrite.clone(), gaps, attempt))
+        });
+        let (rewrite, gaps, literal) = match attempts.next() {
             Some(found) => found,
             None => {
-                let mut written = rewrites.iter().find_map(write);
+                let mut stops = draft.stops_before(removed.start);
+                let place = stops.find(is_as_wanted);
+                let place = place.map_or(range.start, |place| place.offset);
+                let write = |rewrite: Rewrite<'a>| {
+                    let gaps = rewrite.gaps(&self.text, removed, place);
+                    let (attempt, loss) = self.rewrite(&rewrite, &gaps, false)?;
+                    Some((rewrite, gaps, attempt, loss))
+                };
+                let mut written = write(rewrite.clone());
                 for simpler in [
                     Rewrite::leave_spaces,
                     Rewrite::split_code,
@@ -913,11 +689,7 @@ impl Section {
                 ] {
                     let has_loss = |(.., loss): &(_, _, _, Loss)| *loss != Loss::default();
                     if written.as_ref().is_none_or(has_loss) {
-                        let simpler = rewrites.iter().filter_map(|(rewrite, removed)| {
-                            Some((simpler(rewrite)?, removed.clone()))
-                        });
-                        let simpler: Vec<_> = simpler.collect();
-                        let other = simpler.iter().find_map(write);
+                        let other = simpler(rewrite).and_then(write);
                         let all = written.into_iter().chain(other);
                         written = all.min_by_key(|(.., loss)| *loss);
                     }
@@ -928,85 +700,56 @@ impl Section {
         };
 
         let substitution = match typed {
-            Typed::Text(key) if mode == ViewMode::Hidden => self.finish(&rewrite, &gaps, key),
+            Typed::Text(key) if mode == ViewMode::Hidden => {
+                self.finish(&rewrite, &gaps, key, &literal)
+            }
             _ => None,
         };
-        let last = rewrite.near.end.checked_sub(1);
+        let last = rewrite.plan.typed.end.checked_sub(1);
         let cursor = last.and_then(|last| literal.atoms.get(last).cloned());
         let substitution = substitution.map(|(finished, cursor)| {
-            let edits = edits(&literal.written, &finished, rewrite.draft.source.start);
+            let edits = edits(&literal.written, &finished, rewrite.source.start);
             (edits, cursor)
         });
+        let start = rewrite.source.start + rewrite.frame.lead.len();
+        let edits = rewrite.edits(&self.text, &literal.written)?;
+        if !self.leaves_unchanged(rewrite.plan, &edits) {
+            return None;
+        }
         Some(Replacement {
-            edits: rewrite.edits(&self.text, &literal.written)?,
-            cursor: cursor.map_or(rewrite.draft.source.start, |atom| atom.end),
+            edits,
+            cursor: cursor.map_or(start, |atom| atom.end),
             substitution,
             formats: Some(formats),
         })
     }
 
-    /// What a region should show once something is typed there, and which atoms that removes.
-    fn rewrite_with(
-        &self,
-        region: Range<usize>,
-        range: &Range<usize>,
-        typed: Typed<'_>,
-        stop: Stop,
-    ) -> Option<(Rewrite, Range<usize>)> {
-        let draft = self.inline(&region)?;
-        let mut removed = draft.index_at(range.start)..draft.index_at(range.end);
-        // Spaces that don't show go with the line break before them.
-        let last = removed
-            .clone()
-            .last()
-            .and_then(|last| draft.atoms.get(last));
-        if last.is_some_and(Atom::is_break) {
-            let rest = draft.atoms.iter().skip(removed.end);
-            removed.end += rest.take_while(|atom| atom.is_hidden).count();
-        }
-        let new = |kind, text: String| Atom::new(kind, text, stop.formats, stop.link);
-        let atoms: Vec<Atom> = match typed {
-            Typed::Nothing => Vec::new(),
-            Typed::Text(text) => text
-                .chars()
-                .map(|character| new(AtomKind::Text, character.into()))
-                .collect(),
-            Typed::LineBreak(text) => vec![new(AtomKind::LineBreak, text.into())],
-        };
-        let near = removed.start..removed.start + atoms.len();
-        let mut wanted = draft.clone();
-        wanted.replace(removed.clone(), atoms);
-        if self.is_one_line(self.blocks_in(range).start) {
-            wanted.end_block_at_line_break(near.start);
-        }
-        let spaces = if typed.is_blank() {
-            near.start..near.start
-        } else {
-            wanted.continue_through_spaces(near.start, stop.formats)
-        };
-        let removes_break = draft.atoms.get(removed.clone())?.iter().any(Atom::is_break);
-        let keeps_blocks = !matches!(typed, Typed::LineBreak(_))
-            && !removes_break
-            && !draft.is_on_blank_line(removed.start)
-            && !wanted.is_on_blank_line(near.start);
-        let rewrite = Rewrite {
-            region,
-            draft,
-            wanted,
-            near,
-            spaces,
-            code_lost: 0,
-            splits_code: false,
-            keeps_blocks,
-        };
-        Some((rewrite, removed))
+    /// Whether some edits leave the text of the blocks alone that a plan only has because they are
+    /// beside the ones that change.
+    fn leaves_unchanged(&self, plan: &Plan, edits: &Edits) -> bool {
+        let unchanged = plan.unchanged();
+        let blocks = unchanged.filter_map(|index| self.blocks.get(index));
+        let mut sources = blocks.map(|block| &block.source);
+        sources.all(|source| {
+            let is_outside = |(range, _): &(Range<usize>, String)| {
+                range.end <= source.start || source.end <= range.start
+            };
+            edits.iter().all(is_outside)
+        })
     }
 
     /// The markdown as it was typed, if that makes the parser read what ends at the cursor as
     /// formatting, a link or something else that hides its symbols. Also returns the cursor.
-    fn finish(&self, rewrite: &Rewrite, gaps: &[String], key: &str) -> Option<(Written, usize)> {
+    fn finish(
+        &self,
+        rewrite: &Rewrite<'_>,
+        gaps: &[String],
+        key: &str,
+        literal: &Attempt,
+    ) -> Option<(Written, usize)> {
+        let typed = &rewrite.plan.typed;
         let wanted = &rewrite.wanted;
-        let last = rewrite.near.end.checked_sub(1)?;
+        let last = typed.end.checked_sub(1)?;
         if !matches!(key.as_bytes(), [key] if key.is_ascii_punctuation())
             || wanted.atoms.get(last)?.is_code()
         {
@@ -1019,13 +762,13 @@ impl Section {
                 atom.is_some_and(|atom| atom.shown == key && !atom.is_code())
             };
             let run_before = |end: usize| (0..end).rev().take_while(is_key).count();
-            let close = run_before(rewrite.near.end);
-            let mut end = rewrite.near.end - close;
+            let close = run_before(typed.end);
+            let mut end = typed.end - close;
             while run_before(end) != close {
                 end = end.checked_sub(run_before(end).max(1))?;
             }
             bare.extend(end - close..end);
-            bare.extend(rewrite.near.end - close..rewrite.near.end);
+            bare.extend(typed.end - close..typed.end);
         }
         let written = rewrite.write_with(gaps, |index, atom| {
             if bare.contains(&index) {
@@ -1035,8 +778,11 @@ impl Section {
             }
         });
         let after = self.with_region(rewrite, &written);
-        let blocks = self.changed_blocks(rewrite, &after, true)?;
-        let actual = Inline::new(&after.text, after.blocks.get(blocks)?)?;
+        let blocks = self.blocks_in_region(rewrite, &after, &written)?;
+        if !blocks.iter().map(shape).eq(literal.blocks.iter().cloned()) {
+            return None;
+        }
+        let actual = Inline::new(&after.text, &blocks)?;
         let cursor = rewrite.in_section(written.atoms.get(last)?.as_ref()?)?.end;
         let start = after.construct_before(cursor)?;
         let is_first = |atom: &Option<Range<usize>>| {
@@ -1050,11 +796,11 @@ impl Section {
             .is_some_and(|before| before.shown == key);
         let shorter = wanted.atoms.len().checked_sub(actual.atoms.len())?;
         let is_only_change = (0..first).all(|index| is_same_atom(wanted, index, &actual, index))
-            && (rewrite.near.end..wanted.atoms.len()).all(|index| {
+            && (typed.end..wanted.atoms.len()).all(|index| {
                 let moved = index.checked_sub(shorter);
                 moved.is_some_and(|moved| is_same_atom(wanted, index, &actual, moved))
             });
-        let is_done = shorter > 0 && actual.index_at(cursor) + shorter == rewrite.near.end;
+        let is_done = shorter > 0 && actual.index_at(cursor) + shorter == typed.end;
         (is_done && !is_half_done && is_only_change).then_some((written, cursor))
     }
 
@@ -1080,11 +826,11 @@ impl Section {
     /// further away get in the way, it writes everything in the region again.
     fn rewrite(
         &self,
-        rewrite: &Rewrite,
+        rewrite: &Rewrite<'_>,
         gaps: &[String],
         is_exact: bool,
     ) -> Option<(Attempt, Loss)> {
-        let stretch = rewrite.wanted.formatted_stretch(&rewrite.near);
+        let stretch = rewrite.wanted.formatted_stretch(&rewrite.plan.added);
         let everything = 0..rewrite.wanted.atoms.len();
         let mut stretches = [stretch, everything].into_iter();
         stretches.find_map(|stretch| self.rewrite_stretch(rewrite, gaps, stretch, is_exact))
@@ -1094,7 +840,7 @@ impl Section {
     /// symbols, they get a backslash.
     fn rewrite_stretch(
         &self,
-        rewrite: &Rewrite,
+        rewrite: &Rewrite<'_>,
         gaps: &[String],
         stretch: Range<usize>,
         is_exact: bool,
@@ -1102,7 +848,7 @@ impl Section {
         let placed = symbols::place(
             &rewrite.wanted,
             &stretch,
-            &rewrite.near,
+            &rewrite.plan.typed,
             is_exact,
             rewrite.splits_code,
         )?;
@@ -1167,9 +913,21 @@ impl Section {
         Some((found, loss))
     }
 
-    fn with_region(&self, rewrite: &Rewrite, written: &Written) -> Self {
+    fn with_edits(&self, edits: &Edits) -> Self {
+        let mut text = String::new();
+        let mut end = 0;
+        for (range, new) in edits {
+            text.push_str(self.text.get(end..range.start).unwrap_or(""));
+            text.push_str(new);
+            end = range.end;
+        }
+        text.push_str(self.text.get(end..).unwrap_or(""));
+        Self::new(text)
+    }
+
+    fn with_region(&self, rewrite: &Rewrite<'_>, written: &Written) -> Self {
         let part = |range: Range<usize>| self.text.get(range).unwrap_or("");
-        let source = &rewrite.draft.source;
+        let source = &rewrite.source;
         Self::new(
             [
                 part(0..source.start),
@@ -1186,15 +944,16 @@ impl Section {
     /// HTML and math look the same as text, but only what the writer typed can turn text into them.
     fn attempt(
         &self,
-        rewrite: &Rewrite,
+        rewrite: &Rewrite<'_>,
         wanted: &Inline,
         written: Written,
         can_become_literal: bool,
     ) -> Result<Attempt, Vec<usize>> {
         let after = self.with_region(rewrite, &written);
         let find_atoms = || {
-            let blocks = self.changed_blocks(rewrite, &after, rewrite.keeps_blocks)?;
-            let actual = Inline::new(&after.text, after.blocks.get(blocks)?)?;
+            let blocks = self.blocks_in_region(rewrite, &after, &written)?;
+            let actual = Inline::new(&after.text, &blocks)?;
+            let actual = rewrite.without_padding(actual, &written);
             let is_same = wanted.atoms.len() == actual.atoms.len()
                 && (0..wanted.atoms.len()).all(|index| {
                     let becomes_literal = || {
@@ -1205,12 +964,18 @@ impl Section {
                     };
                     is_same_atom(wanted, index, &actual, index)
                         && (can_become_literal || !becomes_literal())
-                });
+                })
+                && self.has_pieces(rewrite, &actual, &after, &blocks);
             let atoms = actual.atoms.into_iter().map(|atom| atom.source);
-            is_same.then(|| atoms.collect::<Option<Vec<_>>>())?
+            let atoms = is_same.then(|| atoms.collect::<Option<Vec<_>>>())??;
+            Some((atoms, blocks.iter().map(shape).collect()))
         };
-        if let Some(atoms) = find_atoms() {
-            return Ok(Attempt { written, atoms });
+        if let Some((atoms, blocks)) = find_atoms() {
+            return Ok(Attempt {
+                written,
+                atoms,
+                blocks,
+            });
         }
         let is_misread = |index: &usize| {
             let Some(atom) = wanted.atoms.get(*index) else {
@@ -1238,39 +1003,171 @@ impl Section {
         Err((0..wanted.atoms.len()).filter(is_misread).collect())
     }
 
-    /// Which blocks of the text after a change come from the region. Returns `None` if the change
-    /// reached other blocks, or turned the region into something it shouldn't.
-    fn changed_blocks(
+    /// The blocks that some markdown makes of a region, without the blank lines that the frame adds.
+    /// Returns `None` if any other block changes.
+    fn blocks_in_region(
         &self,
-        rewrite: &Rewrite,
+        rewrite: &Rewrite<'_>,
         after: &Self,
-        keeps_blocks: bool,
-    ) -> Option<Range<usize>> {
-        let region = &rewrite.region;
+        written: &Written,
+    ) -> Option<Vec<Block>> {
+        let region = &rewrite.plan.region;
+        let plan = rewrite.plan;
+        let starts_below =
+            |container: &Container| self.starts_in_piece(plan, plan.pieces.len(), container);
+        if !self.is_rest_same(region, after, starts_below) {
+            return None;
+        }
         let blocks_after = self.blocks.len().checked_sub(region.end)?;
         let end = after.blocks.len().checked_sub(blocks_after)?;
         let changed = after.blocks.get(region.start..end)?;
-        let old = self.blocks.get(region.clone())?;
-        let can_have = |new: &Block| {
-            is_cell(new) == old.iter().any(is_cell)
-                && old.iter().any(|old| starts_with_containers(old, new))
+        let frame = rewrite.frame;
+        let atoms = frame.blank_breaks.iter();
+        let breaks = atoms.filter_map(|index| written.atoms.get(*index)?.clone());
+        let length = written.text.len();
+        let before = frame.has_blank_before.then_some(0..frame.lead.len());
+        let after = frame
+            .has_blank_after
+            .then_some(length - frame.trail.len()..length);
+        let symbols = breaks.chain(before).chain(after);
+        let symbols: Vec<Range<usize>> = symbols
+            .filter_map(|symbols| rewrite.in_section(&symbols))
+            .collect();
+        let is_added = |block: &Block| {
+            block.kind == BlockKind::Blank
+                && symbols.iter().any(|symbols| {
+                    symbols.start <= block.source.start && block.source.end <= symbols.end
+                })
         };
-        if !changed
+        let blocks: Vec<Block> = changed
             .iter()
-            .all(|new| new.holds_formatting() && can_have(new))
-        {
-            return None;
+            .filter(|block| !is_added(block))
+            .cloned()
+            .collect();
+        (blocks.len() + symbols.len() == changed.len()).then_some(blocks)
+    }
+
+    /// Whether the blocks outside a region are the same in other markdown. The first one below has
+    /// to start the list items and quotes it's in if `starts_below` says so.
+    fn is_rest_same(
+        &self,
+        region: &Range<usize>,
+        after: &Self,
+        starts_below: impl Fn(&Container) -> bool,
+    ) -> bool {
+        let same = || {
+            let blocks_after = self.blocks.len().checked_sub(region.end)?;
+            let end = after.blocks.len().checked_sub(blocks_after)?;
+            let before = self.blocks.get(..region.start)?.iter();
+            let rest = self.blocks.get(region.end..)?;
+            let next = self.next_shown(region.end);
+            let below = self
+                .blocks
+                .get(next)
+                .map_or(&[][..], |block| &block.containers);
+            let place = end + next - region.end;
+            let containers = after.blocks.get(place);
+            let containers = containers.map_or(&[][..], |block| &block.containers);
+            let mut pairs = below.iter().zip(containers);
+            Some(
+                region.start <= end
+                    && before.zip(&after.blocks).all(is_same_block)
+                    && rest.iter().zip(after.blocks.get(end..)?).all(is_same_block)
+                    && pairs.all(|(old, new)| starts_below(old) == after.starts_at(place, new)),
+            )
+        };
+        same().unwrap_or(false)
+    }
+
+    /// The first block from some place on that isn't a blank line.
+    fn next_shown(&self, index: usize) -> usize {
+        let rest = self.blocks.iter().skip(index);
+        index + rest.take_while(|block| is_blank(block)).count()
+    }
+
+    /// Whether some blocks are what a plan says.
+    fn has_pieces(
+        &self,
+        rewrite: &Rewrite<'_>,
+        actual: &Inline,
+        after: &Self,
+        blocks: &[Block],
+    ) -> bool {
+        let plan = rewrite.plan;
+        let breaks = plan.wanted.atoms.iter().zip(&actual.atoms);
+        let breaks = breaks.filter(|(wanted, _)| wanted.kind == AtomKind::BlockBreak);
+        let joined: Vec<bool> = breaks
+            .map(|(_, line_break)| line_break.kind != AtomKind::BlockBreak)
+            .collect();
+        let is_joined = |index: usize| joined.get(index).copied().unwrap_or(false);
+        let mut blocks = blocks.iter();
+        let mut current = blocks.next();
+        let is_right = plan.pieces.iter().enumerate().all(|(index, piece)| {
+            let is_joined_above = index.checked_sub(1).is_some_and(is_joined);
+            if index > 0 && !is_joined_above {
+                current = blocks.next();
+            }
+            // A line with nothing but symbols on it is still part of its block.
+            let is_line = piece.is_blank()
+                && is_joined(index)
+                && (piece.is_old_line || rewrite.can_have_symbols);
+            current.is_some_and(|block| {
+                is_line || self.is_piece(plan, index, is_joined_above, after, block)
+            })
+        });
+        is_right && blocks.next().is_none()
+    }
+
+    /// `is_joined` says whether the piece is in the same block as the one above.
+    fn is_piece(
+        &self,
+        plan: &Plan,
+        index: usize,
+        is_joined: bool,
+        after: &Self,
+        block: &Block,
+    ) -> bool {
+        let Some(piece) = plan.pieces.get(index) else {
+            return false;
+        };
+        if is_joined && !piece.can_join {
+            return false;
         }
-        let before = self.blocks.get(..region.start)?.iter();
-        let rest = self.blocks.get(region.end..)?.iter();
-        let is_rest_same = before.zip(&after.blocks).all(is_same_block)
-            && rest.zip(after.blocks.get(end..)?).all(is_same_block);
-        let is_kept = old.len() == changed.len()
-            && old
-                .iter()
-                .zip(changed)
-                .all(|(old, new)| is_same_kind(old, new));
-        (is_rest_same && (is_kept || !keeps_blocks)).then_some(region.start..end)
+        if piece.kind == BlockKind::Blank {
+            return is_joined || is_blank(block);
+        }
+        if !is_kind(&piece.kind, &block.kind) {
+            return false;
+        }
+        let place = after
+            .blocks
+            .partition_point(|before| before.source.start < block.source.start);
+        let starts = |container: &Container| after.starts_at(place, container);
+        let has_same_number = piece.is_changed && !piece.is_new;
+        let is_part_of = |containers: &[Container]| {
+            containers.len() >= block.containers.len()
+                && containers
+                    .iter()
+                    .zip(&block.containers)
+                    .all(|(first, second)| is_container(&first.kind, &second.kind, has_same_number))
+        };
+        if piece.is_new {
+            let mut containers = block.containers.iter();
+            let has_marker = containers.any(|container| has_marker(container) && starts(container));
+            let mut beside = self.containers_beside(plan, index);
+            return is_joined || !has_marker && beside.any(is_part_of);
+        }
+        let mut pairs = piece.containers.iter().zip(&block.containers);
+        let starts_piece = |container: &Container| self.starts_in_piece(plan, index, container);
+        let mut containers = piece.containers.iter();
+        if is_joined && containers.any(|container| has_marker(container) && starts_piece(container))
+        {
+            return false;
+        }
+        is_part_of(&piece.containers)
+            && (piece.can_leave || piece.containers.len() == block.containers.len())
+            && (is_joined
+                || pairs.all(|(wanted, container)| starts_piece(wanted) == starts(container)))
     }
 
     /// Whether every character in a range that can have a format has it. Returns `None` if none
@@ -1333,16 +1230,9 @@ impl Section {
             }
             let mut wanted = draft.clone();
             wanted.set_format(&atoms, format, is_on);
-            let rewrite = Rewrite {
-                region: index..index + 1,
-                draft,
-                wanted,
-                near: atoms.clone(),
-                spaces: atoms.end..atoms.end,
-                code_lost: 0,
-                splits_code: false,
-                keeps_blocks: true,
-            };
+            let plan = self.plan_to_format(index..index + 1, wanted, atoms.clone())?;
+            let frame = self.frame(&plan, Symbols::Left, &[], &[]);
+            let rewrite = self.rewrite_in(&plan, &frame);
             let gaps = rewrite.gaps(&self.text, &(0..0), 0);
             let (attempt, _) = self.rewrite(&rewrite, &gaps, true)?;
             let (removed, added) = length(&edits);
@@ -1361,15 +1251,35 @@ impl Section {
     }
 }
 
-impl Rewrite {
+impl Rewrite<'_> {
+    /// Leaves out the spaces that the frame has on a blank line, or after the marker of a list item.
+    fn without_padding(&self, mut inline: Inline, written: &Written) -> Inline {
+        let breaks = self.wanted.atoms.iter().zip(&written.atoms);
+        let breaks = breaks.filter(|(atom, _)| atom.kind == AtomKind::BlockBreak);
+        let leads = breaks.map(|(_, line_break)| line_break.clone());
+        let leads = [Some(0..self.frame.lead.len())].into_iter().chain(leads);
+        let pieces = self.plan.pieces.iter().zip(leads);
+        let padded = pieces.filter(|(piece, _)| self.frame.is_wide || piece.is_blank());
+        let padded = padded.filter_map(|(_, lead)| self.in_section(&lead?));
+        let padded: Vec<Range<usize>> = padded.collect();
+        inline.atoms.retain(|atom| {
+            let is_in = |lead: &Range<usize>| {
+                let source = atom.source.as_ref();
+                source.is_some_and(|source| lead.start <= source.start && source.end <= lead.end)
+            };
+            !atom.is_hidden || !padded.iter().any(is_in)
+        });
+        inline
+    }
+
     /// The same without formatting on the spaces before the change.
     fn leave_spaces(&self) -> Option<Self> {
-        if self.spaces.is_empty() {
+        if self.plan.spaces.is_empty() {
             return None;
         }
         let mut simpler = self.clone();
-        let spaces = simpler.wanted.atoms.iter_mut().skip(self.spaces.start);
-        for atom in spaces.take(self.spaces.len()) {
+        let spaces = simpler.wanted.atoms.iter_mut().skip(self.plan.spaces.start);
+        for atom in spaces.take(self.plan.spaces.len()) {
             atom.formats = Formats::default();
         }
         Some(simpler)
@@ -1382,8 +1292,8 @@ impl Rewrite {
             .wanted
             .atoms
             .iter()
-            .skip(self.near.start)
-            .take(self.near.len());
+            .skip(self.plan.typed.start)
+            .take(self.plan.typed.len());
         near.any(Atom::is_code).then(|| Self {
             splits_code: true,
             ..self.clone()
@@ -1393,8 +1303,11 @@ impl Rewrite {
     /// The same with the new atoms outside the code around them, where a backslash works.
     fn leave_code(&self) -> Option<Self> {
         let mut simpler = self.clone();
-        let atoms = simpler.wanted.atoms.iter_mut().skip(self.near.start);
-        for atom in atoms.take(self.near.len()).filter(|atom| atom.is_code()) {
+        let atoms = simpler.wanted.atoms.iter_mut().skip(self.plan.typed.start);
+        for atom in atoms
+            .take(self.plan.typed.len())
+            .filter(|atom| atom.is_code())
+        {
             atom.formats = atom.formats.without(Format::Code);
             simpler.code_lost += 1;
         }
@@ -1405,12 +1318,9 @@ impl Rewrite {
     ///
     /// New atoms go at `place`. What was around the removed ones stays.
     fn gaps(&self, text: &str, removed: &Range<usize>, place: usize) -> Vec<String> {
-        let source = &self.draft.source;
-        let sources = self
-            .draft
-            .atoms
-            .iter()
-            .filter_map(|atom| atom.source.clone());
+        let draft = &self.plan.draft;
+        let source = &draft.source;
+        let sources = draft.atoms.iter().filter_map(|atom| atom.source.clone());
         let mut end = source.start;
         let mut gaps: Vec<Range<usize>> = Vec::new();
         for source in sources.chain(std::iter::once(source.end..source.end)) {
@@ -1426,7 +1336,7 @@ impl Rewrite {
         let after = changed
             .iter()
             .map(|gap| part(gap.start.max(place).min(gap.end)..gap.end));
-        let new = removed.end + self.wanted.atoms.len() - self.draft.atoms.len();
+        let new = removed.end + self.wanted.atoms.len() - draft.atoms.len();
         let count = new.saturating_sub(removed.start);
         let mut around: Vec<String> = vec![String::new(); count + 1];
         if let Some(first) = around.first_mut() {
@@ -1456,7 +1366,7 @@ impl Rewrite {
 
     fn write_with(&self, gaps: &[String], text_of: impl Fn(usize, &Atom) -> String) -> Written {
         let mut written = Written {
-            text: String::new(),
+            text: self.frame.lead.clone(),
             atoms: Vec::with_capacity(self.wanted.atoms.len()),
         };
         let mut atoms = self.wanted.atoms.iter().enumerate();
@@ -1475,28 +1385,26 @@ impl Rewrite {
             }
             written.atoms.push(Some(start..written.text.len()));
         }
+        written.text.push_str(&self.frame.trail);
         written
     }
 
     fn in_section(&self, range: &Range<usize>) -> Option<Range<usize>> {
-        let start = self.draft.source.start;
+        let start = self.source.start;
         Some(start.checked_add(range.start)?..start.checked_add(range.end)?)
     }
 
     fn edits(&self, text: &str, written: &Written) -> Option<Edits> {
-        let source = &self.draft.source;
+        let start = self.source.start;
         let in_region = |atom: &Atom| {
             let source = atom.source.as_ref()?;
-            Some(
-                source.start.checked_sub(self.draft.source.start)?
-                    ..source.end.checked_sub(self.draft.source.start)?,
-            )
+            Some(source.start.checked_sub(start)?..source.end.checked_sub(start)?)
         };
         let draft = Written {
-            text: text.get(source.clone())?.into(),
+            text: text.get(self.source.clone())?.into(),
             atoms: self.wanted.atoms.iter().map(in_region).collect(),
         };
-        Some(edits(&draft, written, source.start))
+        Some(edits(&draft, written, start))
     }
 }
 
@@ -1578,173 +1486,6 @@ fn character_beside(inline: &Inline, place: usize, is_before: bool) -> Option<Ra
     range
 }
 
-fn replaced(text: &str, range: &Range<usize>, new: &str) -> String {
-    let before = text.get(..range.start).unwrap_or("");
-    let after = text.get(range.end..).unwrap_or("");
-    [before, new, after].concat()
-}
-
-/// Several edits, each to the text as the ones before it leave it.
-struct Steps {
-    section: Section,
-    /// All of them as edits to the text at the start.
-    edits: Edits,
-}
-
-impl Steps {
-    fn new(section: &Section) -> Self {
-        Self {
-            section: Section::new(section.text.clone()),
-            edits: Vec::new(),
-        }
-    }
-
-    fn edit(&mut self, range: Range<usize>, text: &str) {
-        self.section = Section::new(replaced(&self.section.text, &range, text));
-        self.edits = combined(std::mem::take(&mut self.edits), range, text);
-    }
-
-    /// Removes the blocks that text can't join and that are selected whole. Text beside them stays
-    /// apart from what's left. Returns what's still selected.
-    fn remove_whole_blocks(
-        &mut self,
-        mut selected: Range<usize>,
-        is_deleted: bool,
-    ) -> Option<Range<usize>> {
-        while let Some(index) = self.section.whole_block(&selected) {
-            let source = self.section.whole_source(index, &selected)?;
-            let is_first = source.start <= selected.start;
-            let is_text = |block: &&Block| block.kind != BlockKind::Blank;
-            let mut blocks = self.section.blocks.iter();
-            let above = blocks
-                .clone()
-                .rfind(|block| block.source.end < source.start);
-            let below = blocks.find(|block| source.end < block.source.start);
-            let has_above = is_first && !is_deleted && above.as_ref().is_some_and(is_text);
-            let has_below = below.as_ref().is_some_and(is_text);
-            let line_break = self.section.line_ending_beside(index);
-            let line = line_break.repeat(usize::from(has_above) + usize::from(has_below));
-            let place = source.start + if has_above { line_break.len() } else { 0 };
-            if is_first {
-                selected.start = place;
-            }
-            selected.end = if source.end < selected.end {
-                selected.end + line.len() - source.len()
-            } else {
-                place
-            };
-            self.edit(source, &line);
-        }
-        Some(selected)
-    }
-
-    /// Removes the selected text of every block but the first, if text can't join all of them.
-    /// Returns what's still selected.
-    fn remove_later_parts(
-        &mut self,
-        mut selected: Range<usize>,
-        is_deleted: bool,
-    ) -> Option<Range<usize>> {
-        let blocks = self.section.blocks_in(&selected);
-        if self
-            .section
-            .blocks
-            .get(blocks.clone())?
-            .iter()
-            .all(can_join)
-        {
-            return Some(selected);
-        }
-        let first = blocks.start;
-        for index in blocks.rev() {
-            let section = &self.section;
-            let block = section.blocks.get(index)?;
-            let is_whole = section.whole_source(index, &selected).is_some();
-            let can_go = can_join(block) && is_whole && (is_deleted || index > first);
-            let room = inline::room(&section.text, block);
-            if let Some(line) = section.without_line(index).filter(|_| can_go) {
-                selected.start = selected.start.min(line.start);
-                selected.end = selected.end.max(line.end) - line.len();
-                self.edit(line, "");
-                if index == first {
-                    selected.end = selected.start;
-                }
-                continue;
-            }
-            let part = selected.start.max(room.start)..selected.end.min(room.end);
-            if index == first {
-                let cursor = selected.start;
-                selected = if part.start < part.end {
-                    part
-                } else {
-                    cursor..cursor
-                };
-            } else if part.start < part.end {
-                let rest = section.replace(part, Typed::Nothing, ViewMode::Hidden, None);
-                self.apply(rest.edits);
-            }
-        }
-        Some(selected)
-    }
-
-    /// The ranges refer to the text before all of these edits.
-    fn apply(&mut self, edits: Edits) {
-        for (range, text) in edits.into_iter().rev() {
-            self.edit(range, &text);
-        }
-    }
-
-    fn finish(mut self, last: Replacement) -> Replacement {
-        self.apply(last.edits);
-        Replacement {
-            edits: self.edits,
-            ..last
-        }
-    }
-}
-
-/// Adds an edit to others that come before it. Its range refers to the text after them.
-fn combined(edits: Edits, range: Range<usize>, text: &str) -> Edits {
-    let mut before = Vec::new();
-    let mut after = Vec::new();
-    // What the edits up to each end of the range added and removed.
-    let (mut start, mut end) = ((0, 0), (0, 0));
-    let mut merged = (None, None);
-    let mut shift = (0, 0);
-    for (old, new) in edits {
-        let new_start = old.start + shift.0 - shift.1;
-        let new_end = new_start + new.len();
-        shift = (shift.0 + new.len(), shift.1 + old.len());
-        if new_start > range.end {
-            after.push((old, new));
-            continue;
-        }
-        if new_end < range.start {
-            before.push((old, new));
-            (start, end) = (shift, shift);
-            continue;
-        }
-        if new_start <= range.start {
-            let kept = new.get(..range.start - new_start).unwrap_or("");
-            merged.0 = merged.0.or(Some((old.start, kept.to_string())));
-        }
-        if range.end <= new_end {
-            let kept = new.get(range.end - new_start..).unwrap_or("");
-            merged.1 = Some((old.end, kept.to_string()));
-        }
-        end = shift;
-    }
-    let (from, prefix) = merged
-        .0
-        .unwrap_or_else(|| (range.start + start.1 - start.0, String::new()));
-    let (to, suffix) = merged
-        .1
-        .unwrap_or_else(|| (range.end + end.1 - end.0, String::new()));
-    before.push((from..to, [prefix.as_str(), text, suffix.as_str()].concat()));
-    before.extend(after);
-    before
-}
-
 fn plain(range: Range<usize>, typed: Typed<'_>) -> Replacement {
     let text = typed.text();
     Replacement {
@@ -1756,7 +1497,7 @@ fn plain(range: Range<usize>, typed: Typed<'_>) -> Replacement {
 }
 
 /// What typing continues at a place. Only faded mode shows which side of a symbol that is.
-fn stop_at(inline: &Inline, offset: usize, mode: ViewMode) -> Option<Stop> {
+pub(crate) fn stop_at(inline: &Inline, offset: usize, mode: ViewMode) -> Option<Stop> {
     if mode == ViewMode::Faded {
         return inline.stop_at(offset);
     }
@@ -1811,16 +1552,38 @@ fn can_escape(atom: &Atom) -> bool {
         && matches!(atom.text.as_bytes(), [character] if character.is_ascii_punctuation())
 }
 
-fn can_join(block: &Block) -> bool {
-    block.holds_formatting() && !is_cell(block)
+/// Every choice of some places, with the smallest first.
+fn subsets(places: Vec<usize>) -> Vec<Vec<usize>> {
+    let mut subsets: Vec<Vec<usize>> = vec![Vec::new()];
+    for place in places.into_iter().rev() {
+        let more = subsets.iter();
+        let more = more.map(|subset| [&[place], subset.as_slice()].concat());
+        let more: Vec<_> = more.collect();
+        subsets.extend(more);
+    }
+    subsets.sort_by_key(Vec::len);
+    subsets
 }
 
-fn is_cell(block: &Block) -> bool {
-    matches!(block.kind, BlockKind::TableCell { .. })
+fn is_blank(block: &Block) -> bool {
+    block.kind == BlockKind::Blank
 }
 
+/// Whether a block that an edit didn't touch is still the same.
 fn is_same_block((old, new): (&Block, &Block)) -> bool {
-    is_same_kind(old, new)
+    // Whether a blank line is in a list item depends on what's below it, and doesn't show.
+    let shown = |block: &Block| {
+        let containers = block.containers.iter();
+        let shown = containers.filter(|container| !is_blank(block) || !has_marker(container));
+        shown
+            .map(|container| container.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    let (containers, others) = (shown(old), shown(new));
+    let mut same_containers = containers.iter().zip(&others);
+    is_kind(&old.kind, &new.kind)
+        && containers.len() == others.len()
+        && same_containers.all(|(first, second)| is_container(first, second, false))
         && old.spans.len() == new.spans.len()
         && old.spans.iter().zip(&new.spans).all(|(old, new)| {
             old.source.len() == new.source.len()
@@ -1830,51 +1593,38 @@ fn is_same_block((old, new): (&Block, &Block)) -> bool {
         })
 }
 
-/// Whether a block is in some of the same quotes, list items and so on as another, and no others.
-fn starts_with_containers(old: &Block, new: &Block) -> bool {
-    let old = old.containers.iter().map(|container| &container.kind);
-    let new = new.containers.iter().map(|container| &container.kind);
-    new.len() <= old.len() && old.zip(new).all(|(old, new)| old == new)
+fn shape(block: &Block) -> (BlockKind, Vec<ContainerKind>) {
+    let containers = block.containers.iter();
+    let containers = containers.map(|container| container.kind.clone());
+    (block.kind.clone(), containers.collect())
 }
 
-fn is_same_kind(old: &Block, new: &Block) -> bool {
-    old.kind == new.kind
-        && old.containers.len() == new.containers.len()
-        && old
-            .containers
-            .iter()
-            .zip(&new.containers)
-            .all(|(old, new)| old.kind == new.kind)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn combined_edits_do_the_same_as_each_in_turn() {
-        let mut rng = fastrand::Rng::with_seed(1);
-        for _ in 0..2000 {
-            let start: String = (b'a'..=b'j').map(char::from).collect();
-            let mut expected = start.clone();
-            let mut edits = Edits::new();
-            for new in ["", "1", "22", "", "3"] {
-                let from = rng.usize(0..=expected.len());
-                let range = from..rng.usize(from..=expected.len());
-                expected = replaced(&expected, &range, new);
-                edits = combined(edits, range, new);
-            }
-            let mut actual = start;
-            for (range, new) in edits.iter().rev() {
-                actual = replaced(&actual, range, new);
-            }
-            assert_eq!(actual, expected, "{edits:?}");
-            let ends = edits.iter().map(|(range, _)| range.end);
-            let starts = edits.iter().skip(1).map(|(range, _)| range.start);
-            assert!(
-                ends.zip(starts).all(|(end, start)| end <= start),
-                "{edits:?}"
-            );
+/// Whether two blocks are of the same kind. The number of a table's row depends on the ones above
+/// it.
+fn is_kind(first: &BlockKind, second: &BlockKind) -> bool {
+    match (first, second) {
+        (BlockKind::TableCell { column, .. }, BlockKind::TableCell { column: other, .. }) => {
+            column == other
         }
+        _ => first == second,
+    }
+}
+
+/// Whether two containers are of the same kind. The number of a list item can depend on the ones
+/// above it.
+fn is_container(first: &ContainerKind, second: &ContainerKind, has_same_number: bool) -> bool {
+    match (first, second) {
+        (
+            ContainerKind::Item { number, done },
+            ContainerKind::Item {
+                number: other,
+                done: is_other_done,
+            },
+        ) => {
+            done == is_other_done
+                && number.is_some() == other.is_some()
+                && (!has_same_number || number == other)
+        }
+        _ => first == second,
     }
 }

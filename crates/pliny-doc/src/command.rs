@@ -175,7 +175,7 @@ fn section(document: &Document, position: Position) -> Result<Section, EditError
 }
 
 /// Deletes the character before or after the cursor. Where a block's own symbols are in the way, it
-/// deletes those as faded mode would.
+/// deletes one of those.
 fn delete_beside(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
@@ -185,16 +185,15 @@ fn delete_beside(
     let formats = viewpoint.formats;
     if viewpoint.mode == ViewMode::Hidden {
         let section = section(document, cursor)?;
-        if let Some(deletion) = section.delete_beside(cursor.offset, is_before, formats) {
-            return apply(
-                document,
-                viewpoint,
-                cursor,
-                deletion,
-                Vec::new(),
-                Origin::Deleting,
-            );
-        }
+        let deletion = section.delete_beside(cursor.offset, is_before, formats);
+        return apply(
+            document,
+            viewpoint,
+            cursor,
+            deletion,
+            Vec::new(),
+            Origin::Deleting,
+        );
     }
     let range = if is_before {
         (document.previous_character(cursor)?, cursor)

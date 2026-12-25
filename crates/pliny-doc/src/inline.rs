@@ -420,19 +420,6 @@ impl Inline {
         }
     }
 
-    /// Makes the first line break from an atom on, if it's in the same block, the end of the block.
-    pub fn end_block_at_line_break(&mut self, start: usize) {
-        let line_break = self
-            .atoms
-            .iter_mut()
-            .skip(start)
-            .find(|atom| atom.is_break());
-        if let Some(line_break) = line_break {
-            line_break.kind = AtomKind::BlockBreak;
-            line_break.link = None;
-        }
-    }
-
     pub fn set_format(&mut self, atoms: &Range<usize>, format: Format, is_on: bool) {
         let mut atoms = atoms.clone();
         if format == Format::Code && is_on {
@@ -503,17 +490,6 @@ impl Inline {
         })
     }
 
-    /// Whether the line that an atom is in, or would be, has nothing on it but spaces.
-    pub fn is_on_blank_line(&self, atom: usize) -> bool {
-        let before = self.atoms.iter().take(atom).rev();
-        let after = self.atoms.iter().skip(atom);
-        let is_in_line = |atom: &&Atom| !atom.is_break();
-        let mut line = before
-            .take_while(is_in_line)
-            .chain(after.take_while(is_in_line));
-        line.all(Atom::is_space)
-    }
-
     /// The atoms given and the formatted ones that touch them, up to plain text on either side.
     pub fn formatted_stretch(&self, near: &Range<usize>) -> Range<usize> {
         let is_plain = |atom: &Atom| atom.is_plain();
@@ -571,8 +547,9 @@ pub(crate) fn room(text: &str, block: &Block) -> Range<usize> {
     let spaces = tail.len() - tail.trim_start_matches(' ').len();
     let start = block.content.start.min(block.source.start + needed);
     let mut end = block.content.end + spaces.saturating_sub(1);
-    // The spaces in an empty table cell all come before its content.
-    if matches!(block.kind, BlockKind::TableCell { .. }) && block.content.is_empty() {
+    // The spaces in an empty table cell can all come before its content.
+    let is_cell = matches!(block.kind, BlockKind::TableCell { .. });
+    if is_cell && block.content.is_empty() && spaces == 0 {
         end = end.saturating_sub(1).max(start);
     }
     start..end

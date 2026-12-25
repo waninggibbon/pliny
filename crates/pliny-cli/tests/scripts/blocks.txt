@@ -881,3 +881,137 @@ on⟦e
 on⟦⟧o
   - nested
 - three
+⟨script⟩
+typing in the first list item under a paragraph after emptying it
+
+Shopping:
+- ⟦milk⟧
+- eggs
+> edit.backspace
+Shopping:
+
+- ⟦⟧
+- eggs
+> edit.type "tea"
+Shopping:
+
+- tea⟦⟧
+- eggs
+⟨script⟩
+emptying the first line of an underlined heading
+
+Title⟦
+
+⟧more
+===
+
+After
+> edit.backspace
+Title⟦⟧more
+
+After
+⟨script⟩
+a selection from a table cell into the text below
+
+| a | b |
+| - | - |
+| c | d⟦e |
+
+af⟧ter this
+> edit.backspace
+| a | b |
+| - | - |
+| c | d⟦⟧
+
+ter this
+⟨script⟩
+typing in an empty table cell
+
+| a | b |
+| - | - |
+| ⟦⟧ | d |
+> edit.type "x"
+| a | b |
+| - | - |
+| x⟦⟧ | d |
+⟨script⟩
+a selection into code, with a list below that stays as it is
+
+wo⟦rds
+
+```
+one
+tw⟧o
+three
+```
+
+- item
+
+  second
+> edit.backspace
+wo⟦⟧
+```
+o
+three
+```
+
+- item
+
+  second
+⟨script⟩
+a selection from a paragraph into a list item with a second paragraph
+
+on⟦e
+
+- two
+
+  th⟧ree
+
+  four
+- five
+> edit.backspace
+on⟦⟧ree
+
+four
+- five
+⟨script⟩
+a selection across numbered items
+
+1. on⟦e
+2. two
+3. th⟧ree
+4. four
+> edit.backspace
+1. on⟦⟧ree
+4. four
+⟨script⟩
+a selection of a whole numbered item
+
+1. ⟦one
+2. ⟧two
+3. three
+> edit.backspace
+1. ⟦⟧two
+3. three
+⟨script⟩
+deleting the first word of an item keeps the list in it
+
+- **⟦one⟧** two
+  - three
+> edit.backspace
+- ⟦⟧&#32;two
+  - three
+> edit.type "x"
+- **x⟦⟧** two
+  - three
+⟨script⟩
+deleting the first word of an item with symbols on screen
+
+- **⟦one⟧** two
+  - three
+> view.faded
+- **⟦one⟧** two
+  - three
+> edit.backspace
+- **⟦⟧** two
+  - three

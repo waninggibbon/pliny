@@ -338,7 +338,7 @@ fn skip_quote_marker(text: &str, offset: usize) -> Option<usize> {
 }
 
 /// Skips the quote markers and list indentation that start a later line of a block.
-fn skip_line_prefix(text: &str, line_start: usize, containers: &[Container]) -> usize {
+pub(crate) fn skip_line_prefix(text: &str, line_start: usize, containers: &[Container]) -> usize {
     let mut offset = line_start;
     for container in containers {
         match container.kind {
@@ -1102,7 +1102,7 @@ fn line_block(text: &str, line: Range<usize>, open: &[&Container], next: &[Conta
 }
 
 /// Skips the symbols that start a list item or footnote, and the space after them.
-fn skip_item_marker(text: &str, start: usize, kind: &ContainerKind) -> usize {
+pub(crate) fn skip_item_marker(text: &str, start: usize, kind: &ContainerKind) -> usize {
     let after = text.get(start..line_end(text, start)).unwrap_or("");
     let length = match kind {
         ContainerKind::Footnote { .. } => after.find("]:").map_or(0, |length| length + 2),
