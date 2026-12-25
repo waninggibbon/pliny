@@ -5,7 +5,6 @@ use gpui::{
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollEvent,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit::ActionData, div,
-    px,
 };
 use pliny_doc::{
     Command, Document, EditError, Format, Outcome, Position, ScreenPosition, Selection, View,
@@ -82,9 +81,9 @@ pub enum PassageLook {
 /// Shows a document and lets the writer edit it.
 pub struct Editor {
     document: Document,
-    viewpoint: Viewpoint,
+    pub(crate) viewpoint: Viewpoint,
     sections: Vec<Section>,
-    passages: Vec<Passage>,
+    pub(crate) passages: Vec<Passage>,
     pub(crate) tokens: Rc<Tokens>,
     pub(crate) pictures: Pictures,
     pub(crate) layout: Box<dyn TextLayout>,
@@ -114,6 +113,17 @@ pub(crate) struct Composition {
     pub text: String,
     /// The part the input method has selected, in bytes.
     pub selected: Range<usize>,
+    pub replacing: Option<Replacing>,
+}
+
+/// The draft with the selected text that a composition is about to replace.
+///
+/// The editor shows a copy without that text until the composition ends.
+pub(crate) struct Replacing {
+    document: Document,
+    viewpoint: Viewpoint,
+    passages: Vec<Passage>,
+    anchor: Anchor,
 }
 
 /// Replaces a range of the old text with a number of new bytes.
@@ -163,24 +173,18 @@ impl Editor {
         pictures: Pictures,
         cx: &mut Context<Self>,
     ) -> Self {
-        let start = Position {
-            section: 0,
-            offset: 0,
-        };
         let tokens = Rc::new(tokens);
+        let anchor = Anchor::start(&tokens);
         let mut editor = Self {
             document,
-            viewpoint: Viewpoint::new(Selection::cursor(start), mode),
+            viewpoint: Viewpoint::new(Selection::cursor(anchor.position), mode),
             sections: Vec::new(),
             passages: Vec::new(),
             layout: layout.build(&tokens, cx),
             tokens,
             pictures,
             focus: cx.focus_handle(),
-            anchor: Anchor {
-                position: start,
-                top: px(0.),
-            },
+            anchor,
             frame: None,
             is_frame_current: false,
             should_show_cursor: false,
@@ -194,21 +198,41 @@ impl Editor {
         editor
     }
 
+    /// The draft, without any text from an input method that isn't finished.
     pub fn document(&self) -> &Document {
-        &self.document
+        self.replacing()
+            .map_or(&self.document, |replacing| &replacing.document)
     }
 
     pub fn viewpoint(&self) -> &Viewpoint {
-        &self.viewpoint
+        self.replacing()
+            .map_or(&self.viewpoint, |replacing| &replacing.viewpoint)
     }
 
     pub fn passages(&self) -> &[Passage] {
-        &self.passages
+        self.replacing()
+            .map_or(&self.passages, |replacing| &replacing.passages)
     }
 
     pub fn set_passages(&mut self, passages: Vec<Passage>, cx: &mut Context<Self>) {
         self.passages = passages;
+        let composition = self.composition.as_mut();
+        if let Some(replacing) = composition.and_then(|it| it.replacing.as_mut()) {
+            replacing.passages = self.passages.clone();
+            let cursor = replacing.viewpoint.selection().start();
+            for (index, section) in self.sections.iter().enumerate() {
+                if let Some(text) = replacing.document.section_text(index) {
+                    let cursor = offset_in(cursor, index);
+                    let changes = changes(&text, &section.text, cursor);
+                    move_passages(&mut self.passages, index, &changes);
+                }
+            }
+        }
         cx.notify();
+    }
+
+    fn replacing(&self) -> Option<&Replacing> {
+        self.composition.as_ref()?.replacing.as_ref()
     }
 
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
@@ -277,12 +301,7 @@ impl Editor {
             let Some(section) = self.sections.get_mut(index) else {
                 continue;
             };
-            let cursor = if index == cursor.section {
-                cursor.offset
-            } else {
-                0
-            };
-            let changes = changes(&section.text, &text, cursor);
+            let changes = changes(&section.text, &text, offset_in(cursor, index));
             if changes.is_empty() {
                 continue;
             }
@@ -292,15 +311,8 @@ impl Editor {
                 let offset = self.anchor.position.offset;
                 self.anchor.position.offset = follow(&changes, offset, false);
             }
-            for passage in &mut self.passages {
-                if passage.section == index {
-                    let start = follow(&changes, passage.range.start, true);
-                    let end = follow(&changes, passage.range.end, false);
-                    passage.range = start..end.max(start);
-                }
-            }
+            move_passages(&mut self.passages, index, &changes);
         }
-        self.passages.retain(|passage| !passage.range.is_empty());
     }
 
     pub(crate) fn section_count(&self) -> usize {
@@ -569,7 +581,11 @@ impl Editor {
         cx.notify();
     }
 
-    fn on_accessible_selection(&mut self, data: Option<&ActionData>, cx: &mut Context<Self>) {
+    pub(crate) fn on_accessible_selection(
+        &mut self,
+        data: Option<&ActionData>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ActionData::SetTextSelection(selection)) = data else {
             return;
         };
@@ -592,14 +608,65 @@ impl Editor {
         cx.notify();
     }
 
+    /// Types unfinished text into the draft as it is.
     pub(crate) fn finish_composition(&mut self, cx: &mut Context<Self>) {
-        if let Some(composition) = self.composition.take() {
-            self.changed(cx);
-            if !composition.text.is_empty() {
-                self.run_now(&Command::Type(composition.text), cx);
-            }
+        if let Some(text) = self.end_composition(cx)
+            && !text.is_empty()
+        {
+            self.run_now(&Command::Type(text), cx);
         }
     }
+
+    /// Starts showing unfinished text at the cursor, or in place of the selection.
+    pub(crate) fn start_composition(&mut self, cx: &mut Context<Self>) {
+        let replacing = (!self.viewpoint.selection().is_cursor()).then(|| Replacing {
+            document: self.document.clone(),
+            viewpoint: self.viewpoint.clone(),
+            passages: self.passages.clone(),
+            anchor: self.anchor,
+        });
+        if replacing.is_some() {
+            self.run_now(&Command::Delete, cx);
+        }
+        self.composition = Some(Composition {
+            text: String::new(),
+            selected: 0..0,
+            replacing,
+        });
+    }
+
+    /// Takes unfinished text away again, and returns it. The selection it was going to replace
+    /// comes back.
+    pub(crate) fn end_composition(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let composition = self.composition.take()?;
+        if let Some(replacing) = composition.replacing {
+            self.document = replacing.document;
+            self.viewpoint = replacing.viewpoint;
+            self.passages = replacing.passages;
+            self.anchor = replacing.anchor;
+            self.read_sections(cx);
+        }
+        self.changed(cx);
+        Some(composition.text)
+    }
+}
+
+/// Where a place is in one section, or zero if it's in another.
+fn offset_in(position: Position, section: usize) -> usize {
+    if position.section == section {
+        position.offset
+    } else {
+        0
+    }
+}
+
+fn move_passages(passages: &mut Vec<Passage>, section: usize, changes: &[Replaced]) {
+    for passage in passages.iter_mut().filter(|it| it.section == section) {
+        let start = follow(changes, passage.range.start, true);
+        let end = follow(changes, passage.range.end, false);
+        passage.range = start..end.max(start);
+    }
+    passages.retain(|passage| !passage.range.is_empty());
 }
 
 fn needs_frame(editor: &WeakEntity<Editor>, cx: &App) -> bool {
@@ -628,21 +695,23 @@ pub(crate) fn changes(old: &str, new: &str, cursor: usize) -> Vec<Replaced> {
         return Vec::new();
     }
     let same = |(old, new): &(u8, u8)| old == new;
-    let start = old
+    let mut start = old
         .bytes()
         .zip(new.bytes())
         .take(cursor)
         .take_while(same)
         .count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
     let longest_end = old.len().min(new.len()) - start;
     let ends = old.bytes().rev().zip(new.bytes().rev());
-    let end = ends.take(longest_end).take_while(same).count();
-    let old_middle = old.as_bytes().get(start..old.len() - end);
-    let new_middle = new.as_bytes().get(start..new.len() - end);
-    let (old_middle, new_middle) = (
-        old_middle.unwrap_or_default(),
-        new_middle.unwrap_or_default(),
-    );
+    let mut end = ends.take(longest_end).take_while(same).count();
+    while !old.is_char_boundary(old.len() - end) || !new.is_char_boundary(new.len() - end) {
+        end -= 1;
+    }
+    let old_middle = old.get(start..old.len() - end).unwrap_or_default();
+    let new_middle = new.get(start..new.len() - end).unwrap_or_default();
     // Formatting only adds or only removes symbols, and the text between them hasn't changed.
     if let Some(added) = gaps(old_middle, new_middle) {
         let added = added.into_iter().map(|(at, range)| Replaced {
@@ -666,30 +735,33 @@ pub(crate) fn changes(old: &str, new: &str, cursor: usize) -> Vec<Replaced> {
 
 /// The parts of `long` that `short` doesn't have, and where in `short` they would go. Returns
 /// `None` if there are other differences.
-fn gaps(short: &[u8], long: &[u8]) -> Option<Vec<(usize, Range<usize>)>> {
+fn gaps(short: &str, long: &str) -> Option<Vec<(usize, Range<usize>)>> {
     let mut gaps: Vec<(usize, Range<usize>)> = Vec::new();
-    let mut matched = 0;
-    for (index, byte) in long.iter().enumerate() {
-        if short.get(matched) == Some(byte) {
-            matched += 1;
-        } else {
-            match gaps.last_mut() {
-                Some((at, range)) if *at == matched => range.end = index + 1,
-                _ => gaps.push((matched, index..index + 1)),
-            }
+    let mut rest = short.chars();
+    for (index, character) in long.char_indices() {
+        let matched = short.len() - rest.as_str().len();
+        let mut next = rest.clone();
+        if next.next() == Some(character) {
+            rest = next;
+            continue;
+        }
+        let end = index + character.len_utf8();
+        match gaps.last_mut() {
+            Some((at, range)) if *at == matched => range.end = end,
+            _ => gaps.push((matched, index..end)),
         }
     }
-    (matched == short.len()).then_some(gaps)
+    rest.as_str().is_empty().then_some(gaps)
 }
 
 /// Where an offset in the old text is in the new one. `is_after` puts it after text that was added
-/// right there.
+/// right there, but not after text that replaced what followed it.
 pub(crate) fn follow(changes: &[Replaced], offset: usize, is_after: bool) -> usize {
     let mut added = 0;
     let mut removed = 0;
     for change in changes {
         let Range { start, end } = change.range;
-        if offset < start || (offset == start && !is_after) {
+        if offset < start || (offset == start && (!is_after || start < end)) {
             break;
         }
         if offset < end {

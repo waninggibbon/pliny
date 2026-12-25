@@ -18,6 +18,19 @@ pub(crate) struct Anchor {
     pub top: Pixels,
 }
 
+impl Anchor {
+    /// Shows the start of the document.
+    pub fn start(tokens: &Tokens) -> Self {
+        Self {
+            position: Position {
+                section: 0,
+                offset: 0,
+            },
+            top: tokens.page_margin,
+        }
+    }
+}
+
 /// Where everything was put the last time the editor was drawn, measured from the window's corner.
 #[derive(Debug, Default)]
 pub(crate) struct Frame {
@@ -263,6 +276,11 @@ impl Frame {
             row_box.bottom() - (line_height + height) / 2.,
         );
         Some(Bounds::new(corner, size(px(0.), height)))
+    }
+
+    pub fn row_bounds(&self, layout: &dyn TextLayout, place: Place) -> Option<Bounds<Pixels>> {
+        let (piece, _, row) = self.row(layout, place)?;
+        Some(row.bounds + piece.origin)
     }
 
     /// Whether a place is at the end of a row that wraps.

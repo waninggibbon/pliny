@@ -5,7 +5,7 @@ use gpui::{
 };
 use pliny_doc::{Command, Position, Selection};
 
-use crate::editor::{Composition, Editor};
+use crate::editor::Editor;
 
 /// The text an input method sees: the draft from the start of the cursor's line, with unfinished
 /// text in its place.
@@ -82,7 +82,7 @@ fn range_in(text: &str, range: &Range<usize>) -> Range<usize> {
 
 impl Editor {
     fn input_text(&self) -> InputText<'_> {
-        let selection = self.viewpoint().selection();
+        let selection = self.viewpoint.selection();
         let section = selection.start().section;
         let text = self.section_text(section);
         let selected_start = selection.start().offset;
@@ -159,7 +159,7 @@ impl EntityInputHandler for Editor {
             }
             None => middle,
         };
-        let selection = self.viewpoint().selection();
+        let selection = self.viewpoint.selection();
         Some(UTF16Selection {
             range,
             reversed: selection.head < selection.anchor,
@@ -182,14 +182,16 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.composition.take().is_some() {
-            self.changed(cx);
+        if self.end_composition(cx).is_some() {
+            if text.is_empty() {
+                return;
+            }
         } else if let Some(range) = range {
             self.select_units(&range, cx);
         }
         if !text.is_empty() {
             self.run_now(&Command::Type(text.into()), cx);
-        } else if !self.viewpoint().selection().is_cursor() {
+        } else if !self.viewpoint.selection().is_cursor() {
             self.run_now(&Command::Delete, cx);
         }
     }
@@ -202,22 +204,23 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if text.is_empty() {
+            self.end_composition(cx);
+            return;
+        }
         if self.composition.is_none() {
             if let Some(range) = range {
                 self.select_units(&range, cx);
             }
-            if !self.viewpoint().selection().is_cursor() {
-                self.run_now(&Command::Delete, cx);
-            }
+            self.start_composition(cx);
         }
-        let selected = match selected {
-            Some(range) => range_in(text, &range),
-            None => text.len()..text.len(),
-        };
-        self.composition = (!text.is_empty()).then(|| Composition {
-            text: text.into(),
-            selected,
-        });
+        if let Some(composition) = &mut self.composition {
+            composition.text = text.into();
+            composition.selected = match selected {
+                Some(range) => range_in(text, &range),
+                None => text.len()..text.len(),
+            };
+        }
         self.changed(cx);
     }
 

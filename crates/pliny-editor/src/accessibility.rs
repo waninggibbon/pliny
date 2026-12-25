@@ -22,20 +22,20 @@ const LONGEST_RUN: usize = 255;
 /// AccessKit's Mac adapter answers VoiceOver's questions about text from runs like these.
 #[derive(Default)]
 pub(crate) struct TextRuns {
-    runs: Vec<Run>,
+    pub runs: Vec<Run>,
     ids: Vec<NodeId>,
     /// Each end as a run and a number of characters.
-    selection: Option<((usize, usize), (usize, usize))>,
+    pub selection: Option<((usize, usize), (usize, usize))>,
 }
 
-struct Run {
+pub(crate) struct Run {
     section: usize,
     block: usize,
     /// Where the run's text starts in the block's.
     start: usize,
     /// The number of bytes in each character of the block's text.
     lengths: Vec<usize>,
-    node: Option<Node>,
+    pub node: Option<Node>,
 }
 
 /// One character as the screen reader gets it.
@@ -60,9 +60,14 @@ impl TextRuns {
             }
             runs.add_blocks(editor, last.section, last.blocks.end..usize::MAX);
         }
-        let selection = editor.viewpoint().selection();
-        let anchor = runs.place(editor, selection.anchor);
-        let head = runs.place(editor, selection.head);
+        let selection = editor.viewpoint.selection();
+        let is_at_row_end = editor.is_at_row_end;
+        let anchor = runs.place(
+            editor,
+            selection.anchor,
+            is_at_row_end && selection.is_cursor(),
+        );
+        let head = runs.place(editor, selection.head, is_at_row_end);
         runs.selection = anchor.zip(head);
         editor.frame = Some(frame);
         runs
@@ -158,19 +163,29 @@ impl TextRuns {
         }
     }
 
-    /// The run a place in the document is in, and the number of characters before it.
-    fn place(&self, editor: &mut Editor, position: Position) -> Option<(usize, usize)> {
+    /// The run a place in the document is in, and the number of characters before it. Where a row
+    /// wraps, `is_at_row_end` chooses the first of the two rows.
+    fn place(
+        &self,
+        editor: &mut Editor,
+        position: Position,
+        is_at_row_end: bool,
+    ) -> Option<(usize, usize)> {
         let screen = editor.screen_position(position)?;
         let order = (position.section, screen.block, screen.offset);
         let next = self
             .runs
             .partition_point(|run| (run.section, run.block, run.start) <= order);
-        let index = next.checked_sub(1)?;
+        let mut index = next.checked_sub(1)?;
+        if is_at_row_end && self.runs.get(index)?.start == screen.offset && screen.offset > 0 {
+            index = index.checked_sub(1)?;
+        }
         let run = self.runs.get(index)?;
         let mut start = run.start;
         let before = run.lengths.iter().take_while(|length| {
             start += **length;
-            start <= screen.offset
+            // A line break has no length, and the cursor is never after it.
+            **length > 0 && start <= screen.offset
         });
         Some((index, before.count()))
     }

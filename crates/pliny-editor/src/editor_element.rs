@@ -180,7 +180,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PlacedPiece {
-        let mode = self.viewpoint().mode();
+        let mode = self.viewpoint.mode();
         let unfinished = self
             .unfinished()
             .filter(|(section, unfinished)| {
@@ -275,10 +275,12 @@ impl Editor {
 
         let top_gap = first.origin.y - bounds.top() - margin;
         let bottom_gap = bounds.bottom() - margin - last.bottom();
+        let start = Anchor::start(&self.tokens);
+        if is_start && top_gap > px(0.) && self.anchor != start {
+            return Some(start);
+        }
         let mut shift = px(0.);
-        if is_start && top_gap > px(0.) {
-            shift = -top_gap;
-        } else if is_end && bottom_gap > px(0.) {
+        if is_end && bottom_gap > px(0.) {
             shift = if is_start {
                 bottom_gap.min(-top_gap)
             } else {
@@ -286,16 +288,20 @@ impl Editor {
             };
         }
         if shift == px(0.) && self.should_show_cursor {
-            let head = self.viewpoint().selection().head;
+            let head = self.viewpoint.selection().head;
             let Some(cursor) = self.cursor_place(head, frame) else {
                 return Some(Anchor {
                     position: self.piece_start(head)?,
                     top: bounds.size.height / 3.,
                 });
             };
-            let cursor = frame.cursor_bounds(self.layout.as_ref(), cursor, &self.tokens)?;
-            let above = bounds.top() + margin - cursor.top();
-            let below = cursor.bottom() + margin - bounds.bottom();
+            let layout = self.layout.as_ref();
+            let mut seen = frame.row_bounds(layout, cursor)?;
+            if seen.size.height + margin * 2. > bounds.size.height {
+                seen = frame.cursor_bounds(layout, cursor, &self.tokens)?;
+            }
+            let above = bounds.top() + margin - seen.top();
+            let below = seen.bottom() + margin - bounds.bottom();
             if above > px(0.) {
                 shift = above;
             } else if below > px(0.) {
@@ -357,10 +363,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> gpui::Result<()> {
         let tokens = self.tokens.clone();
-        let selection = self.viewpoint().selection();
+        let selection = self.viewpoint.selection();
         let mut underlines = Vec::new();
         for piece in &frame.pieces {
-            for passage in self.passages().to_vec() {
+            for passage in self.passages.clone() {
                 let start = Position {
                     section: passage.section,
                     offset: passage.range.start,
@@ -505,7 +511,7 @@ impl Editor {
                 window.paint_underline(place, part.size.width, &style);
             }
         }
-        let selection = self.viewpoint().selection();
+        let selection = self.viewpoint.selection();
         if !selection.is_cursor() || !self.focus.is_focused(window) {
             return;
         }
