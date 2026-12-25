@@ -5,9 +5,16 @@
 //! cargo run --release --package=pliny-editor --features=self-test --bin=self-test
 //! ```
 //!
-//! It opens windows for about two minutes, and doesn't take the keyboard from the app in front.
+//! It opens windows for about three minutes, and doesn't take the keyboard from the app in front.
+//! The screen has to be unlocked, and nothing may cover the windows. The end says how much
+//! passed.
+//!
+//! A letter's time starts just before the window gets the key event. It's compared with the limits
+//! when GPUI hands the frame to macOS. The time until it's on the screen is shown too, and depends
+//! on when the screen next changes.
+//!
 //! Arguments choose a part of it: `own` or `editor-host`, `hidden` or `faded`, `input` or
-//! `typing`, and `short`, `long` or `sections`.
+//! `typing`, and `short`, `mixed`, `long` or `sections`.
 
 #[cfg(target_os = "macos")]
 mod mac;

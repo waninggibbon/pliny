@@ -1,14 +1,21 @@
 //! Sends the window AppKit events, and asks its view what input methods and screen readers ask.
 //! It all stays inside this process, so macOS doesn't ask for permission and no other app sees it.
 
-use std::{ops::Range, ptr, time::Instant};
+use std::{
+    ops::Range,
+    ptr::{self, NonNull},
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, anyhow, bail};
+use block2::RcBlock;
 use gpui::Window;
 use objc2::{
     class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, Bool, NSObject},
+    runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel},
+    sel,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -17,6 +24,52 @@ const KEY_DOWN: usize = 10;
 const KEY_UP: usize = 11;
 /// What AppKit's `NSNotFound` is.
 const NOT_FOUND: usize = isize::MAX as usize;
+
+#[link(name = "QuartzCore", kind = "framework")]
+unsafe extern "C" {
+    /// The time in seconds on the clock that `presentedTime` uses.
+    safe fn CACurrentMediaTime() -> f64;
+}
+
+/// When each frame was started and when it was displayed.
+static DISPLAYED: Mutex<Vec<(Instant, Instant)>> = Mutex::new(Vec::new());
+
+fn displayed_frames() -> MutexGuard<'static, Vec<(Instant, Instant)>> {
+    DISPLAYED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// When the screen showed the frame that GPUI handed to macOS between these times. `None` if it
+/// hasn't yet.
+pub fn displayed((start, end): (Instant, Instant)) -> Option<Instant> {
+    let frames = displayed_frames();
+    let mut frames = frames.iter();
+    let frame = frames.find(|(started, _)| (start..=end).contains(started));
+    frame.map(|(_, displayed)| *displayed)
+}
+
+/// Overrides `nextDrawable`, which GPUI's renderer calls once for each frame.
+extern "C-unwind" fn next_drawable(layer: &AnyObject, _: Sel) -> *mut AnyObject {
+    let started = Instant::now();
+    // SAFETY: this method is only on the class that `note_displays` makes, whose superclass is a
+    // `CAMetalLayer`. The types are those of `CAMetalLayer` and `MTLDrawable`.
+    unsafe {
+        let superclass = layer.class().superclass().unwrap_or(class!(CAMetalLayer));
+        let drawable: *mut AnyObject = msg_send![super(layer, superclass), nextDrawable];
+        if let Some(drawable) = drawable.as_ref() {
+            let handler = RcBlock::new(move |drawable: NonNull<AnyObject>| {
+                let time: f64 = msg_send![drawable.as_ref(), presentedTime];
+                // It's zero for a frame that was never displayed.
+                if time > 0. {
+                    let ago = Duration::try_from_secs_f64(CACurrentMediaTime() - time);
+                    let displayed = Instant::now().checked_sub(ago.unwrap_or_default());
+                    displayed_frames().extend(displayed.map(|displayed| (started, displayed)));
+                }
+            });
+            let _: () = msg_send![drawable, addPresentedHandler: &*handler];
+        }
+        drawable
+    }
+}
 
 /// GPUI's view, which receives every event and talks to input methods.
 ///
@@ -54,6 +107,41 @@ impl View {
             window: owner.context("the view has no window")?,
             height: f32::from(window.viewport_size().height).into(),
         })
+    }
+
+    /// Makes `displayed` work for this window. GPUI doesn't say when a frame is displayed, so this
+    /// asks its Metal layer.
+    pub fn note_displays(&self) -> anyhow::Result<()> {
+        const NAME: &std::ffi::CStr = c"PlinySelfTestLayer";
+        // SAFETY: the new class has the layout of the layer's own class, and `next_drawable` has the
+        // type of the method it overrides. Only the main thread uses the layer.
+        unsafe {
+            let layer: Option<Retained<NSObject>> = msg_send![&self.view, layer];
+            let layer = layer.context("the view has no layer")?;
+            let is_metal: Bool = msg_send![&layer, isKindOfClass: class!(CAMetalLayer)];
+            if !is_metal.as_bool() {
+                bail!("the view's layer isn't a Metal layer");
+            }
+            let timed = AnyClass::get(NAME).or_else(|| {
+                let mut timed = ClassBuilder::new(NAME, layer.class())?;
+                timed.add_method(
+                    sel!(nextDrawable),
+                    next_drawable as extern "C-unwind" fn(_, _) -> _,
+                );
+                Some(timed.register())
+            });
+            AnyObject::set_class(&layer, timed.context("the class wasn't made")?);
+        }
+        Ok(())
+    }
+
+    /// How many times a second the window's screen can change.
+    pub fn refresh_rate(&self) -> Option<isize> {
+        // SAFETY: the types are those of `NSWindow` and `NSScreen`.
+        unsafe {
+            let screen: Option<Retained<NSObject>> = msg_send![&self.window, screen];
+            Some(msg_send![&screen?, maximumFramesPerSecond])
+        }
     }
 
     /// Presses a key that types `character`. Returns when the window was given the event.

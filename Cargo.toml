@@ -15,6 +15,7 @@ pliny-doc = { path = "crates/pliny-doc" }
 pliny-editor = { path = "crates/pliny-editor" }
 
 anyhow = "1"
+block2 = "0.6"
 fastrand = "2.5"
 gpui = "=0.3.0"
 gpui-base = "=1.1.0"

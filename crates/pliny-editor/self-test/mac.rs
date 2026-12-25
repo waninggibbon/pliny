@@ -17,31 +17,60 @@ use crate::{native, sample};
 const KEYS: usize = 120;
 const TYPED: &str = "the lamp was on and the desk was clear so there was nothing left to do ";
 
+/// What is around the cursor in the draft called `mixed`.
+const MIXED: &str = "\
+| Drawer | Holds | Count |
+|:-------|:-----:|------:|
+| top | hinges | 12 |
+| bottom | the **good** screws | 140 |
+
+```
+top     12
+bottom  140
+```
+
+She set the kettle down beside the drawing.
+
+![A lamp on a bench](lamp.png)
+
+";
+
 struct Draft {
     name: &'static str,
     words: usize,
     sections: usize,
+    middle: &'static str,
     /// How soon 95% of typed letters have to appear.
     limit: Duration,
 }
 
-const DRAFTS: [Draft; 3] = [
+const DRAFTS: [Draft; 4] = [
     Draft {
         name: "short",
         words: 10_000,
         sections: 1,
+        middle: "",
+        limit: Duration::from_millis(8),
+    },
+    Draft {
+        name: "mixed",
+        words: 10_000,
+        sections: 1,
+        middle: MIXED,
         limit: Duration::from_millis(8),
     },
     Draft {
         name: "long",
         words: 150_000,
         sections: 1,
+        middle: "",
         limit: Duration::from_millis(16),
     },
     Draft {
         name: "sections",
         words: 150_000,
         sections: 40,
+        middle: "",
         limit: Duration::from_millis(16),
     },
 ];
@@ -69,12 +98,20 @@ pub fn run() -> anyhow::Result<()> {
     gpui_platform::application().run(move |cx| {
         let activity = native::stay_awake();
         cx.spawn(async move |cx| {
-            let mut problems = 0;
-            let mut report = |name: String, result: anyhow::Result<String>| match result {
-                Ok(result) => println!("ok      {name}: {result}"),
+            describe_run();
+            let (mut passed, mut failed, mut not_tested) = (0, 0, 0);
+            let mut report = |name: String, result: anyhow::Result<Finding>| match result {
+                Ok(Finding::Passed(result)) => {
+                    passed += 1;
+                    println!("ok          {name}: {result}");
+                }
+                Ok(Finding::NotTested(result)) => {
+                    not_tested += 1;
+                    println!("NOT TESTED  {name}: {result}");
+                }
                 Err(problem) => {
-                    problems += 1;
-                    println!("FAILED  {name}: {problem:#}");
+                    failed += 1;
+                    println!("FAILED      {name}: {problem:#}");
                 }
             };
             for (_, layout) in &layouts {
@@ -99,12 +136,36 @@ pub fn run() -> anyhow::Result<()> {
                 }
             }
             drop(activity);
+            println!("\n{passed} passed, {failed} failed and {not_tested} not tested.");
+            if not_tested > 0 {
+                println!("Unlock the screen, leave the windows uncovered and run it again.");
+            }
             // Quitting through AppKit would always end with success.
-            process::exit(i32::from(problems > 0));
+            process::exit(i32::from(failed + not_tested > 0));
         })
         .detach();
     });
     Ok(())
+}
+
+enum Finding {
+    Passed(String),
+    /// What stopped the check, and what it found anyway.
+    NotTested(String),
+}
+
+fn describe_run() {
+    if cfg!(debug_assertions) {
+        println!("This isn't a release build, so the times mean nothing.");
+    }
+    let load = process::Command::new("sysctl")
+        .args(["-n", "vm.loadavg"])
+        .output();
+    let load = match &load {
+        Ok(load) => String::from_utf8_lossy(&load.stdout),
+        Err(error) => format!("unknown ({error})").into(),
+    };
+    println!("Load averages over 1, 5 and 15 minutes: {}\n", load.trim());
 }
 
 #[derive(Clone, Copy)]
@@ -185,6 +246,7 @@ impl TestWindow {
         })?;
         let window = opening.await?;
         let view = window.update(cx, |_, window, _| native::View::new(window))??;
+        view.note_displays()?;
         let mut opened = Self {
             window,
             view,
@@ -248,12 +310,30 @@ impl TestWindow {
         bail!("nothing appeared for two seconds")
     }
 
+    /// When a frame that was handed over between these times was on the screen.
+    async fn displayed(&self, handed_over: (Instant, Instant)) -> Option<Instant> {
+        for _ in 0..25 {
+            let time = native::displayed(handed_over);
+            if time.is_some() {
+                return time;
+            }
+            self.wait(4).await;
+        }
+        None
+    }
+
     fn text(&mut self) -> anyhow::Result<String> {
         let text = self.window.update(&mut self.cx, |editor, _, _| {
             let section = editor.viewpoint().selection().head.section;
             editor.document().section_text(section)
         })?;
         text.context("the section is gone")
+    }
+
+    fn move_cursor(&mut self, offset: usize) -> anyhow::Result<()> {
+        let cursor = Selection::cursor(Position { section: 0, offset });
+        self.window
+            .update(&mut self.cx, |editor, _, cx| editor.select(cursor, cx))
     }
 
     fn run(&mut self, command: &Command) -> anyhow::Result<()> {
@@ -272,19 +352,20 @@ async fn typing(
     mode: ViewMode,
     draft: &Draft,
     cx: &mut AsyncApp,
-) -> anyhow::Result<String> {
-    let text = invented(draft.words / draft.sections);
+) -> anyhow::Result<Finding> {
+    let half = invented(draft.words / draft.sections / 2);
+    let text = [&half, draft.middle, &half].concat();
     let document = || Document::new((0..draft.sections).map(|_| text.as_str()));
-    let middle = text.len() / 2;
-    let offset = text.get(middle..).and_then(|rest| rest.find("kettle"));
+    let offset = text.get(half.len()..).and_then(|rest| rest.find("kettle"));
     let start = Position {
         section: draft.sections / 2,
-        offset: middle + offset.context("the draft has no kettle")?,
+        offset: half.len() + offset.context("the draft has no kettle")?,
     };
     let viewpoint = Viewpoint::new(Selection::cursor(start), mode);
     let mut test = TestWindow::open(layout, document(), &viewpoint, cx).await?;
 
-    let mut appeared = Vec::new();
+    let mut handed_over = Vec::new();
+    let mut displayed = Vec::new();
     let mut worked = Vec::new();
     let mut drew = Vec::new();
     let mut typed = String::new();
@@ -296,8 +377,9 @@ async fn typing(
         let handling = handled.min(draw.0) - sent;
         let mut work = handling + (draw.1 - draw.0);
         if let Some((start, end)) = present {
-            appeared.push(end - sent);
+            handed_over.push(end - sent);
             work += end - start;
+            displayed.extend(test.displayed((start, end)).await.map(|time| time - sent));
         }
         worked.push(work);
         drew.push(draw.1 - draw.0);
@@ -308,6 +390,7 @@ async fn typing(
         test.text()? == inserted(&text, start.offset, &typed)?,
         "the draft doesn't have what was typed. Did someone use the window?"
     );
+    let refresh_rate = test.view.refresh_rate();
     let is_shown = test.is_shown;
     drop(test);
 
@@ -318,18 +401,34 @@ async fn typing(
         shown(percentile(&mut drew, 95)),
         shown(in_document)
     );
-    ensure!(
-        is_shown,
-        "macOS isn't showing the window, so how soon letters appear wasn't tested. {work}"
-    );
-    let late = percentile(&mut appeared, 95);
+    if !is_shown {
+        return Ok(Finding::NotTested(format!(
+            "macOS isn't showing the window, so no letter was displayed. {work}"
+        )));
+    }
+    let late = percentile(&mut handed_over, 95);
+    let on_screen = if displayed.len() == KEYS {
+        format!(
+            "95% were on the screen within {} and half within {}",
+            shown(percentile(&mut displayed, 95)),
+            shown(percentile(&mut displayed, 50))
+        )
+    } else {
+        let count = displayed.len();
+        format!("macOS only said when {count} of {KEYS} were on the screen")
+    };
+    let rate = refresh_rate.map_or("an unknown number of".into(), |rate| rate.to_string());
     let result = format!(
-        "half appeared within {} and 95% within {}. {work}",
-        shown(percentile(&mut appeared, 50)),
+        "GPUI handed 95% of letters to macOS within {} and half within {}. {on_screen}. The screen \
+        changes {rate} times a second. {work}",
         shown(late),
+        shown(percentile(&mut handed_over, 50)),
     );
     ensure!(late <= draft.limit, "over {}: {result}", shown(draft.limit));
-    Ok(result)
+    Ok(Finding::Passed(format!(
+        "within {}: {result}",
+        shown(draft.limit)
+    )))
 }
 
 fn inserted(text: &str, offset: usize, new: &str) -> anyhow::Result<String> {
@@ -429,7 +528,7 @@ async fn input_methods(
     layout: LayoutKind,
     mode: ViewMode,
     cx: &mut AsyncApp,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Finding> {
     let (mut test, offset) = open_sample(layout, mode, cx).await?;
     let cursor = test.view.selected_range().start;
 
@@ -472,10 +571,10 @@ async fn input_methods(
     );
 
     let source = test.view.input_source();
-    Ok(format!(
+    Ok(Finding::Passed(format!(
         "unfinished text, choosing, undoing, giving up and accents work. The keyboard was {}",
         source.as_deref().unwrap_or("unknown")
-    ))
+    )))
 }
 
 /// Asks for the text as VoiceOver would.
@@ -483,7 +582,7 @@ async fn screen_reader(
     layout: LayoutKind,
     mode: ViewMode,
     cx: &mut AsyncApp,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Finding> {
     let (mut test, _) = open_sample(layout, mode, cx).await?;
     test.view.accessible_text();
     test.settle().await?;
@@ -518,5 +617,33 @@ async fn screen_reader(
         text.text().contains("Nobody mindeds"),
         "a typed letter didn't arrive"
     );
-    Ok("the text, the cursor, its row and the place of a letter are right".into())
+
+    test.run(&Command::Undo)?;
+    let line = "The workshop at ";
+    let end = sample::DRAFT.find('\n').context("the sample changed")?;
+    test.move_cursor(end)?;
+    test.settle().await?;
+    let whole = text.text();
+    let cursor = text.selected_range().start;
+    let row = text.string(text.row(cursor));
+    let before: Vec<u16> = whole.encode_utf16().take(cursor).collect();
+    ensure!(
+        row.contains(line) && String::from_utf16_lossy(&before).ends_with(row.trim_end()),
+        "at the end of the first line, the cursor is after {cursor} characters, in the row {row:?}"
+    );
+
+    test.run(&Command::NewLine)?;
+    test.settle().await?;
+    let cursor = text.selected_range().start;
+    let row = text.string(text.row(cursor));
+    let before: Vec<u16> = text.text().encode_utf16().take(cursor).collect();
+    ensure!(
+        row.trim().is_empty() && String::from_utf16_lossy(&before).ends_with('\n'),
+        "on an empty line, the cursor is after {cursor} characters, in the row {row:?}"
+    );
+    Ok(Finding::Passed(
+        "the text, the cursor, its row and the place of a letter are right, also at a line's end \
+        and on an empty line"
+            .into(),
+    ))
 }

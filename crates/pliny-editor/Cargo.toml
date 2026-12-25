@@ -16,6 +16,7 @@ required-features = ["self-test"]
 
 [features]
 self-test = [
+    "dep:block2",
     "dep:gpui_platform",
     "dep:objc2",
     "dep:objc2-foundation",
@@ -33,6 +34,7 @@ unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true, optional = true }
 objc2 = { workspace = true, optional = true }
 objc2-foundation = { workspace = true, optional = true, features = ["NSArray", "NSGeometry", "NSRange", "NSString"] }
 raw-window-handle = { workspace = true, optional = true }
