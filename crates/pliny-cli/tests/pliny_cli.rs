@@ -133,6 +133,7 @@ fn arguments_that_run_nothing_fail() {
         &["random", "--count", "0"],
         &["random", "--count"],
         &["random", "--seeds", "1"],
+        &["random", "--text", "poetry"],
         &["random", "--seed", "18446744073709551615", "--count", "2"],
     ] {
         assert!(
@@ -140,8 +141,13 @@ fn arguments_that_run_nothing_fail() {
             "{arguments:?}"
         );
     }
-    for (seed, count) in [("7", "2"), ("18446744073709551615", "1")] {
-        let output = pliny_cli(&["random", "--seed", seed, "--count", count]).unwrap();
+    for (text, seed, count) in [
+        ("hard", "7", "2"),
+        ("prose", "7", "2"),
+        ("japanese", "18446744073709551615", "1"),
+    ] {
+        let arguments = ["random", "--text", text, "--seed", seed, "--count", count];
+        let output = pliny_cli(&arguments).unwrap();
         assert!(output.status.success(), "{}", error_text(&output));
         let printed = String::from_utf8(output.stdout).unwrap();
         let passed = format!("{count} sequences of random edits passed.\n");

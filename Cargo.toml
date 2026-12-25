@@ -31,3 +31,11 @@ todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
 unwrap_used = "deny"
+
+# The random edits parse the same text many times.
+[profile.dev.package]
+pliny-cli = { opt-level = 2 }
+pliny-doc = { opt-level = 2 }
+pulldown-cmark = { opt-level = 2 }
+ropey = { opt-level = 2 }
+unicode-segmentation = { opt-level = 2 }

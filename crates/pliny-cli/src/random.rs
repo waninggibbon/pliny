@@ -63,6 +63,9 @@ const MARKDOWN: &[&str] = &[
     "`six`",
     "***seven***",
     "**eight *nine***",
+    "[two]",
+    "[two][]",
+    "\n\n[two]: a.md\n\n",
     "[",
     "](a.md)",
     "[ten **eleven**](b.md)",
@@ -89,7 +92,126 @@ const MARKDOWN: &[&str] = &[
     "「重要」",
 ];
 
+const PROSE: &[&str] = &[
+    "the ",
+    "garden ",
+    "was ",
+    "quiet, ",
+    "and ",
+    "nobody ",
+    "spoke. ",
+    "Rain ",
+    "didn't ",
+    "stop; ",
+    "\u{201c}Come in,\u{201d} ",
+    "they said. ",
+    "(at last) ",
+    "half-open ",
+    "door \u{2014} ",
+    "café ",
+    "**bold words** ",
+    "**one** ",
+    "*so* ",
+    "*very late*, ",
+    "***both*** ",
+    "~~cut this~~ ",
+    "`code` ",
+    "[a link](https://example.com) ",
+    "[**bold** link](a.md) ",
+    "**bold with *italic* inside** ",
+    "\n\n",
+    "\n\n",
+    "\n\n## ",
+    "\n\n- ",
+    "\n- ",
+    "\n\n> ",
+];
+
+const TYPED_PROSE: &[&str] = &[
+    "a",
+    "the ",
+    "word",
+    "word ",
+    "quiet garden ",
+    "spoke. ",
+    ", ",
+    ". ",
+    "? ",
+    " ",
+    "'",
+    "\"",
+    "\u{201c}",
+    "\u{201d}",
+    "(",
+    ")",
+    "; ",
+    " \u{2014} ",
+    "\u{2026}",
+    "**word** ",
+    "*word* ",
+    "**two words**, ",
+    "`code` ",
+    "~~cut~~ ",
+    "é",
+    "-",
+    "3 ",
+];
+
+const JAPANESE: &[&str] = &[
+    "庭は",
+    "とても",
+    "静かだった。",
+    "誰も",
+    "話さなかった。",
+    "「どうぞ」",
+    "と言った。",
+    "雨が、",
+    "やまない。",
+    "**太字**",
+    "**大事な言葉**",
+    "*強調*",
+    "***両方***",
+    "~~削除~~",
+    "`コード`",
+    "[リンク](a.md)",
+    "**太字と*強調*です**",
+    "\n\n",
+    "\n\n",
+    "\n\n## ",
+    "\n\n- ",
+    "\n\n> ",
+];
+
+const TYPED_JAPANESE: &[&str] = &[
+    "庭",
+    "は",
+    "が",
+    "まだ",
+    "静か",
+    "。",
+    "、",
+    "「",
+    "」",
+    "（",
+    "）",
+    "言った。",
+    "それから",
+    "**太字**",
+    "*強調*",
+    "\u{3000}",
+];
+
 const LINE_BREAKS: &[&str] = &["\n", "\n", "\r\n", "\r\n", "\r", "\u{2028}"];
+
+/// What the random drafts are made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Text {
+    /// Symbols, line endings and unusual characters in any order.
+    Hard,
+    /// Ordinary sentences, with formatting that ends where it should.
+    Prose,
+    Japanese,
+}
 
 pub struct Failure {
     pub seed: u64,
@@ -100,6 +222,7 @@ pub struct Failure {
 
 /// Runs one sequence of random edits for each seed, and stops at the first that fails.
 pub fn run(
+    text: Text,
     seeds: impl IntoIterator<Item = u64>,
     run_script: impl Fn(&Script) -> Result<Tally>,
 ) -> Result<Tally, Failure> {
@@ -107,7 +230,7 @@ pub fn run(
     let check =
         |seed, start: &Draft, commands: &[RandomCommand]| check(seed, start, commands, &run_script);
     for seed in seeds {
-        let (start, commands) = generate(seed).map_err(|error| Failure {
+        let (start, commands) = generate(text, seed).map_err(|error| Failure {
             seed,
             script: String::new(),
             error,
@@ -230,7 +353,7 @@ impl RandomCommand {
     }
 }
 
-fn generate(seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
+fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     let rng = &mut Rng::with_seed(seed);
     // The document stores a long text in several parts, so some drafts need to be long. Most
     // are short, and so are the first ones, to keep a printed script readable.
@@ -238,7 +361,7 @@ fn generate(seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     let sections: Vec<Section> = (0..rng.usize(1..=3))
         .map(|_| {
             let has_byte_order_mark = rng.u8(..) < 50;
-            let mut text = random_text(rng, most_pieces, true);
+            let mut text = text.draft(rng, most_pieces);
             if !has_byte_order_mark {
                 // Opening a file takes this character at the start as its byte order mark.
                 text = text.trim_start_matches('\u{feff}').into();
@@ -260,7 +383,7 @@ fn generate(seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
             offset: 0,
         },
     };
-    if let Some((from, to)) = start.random_selection(rng) {
+    if let Some((from, to)) = text.selection(rng, &start) {
         start.start = from;
         start.end = to;
     }
@@ -268,7 +391,7 @@ fn generate(seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     let mut model = Model::new(start.clone())?;
     let mut commands = Vec::new();
     for _ in 0..STEPS {
-        let command = random_command(rng, &model.draft);
+        let command = random_command(rng, text, &model.draft);
         if let Some(command) = command
             && model.run(&command).is_some()
         {
@@ -289,14 +412,14 @@ fn generate(seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     Ok((start, commands))
 }
 
-fn random_command(rng: &mut Rng, draft: &Draft) -> Option<RandomCommand> {
+fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomCommand> {
     Some(match rng.u8(0..100) {
         0..27 => {
-            let text = random_text(rng, 3, false);
-            if text.is_empty() {
+            let typed = text.typed(rng);
+            if typed.is_empty() {
                 return None;
             }
-            RandomCommand::Run(Command::Type(text))
+            RandomCommand::Run(Command::Type(typed))
         }
         27..38 => RandomCommand::Run(Command::Backspace),
         38..45 => RandomCommand::Run(Command::Delete),
@@ -311,17 +434,16 @@ fn random_command(rng: &mut Rng, draft: &Draft) -> Option<RandomCommand> {
         75..79 => RandomCommand::Run(Command::Redo),
         79..82 => RandomCommand::Pause,
         82..95 => {
-            let (start, end) = draft.random_selection(rng)?;
+            let (start, end) = text.selection(rng, draft)?;
             RandomCommand::Select(start, end)
         }
         _ => {
             let mut after = draft.clone();
             for _ in 0..rng.usize(1..=3) {
-                let (start, end) = after.random_selection(rng)?;
-                let text = random_text(rng, 2, true);
-                after = after.replace(start, end, &text)?;
+                let (start, end) = text.selection(rng, &after)?;
+                after = after.replace(start, end, &text.draft(rng, 2))?;
             }
-            (after.start, after.end) = after.random_selection(rng)?;
+            (after.start, after.end) = text.selection(rng, &after)?;
             let origin = rng.choice([
                 Origin::Command,
                 Origin::Substitution,
@@ -333,7 +455,67 @@ fn random_command(rng: &mut Rng, draft: &Draft) -> Option<RandomCommand> {
     })
 }
 
-fn random_text(rng: &mut Rng, most_pieces: usize, with_line_breaks: bool) -> String {
+impl Text {
+    fn draft(self, rng: &mut Rng, most_pieces: usize) -> String {
+        let count = rng.usize(0..=most_pieces.saturating_mul(3));
+        match self {
+            Self::Hard => hard_text(rng, most_pieces, true),
+            Self::Prose => pieces(rng, PROSE, count),
+            Self::Japanese => pieces(rng, JAPANESE, count),
+        }
+    }
+
+    fn typed(self, rng: &mut Rng) -> String {
+        let count = rng.usize(1..=3);
+        match self {
+            Self::Hard => hard_text(rng, 3, false),
+            Self::Prose => pieces(rng, TYPED_PROSE, count),
+            Self::Japanese => pieces(rng, TYPED_JAPANESE, count),
+        }
+    }
+
+    /// In ordinary text, a selection is a few whole words, and nothing starts or ends between two
+    /// symbols.
+    fn selection(self, rng: &mut Rng, draft: &Draft) -> Option<(Position, Position)> {
+        if self == Self::Hard {
+            return draft.random_selection(rng);
+        }
+        let section = rng.choice(0..draft.sections.len())?;
+        let text = &draft.sections.get(section)?.text;
+        let position = |offset| Position { section, offset };
+        let words: Vec<(usize, &str)> = text.unicode_word_indices().collect();
+        if rng.bool() || words.is_empty() {
+            let is_symbol = |character: char| "*_~`".contains(character);
+            let offsets = (0..=text.len()).filter(|offset| {
+                text.split_at_checked(*offset)
+                    .is_some_and(|(before, after)| {
+                        !before.ends_with(is_symbol) || !after.starts_with(is_symbol)
+                    })
+            });
+            let cursor = position(rng.choice(offsets.collect::<Vec<_>>())?);
+            return Some((cursor, cursor));
+        }
+        let first = rng.usize(0..words.len());
+        let last = first
+            .saturating_add(rng.usize(0..4))
+            .min(words.len().saturating_sub(1));
+        let (start, _) = words.get(first)?;
+        let (end, word) = words.get(last)?;
+        let start = position(*start);
+        let end = position(end.checked_add(word.len())?);
+        if rng.u8(..) < 25 {
+            return Some((start, draft.random_position(rng)?.max(end)));
+        }
+        Some((start, end))
+    }
+}
+
+fn pieces(rng: &mut Rng, pieces: &[&str], count: usize) -> String {
+    let pieces = (0..count).filter_map(|_| rng.choice(pieces).copied());
+    pieces.collect()
+}
+
+fn hard_text(rng: &mut Rng, most_pieces: usize, with_line_breaks: bool) -> String {
     (0..rng.usize(0..=most_pieces))
         .filter_map(|_| {
             let pieces = match rng.u8(..) {
@@ -556,6 +738,7 @@ impl Model {
     }
 
     fn edit(&mut self, command: &Command) -> Outcome {
+        let before = self.document.clone();
         let outcome = self.follow(&Action::Run(command.clone()));
         let Some(after) = self
             .draft
@@ -572,17 +755,14 @@ impl Model {
             Command::View(_) => return outcome,
             _ => None,
         };
-        let was_cursor = self.draft.start == self.draft.end;
         let is_typing = matches!(command, Command::Type(_));
         if after.sections == self.draft.sections {
             self.draft = after;
             self.run = None;
             return outcome;
         }
-        let typed = match state_before_substitution(&self.document) {
-            Ok(Some((typed, selection))) if is_typing && was_cursor => {
-                self.draft.with_text_of(&typed, selection)
-            }
+        let typed = match state_before_substitution(&before, &self.document) {
+            Ok(Some((typed, selection))) if is_typing => self.draft.with_text_of(&typed, selection),
             _ => None,
         };
         if let Some(typed) = typed {
@@ -609,14 +789,28 @@ impl Model {
 mod tests {
     use super::*;
 
-    #[test]
-    fn random_edits_change_only_the_intended_text_and_undo_exactly() {
-        if let Err(failure) = run(0..130, Script::run) {
+    fn check_random_edits(text: Text) {
+        if let Err(failure) = run(text, 0..400, Script::run) {
             panic!(
                 "seed {}: {:#}\n\n{}",
                 failure.seed, failure.error, failure.script
             );
         }
+    }
+
+    #[test]
+    fn edits_of_hard_text_change_only_what_they_should_and_undo_exactly() {
+        check_random_edits(Text::Hard);
+    }
+
+    #[test]
+    fn edits_of_prose_change_only_what_they_should_and_undo_exactly() {
+        check_random_edits(Text::Prose);
+    }
+
+    #[test]
+    fn edits_of_japanese_change_only_what_they_should_and_undo_exactly() {
+        check_random_edits(Text::Japanese);
     }
 
     #[test]
@@ -631,7 +825,7 @@ mod tests {
             Ok(tally)
         };
 
-        let failure = run(0..1000, fails_at_backspace).err().unwrap();
+        let failure = run(Text::Hard, 0..1000, fails_at_backspace).err().unwrap();
 
         assert_eq!(failure.error.to_string(), "backspace is broken");
         let [script] = &script::parse(&failure.script).unwrap()[..] else {
@@ -643,7 +837,9 @@ mod tests {
 
     #[test]
     fn a_panic_is_a_failure() {
-        let failure = run(0..1, |_| panic!("on purpose")).err().unwrap();
+        let failure = run(Text::Hard, 0..1, |_| panic!("on purpose"))
+            .err()
+            .unwrap();
 
         assert_eq!(failure.error.to_string(), "running the script panicked");
     }
@@ -673,7 +869,7 @@ mod tests {
     #[test]
     fn a_seed_always_gives_the_same_edits() {
         let printed = |seed| {
-            let (start, commands) = generate(seed).unwrap();
+            let (start, commands) = generate(Text::Hard, seed).unwrap();
             let actions: Vec<_> = commands
                 .iter()
                 .map(|command| command.action().to_string())
