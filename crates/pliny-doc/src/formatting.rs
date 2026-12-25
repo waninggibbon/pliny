@@ -358,6 +358,7 @@ impl Section {
         formats: Option<Formats>,
     ) -> Replacement {
         let mode = ViewMode::Hidden;
+        let range = self.with_empty_code(range);
         let blocks = self.blocks_in(&range);
         let first = self.blocks.get(blocks.start);
         let is_source =
@@ -395,6 +396,49 @@ impl Section {
             },
             None => self.replace_plainly(range, typed, mode, formats),
         }
+    }
+
+    /// A selection of several blocks with the lines of code at either end that it leaves without
+    /// text. If nothing else is left, that's all of the code.
+    fn with_empty_code(&self, mut range: Range<usize>) -> Range<usize> {
+        let blocks = self.blocks_in(&range);
+        let code_at = |index: usize| {
+            let block = self.blocks.get(index).filter(|_| blocks.len() > 1)?;
+            matches!(block.kind, BlockKind::Code { .. }).then_some((block, index..index + 1))
+        };
+        let is_empty = |atom: &Atom| atom.shown.trim().is_empty();
+        let part = |code: &Range<usize>, part: Range<usize>| {
+            let inline = self.inline(code);
+            let atoms = inline.map(|inline| {
+                let atoms = inline.index_at(part.start)..inline.index_at(part.end);
+                inline.atoms.get(atoms).map(<[Atom]>::to_vec)
+            });
+            atoms.flatten().unwrap_or_default()
+        };
+        if let Some((block, code)) = code_at(blocks.end - 1) {
+            let left = part(&code, range.end..block.source.end);
+            let end = match left.iter().position(|atom| !is_empty(atom)) {
+                None => Some(block.content.end),
+                Some(text) => {
+                    let mut above = left.iter().take(text).rev();
+                    let line_break = above.find(|atom| atom.shown == "\n");
+                    line_break.and_then(|line_break| Some(line_break.source.as_ref()?.end))
+                }
+            };
+            range.end = end.map_or(range.end, |end| end.max(range.end));
+        }
+        if let Some((block, code)) = code_at(blocks.start)
+            && part(&code, block.source.start..range.start)
+                .iter()
+                .all(is_empty)
+        {
+            range.start = if block.content.is_empty() {
+                block.source.start
+            } else {
+                block.content.start.min(range.start)
+            };
+        }
+        range
     }
 
     /// Whether changing only a range leaves the other text as it is, without symbols that show or
@@ -708,14 +752,12 @@ impl Section {
             {
                 return Some(offset);
             }
-            if before.shown != "\n" && !before.is_hidden {
+            if before.shown != "\n" {
                 return Some(end);
             }
             // A line in a quote or a list item starts after their symbols.
             let line = gap.trim_start_matches([' ', '\t', '>']);
-            let rest = inline.atoms.iter().skip(index);
-            let hidden = rest.take_while(|atom| atom.is_hidden).count();
-            Some(end + (gap.len() - line.len()).max(hidden))
+            Some(end + gap.len() - line.len())
         };
         place().unwrap_or(offset)
     }

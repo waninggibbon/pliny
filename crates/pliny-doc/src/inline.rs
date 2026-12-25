@@ -194,10 +194,15 @@ impl Inline {
             let link = span.link.map(|link| first_link + link);
             match &span.shown {
                 Shown::Symbol if follows_line_break => {
-                    // A quote's symbols belong to the line break, and a backslash to what's next.
+                    // A quote's symbols belong to the line break, and a backslash to what's next. So
+                    // does the indentation of code, which has no other use for it.
                     let prefix = source.strip_suffix('\\').unwrap_or(source);
                     let end = span.source.start + prefix.len();
-                    let symbols = prefix.trim_end_matches(' ');
+                    let symbols = if is_fixed {
+                        prefix
+                    } else {
+                        prefix.trim_end_matches(' ')
+                    };
                     let needed = usize::from(!symbols.is_empty() && symbols.len() < prefix.len());
                     let symbols = prefix.get(..symbols.len() + needed)?;
                     let line_break = self.atoms.last_mut()?;

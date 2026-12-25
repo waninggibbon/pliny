@@ -443,6 +443,9 @@ impl Checker {
                 screen: &after,
                 cursor: is_first.then_some(step.to.head.offset),
             };
+            if !step.from.is_cursor() && step.mode == ViewMode::Hidden {
+                edit.removed = edit.with_empty_code();
+            }
             if step.from.is_cursor() && key.is_empty() {
                 let is_backspace = *command == Command::Backspace;
                 match beside(&edit.before, edit.removed.start, is_backspace, step.mode)? {
@@ -1421,6 +1424,42 @@ impl Edit<'_> {
         }))
     }
 
+    /// The selection with the lines of code at either end that it leaves without text. If nothing
+    /// else is left, that's all of the code.
+    fn with_empty_code(&self) -> Range<usize> {
+        let before = &self.before;
+        let mut removed = self.removed.clone();
+        let blocks: Vec<&ViewBlock> = before.blocks_in(&removed).collect();
+        let [first, .., last] = blocks.as_slice() else {
+            return removed;
+        };
+        let is_code = |block: &ViewBlock| matches!(block.kind, BlockKind::Code { .. });
+        let letters_in = |part: Range<usize>| {
+            let letters = before.letters.iter();
+            letters.filter(move |letter| part.contains(&letter.source.start))
+        };
+        let start = before.content_at(first.source.end).start;
+        if is_code(first) && letters_in(start..removed.start).all(Letter::is_space) {
+            removed.start = removed.start.min(start);
+        }
+        let end = before.content_at(last.source.end).end;
+        if is_code(last) {
+            let rest = removed.end..end;
+            let text = letters_in(rest.clone()).find(|letter| !letter.is_space());
+            let text = text.map(|text| text.source.start);
+            let mut above = letters_in(removed.end..text.unwrap_or(end));
+            let line_break = above.rfind(|letter| letter.shown == "\n");
+            let line = line_break.map(|line_break| line_break.source.end);
+            let line = line.and_then(|line| letters_in(line..end).next());
+            let place = match text {
+                Some(_) => line.map(|first| first.source.start),
+                None => Some(end),
+            };
+            removed.end = place.map_or(removed.end, |place| place.max(removed.end));
+        }
+        removed
+    }
+
     /// Whether all of a block is selected, together with something outside it or its symbols.
     fn is_whole(&self, block: &ViewBlock) -> bool {
         let before = &self.before;
@@ -1446,9 +1485,9 @@ impl Edit<'_> {
             first.source.start..last.source.end
         };
         // In a block without text, every place looks the same.
-        let is_empty = has_own_text(first) && all.is_empty() && blocks.len() == 1;
-        if is_empty {
-            return self.removed.contains(&first.source.start);
+        if has_own_text(first) && all.is_empty() && blocks.len() == 1 {
+            let touched: Vec<&ViewBlock> = before.blocks_in(&self.removed).collect();
+            return touched.len() > 1 && touched.contains(first);
         }
         let is_inside = all == self.removed && blocks.len() == 1 && has_text;
         self.removed.start <= all.start && all.end <= self.removed.end && !is_inside

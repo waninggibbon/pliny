@@ -119,3 +119,71 @@ thr⟦ee
 one **two[^1]**
 
 thr⟦⟧
+⟨script⟩
+Joining text with a list item that has indented code
+
+one⟦⟧
+- two
+
+      three
+      four
+> edit.delete
+one⟦⟧two
+
+    three
+    four
+⟨script⟩
+Deleting from some text to the end of a line of code
+
+on⟦e
+
+    two⟧
+    three
+> edit.backspace
+on⟦⟧
+
+    three
+⟨script⟩
+Deleting from some text to the end of some code
+
+on⟦e
+
+    two⟧
+
+three
+> edit.backspace
+on⟦⟧
+
+three
+⟨script⟩
+Deleting a whole block of code without text
+
+one
+⟦```
+```
+⟧two
+> edit.backspace
+one
+
+⟦⟧two
+⟨script⟩
+Backspace on an empty line between a footnote and a list
+
+[^1]: one
+
+⟦⟧
+- two
+> edit.backspace
+[^1]: one
+⟦⟧
+- two
+⟨script⟩
+Deleting all the text of a footnote's first paragraph
+
+[^1]: ⟦one⟧
+
+    two
+> edit.backspace
+[^1]:⟨U+0020⟩⟦⟧
+
+    two

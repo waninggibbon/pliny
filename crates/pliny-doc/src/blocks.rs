@@ -376,7 +376,8 @@ impl Section {
             let marker = last
                 .containers
                 .iter()
-                .rfind(|container| has_marker(container));
+                .rfind(|container| has_marker(container))
+                .filter(|container| matches!(container.kind, ContainerKind::Item { .. }));
             marker
                 .is_some_and(|marker| block.is_some_and(|block| block.containers.contains(marker)))
         };
@@ -1054,6 +1055,18 @@ impl Section {
                     (index, [line_break, prefix].concat())
                 }));
             }
+            if let Some(piece) = piece.filter(|piece| piece.is_moved && is_plain) {
+                let start = line_break.map_or(0, |line_break| line_break + 1);
+                let end = breaks.get(index).copied();
+                let end = end.unwrap_or(plan.wanted.atoms.len());
+                let atoms = plan.wanted.atoms.iter().enumerate().take(end).skip(start);
+                let lines = atoms.filter(|(_, atom)| atom.kind == AtomKind::Fixed);
+                let lines = lines.filter(|(_, atom)| atom.shown == "\n");
+                let text = |atom: &Atom| self.indented_like(piece, &atom.text);
+                frame
+                    .texts
+                    .extend(lines.map(|(index, atom)| (index, text(atom))));
+            }
             let is_left = symbols == Symbols::Left || !is_changed(above) && !is_changed(piece);
             let (mut trail, mut lead) = match (above, piece) {
                 _ if !is_left => (
@@ -1229,6 +1242,23 @@ impl Section {
             .unwrap_or(ending)
     }
 
+    /// Some lines of code that moves, with the indentation that it needs in the list items it's in
+    /// now. The first line keeps what it has.
+    fn indented_like(&self, piece: &Piece, lines: &str) -> String {
+        let block = piece.before.and_then(|before| self.blocks.get(before));
+        let Some(block) = block.filter(|_| piece.is_moved) else {
+            return lines.into();
+        };
+        let old = self.prefix(&block.containers, |_| Marker::Old, Symbols::Plain);
+        let new = self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
+        let lines = lines.split_inclusive('\n').enumerate();
+        let lines = lines.map(|(index, line)| match line.strip_prefix(&old) {
+            Some(rest) if index > 0 => [&new, rest].concat(),
+            _ => line.into(),
+        });
+        lines.collect()
+    }
+
     fn trail(&self, piece: &Piece, below: Option<&BlockKind>, is_plain: bool) -> String {
         let is_last_cell = !matches!(below, Some(BlockKind::TableCell { column: 1.., .. }));
         let own = piece.after.map_or("", |after| self.symbols_after(after));
@@ -1242,6 +1272,7 @@ impl Section {
             BlockKind::TableCell { .. } if is_plain && !own.starts_with([' ', '\t']) => {
                 format!(" {own}")
             }
+            _ if is_plain => self.indented_like(piece, own),
             _ => own.into(),
         }
     }
@@ -1305,7 +1336,7 @@ impl Section {
                 let own = own.unwrap_or("");
                 let block = piece.before.and_then(|before| self.blocks.get(before));
                 let old = block.map_or(0, |block| self.prefix_length(block));
-                prefix + own.get(old..).unwrap_or("")
+                prefix + &self.indented_like(piece, own.get(old..).unwrap_or(""))
             }
         }
     }
@@ -1356,6 +1387,13 @@ impl Section {
             || markdown::skip_line_prefix(&self.text, line, &block.containers),
             |last| markdown::skip_item_marker(&self.text, last.source.start, &last.kind),
         );
+        // The parser wants four spaces before code without a fence.
+        let is_code = matches!(block.kind, BlockKind::Code { .. });
+        let end = if is_code && end == block.content.start {
+            end.saturating_sub(4)
+        } else {
+            end
+        };
         end.saturating_sub(line)
     }
 

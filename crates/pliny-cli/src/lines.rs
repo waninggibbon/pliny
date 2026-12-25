@@ -992,10 +992,17 @@ impl Plan {
                 return (new.is_none() && line.is_none()).then_some(joined);
             };
             if !is_changed(new) {
-                let (numbers, actual) = (&new.line.first_numbers, &line.first_numbers);
-                // Next to a change, a list can join another one or lose its first item.
-                let mut beside = old_blanks.iter().copied().chain(above.map(|(new, _)| new));
-                if numbers != actual && (numbers.len() == actual.len() || !beside.any(is_changed)) {
+                let numbers = &new.line.first_numbers;
+                let is_right = if numbers.is_empty() {
+                    // The list can have lost the items above.
+                    let above = above.map(|(above, _)| &above.line);
+                    line.first_numbers.is_empty() || !first_numbers_on(&new.line, above).is_empty()
+                } else {
+                    let mut beside = old_blanks.iter().copied().chain(above.map(|(new, _)| new));
+                    let can_join = line.first_numbers.is_empty() && beside.any(is_changed);
+                    can_join || *numbers == line.first_numbers
+                };
+                if !is_right {
                     return None;
                 }
             }

@@ -1039,11 +1039,11 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
         while let Some(container) = later.next_if(|container| container.source.start <= end) {
             open.push(container);
         }
-        let mut is_inside = true;
+        // Only an indented line can go on with a footnote that has ended.
+        let is_empty = |part: &str| part.trim_matches(['\n', '\r', ' ', '\t', '>']).is_empty();
+        let mut is_inside = text.get(offset..end).is_some_and(is_empty);
         open.retain(|container| {
-            let since = text.get(container.source.end..offset);
-            let is_blank = since
-                .is_some_and(|since| since.trim_matches(['\n', '\r', ' ', '\t', '>']).is_empty());
+            let is_blank = text.get(container.source.end..offset).is_some_and(is_empty);
             let is_open = container.source.end > offset
                 || is_inside
                     && is_blank
