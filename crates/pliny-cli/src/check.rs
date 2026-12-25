@@ -1156,7 +1156,13 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
         wrong("other blocks are different")
     );
 
+    // A blank line can be what keeps the text apart from the block below.
+    let is_added =
+        |block: &&ViewBlock| block.kind == BlockKind::Blank && last.kind != BlockKind::Blank;
     let middle = new.get(above..end).unwrap_or(&[]);
+    let added = middle.iter().rev().take_while(is_added).count();
+    let middle = middle.get(..middle.len().saturating_sub(added));
+    let middle = middle.unwrap_or(&[]);
     let (Some(start), Some(stop)) = (middle.first(), middle.last()) else {
         bail!(wrong("the blocks are gone"));
     };
@@ -1197,6 +1203,12 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
         let raw = before.text.get(range.clone()).filter(|_| is_raw(block));
         plain(raw.unwrap_or(""))
     };
+    let is_code = |block: &ViewBlock| matches!(block.kind, BlockKind::Code { .. });
+    let joins_code = middle.len() == 1
+        && is_code(start)
+        && (is_code(first) && !raw(last, &tail).is_empty()
+            || is_code(last) && !raw(first, &head).is_empty());
+    ensure!(!joins_code, wrong("the source became part of the code"));
     let above_cursor = [raw(first, &head), plain(edit.typed)].concat();
     let wanted = [above_cursor.as_str(), &raw(last, &tail)].concat();
     let from = letters
@@ -1207,9 +1219,10 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
     } else {
         from
     };
-    let to = tail_after
-        .first()
-        .map_or(stop.source.end, |letter| letter.source.start);
+    let to = tail_after.first().map_or_else(
+        || after.content_at(stop.source.end).end,
+        |letter| letter.source.start,
+    );
     let holds = |range: Range<usize>, wanted: &str| {
         let symbols = ['*', '_', '~'];
         let text = plain(after.text.get(range.clone()).unwrap_or(""));
@@ -3139,6 +3152,11 @@ mod tests {
                 "one **two** th⟦ree\n\n<div>\nfo⟧ur\n> edit.backspace\none two th⟦⟧\n\nur",
                 ViewMode::Hidden,
                 "the text beside it is different",
+            ),
+            (
+                "```\non⟦e\n```\n\n<div⟧ two\n> edit.backspace\n```\non⟦⟧\n two",
+                ViewMode::Hidden,
+                "the source became part of the code",
             ),
             (
                 "one⟦⟧\n\n3. two\n4. three\n> edit.type \"x\"\nonex⟦⟧\n\n1. two\n2. three",

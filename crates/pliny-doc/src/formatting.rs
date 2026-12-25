@@ -315,7 +315,11 @@ impl Section {
         }
         if mode == ViewMode::Hidden {
             let range = self.on_screen(range.start)..self.on_screen(range.end);
-            return self.replace_on_screen(range, typed, formats);
+            let replacement = self.replace_on_screen(range.clone(), typed, formats);
+            let closed = self.after_closing(&range, &replacement, |section, range| {
+                section.replace_on_screen(range, typed, formats)
+            });
+            return closed.unwrap_or(replacement);
         }
         self.replace_formatted(&range, typed, mode, formats)
             .unwrap_or_else(|| self.replace_plainly(range, typed, mode, formats))
@@ -371,8 +375,16 @@ impl Section {
             return self.replace(range, Typed::Nothing, mode, formats);
         }
         let shown = typed.text();
+        let is_part_of_code = |index: usize| {
+            self.blocks.get(index).is_some_and(|block| {
+                let is_whole = range.start <= block.source.start && block.source.end <= range.end;
+                matches!(block.kind, BlockKind::Code { .. }) && blocks.len() > 1 && !is_whole
+            })
+        };
+        let cuts_code = is_part_of_code(blocks.start) || is_part_of_code(blocks.end - 1);
         let place = [shown.to_string(), escaped(shown)]
             .into_iter()
+            .filter(|_| !cuts_code)
             .find(|text| self.is_readable_after(&range, text, shown));
         match place {
             Some(text) => self.replace_plainly(range, Typed::Text(&text), mode, formats),
@@ -455,6 +467,39 @@ impl Section {
         range
     }
 
+    /// The same change with a backslash before the raw source that a selection starts in, if what's
+    /// left of that takes in the text below, as a comment does without its end.
+    fn after_closing(
+        &self,
+        range: &Range<usize>,
+        replacement: &Replacement,
+        edit: impl Fn(&Self, Range<usize>) -> Replacement,
+    ) -> Option<Replacement> {
+        let blocks = self.blocks_in(range);
+        let first = self.blocks.get(blocks.start)?;
+        let last = self.blocks.get(blocks.end.checked_sub(1)?)?;
+        let start = first.source.start + self.prefix_length(first);
+        let start = markdown::skip_spaces(&self.text, start);
+        if first.kind != BlockKind::Source || blocks.len() < 2 || range.start <= start {
+            return None;
+        }
+        let after = self.with_edits(&replacement.edits);
+        let has_rest = last.kind != BlockKind::Source && range.end < last.content.end;
+        let left = after.blocks.get(after.block_at(start))?;
+        let takes_rest =
+            left.kind == BlockKind::Source && has_rest && left.source.end > replacement.cursor;
+        if !takes_rest && self.is_rest_same(&blocks, &after, |_| true) {
+            return None;
+        }
+        let escaped = self.with_edits(&vec![(start..start, "\\".into())]);
+        let replacement = edit(&escaped, range.start + 1..range.end + 1);
+        let after = escaped.with_edits(&replacement.edits);
+        Some(Replacement {
+            edits: vec![smallest_edit(0, &self.text, &after.text)],
+            ..replacement
+        })
+    }
+
     /// Whether changing only a range leaves the other text as it is, without symbols that show or
     /// text that doesn't. `markdown` goes in its place, and should show as `shown`.
     fn is_readable_after(&self, range: &Range<usize>, markdown: &str, shown: &str) -> bool {
@@ -485,13 +530,19 @@ impl Section {
             let shown = atoms.filter(|atom| !atom.shown.trim().is_empty());
             Some(shown.map(|atom| atom.shown.as_str()).collect())
         };
-        let rest = text_from(self, range.end);
-        let mut ways = ["", "\\"].into_iter();
-        let way = ways.find(|text| {
-            let after = self.with_edits(&vec![(range.clone(), (*text).into())]);
-            text_from(&after, range.start) == rest
-        });
-        way.unwrap_or("")
+        let rest = text_from(self, range.end).unwrap_or_default();
+        let after = |text: &str| {
+            let after = self.with_edits(&vec![(range.clone(), text.into())]);
+            text_from(&after, range.start).unwrap_or_default()
+        };
+        let ways = ["", "\\"].map(|text| (text, after(text)));
+        let is_same = |(_, after): &&(&'static str, String)| *after == rest;
+        // Symbols further on can turn into formatting.
+        let starts_same =
+            |(_, after): &&(&'static str, String)| after.chars().next() == rest.chars().next();
+        let way = ways.iter().find(is_same);
+        way.or_else(|| ways.iter().find(starts_same))
+            .map_or("", |(text, _)| text)
     }
 
     /// Replaces a selection of several blocks in steps, for when that can't be done at once without
@@ -508,7 +559,11 @@ impl Section {
         formats: Option<Formats>,
     ) -> Replacement {
         let part_of = |index: usize| {
-            let room = inline::room(&self.text, self.blocks.get(index)?);
+            let block = self.blocks.get(index)?;
+            if range.start <= block.content.start && block.source.end <= range.end {
+                return Some(block.source.clone());
+            }
+            let room = inline::room(&self.text, block);
             let start = range.start.max(room.start);
             Some(start..range.end.min(room.end).max(start)).filter(|part| !part.is_empty())
         };
@@ -552,6 +607,8 @@ impl Section {
             }
             rest = part_of(blocks.start).unwrap_or(range.start..range.start);
         } else {
+            let first = source.first().map_or(rest.start, |(part, _)| part.start);
+            rest.start = rest.start.min(first);
             rest.end -= source.iter().map(|(part, _)| part.len()).sum::<usize>();
             section = self.with_edits(&source);
         }
@@ -1494,6 +1551,7 @@ impl Section {
                 });
             let is_same = shows_text
                 && (rewrite.leeway == Leeway::Blocks
+                    && !turns_into_code(rewrite.plan, &actual, &blocks)
                     || !becomes_source && self.has_pieces(rewrite, &actual, &after, &blocks));
             if shows_text && !is_same {
                 rewrite.needs_leeway.set(true);
@@ -2067,6 +2125,24 @@ pub(crate) fn stop_at(inline: &Inline, offset: usize, mode: ViewMode) -> Option<
         formats: inline.formats_before(index),
         link: before.filter(|_| before == link(index)),
     })
+}
+
+/// Whether text became part of the code beside it, or code of its own although nothing was typed.
+fn turns_into_code(plan: &Plan, actual: &Inline, blocks: &[Block]) -> bool {
+    let is_code = |kind: &BlockKind| matches!(kind, BlockKind::Code { .. });
+    let breaks = plan.wanted.atoms.iter().zip(&actual.atoms);
+    let breaks = breaks.filter(|(wanted, _)| wanted.kind == AtomKind::BlockBreak);
+    let pairs = plan.pieces.iter().zip(plan.pieces.iter().skip(1));
+    let mut joins = pairs.zip(breaks);
+    let count = blocks.iter().filter(|block| is_code(&block.kind)).count();
+    let wanted = plan.pieces.iter().filter(|piece| is_code(&piece.kind));
+    plan.typed.is_empty() && count > wanted.count()
+        || joins.any(|((above, below), (_, line_break))| {
+            line_break.kind != AtomKind::BlockBreak
+                && is_code(&above.kind) != is_code(&below.kind)
+                && !above.is_blank()
+                && !below.is_blank()
+        })
 }
 
 /// Whether two atoms look the same. Text and raw HTML do, and so do spaces with any formatting.

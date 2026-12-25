@@ -672,3 +672,53 @@ one⟦⟧
 one⟦ two
 ⟨section⟩
 ⟨U+0009⟩⟧code
+⟨script⟩
+What's left of some raw HTML stays when it starts with `>` and formatted text follows
+
+⟦one
+<div⟧>
+two *three*
+> edit.backspace
+⟦⟧\>
+two *three*
+⟨script⟩
+Deleting from code into raw HTML keeps the fence between what's left
+
+```
+one⟦ two
+```
+
+<div⟧ class="a">
+> edit.backspace
+```
+one⟦⟧
+```
+ class="a">
+⟨script⟩
+Deleting all of some code and part of the raw HTML below
+
+```
+⟦one
+```
+
+<div⟧ class="a">
+> edit.backspace
+⟦⟧ class="a">
+⟨script⟩
+A comment that loses its end is text, so it doesn't hide what's below
+
+<!-- one ⟦two -->
+
+three⟧ **four**
+
+# Five
+> edit.backspace
+\<!-- one ⟦⟧ **four**
+
+# Five
+> edit.undo
+<!-- one ⟦two -->
+
+three⟧ **four**
+
+# Five
