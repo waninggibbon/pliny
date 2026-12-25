@@ -116,7 +116,7 @@ impl Part {
                 return Ok(None);
             }
             let is_break = letter.shown == "\n";
-            if letter.is_space() && !letter.is_code() || letter.kind == LetterKind::BlockBreak {
+            if is_break || letter.is_space() && !letter.is_code() {
                 let text = if is_break && letter.source.is_empty() {
                     "\n".into()
                 } else if letter.kind == LetterKind::BlockBreak {
@@ -233,7 +233,7 @@ impl Part {
             {
                 ticks.push('`');
             }
-            let is_padded = chunk.text.starts_with(['`', ' ', '\n'])
+            let is_padded = chunk.text.starts_with(['`', ' '])
                 && !chunk.text.chars().all(|character| character == ' ')
                 || chunk.text.ends_with('`');
             let pad = if is_padded { " " } else { "" };

@@ -2067,8 +2067,7 @@ fn is_same_atom(
     let is_kind = |kind| (wanted_atom.kind == kind) == (atom.kind == kind);
     let is_same_break = wanted_atom.kind != AtomKind::LineBreak
         || atom.kind != AtomKind::LineBreak
-        || wanted_atom.text == atom.text
-        || wanted_atom.is_code();
+        || wanted_atom.text == atom.text && wanted_atom.is_code() == atom.is_code();
     let link = |inline: &Inline, atom: &Atom| {
         let link = inline.links.get(atom.link?)?;
         let address = (!link.is_address).then(|| link.link.clone());

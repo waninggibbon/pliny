@@ -769,3 +769,84 @@ a rewrite keeps character codes
 &copy; **on⟦e⟧**
 > edit.type "."
 &copy; **on.⟦⟧**
+⟨script⟩
+Line breaks in code end it and start it again
+
+one `two⟦⟧three` four
+> edit.line_break
+one `two`
+⟦⟧`three` four
+> edit.type "x"
+one `two`
+`x⟦⟧three` four
+> edit.undo
+one `two`
+⟦⟧`three` four
+> edit.undo
+one `two⟦⟧three` four
+⟨script⟩
+Enter in code that goes on over a line break
+
+one `two⟦⟧three
+four` five
+> edit.new_line
+one `two`
+
+⟦⟧`three`
+`four` five
+⟨script⟩
+Typing in code that goes on over a line break
+
+> one `two⟦⟧
+> three` four
+> edit.type "x"
+> one `twox⟦⟧`
+> `three` four
+⟨script⟩
+Typing beside code that goes on over a line break leaves it as it is
+
+one⟦⟧ `two
+three` four
+> edit.type "x"
+onex⟦⟧ `two
+three` four
+⟨script⟩
+Deleting part of code that goes on over a line break
+
+one `two
+th⟦r⟧ee` four
+> edit.backspace
+one `two`
+`th⟦⟧ee` four
+⟨script⟩
+Typing a hyphen in code at the start of a line
+
+one `two⟦⟧ three`
+> edit.line_break
+one `two`
+⟦⟧` three`
+> edit.type "-"
+one `two`
+`-⟦⟧ three`
+⟨script⟩
+Turning lines into code gives each line its own
+
+⟦one\
+two
+three⟧
+> format.code
+`⟦one`\
+`two`
+`three⟧`
+> format.code
+⟦one\
+two
+three⟧
+⟨script⟩
+Making code bold gives each line its own code
+
+⟦one `two
+three` four⟧
+> format.bold
+**⟦one `two`
+`three` four⟧**

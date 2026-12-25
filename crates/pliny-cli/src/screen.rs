@@ -477,10 +477,8 @@ pub fn miss(
             return None;
         }
         last = Some((intended, actual));
-        // A line break in code can't have a backslash.
-        let is_line_break = |letter: &Letter| {
-            letter.shown == "\n" && letter.kind == LetterKind::Text && !letter.is_code()
-        };
+        let is_line_break =
+            |letter: &Letter| letter.shown == "\n" && letter.kind == LetterKind::Text;
         // A space that would change its block can be a character code.
         let code = space_code(&intended.shown);
         let is_plain =

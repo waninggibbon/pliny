@@ -383,6 +383,7 @@ impl Checker {
                 == Some(Miss::Nothing)
                 && before.kinds().eq(after.kinds());
             ensure!(is_right, "{}", difference(&intended, after));
+            check_code_lines(before, after)?;
         }
         let words = |document: &Document, selection: Selection| -> Result<Vec<String>> {
             let mut words = Vec::new();
@@ -487,6 +488,7 @@ impl Checker {
             };
             if step.mode == ViewMode::Hidden {
                 check_fences(&edit, &after)?;
+                check_code_lines(&edit.before, &after)?;
             }
             if is_first {
                 let last = last_formats(&after, step.to.head.offset);
@@ -882,6 +884,27 @@ fn check_blank_line(edit: &Edit<'_>, blank: &Blank, state: &State<'_>) -> Result
     ensure!(
         cursor.is_none_or(|cursor| cursor == index),
         "the cursor should be after {index} letters, but it's after {cursor:?}"
+    );
+    Ok(())
+}
+
+/// Checks that no code that an edit changes goes on over a line break. Older code can.
+fn check_code_lines(before: &Screen, after: &Screen) -> Result<()> {
+    let long_code = |screen: &Screen| -> Vec<String> {
+        let letters = screen.letters.iter().filter(|letter| !letter.is_hidden);
+        let letters: Vec<&Letter> = letters.collect();
+        let code = letters.chunk_by(|first, second| first.is_code() == second.is_code());
+        let code = code.filter(|code| code.iter().any(|letter| letter.is_code()));
+        let code = code.map(|code| code.iter().map(|letter| letter.shown.as_str()).collect());
+        code.filter(|code: &String| code.contains('\n')).collect()
+    };
+    let mut before = long_code(before).into_iter();
+    ensure!(
+        long_code(after)
+            .iter()
+            .all(|code| before.any(|other| other == *code)),
+        "code shouldn't go on over a line break, but it does in {:?}",
+        after.text
     );
     Ok(())
 }

@@ -37,7 +37,7 @@ impl Atom {
     /// What it is in markdown inside code, which shows a backslash or an entity as it is.
     pub fn code_text(&self, is_in_table: bool) -> &str {
         if self.is_break() {
-            self.text.trim_start_matches('\\')
+            &self.text
         } else if is_in_table && self.shown == "|" {
             // A cell ends at a pipe without a backslash, even in code.
             "\\|"
@@ -740,9 +740,8 @@ fn code_symbols(inline: &Inline, atoms: &Range<usize>) -> [String; 2] {
     let lengths: Vec<usize> = runs.map(str::len).collect();
     let length = (1..).find(|length| !lengths.contains(length)).unwrap_or(1);
     let ticks = "`".repeat(length);
-    let is_space = |character: char| matches!(character, ' ' | '\n' | '\r');
     let would_lose_spaces =
-        code.starts_with(is_space) && code.ends_with(is_space) && !code.chars().all(is_space);
+        code.starts_with(' ') && code.ends_with(' ') && !code.trim_matches(' ').is_empty();
     let padding = if would_lose_spaces || code.starts_with('`') || code.ends_with('`') {
         " "
     } else {

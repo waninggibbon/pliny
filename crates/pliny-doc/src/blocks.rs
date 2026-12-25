@@ -542,6 +542,7 @@ impl Section {
         let added_atoms = removed.start..removed.start + added.len();
         let mut wanted = draft.clone();
         wanted.replace(removed.clone(), added);
+        wanted.end_code_at_breaks(&added_atoms);
         for block in touched {
             let first = break_before(block).map_or(0, |index| index + 1);
             let source = draft.source_of(first);
@@ -894,6 +895,7 @@ impl Section {
         added.extend(has_blank_below.then(line_break));
         let added_atoms = removed.start..removed.start + added.len();
         wanted.replace(removed.clone(), added);
+        wanted.end_code_at_breaks(&added_atoms);
         let lines = wanted
             .atoms
             .split_mut(|atom| atom.kind == AtomKind::BlockBreak);

@@ -492,8 +492,24 @@ impl Inline {
         for atom in self.atoms_mut(&atoms) {
             if !is_on {
                 atom.formats = atom.formats.without(format);
-            } else if atom.can_have(format) || atom.kind == AtomKind::LineBreak {
+            } else if atom.can_have(format) {
                 atom.formats = atom.formats.with(format);
+            }
+        }
+        self.end_code_at_breaks(&atoms);
+    }
+
+    /// Takes the line breaks out of the code that some atoms are in or beside, with the indentation
+    /// after them.
+    pub fn end_code_at_breaks(&mut self, atoms: &Range<usize>) {
+        let is_other = |atom: &Atom| !atom.is_code();
+        let start = self.atoms.iter().take(atoms.start).rposition(is_other);
+        let end = self.atoms.iter().skip(atoms.end).position(is_other);
+        let start = start.map_or(0, |start| start + 1);
+        let end = end.map_or(self.atoms.len(), |end| atoms.end + end);
+        for atom in self.atoms_mut(&(start..end)) {
+            if atom.is_break() || atom.is_hidden {
+                atom.formats = atom.formats.without(Format::Code);
             }
         }
     }
