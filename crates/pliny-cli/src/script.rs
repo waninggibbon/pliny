@@ -1,0 +1,725 @@
+use std::fmt::{self, Write as _};
+
+use anyhow::{Context as _, Result, bail, ensure};
+use pliny_doc::{Change, Command, Document, Edit, Origin, Position, Selection};
+use unicode_segmentation::UnicodeSegmentation as _;
+
+const BYTE_ORDER_MARK: char = '\u{feff}';
+const SCRIPT_BREAK: &str = "⟨script⟩";
+const SECTION_BREAK: &str = "⟨section⟩";
+const CARRIAGE_RETURN: &str = "⟨cr⟩";
+
+pub struct Script {
+    pub title: String,
+    pub before: State,
+    pub steps: Vec<Step>,
+}
+
+pub struct Step {
+    /// The line of the script file that holds the command.
+    pub line: usize,
+    pub action: Action,
+    pub after: State,
+}
+
+/// What a script shows between two commands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    /// The exact text of each section's file.
+    pub file_texts: Vec<String>,
+    /// Counts from the start of the file, so a byte order mark counts here. It doesn't in the
+    /// document's own positions.
+    pub file_selection: Selection,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    Run(Command),
+    Select,
+    Pause,
+    /// Turns the text into the one that follows. When a section keeps its number of lines, each
+    /// line that differs is a separate edit. Otherwise the section gets one edit.
+    Change(Origin),
+}
+
+pub fn parse(file: &str) -> Result<Vec<Script>> {
+    let mut lines: Vec<(usize, &str)> = (1..).zip(file.split('\n')).collect();
+    if let Some((line, _)) = lines.iter().find(|(_, content)| content.contains('\r')) {
+        bail!(
+            "line {line}: the file has a carriage return in it. Write it as {CARRIAGE_RETURN}, \
+             and check that Git or your editor didn't change the line endings"
+        );
+    }
+    lines.pop_if(|(_, content)| content.is_empty());
+    lines
+        .split(|(_, content)| *content == SCRIPT_BREAK)
+        .map(parse_script)
+        .collect()
+}
+
+fn parse_script(lines: &[(usize, &str)]) -> Result<Script> {
+    let Some((first_line, title)) = lines.first() else {
+        bail!("a script is empty");
+    };
+    ensure!(
+        !title.trim().is_empty() && parse_command(title).is_none(),
+        "line {first_line}: a script starts with a title"
+    );
+    let [_, (_, ""), body @ ..] = lines else {
+        bail!("line {first_line}: a blank line must follow the title");
+    };
+
+    let mut states = body
+        .split(|(_, content)| parse_command(content).is_some())
+        .map(parse_state);
+    let before = states
+        .next()
+        .context("there is no text")?
+        .with_context(|| format!("line {first_line}: can't read the text before"))?;
+    let steps = body
+        .iter()
+        .filter_map(|(line, content)| Some((*line, parse_command(content)?)))
+        .zip(states)
+        .map(|((line, (name, text)), after)| {
+            Ok(Step {
+                line,
+                action: Action::from_name(name, text)
+                    .with_context(|| format!("line {line}: can't run {name}"))?,
+                after: after
+                    .with_context(|| format!("line {line}: can't read the text after {name}"))?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        !steps.is_empty(),
+        "line {first_line}: the script has no command"
+    );
+    Ok(Script {
+        title: (*title).into(),
+        before,
+        steps,
+    })
+}
+
+/// Splits a command line into the command's name and its quoted text, which is still encoded.
+/// Returns `None` for draft text.
+fn parse_command(line: &str) -> Option<(&str, Option<&str>)> {
+    let command = line.strip_prefix("> ")?;
+    let (name, text) = match command.split_once(' ') {
+        Some((name, quoted)) => (name, Some(quoted.strip_prefix('"')?.strip_suffix('"')?)),
+        None => (command, None),
+    };
+    let is_dotted_name = name.contains('.')
+        && name.starts_with(|character: char| character.is_ascii_alphabetic())
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part.chars().all(|character| {
+                    character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+                })
+        });
+    is_dotted_name.then_some((name, text))
+}
+
+fn parse_state(lines: &[(usize, &str)]) -> Result<State> {
+    let mut file_texts = Vec::new();
+    let mut anchor = None;
+    let mut head = None;
+    for (section, lines) in lines
+        .split(|(_, content)| *content == SECTION_BREAK)
+        .enumerate()
+    {
+        ensure!(
+            !lines.is_empty(),
+            "a text or section is missing. An empty one is written as an empty line"
+        );
+        let mut text = String::new();
+        let mut lines = lines.iter().peekable();
+        while let Some((line, content)) = lines.next() {
+            let mut tokens = parse_tokens(content)
+                .with_context(|| format!("line {line}"))?
+                .into_iter()
+                .peekable();
+            while let Some(token) = tokens.next() {
+                let here = Position {
+                    section,
+                    offset: text.len(),
+                };
+                match token {
+                    Token::Character(character) => text.push(character),
+                    Token::CarriageReturn => {
+                        ensure!(
+                            tokens.peek().is_none() && lines.peek().is_some(),
+                            "line {line}: {CARRIAGE_RETURN} goes at the end of a line that has \
+                             another line after it. Write any other carriage return as ⟨U+000D⟩"
+                        );
+                        text.push('\r');
+                    }
+                    Token::SelectionStart => ensure!(
+                        anchor.replace(here).is_none(),
+                        "line {line}: a text has only one selection. If a line above should be \
+                         a command, check how it's written"
+                    ),
+                    Token::SelectionEnd => ensure!(
+                        anchor.is_some() && head.replace(here).is_none(),
+                        "line {line}: this ⟧ has no ⟦ before it"
+                    ),
+                }
+            }
+            if lines.peek().is_some() {
+                text.push('\n');
+            }
+        }
+        file_texts.push(text);
+    }
+    let (Some(anchor), Some(head)) = (anchor, head) else {
+        bail!("a text needs ⟦ and ⟧ to show the selection or the cursor");
+    };
+    Ok(State {
+        file_texts,
+        file_selection: Selection { anchor, head },
+    })
+}
+
+enum Token {
+    Character(char),
+    CarriageReturn,
+    SelectionStart,
+    SelectionEnd,
+}
+
+fn parse_tokens(content: &str) -> Result<Vec<Token>> {
+    let mut tokens = Vec::new();
+    let mut characters = content.chars();
+    while let Some(character) = characters.next() {
+        tokens.push(match character {
+            '⟦' => Token::SelectionStart,
+            '⟧' => Token::SelectionEnd,
+            '⟨' => {
+                let (code, rest) = characters
+                    .as_str()
+                    .split_once('⟩')
+                    .context("this ⟨ has no ⟩ after it. Write the bracket itself as ⟨U+27E8⟩")?;
+                characters = rest.chars();
+                if code == "cr" {
+                    Token::CarriageReturn
+                } else {
+                    Token::Character(
+                        parse_character_code(code)
+                            .with_context(|| format!("⟨{code}⟩ doesn't mean anything here"))?,
+                    )
+                }
+            }
+            '⟩' => bail!("this ⟩ has no ⟨ before it. Write the bracket itself as ⟨U+27E9⟩"),
+            character => Token::Character(character),
+        });
+    }
+    Ok(tokens)
+}
+
+fn parse_character_code(code: &str) -> Option<char> {
+    let digits = code.strip_prefix("U+")?;
+    let is_hexadecimal = digits.chars().all(|digit| digit.is_ascii_hexdigit());
+    if !is_hexadecimal {
+        return None;
+    }
+    char::from_u32(u32::from_str_radix(digits, 16).ok()?)
+}
+
+fn parse_quoted_text(text: &str) -> Result<String> {
+    parse_tokens(text)?
+        .into_iter()
+        .map(|token| match token {
+            Token::Character(character) => Ok(character),
+            _ => bail!("a command's text can't hold ⟦, ⟧ or {CARRIAGE_RETURN}"),
+        })
+        .collect()
+}
+
+impl Action {
+    fn from_name(name: &str, text: Option<&str>) -> Result<Self> {
+        let text = text.map(parse_quoted_text).transpose()?;
+        let action = match name {
+            "test.select" => Self::Select,
+            "test.pause" => Self::Pause,
+            "test.change" => {
+                return Ok(Self::Change(match text.as_deref() {
+                    Some("command") => Origin::Command,
+                    Some("substitution") => Origin::Substitution,
+                    Some("input method") => Origin::InputMethod,
+                    Some("outside") => Origin::Outside,
+                    _ => bail!(
+                        "it needs \"command\", \"substitution\", \"input method\" or \"outside\""
+                    ),
+                }));
+            }
+            _ => return Ok(Self::Run(Command::from_name(name, text.as_deref())?)),
+        };
+        ensure!(text.is_none(), "this command doesn't take text");
+        Ok(action)
+    }
+
+    fn run(
+        &self,
+        document: &mut Document,
+        selection: Selection,
+        after: &State,
+    ) -> Result<Selection> {
+        match self {
+            Self::Run(Command::Type(text)) => {
+                text.graphemes(true).try_fold(selection, |selection, key| {
+                    Ok(Command::Type(key.into()).run(document, selection)?)
+                })
+            }
+            Self::Run(command) => Ok(command.run(document, selection)?),
+            Self::Select => {
+                ensure!(
+                    after.file_texts == file_texts(document),
+                    "test.select only moves the selection, but the text after it is different"
+                );
+                document.end_run();
+                document_selection(document, after.file_selection)
+            }
+            Self::Pause => {
+                document.end_run();
+                Ok(selection)
+            }
+            Self::Change(origin) => {
+                let selection_after = document_selection(document, after.file_selection)?;
+                document.apply(Change {
+                    edits: edits_between(document, &after.file_texts)?,
+                    origin: *origin,
+                    selection_before: selection,
+                    selection_after,
+                })?;
+                Ok(selection_after)
+            }
+        }
+    }
+}
+
+impl Script {
+    /// Returns an error if a command fails, or leaves anything but the text and selection that
+    /// follow it.
+    pub fn run(&self) -> Result<()> {
+        let mut document = Document::new(self.before.file_texts.iter().map(String::as_str));
+        let mut selection = document_selection(&document, self.before.file_selection)?;
+        for Step {
+            line,
+            action,
+            after,
+        } in &self.steps
+        {
+            selection = action
+                .run(&mut document, selection, after)
+                .with_context(|| format!("line {line}: {action} failed"))?;
+            let actual = State {
+                file_texts: file_texts(&document),
+                file_selection: file_selection(&document, selection)?,
+            };
+            ensure!(
+                actual == *after,
+                "line {line}: {action} should give\n\n{after}\nbut it gave\n\n{actual}"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn file_texts(document: &Document) -> Vec<String> {
+    (0..document.section_count())
+        .filter_map(|section| document.file_text(section))
+        .collect()
+}
+
+fn byte_order_mark_length(document: &Document, section: usize) -> Result<usize> {
+    let file_text = document.file_text(section);
+    let section_text = document.section_text(section);
+    file_text
+        .zip(section_text)
+        .and_then(|(file, section)| file.len().checked_sub(section.len()))
+        .with_context(|| format!("there is no section {section}"))
+}
+
+fn document_selection(document: &Document, file_selection: Selection) -> Result<Selection> {
+    let convert = |position: Position| {
+        let skipped = byte_order_mark_length(document, position.section)?;
+        Ok::<_, anyhow::Error>(Position {
+            offset: position
+                .offset
+                .checked_sub(skipped)
+                .context("the selection can't include the byte order mark")?,
+            ..position
+        })
+    };
+    Ok(Selection {
+        anchor: convert(file_selection.anchor)?,
+        head: convert(file_selection.head)?,
+    })
+}
+
+fn file_selection(document: &Document, selection: Selection) -> Result<Selection> {
+    let convert = |position: Position| {
+        let skipped = byte_order_mark_length(document, position.section)?;
+        Ok::<_, anyhow::Error>(Position {
+            offset: position
+                .offset
+                .checked_add(skipped)
+                .context("the selection is past the end of the text")?,
+            ..position
+        })
+    };
+    Ok(Selection {
+        anchor: convert(selection.start())?,
+        head: convert(selection.end())?,
+    })
+}
+
+fn edits_between(document: &Document, file_texts_after: &[String]) -> Result<Vec<Edit>> {
+    ensure!(
+        document.section_count() == file_texts_after.len(),
+        "test.change can't add or remove a section"
+    );
+    let mut edits = Vec::new();
+    for (section, after) in file_texts_after.iter().enumerate() {
+        let before = document
+            .section_text(section)
+            .with_context(|| format!("there is no section {section}"))?;
+        let after = if byte_order_mark_length(document, section)? > 0 {
+            after
+                .strip_prefix(BYTE_ORDER_MARK)
+                .context("test.change can't remove a byte order mark")?
+        } else {
+            after
+        };
+        let before_lines: Vec<&str> = before.split_inclusive('\n').collect();
+        let after_lines: Vec<&str> = after.split_inclusive('\n').collect();
+        if before_lines.len() == after_lines.len() {
+            let mut line_start: usize = 0;
+            for (before, after) in before_lines.into_iter().zip(after_lines) {
+                edits.extend(edit_between(section, line_start, before, after)?);
+                line_start = line_start.saturating_add(before.len());
+            }
+        } else {
+            edits.extend(edit_between(section, 0, &before, after)?);
+        }
+    }
+    ensure!(
+        !edits.is_empty(),
+        "test.change needs a different text after it"
+    );
+    Ok(edits)
+}
+
+/// The smallest single edit that turns one text into another, or `None` if they're the same.
+fn edit_between(section: usize, start: usize, before: &str, after: &str) -> Result<Option<Edit>> {
+    if before == after {
+        return Ok(None);
+    }
+    let prefix = shared_length(before.chars(), after.chars());
+    let trim = |text: &str| {
+        text.get(prefix..)
+            .map(String::from)
+            .context("the shared text ends inside a character")
+    };
+    let (before, after) = (trim(before)?, trim(after)?);
+    let suffix = shared_length(before.chars().rev(), after.chars().rev());
+    let replaced = before.len().saturating_sub(suffix);
+    let inserted = after
+        .get(..after.len().saturating_sub(suffix))
+        .context("the shared text starts inside a character")?;
+    let start = start.saturating_add(prefix);
+    Ok(Some(Edit {
+        section,
+        range: start..start.saturating_add(replaced),
+        text: inserted.into(),
+    }))
+}
+
+/// In bytes.
+fn shared_length(first: impl Iterator<Item = char>, second: impl Iterator<Item = char>) -> usize {
+    first
+        .zip(second)
+        .take_while(|(first, second)| first == second)
+        .map(|(character, _)| character.len_utf8())
+        .sum()
+}
+
+impl fmt::Display for Script {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}\n\n{}", self.title, self.before)?;
+        for step in &self.steps {
+            write!(formatter, "> {}\n{}", step.action, step.after)?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Run(command) => {
+                formatter.write_str(command.name())?;
+                if let Command::Type(text) = command {
+                    let mut encoded = String::new();
+                    for character in text.chars() {
+                        write_character(&mut encoded, character)?;
+                    }
+                    write!(formatter, " \"{encoded}\"")?;
+                }
+                Ok(())
+            }
+            Self::Select => formatter.write_str("test.select"),
+            Self::Pause => formatter.write_str("test.pause"),
+            Self::Change(origin) => {
+                let origin = match origin {
+                    Origin::Substitution => "substitution",
+                    Origin::InputMethod => "input method",
+                    Origin::Outside => "outside",
+                    Origin::Typing | Origin::Command | Origin::Undo => "command",
+                };
+                write!(formatter, "test.change \"{origin}\"")
+            }
+        }
+    }
+}
+
+impl fmt::Display for State {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (section, text) in self.file_texts.iter().enumerate() {
+            if section > 0 {
+                writeln!(formatter, "{SECTION_BREAK}")?;
+            }
+            let mut line = String::new();
+            let mut characters = text.char_indices().peekable();
+            while let Some((offset, character)) = characters.next() {
+                self.write_marks(&mut line, Position { section, offset })?;
+                let next = characters.peek().copied();
+                match (character, next) {
+                    ('\n', _) => write_line(formatter, &std::mem::take(&mut line))?,
+                    ('\r', Some((offset, '\n')))
+                        if !self.has_mark_at(Position { section, offset }) =>
+                    {
+                        line.push_str(CARRIAGE_RETURN);
+                    }
+                    (' ', None | Some((_, '\n' | '\r'))) => write_code(&mut line, ' ')?,
+                    _ => write_character(&mut line, character)?,
+                }
+            }
+            let end = Position {
+                section,
+                offset: text.len(),
+            };
+            self.write_marks(&mut line, end)?;
+            write_line(formatter, &line)?;
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    fn has_mark_at(&self, position: Position) -> bool {
+        [self.file_selection.anchor, self.file_selection.head].contains(&position)
+    }
+
+    fn write_marks(&self, line: &mut String, position: Position) -> fmt::Result {
+        if self.file_selection.anchor == position {
+            line.write_char('⟦')?;
+        }
+        if self.file_selection.head == position {
+            line.write_char('⟧')?;
+        }
+        Ok(())
+    }
+}
+
+fn write_line(formatter: &mut fmt::Formatter<'_>, line: &str) -> fmt::Result {
+    match line.strip_prefix('>') {
+        Some(rest) if parse_command(line).is_some() => {
+            writeln!(formatter, "⟨U+003E⟩{rest}")
+        }
+        _ => writeln!(formatter, "{line}"),
+    }
+}
+
+fn write_character(line: &mut String, character: char) -> fmt::Result {
+    let is_script_syntax = matches!(character, '⟦' | '⟧' | '⟨' | '⟩');
+    let is_hard_to_see = !matches!(character, '"' | '\'' | '\\')
+        && character.escape_debug().ne(std::iter::once(character));
+    if is_script_syntax || is_hard_to_see {
+        write_code(line, character)
+    } else {
+        line.write_char(character)
+    }
+}
+
+fn write_code(line: &mut String, character: char) -> fmt::Result {
+    write!(line, "⟨U+{:04X}⟩", u32::from(character))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(file: &str) -> String {
+        let result = parse(file).and_then(|scripts| scripts.iter().try_for_each(Script::run));
+        format!("{:#}", result.expect_err(file))
+    }
+
+    #[test]
+    fn rejects_malformed_scripts() {
+        for (file, message) in [
+            ("", "a script is empty"),
+            (
+                "title\n\n⟦⟧\n> test.pause\n⟦⟧\n⟨script⟩\n",
+                "a script is empty",
+            ),
+            ("\n\n⟦⟧\n> test.pause\n⟦⟧\n", "a script starts with a title"),
+            (
+                "> edit.undo\n\n⟦⟧\n> test.pause\n⟦⟧\n",
+                "a script starts with a title",
+            ),
+            ("title\n⟦⟧\n> test.pause\n⟦⟧\n", "a blank line must follow"),
+            ("title\n", "a blank line must follow"),
+            ("title\n\n", "missing"),
+            ("title\n\n> test.pause\n⟦⟧\n", "missing"),
+            ("title\n\n⟦⟧\n", "no command"),
+            ("title\n\n⟦⟧\n> test.pause\n", "missing"),
+            ("title\n\n⟦⟧\n> test.pause\n> test.pause\n⟦⟧\n", "missing"),
+            ("title\n\n⟦⟧\n⟨section⟩\n> test.pause\n⟦⟧\n", "missing"),
+            ("title\n\na\n> test.pause\na\n", "needs ⟦ and ⟧"),
+            ("title\n\n⟦a\n> test.pause\n⟦a\n", "needs ⟦ and ⟧"),
+            ("title\n\n⟧a⟦\n> test.pause\n⟧a⟦\n", "no ⟦ before it"),
+            (
+                "title\n\n⟦⟧a⟦⟧\n> test.pause\n⟦⟧a⟦⟧\n",
+                "only one selection",
+            ),
+            (
+                "title\n\n⟦⟧\n> test.pause\n⟦⟧\n> edit.type \"a\n⟦⟧\n",
+                "only one selection",
+            ),
+            (
+                "title\n\n⟦⟧⟨cr⟩a\n> test.pause\n⟦⟧⟨cr⟩a\n",
+                "goes at the end",
+            ),
+            ("title\n\n⟦⟧⟨cr⟩\n> test.pause\n⟦⟧⟨cr⟩\n", "goes at the end"),
+            (
+                "title\n\n⟦⟧a⟨section⟩\n> test.pause\n⟦⟧\n",
+                "doesn't mean anything",
+            ),
+            (
+                "title\n\n⟦⟧⟨U+D800⟩\n> test.pause\n⟦⟧\n",
+                "doesn't mean anything",
+            ),
+            (
+                "title\n\n⟦⟧⟨U+⟩\n> test.pause\n⟦⟧\n",
+                "doesn't mean anything",
+            ),
+            (
+                "title\n\n⟦⟧⟨U++41⟩\n> test.pause\n⟦⟧\n",
+                "doesn't mean anything",
+            ),
+            ("title\n\n⟦⟧⟨\n> test.pause\n⟦⟧\n", "has no ⟩"),
+            ("title\n\n⟦⟧⟩\n> test.pause\n⟦⟧\n", "has no ⟨"),
+            ("title\n\n⟦⟧\r\n> test.pause\n⟦⟧\n", "carriage return"),
+        ] {
+            let error = error(file);
+            assert!(error.contains(message), "{error:?} for {file:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_commands_it_cannot_run() {
+        for (command, message) in [
+            ("edit.nothing", "no command with this name"),
+            ("test.nothing", "no command with this name"),
+            ("example.com", "no command with this name"),
+            ("edit.type", "needs text"),
+            ("edit.type \"\"", "needs text"),
+            ("edit.undo \"a\"", "doesn't take text"),
+            ("test.pause \"a\"", "doesn't take text"),
+            ("edit.type \"⟦\"", "can't hold"),
+            ("edit.type \"⟨cr⟩\"", "can't hold"),
+            ("test.change", "it needs"),
+            ("test.change \"typing\"", "it needs"),
+            ("test.change \"command\"", "needs a different text"),
+        ] {
+            let error = error(&format!("title\n\n⟦⟧\n> {command}\n⟦⟧\n"));
+            assert!(error.contains(message), "{error:?} for {command:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_a_wrong_text_or_selection() {
+        for (file, message) in [
+            ("t\n\n⟦⟧a\n> edit.delete\n⟦⟧a\n", "should give"),
+            ("t\n\n⟦⟧a\n> test.pause\na⟦⟧\n", "should give"),
+            ("t\n\n⟦a⟧\n> test.pause\n⟦⟧a\n", "should give"),
+            ("t\n\n⟦⟧a\n> test.pause\n⟦⟧a\n⟨section⟩\n\n", "should give"),
+            ("t\n\n⟦⟧e⟨U+0301⟩\n> test.pause\n⟦⟧é\n", "should give"),
+            ("t\n\n⟦⟧a⟨cr⟩\n\n> test.pause\n⟦⟧a\n\n", "should give"),
+            (
+                "t\n\n⟦⟧a\n> test.select\nb⟦⟧\n",
+                "the text after it is different",
+            ),
+            (
+                "t\n\n⟦⟧a\n> test.change \"outside\"\n⟦⟧a\n⟨section⟩\nb\n",
+                "add or remove a section",
+            ),
+            (
+                "t\n\n⟨U+FEFF⟩⟦⟧a\n> test.change \"outside\"\n⟦⟧a\n",
+                "byte order mark",
+            ),
+            (
+                "t\n\n⟦⟧⟨U+FEFF⟩a\n> test.pause\n⟦⟧⟨U+FEFF⟩a\n",
+                "byte order mark",
+            ),
+        ] {
+            let error = error(file);
+            assert!(error.contains(message), "{error:?} for {file:?}");
+        }
+    }
+
+    #[test]
+    fn tells_commands_from_quotes() {
+        for line in [
+            "> edit.undo",
+            "> edit.type \"a\"",
+            "> a.b.c",
+            "> new_line.x-1",
+        ] {
+            assert!(parse_command(line).is_some(), "{line}");
+        }
+        for line in [
+            "> quote",
+            ">edit.undo",
+            " > edit.undo",
+            ">  edit.undo",
+            "> edit.undo ",
+            "> edit.undo it",
+            "> The end.",
+            "> e.g. this",
+            "> ...",
+            "> 1.5",
+            "> edit.type \"",
+        ] {
+            assert!(parse_command(line).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn changes_each_line_that_differs() {
+        let document = Document::new(["one\ntwo\nthree"]);
+
+        let same_lines = edits_between(&document, &["(one)\ntwo\nthee".into()]).unwrap();
+        let fewer_lines = edits_between(&document, &["(one)\nthree".into()]).unwrap();
+
+        let ranges = |edits: &[Edit]| -> Vec<_> {
+            edits
+                .iter()
+                .map(|edit| (edit.range.start, edit.range.end))
+                .collect()
+        };
+        assert_eq!(ranges(&same_lines), [(0, 3), (10, 11)]);
+        assert_eq!(ranges(&fewer_lines), [(0, 7)]);
+    }
+}

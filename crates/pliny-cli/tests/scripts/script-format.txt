@@ -1,0 +1,51 @@
+markdown quotes are draft text
+
+> a quote
+> 
+> e.g. this one⟦⟧
+> edit.type "!"
+> a quote
+> 
+> e.g. this one!⟦⟧
+⟨script⟩
+a quote that looks like a command is written with a character code
+
+⟨U+003E⟩ edit.undo
+⟨U+003E⟩ edit.type "a"
+⟦⟧
+> edit.type "b"
+⟨U+003E⟩ edit.undo
+⟨U+003E⟩ edit.type "a"
+b⟦⟧
+⟨script⟩
+script brackets are written with character codes
+
+⟨U+27E8⟩section⟨U+27E9⟩
+⟨U+27E6⟩⟦⟧⟨U+27E7⟩
+> edit.type "⟨U+27E8⟩"
+⟨U+27E8⟩section⟨U+27E9⟩
+⟨U+27E6⟩⟨U+27E8⟩⟦⟧⟨U+27E7⟩
+⟨script⟩
+line breaks before a command, section or script belong to the script
+
+one⟦⟧
+
+⟨section⟩
+
+⟨section⟩
+> two
+
+> edit.type "!"
+one!⟦⟧
+
+⟨section⟩
+
+⟨section⟩
+> two
+
+⟨script⟩
+typing characters by their codes
+
+⟦⟧
+> edit.type "⟨U+0009⟩⟨U+0022⟩ "
+⟨U+0009⟩" ⟦⟧

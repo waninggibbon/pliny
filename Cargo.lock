@@ -4037,8 +4037,10 @@ dependencies = [
 name = "pliny-cli"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "pliny-core",
  "pliny-doc",
+ "unicode-segmentation",
 ]
 
 [[package]]
