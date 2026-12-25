@@ -1106,23 +1106,19 @@ impl Section {
         }
         let blanks = subsets(self.places_for_blanks(plan));
         let mut frames = Vec::new();
-        let mut wide = Vec::new();
         for codes in &subsets(self.places_for_codes(plan)) {
             for blanks in &blanks {
-                for symbols in [Symbols::Left, Symbols::Own, Symbols::Plain, Symbols::Wide] {
+                for symbols in [Symbols::Left, Symbols::Own, Symbols::Plain] {
                     if symbols == Symbols::Left && plan.is_short {
                         continue;
                     }
                     let frame = self.frame(plan, symbols, codes, blanks);
-                    let is_wide = symbols == Symbols::Wide;
-                    let frames = if is_wide { &mut wide } else { &mut frames };
                     if !frames.contains(&frame) {
                         frames.push(frame);
                     }
                 }
             }
         }
-        frames.append(&mut wide);
         frames
     }
 
@@ -1796,14 +1792,14 @@ impl Section {
 }
 
 impl Rewrite<'_> {
-    /// Leaves out the spaces that the frame has on a blank line, or after the marker of a list item.
+    /// Leaves out the spaces that the frame has on a blank line.
     fn without_padding(&self, mut inline: Inline, written: &Written) -> Inline {
         let breaks = self.wanted.atoms.iter().zip(&written.atoms);
         let breaks = breaks.filter(|(atom, _)| atom.kind == AtomKind::BlockBreak);
         let leads = breaks.map(|(_, line_break)| line_break.clone());
         let leads = [Some(0..self.frame.lead.len())].into_iter().chain(leads);
         let pieces = self.plan.pieces.iter().zip(leads);
-        let padded = pieces.filter(|(piece, _)| self.frame.is_wide || piece.is_blank());
+        let padded = pieces.filter(|(piece, _)| piece.is_blank());
         let padded = padded.filter_map(|(_, lead)| self.in_section(&lead?));
         let padded: Vec<Range<usize>> = padded.collect();
         inline.atoms.retain(|atom| {

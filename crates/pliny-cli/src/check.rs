@@ -426,7 +426,6 @@ impl Checker {
         for section in sections {
             let before = Screen::new(step.before, section)?;
             let after = Screen::new(step.after, section)?;
-            let after = after.without_padding(&before)?;
             let is_first = section == step.from.start().section;
             let ending = step.before.line_ending(step.from.start())?;
             let selected = step.selected(section)?;

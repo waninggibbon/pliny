@@ -1194,9 +1194,9 @@ Typing over a line break to an empty item keeps a paragraph below out of the lis
 
   two
 > edit.type "t"
--    onet⟦⟧
+- onet⟦⟧
 
-  two
+two
 ⟨script⟩
 Enter on an empty last item above an indented paragraph
 

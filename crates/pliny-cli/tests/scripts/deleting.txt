@@ -416,3 +416,17 @@ on⟦⟧
 ree
 four
 ```
+⟨script⟩
+Indented code stays out of a list item that comes to be right above it
+
+- one
+
+⟦⟧two
+
+    three
+> edit.backspace
+- one⟦⟧two
+
+```
+three
+```

@@ -62,9 +62,6 @@ pub(crate) enum Symbols {
     Own,
     /// The plainest ones for each kind of block.
     Plain,
-    /// The same with so much space after the marker of a list item that what's below, with less
-    /// indentation, isn't in it.
-    Wide,
 }
 
 /// The markdown around the text of some pieces.
@@ -78,8 +75,6 @@ pub(crate) struct Frame {
     pub blank_breaks: Vec<usize>,
     pub has_blank_before: bool,
     pub has_blank_after: bool,
-    /// Whether it has more than one space after the marker of a list item.
-    pub is_wide: bool,
 }
 
 /// Where the marker of a list item or footnote is, for a line in it.
@@ -426,9 +421,9 @@ impl Section {
             // The indentation of other text would put it in that item too.
             let is_pulled_in = |block: &Block| {
                 let line = self.text.get(block.source.start..).unwrap_or("");
-                block.containers == below.containers
-                    && new_containers.get(depth).is_some_and(has_marker)
-                    && line.starts_with([' ', '\t'])
+                let inner = new_containers.strip_prefix(block.containers.as_slice());
+                let inner = inner.and_then(<[Container]>::first);
+                inner.is_some_and(has_marker) && line.starts_with([' ', '\t'])
             };
             let moves = |index: usize| {
                 let block = self.blocks.get(self.next_shown(index));
@@ -1089,9 +1084,8 @@ impl Section {
             blank_breaks: Vec::new(),
             has_blank_before: false,
             has_blank_after: false,
-            is_wide: symbols == Symbols::Wide,
         };
-        let is_plain = matches!(symbols, Symbols::Plain | Symbols::Wide);
+        let is_plain = symbols == Symbols::Plain;
         let last_block = plan.region.end.saturating_sub(1);
         let ending = plan.ending.as_str();
         for index in 0..=plan.pieces.len() {
@@ -1600,14 +1594,13 @@ impl Section {
                     let digits = number.map_or(String::new(), |number| number.to_string());
                     let start = container.source.start;
                     let column = start - markdown::line_start(&self.text, start);
-                    let own_spaces = if symbols == Symbols::Wide { 4 } else { 1 };
                     if marker == Marker::Here {
                         if symbols == Symbols::Own {
                             prefix.push_str(&" ".repeat(column.saturating_sub(prefix.len())));
                         }
                         prefix.push_str(&digits);
                         prefix.push(symbol);
-                        prefix.push_str(&" ".repeat(own_spaces));
+                        prefix.push(' ');
                         prefix.push_str(match done {
                             Some(true) => "[x] ",
                             Some(false) => "[ ] ",
@@ -1615,7 +1608,7 @@ impl Section {
                         });
                         continue;
                     }
-                    let mut width = digits.len() + 1 + own_spaces;
+                    let mut width = digits.len() + 2;
                     if marker == Marker::Old {
                         let digits = digits.len().max(source.len() - after.len());
                         let after = after.get(symbol.len_utf8()..).unwrap_or("");

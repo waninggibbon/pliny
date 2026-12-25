@@ -74,10 +74,6 @@ impl Letter {
     }
 }
 
-/// How many spaces more than one the marker of a list item can need after it, so that indented text
-/// below isn't in the item.
-const PADDING: usize = 3;
-
 /// The character code that a space or tab can be written as.
 pub fn space_code(shown: &str) -> Option<&'static str> {
     match shown {
@@ -158,44 +154,6 @@ impl Screen {
     pub fn of_text(text: &str) -> Result<Self> {
         // The document drops one byte order mark, which this supplies.
         Self::new(&Document::new([format!("\u{feff}{text}").as_str()]), 0)
-    }
-
-    /// Leaves out the extra spaces that the marker of a list item needs, so that the text below isn't
-    /// in the item. An item that had some before keeps them.
-    pub fn without_padding(mut self, before: &Self) -> Result<Self> {
-        for (index, block) in self.view.blocks().iter().enumerate().rev() {
-            let start = self.starts.get(index).copied().unwrap_or(0);
-            let end = start.saturating_add(PADDING);
-            let Some([first, .., last]) = self.letters.get(start..end) else {
-                continue;
-            };
-            let padding = first.source.start..last.source.end;
-            let mut letters = self.letters.iter().skip(start).take(PADDING);
-            let has_marker = block.containers.iter().any(|container| {
-                matches!(container.kind, ContainerKind::Item { .. })
-                    && block.source.start <= container.source.start
-            });
-            if !has_marker || !letters.all(|letter| letter.is_hidden) {
-                continue;
-            }
-            let part = |range: Range<usize>| self.text.get(range).unwrap_or("");
-            let symbols = part(block.source.start..padding.end);
-            let mut blocks = before.view.blocks().iter();
-            let had_spaces = blocks.any(|block| {
-                let source = before.text.get(block.source.clone());
-                source.is_some_and(|source| source.starts_with(symbols))
-            });
-            let rest = part(padding.end..self.text.len());
-            let without = [part(0..padding.start), rest].concat();
-            if had_spaces || Self::of_text(&without)?.kinds().eq(self.kinds()) {
-                continue;
-            }
-            self.letters.drain(start..end);
-            for start in self.starts.iter_mut().skip(index.saturating_add(1)) {
-                *start = start.saturating_sub(PADDING);
-            }
-        }
-        Ok(self)
     }
 
     /// How many letters come before a place in the source.
