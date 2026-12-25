@@ -489,7 +489,7 @@ impl Section {
     }
 
     /// Code, frontmatter and raw source change as they are.
-    fn replace_source(&self, range: Range<usize>, typed: Typed<'_>) -> Replacement {
+    fn replace_source(&self, mut range: Range<usize>, typed: Typed<'_>) -> Replacement {
         let mut text = typed.text().to_string();
         let index = self.blocks_in(&range).start;
         let block = self.blocks.get(index);
@@ -508,6 +508,12 @@ impl Section {
             let line_break = self.line_ending_beside(index);
             text = [line_break, &self.line_prefix(range.start), &text].concat();
         }
+        if matches!(typed, Typed::Text(_)) {
+            if let Some((line_end, indentation)) = self.missing_indentation(range.start) {
+                range = line_end..range.end.max(line_end);
+                text.insert_str(0, &indentation);
+            }
+        }
         let cursor = range.start + text.len();
         let is_fenced = |block: &&Block| {
             matches!(block.kind, BlockKind::Code { .. } | BlockKind::Properties)
@@ -518,6 +524,7 @@ impl Section {
         // Without this, the first line of text would be part of the closing symbols.
         if !text.is_empty() && block.filter(is_fenced).is_some() {
             text.push_str(self.line_ending_beside(index));
+            text.push_str(&self.line_prefix(range.start));
         }
         Replacement {
             cursor,
@@ -525,6 +532,24 @@ impl Section {
             substitution: None,
             formats: None,
         }
+    }
+
+    /// Where an empty line of code ends, and what it needs there before any text, if it doesn't have
+    /// the indentation that the code or the list item around it needs.
+    fn missing_indentation(&self, offset: usize) -> Option<(usize, String)> {
+        let block = self.blocks.get(self.block_at(offset))?;
+        let line_end = markdown::line_end(&self.text, offset);
+        let line = self
+            .text
+            .get(markdown::line_start(&self.text, offset)..line_end)?;
+        let symbols = self.text.get(block.source.start..block.content.start)?;
+        let is_needed = !symbols.contains(['`', '~']) || markdown::is_indented(&block.containers);
+        if !matches!(block.kind, BlockKind::Code { .. }) || !is_needed {
+            return None;
+        }
+        let lead = self.line_prefix(markdown::line_end(&self.text, block.source.start));
+        let missing = lead.strip_prefix(line).filter(|rest| !rest.is_empty())?;
+        Some((line_end, missing.into()))
     }
 
     /// What a new line in the same quotes and list items starts with.
@@ -683,13 +708,14 @@ impl Section {
             {
                 return Some(offset);
             }
+            if before.shown != "\n" && !before.is_hidden {
+                return Some(end);
+            }
             // A line in a quote or a list item starts after their symbols.
             let line = gap.trim_start_matches([' ', '\t', '>']);
-            Some(match inline.source_of(index) {
-                Some(next) if before.shown == "\n" => next.start,
-                None if before.shown == "\n" => end + gap.len() - line.len(),
-                _ => end,
-            })
+            let rest = inline.atoms.iter().skip(index);
+            let hidden = rest.take_while(|atom| atom.is_hidden).count();
+            Some(end + (gap.len() - line.len()).max(hidden))
         };
         place().unwrap_or(offset)
     }

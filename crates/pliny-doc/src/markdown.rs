@@ -320,7 +320,7 @@ fn is_only_spaces(text: &str) -> bool {
     text.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
 }
 
-fn is_indented(containers: &[Container]) -> bool {
+pub(crate) fn is_indented(containers: &[Container]) -> bool {
     containers
         .iter()
         .any(|container| !matches!(container.kind, ContainerKind::Quote | ContainerKind::Table))
@@ -1024,7 +1024,8 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
     let mut open: Vec<&Container> = Vec::new();
     let mut later = every_container.iter().peekable();
     loop {
-        if let Some(block) = blocks.next_if(|block| block.source.start <= offset) {
+        if let Some(mut block) = blocks.next_if(|block| block.source.start <= offset) {
+            take_empty_lines(text, &mut block);
             let end = block.source.end;
             filled.push(block);
             let after = end + line_break(text, end);
@@ -1062,6 +1063,61 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
         }
         offset = after;
     }
+}
+
+/// Adds the empty lines after indented code that are indented like it. Text typed on them would be
+/// part of the code, but the parser leaves them out.
+fn take_empty_lines(text: &str, block: &mut Block) {
+    let part = |range: Range<usize>| text.get(range).unwrap_or("");
+    let is_indented = matches!(block.kind, BlockKind::Code { .. })
+        && !part(block.source.start..block.content.start).contains(['`', '~']);
+    let last_line = line_start(text, block.content.end);
+    let lead = block
+        .spans
+        .iter()
+        .find(|span| span.shown == Shown::Symbol && span.source.start == last_line && is_indented);
+    let Some(lead) = lead.map(|lead| part(lead.source.clone())) else {
+        return;
+    };
+    let is_prefix = |character: char| matches!(character, '>' | ' ' | '\t');
+    let lead: String = lead
+        .chars()
+        .map(|character| if is_prefix(character) { character } else { ' ' })
+        .collect();
+    let marks = lead.matches('>').count();
+    let mut lines = Vec::new();
+    let mut offset = block.source.end;
+    loop {
+        let start = offset + line_break(text, offset);
+        let end = line_end(text, start);
+        let line = part(start..end);
+        let is_empty = line.chars().all(is_prefix) && line.matches('>').count() == marks;
+        if start == offset || !is_empty {
+            break;
+        }
+        let symbols = if line.starts_with(&lead) {
+            start..start + lead.len()
+        } else {
+            start..end
+        };
+        lines.push((offset..start, symbols, end));
+        offset = end;
+    }
+    let has_lead = |symbols: &Range<usize>| symbols.len() == lead.len();
+    let last = lines.iter().rposition(|(_, symbols, _)| has_lead(symbols));
+    let mut leaf = Leaf::new(block.kind.clone(), block.source.clone());
+    for (line_break, symbols, end) in lines.drain(..last.map_or(0, |last| last + 1)) {
+        leaf.push_line_break(text, line_break, RunKind::Literal);
+        if !symbols.is_empty() {
+            leaf.push(symbols.clone(), Shown::Symbol, RunKind::Symbol);
+        }
+        if symbols.end < end {
+            leaf.push(symbols.end..end, Shown::Text, RunKind::Literal);
+        }
+        block.source.end = end;
+        block.content.end = end;
+    }
+    block.spans.append(&mut leaf.spans);
 }
 
 /// `open` is every container whose source reaches this line, and `goes_on` says whether something
@@ -1319,7 +1375,7 @@ impl Filler<'_> {
             BlockKind::Code { .. } if gap.end == self.text.len() => {
                 let line = (gap.start + line_break(self.text, gap.start)).min(gap.end);
                 let start = skip_line_prefix(self.text, line, self.containers).min(gap.end);
-                if start < gap.end && self.text.get(line..).is_some_and(is_only_spaces) {
+                if line < gap.end && self.text.get(line..).is_some_and(is_only_spaces) {
                     self.push(gap.start..line, Shown::Replaced("\n".into()));
                     self.push(line..start, Shown::Symbol);
                     self.push(start..gap.end, Shown::Text);

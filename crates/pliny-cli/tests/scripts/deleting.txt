@@ -69,3 +69,21 @@ two⟧
 > edit.undo
 ⟦one
 two⟧
+⟨script⟩
+Joining two lines of indented code
+
+    one
+    ⟦⟧two
+> edit.backspace
+    one⟦⟧two
+⟨script⟩
+Joining two lines of code in a list item
+
+- ```
+  one⟦⟧
+  two
+  ```
+> edit.delete
+- ```
+  one⟦⟧two
+  ```

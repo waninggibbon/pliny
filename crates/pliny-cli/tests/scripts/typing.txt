@@ -121,3 +121,23 @@ typing a table keeps the text as it was typed
 > edit.type "| - | - |"
 \| a \| b \|
 \| - | - |⟦⟧
+⟨script⟩
+Typing on an empty line in the middle of indented code
+
+    one
+⟦⟧
+    two
+> edit.type "x"
+    one
+    x⟦⟧
+    two
+⟨script⟩
+Typing in empty code in a list item
+
+- ```
+⟦⟧
+  ```
+> edit.type "x"
+- ```
+  x⟦⟧
+  ```

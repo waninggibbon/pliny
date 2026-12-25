@@ -868,7 +868,13 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
     let before = &edit.before;
     let after = state.screen;
     let content = before.content_at(edit.removed.end);
-    let start = edit.removed.start.clamp(content.start, content.end);
+    // The indentation before the first selected letter doesn't show.
+    let mut letters = before.letters.iter();
+    let first = letters.find(|letter| letter.source.end > edit.removed.start);
+    let first = first.filter(|_| !edit.removed.is_empty());
+    let start = first.map_or(0, |first| first.source.start);
+    let start = edit.removed.start.max(start.min(edit.removed.end));
+    let start = start.clamp(content.start, content.end);
     let removed = start..edit.removed.end.clamp(start, content.end);
     let shown = |letters: &mut dyn Iterator<Item = &Letter>| -> String {
         let letters = letters.map(|letter| letter.shown.as_str());
@@ -916,8 +922,13 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
         let continues = |(text, place): &&(String, usize)| {
             edit.is_line_break && continues_block(before, &removed, text, *place)
         };
+        // Spaces that don't show can be different.
         let is_result = |(text, place): &(String, usize)| {
             after.text == *text && state.cursor.is_none_or(|cursor| cursor == *place)
+                || Screen::of_text(text).is_ok_and(|other| {
+                    let cursor = state.cursor.unwrap_or(*place);
+                    looks_same(&other, after) && other.index_at(*place) == after.index_at(cursor)
+                })
         };
         match results.iter().filter(continues).count() {
             0 => results.first().is_some_and(is_result),
@@ -928,31 +939,24 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
         let places = edit.places();
         let best: Vec<usize> = places.iter().copied().filter(keeps_block).collect();
         if best.is_empty() && !edit.typed.is_empty() {
-            // Code with no line for the text to go on gets one.
+            // Code with no line for the text to go on gets one, and an empty line in the middle can
+            // have less indentation than code needs.
+            let is_lead = |text: &str| {
+                let text = text.strip_prefix('\r').unwrap_or(text);
+                let text = text.strip_prefix('\n').unwrap_or(text);
+                text.chars()
+                    .all(|character| matches!(character, ' ' | '\t' | '>'))
+            };
             let has_line = |place: &usize| {
-                let gives = |line: &str| {
-                    let end = place.saturating_add(edit.typed.len());
-                    // In a quote or list item, the new line starts with its symbols.
-                    let start = place.saturating_add(line.len());
-                    let rest = after.text.get(start..).unwrap_or("");
-                    let lead = rest.find(edit.typed).and_then(|lead| rest.get(..lead));
-                    let is_symbol = |character| matches!(character, ' ' | '\t' | '>');
-                    let lead = lead.filter(|lead| lead.chars().all(is_symbol));
-                    let line_start = [line, lead.unwrap_or("")].concat();
-                    [
-                        ([edit.typed, line].concat(), end),
-                        (
-                            [&line_start, edit.typed].concat(),
-                            end.saturating_add(line_start.len()),
-                        ),
-                    ]
-                    .iter()
-                    .any(|(typed, cursor)| {
-                        after.text == replaced(&before.text, &(*place..*place), typed)
-                            && state.cursor == Some(*cursor)
-                    })
-                };
-                ["\n", "\r\n"].iter().any(|line| gives(line)) && before.kinds().eq(after.kinds())
+                let (above, below) = before.text.split_at_checked(*place).unwrap_or_default();
+                let new = after.text.strip_prefix(above);
+                let new = new.and_then(|new| new.strip_suffix(below));
+                let typed = new.and_then(|new| new.split_once(edit.typed));
+                typed.is_some_and(|(lead, tail)| {
+                    let cursor = [above, lead, edit.typed].concat().len();
+                    is_lead(lead) && is_lead(tail) && state.cursor == Some(cursor)
+                }) && has_typed(after, edit.typed)
+                    && before.kinds().eq(after.kinds())
             };
             places.iter().any(|place| {
                 // The symbols of a line that shows as it is can be hidden once there is text.
@@ -967,15 +971,17 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
             places.iter().any(|place| is_right(*place..*place))
         }
     } else {
-        // What starts the next line goes with a line break.
-        let mut letters = before.letters.iter();
-        let next = letters.find(|letter| letter.source.start >= removed.end);
-        let next = next.map_or(removed.end, |next| next.source.start);
-        let is_break = before
-            .text
-            .get(removed.clone())
-            .is_some_and(|removed| matches!(removed, "\n" | "\r\n") && edit.typed.is_empty());
-        is_right(removed.clone()) || is_break && is_right(removed.start..next)
+        // The symbols and the indentation that start the next line go with a line break.
+        let gone = before.text.get(removed.clone()).unwrap_or("");
+        let mut runs = before.faded.blocks().iter().flat_map(|block| &block.runs);
+        let symbols =
+            runs.find(|run| run.kind == RunKind::Symbol && run.source.start == removed.end);
+        let symbols = symbols.filter(|_| gone.ends_with(['\n', '\r']));
+        let symbols = symbols.and_then(|run| before.text.get(run.source.clone()));
+        let symbols = symbols.unwrap_or("");
+        let rest = symbols.trim_start_matches(['>', ' ', '\t']);
+        let lead = symbols.len().saturating_sub(rest.len());
+        is_right(removed.start..removed.end.saturating_add(lead))
     };
     ensure!(
         is_right,
@@ -1065,6 +1071,12 @@ fn check_cursor(fit: &Fit, cursor: usize, after: &Screen) -> Result<()> {
         after.text
     );
     Ok(())
+}
+
+fn looks_same(first: &Screen, second: &Screen) -> bool {
+    let look = |letter: &Letter| (letter.shown.clone(), letter.formats, letter.kind);
+    let letters = first.letters.iter().map(look);
+    first.kinds().eq(second.kinds()) && letters.eq(second.letters.iter().map(look))
 }
 
 /// Whether text typed at a place after an edit is in the block that the edit is in.
@@ -1446,8 +1458,10 @@ impl Edit<'_> {
         let text = &self.before.text;
         let (above, below) = text.split_at_checked(offset).unwrap_or_default();
         let line_start = above.rfind(['\n', '\r']).map(|end| end.saturating_add(1));
+        let line = above.rsplit(['\n', '\r']).next().unwrap_or("");
         let rest = below.split(['\n', '\r']).next().unwrap_or("");
-        let Some(line_start) = line_start.filter(|_| rest.trim().is_empty()) else {
+        let is_empty = |line: &str| line.trim_matches([' ', '\t', '>']).is_empty();
+        let Some(line_start) = line_start.filter(|_| is_empty(line) && is_empty(rest)) else {
             return false;
         };
         let typed = Screen::of_text(&replaced(text, &(offset..offset), "x"));

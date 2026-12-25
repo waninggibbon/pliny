@@ -910,3 +910,74 @@ Enter in a footnote with another paragraph, then typing
     x⟦⟧
 
     two
+⟨script⟩
+Enter in indented code goes on with the code
+
+    code⟦⟧
+> edit.new_line
+    code
+   ⟨U+0020⟩⟦⟧
+> edit.type "x"
+    code
+    x⟦⟧
+> edit.line_break
+    code
+    x
+   ⟨U+0020⟩⟦⟧
+> edit.type "y"
+    code
+    x
+    y⟦⟧
+⟨script⟩
+Enter twice in indented code, then Backspace
+
+    code⟦⟧
+
+one
+> edit.new_line
+    code
+   ⟨U+0020⟩⟦⟧
+
+one
+> edit.new_line
+    code
+   ⟨U+0020⟩
+   ⟨U+0020⟩⟦⟧
+
+one
+> edit.type "x"
+    code
+   ⟨U+0020⟩
+    x⟦⟧
+
+one
+> edit.backspace
+    code
+   ⟨U+0020⟩
+   ⟨U+0020⟩⟦⟧
+
+one
+> edit.backspace
+    code
+   ⟨U+0020⟩⟦⟧
+
+one
+⟨script⟩
+Enter in indented code in a list item
+
+- one
+
+      code⟦⟧
+- two
+> edit.new_line
+- one
+
+      code
+     ⟨U+0020⟩⟦⟧
+- two
+> edit.type "x"
+- one
+
+      code
+      x⟦⟧
+- two
