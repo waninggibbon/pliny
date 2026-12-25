@@ -98,3 +98,19 @@ one⟨U+000D⟩two
 ⟦⟧
 > edit.undo
 one⟨U+000D⟩two⟦⟧
+⟨script⟩
+a line break above a list item with the only Windows line ending in it
+
+- ⟦⟧one⟨cr⟩
+two
+> edit.line_break
+⟨cr⟩
+- ⟦⟧one⟨cr⟩
+two
+⟨script⟩
+Backspace in the middle of a Windows line ending deletes all of it
+
+one⟨U+000D⟩⟦⟧
+two
+> edit.backspace
+one⟦⟧two

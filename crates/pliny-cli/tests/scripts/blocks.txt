@@ -1015,3 +1015,186 @@ deleting the first word of an item with symbols on screen
 > edit.backspace
 - **⟦⟧** two
   - three
+⟨script⟩
+Backspace joins text with a heading of several lines if the blank line can't go
+
+one
+
+⟦⟧two
+three
+===
+> edit.backspace
+one⟦⟧two
+three
+⟨script⟩
+Delete joins text with a heading of several lines if the blank line can't go
+
+one⟦⟧
+
+two
+three
+===
+> edit.delete
+one⟦⟧two
+three
+⟨script⟩
+Backspace keeps a blank line that keeps symbols from being properties
+
+---
+⟦⟧
+one
+---
+> edit.backspace
+---
+⟦⟧
+one
+---
+⟨script⟩
+Deleting the text above a list that isn't part of the one before it
+
+- one
+
+⟦two⟧
+  - three
+> edit.backspace
+- one
+
+⟦⟧
+- three
+⟨script⟩
+Typing on a blank line above a list item without text
+
+1. one
+⟦⟧
+   2.
+> edit.type "x"
+1. one
+x⟦⟧
+
+   2.
+⟨script⟩
+A deletion from the first cell of a table past its end
+
+| one⟦ | two |
+| --- | --- |
+---⟧
+> edit.backspace
+| one⟦⟧ |  |
+| --- | --- |
+⟨script⟩
+Backspace empties a table row without pipes
+
+| a | b |
+| - | - |
+| c | d |
+o⟦⟧
+> edit.backspace
+| a | b |
+| - | - |
+| c | d |
+| ⟦⟧ |
+⟨script⟩
+Typing over a selection from a table to an underline
+
+| ⟦a | b |
+| - | - |
+
+> **⟧one**
+=
+> edit.type "x"
+x⟦⟧**one**
+\=
+⟨script⟩
+A deletion from a list item to the text of the next one, after its spaces
+
+1. ⟦
+2.   ⟧one
+> edit.backspace
+1. ⟦⟧one
+⟨script⟩
+Delete after code that isn't closed
+
+~~~~
+⟦⟧
+
+> edit.delete
+~~~~
+⟦⟧
+
+⟨script⟩
+Typing spaces at the end of code that isn't closed
+
+```
+one
+⟦⟧
+> edit.type "  x"
+```
+one
+⟨U+0020⟩⟨U+0020⟩x⟦⟧
+⟨script⟩
+Typing in code in a quote that has no text yet
+
+> ```
+> ⟦⟧
+> edit.type "*"
+> ```
+> *⟦⟧
+⟨script⟩
+Backspace leaves no symbol of a closing fence
+
+⟦one⟧```two
+> edit.backspace
+⟦⟧\```two
+⟨script⟩
+Backspace leaves no symbol of raw HTML
+
+⟦
+<b⟧>
+> edit.backspace
+⟦⟧\>
+⟨script⟩
+Backspace over the start of code leaves no closing fence
+
+⟦```
+one
+```
+
+two
+
+- three
+  - ⟧four
+
+- five
+> edit.backspace
+  - ⟦⟧four
+
+- five
+⟨script⟩
+Typing over a selection from code to formatted text
+
+one `⟦two`
+
+**three *fo⟧ur*five** six
+> edit.type "x"
+one `x⟦⟧`***ur*five** six
+⟨script⟩
+Typing over a selection from a cell to the formatted text of the next
+
+| a | b |
+| - | - |
+| one ⟦| *⟧two*three |
+> edit.type "x"
+| a | b |
+| - | - |
+| onex⟦⟧ | *two*three |
+⟨script⟩
+Typing over a line break to an empty item keeps a paragraph below out of the list
+
+- one⟦
+-  ⟧
+
+  two
+> edit.type "t"
+-    onet⟦⟧
+
+  two
