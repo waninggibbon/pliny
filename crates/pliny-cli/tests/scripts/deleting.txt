@@ -569,3 +569,14 @@ Backspace at the start of a quote that starts with code leaves that alone
 > `⟦⟧one` two
 > edit.backspace
 >⟦⟧`one` two
+⟨script⟩
+Deleting what's between two numbered lists makes them one
+
+1. one
+⟦
+two
+
+1. ⟧three
+> edit.backspace
+1. one
+1. ⟦⟧three

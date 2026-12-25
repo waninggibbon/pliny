@@ -1160,7 +1160,11 @@ impl Plan {
                             planned_starts(container) == starts(other)
                                 || container.kind == ContainerKind::Quote
                         });
-                if !is_same || is_changed(new) && !has_same_numbers(containers, &line.containers) {
+                // Markdown counts the items below the first one of a list itself.
+                let is_counted = line.first_numbers.is_empty();
+                let has_same_numbers =
+                    || is_counted || has_same_numbers(containers, &line.containers);
+                if !is_same || is_changed(new) && !has_same_numbers() {
                     return None;
                 }
             }

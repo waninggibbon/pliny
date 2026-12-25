@@ -1670,13 +1670,36 @@ impl Section {
             .blocks
             .partition_point(|before| before.source.start < block.source.start);
         let starts = |container: &Container| after.starts_at(place, container);
+        // Markdown counts the items below the first one of a list itself.
+        let above = after
+            .blocks
+            .iter()
+            .take(place)
+            .rfind(|above| !is_blank(above));
+        let is_counted = |depth: usize, container: &Container| {
+            let above = above.and_then(|above| above.containers.get(depth));
+            above.is_some_and(|above| match (&above.kind, &container.kind) {
+                (
+                    ContainerKind::Item {
+                        number: Some(above),
+                        ..
+                    },
+                    ContainerKind::Item {
+                        number: Some(number),
+                        ..
+                    },
+                ) => above + 1 == *number,
+                _ => false,
+            })
+        };
         let has_same_number = piece.is_changed && !piece.is_new;
         let is_part_of = |containers: &[Container]| {
+            let mut pairs = containers.iter().zip(&block.containers).enumerate();
             containers.len() >= block.containers.len()
-                && containers
-                    .iter()
-                    .zip(&block.containers)
-                    .all(|(first, second)| is_container(&first.kind, &second.kind, has_same_number))
+                && pairs.all(|(depth, (first, second))| {
+                    let has_same_number = has_same_number && !is_counted(depth, second);
+                    is_container(&first.kind, &second.kind, has_same_number)
+                })
         };
         if piece.is_new {
             let mut containers = block.containers.iter();
