@@ -604,3 +604,16 @@ Text that joins a list item leaves an indented list below out of it
 - three
   - four
 - five
+⟨script⟩
+Deleting the mark of a quote's first line keeps it apart from the text above
+
+one
+>⟦⟧two
+>
+> three
+> edit.backspace
+one
+
+⟦⟧two
+>
+> three

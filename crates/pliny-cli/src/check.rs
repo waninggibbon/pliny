@@ -792,7 +792,11 @@ fn keeps_rest(before: &Screen, index: usize, text: &str) -> Result<bool> {
                 *number = number.map(|_| 0);
             }
         }
-        let shown = block.containers.iter().filter(|_| kind != BlockKind::Blank);
+        // Quotes beside each other look like one.
+        let shown = block
+            .containers
+            .iter()
+            .filter(|container| kind != BlockKind::Blank && container.kind != ContainerKind::Quote);
         let starts =
             shown.map(|container| above.is_none_or(|above| !above.containers.contains(container)));
         let starts: Vec<bool> = starts.collect();
