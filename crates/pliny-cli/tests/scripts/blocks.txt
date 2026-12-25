@@ -1296,3 +1296,11 @@ two⟧
 - x⟦⟧
 
 three
+⟨script⟩
+Typing after the fence of code that has only an empty line
+
+```⟦⟧
+
+> edit.type "x"
+```
+x⟦⟧

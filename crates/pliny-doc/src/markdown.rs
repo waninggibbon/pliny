@@ -929,11 +929,15 @@ impl Builder<'_> {
     /// Whether the last line of the text is an empty line of some code that has no closing fence. The
     /// parser leaves that out.
     fn is_open_fence(&self, leaf: &Leaf) -> bool {
-        let line = leaf.spans.last().map_or(0, |last| last.source.end);
+        let first_line = line_end(self.text, leaf.range.start);
         let is_fenced = leaf
             .spans
             .first()
-            .is_some_and(|span| line_end(self.text, leaf.range.start) < span.source.start);
+            .is_none_or(|span| first_line < span.source.start);
+        let line = leaf.spans.last().map_or_else(
+            || first_line + line_break(self.text, first_line),
+            |last| last.source.end,
+        );
         let start = skip_line_prefix(self.text, line, &self.containers);
         let is_empty = self.text.get(start..).is_some_and(is_only_spaces);
         is_fenced && is_empty && (self.containers.is_empty() || start > line)
