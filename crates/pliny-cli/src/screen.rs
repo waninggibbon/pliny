@@ -74,6 +74,12 @@ impl Letter {
     }
 }
 
+/// How many spaces more than one the marker of a list item can need after it, so that indented text
+/// below isn't in the item.
+const PADDING: usize = 3;
+
+pub const SPACE_CODE: &str = "&#32;";
+
 /// How many of an intended text's letters have the wrong formatting, or rather which ones. From
 /// the best to the worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -145,6 +151,44 @@ impl Screen {
     pub fn of_text(text: &str) -> Result<Self> {
         // The document drops one byte order mark, which this supplies.
         Self::new(&Document::new([format!("\u{feff}{text}").as_str()]), 0)
+    }
+
+    /// Leaves out the extra spaces that the marker of a list item needs, so that the text below isn't
+    /// in the item. An item that had some before keeps them.
+    pub fn without_padding(mut self, before: &Self) -> Result<Self> {
+        for (index, block) in self.view.blocks().iter().enumerate().rev() {
+            let start = self.starts.get(index).copied().unwrap_or(0);
+            let end = start.saturating_add(PADDING);
+            let Some([first, .., last]) = self.letters.get(start..end) else {
+                continue;
+            };
+            let padding = first.source.start..last.source.end;
+            let mut letters = self.letters.iter().skip(start).take(PADDING);
+            let has_marker = block.containers.iter().any(|container| {
+                matches!(container.kind, ContainerKind::Item { .. })
+                    && block.source.start <= container.source.start
+            });
+            if !has_marker || !letters.all(|letter| letter.is_hidden) {
+                continue;
+            }
+            let part = |range: Range<usize>| self.text.get(range).unwrap_or("");
+            let symbols = part(block.source.start..first.source.end);
+            let mut blocks = before.view.blocks().iter();
+            let had_spaces = blocks.any(|block| {
+                let source = before.text.get(block.source.clone());
+                source.is_some_and(|source| source.starts_with(symbols))
+            });
+            let rest = part(padding.end..self.text.len());
+            let without = [part(0..padding.start), rest].concat();
+            if had_spaces || Self::of_text(&without)?.kinds().eq(self.kinds()) {
+                continue;
+            }
+            self.letters.drain(start..end);
+            for start in self.starts.iter_mut().skip(index.saturating_add(1)) {
+                *start = start.saturating_sub(PADDING);
+            }
+        }
+        Ok(self)
     }
 
     /// How many letters come before a place in the source.
@@ -221,7 +265,13 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
             && run.link.is_none()
             && source(run) != "\\"
     };
-    let lead = runs.by_ref().take_while(is_lead).last();
+    let mut lead: Vec<&Run> = runs.by_ref().take_while(is_lead).collect();
+    let is_cell = matches!(block.kind, BlockKind::TableCell { .. });
+    if is_cell && lead.len() > 1 && lead.len() == block.runs.len() {
+        // The last pipe of an empty cell isn't before its text.
+        lead.pop();
+    }
+    let lead = lead.last();
     let start = lead.map_or(block.source.start, |run| run.source.end);
     let is_tail = |run: &&Run| {
         let first = source(run).trim_start().chars().next();
@@ -250,10 +300,6 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
         .len()
         .saturating_sub(tail.trim_start_matches(' ').len());
     let end = end.saturating_add(spaces.saturating_sub(1));
-    let is_cell = matches!(block.kind, BlockKind::TableCell { .. });
-    if is_cell && part(start..end).trim().is_empty() {
-        return start..end.saturating_sub(1).max(start);
-    }
     start..end.max(start)
 }
 
@@ -465,8 +511,11 @@ pub fn miss(
         let is_line_break = |letter: &Letter| {
             letter.shown == "\n" && letter.kind == LetterKind::Text && !letter.is_code()
         };
+        // A space that would change its block can be a character code.
+        let is_plain = |letter: &Letter| matches!(letter.markdown.as_str(), "" | SPACE_CODE);
         if intended.shown != actual.shown
             || (intended.markdown != actual.markdown
+                && !(intended.shown == " " && is_plain(intended) && is_plain(actual))
                 && !actual.is_code()
                 && !(intended.shown == "\n" && !(is_line_break(intended) && is_line_break(actual))))
         {

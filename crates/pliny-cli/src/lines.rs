@@ -36,6 +36,11 @@ impl Line {
             })
     }
 
+    fn has_only_symbols(&self) -> bool {
+        let is_text = matches!(self.kind, BlockKind::Paragraph) || self.continues;
+        is_text && self.can_join() && !self.has_text() && !self.has_marker()
+    }
+
     pub fn can_join(&self) -> bool {
         holds_formatting(&self.kind) && !self.is_cell()
     }
@@ -82,9 +87,8 @@ fn has_text(letters: &[Letter]) -> bool {
     !letters.iter().all(is_space)
 }
 
-/// The lines on screen, in order. A line of some text can have only symbols on it, and counts as
-/// blank.
-fn lines_of(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
+/// The lines on screen, in order.
+fn split_lines(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     let mut letters = letters.iter().peekable();
     for (index, block) in screen.view.blocks().iter().enumerate() {
@@ -109,10 +113,21 @@ fn lines_of(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
         }
         lines.push(line);
     }
+    lines
+}
+
+/// How many lines have nothing but the symbols of some formatting on them.
+pub fn count_symbol_lines(screen: &Screen) -> usize {
+    let lines = split_lines(screen, &screen.letters).into_iter();
+    lines.filter(Line::has_only_symbols).count()
+}
+
+/// The same, but a line of some text can have only symbols on it, and counts as blank.
+fn lines_of(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
+    let mut lines = split_lines(screen, letters);
     let mut is_after_empty = false;
     for line in &mut lines {
-        let is_text = matches!(line.kind, BlockKind::Paragraph) || line.continues;
-        let is_empty = is_text && line.can_join() && !line.has_text() && !line.has_marker();
+        let is_empty = line.has_only_symbols();
         line.continues = line.continues && !is_after_empty && !is_empty;
         if is_empty {
             line.kind = BlockKind::Blank;
@@ -306,7 +321,9 @@ impl Plan {
             let has_tail = has_text(&tail);
             let has_head = has_text(&head);
             let joins = below.can_join() || below_goes;
-            let is_whole_line = is_selection && end == 0 && has_tail && below.can_join();
+            let hidden = below.letters.iter().take_while(|letter| letter.is_hidden);
+            let is_whole_line =
+                is_selection && end <= hidden.count() && has_tail && below.can_join();
             takes_place_of_last =
                 is_whole_line && !has_head && (typed.is_empty() || change.line_break.is_some());
             let mut line = if takes_place_of_last {
@@ -320,7 +337,10 @@ impl Plan {
                 above.clone()
             };
             if takes_place_of_last {
-                renumber(&mut line, old.get(first..last).unwrap_or(&[]));
+                let before = first.checked_sub(1).and_then(|before| old.get(before));
+                let is_inside = before.is_some_and(|line| line.block == above.block);
+                let gone = first.saturating_add(usize::from(is_inside));
+                renumber(&mut line, old.get(gone..last).unwrap_or(&[]));
             }
             let column = if above_goes { 0 } else { head.len() };
             let mut letters = if above_goes { Vec::new() } else { head };
@@ -329,7 +349,9 @@ impl Plan {
             }
             let index = lines.len();
             let place = letters.len();
-            if joins && below.can_join() {
+            if takes_place_of_last {
+                letters.extend(below.letters.iter().cloned());
+            } else if joins && below.can_join() {
                 letters.extend(tail.iter().cloned());
             }
             line.letters = letters;
@@ -340,11 +362,27 @@ impl Plan {
             } else {
                 Some(above.continues && !above_goes)
             };
-            let is_new = above.is_blank() && !takes_place_of_last || above_goes;
+            let is_new = !takes_place_of_last && (above.is_blank() || above_goes);
             joined = Some(line.clone());
             match change.line_break {
                 Some(line_break) => {
-                    let (upper, lower) = split(&line, column, line_break, change.before);
+                    let is_one_block = takes_place_of_last || above.block == below.block;
+                    // Spaces that don't show stay with the text after them.
+                    let hidden = line.letters.iter().take(column).rev();
+                    let hidden = hidden.take_while(|letter| letter.is_hidden).count();
+                    let column = if change.removed.is_empty() {
+                        column.saturating_sub(hidden)
+                    } else {
+                        column
+                    };
+                    let (upper, mut lower) = split(&line, column, line_break, change.before);
+                    // The text is still in the block that it was in.
+                    let line_above = first.checked_sub(1).and_then(|before| old.get(before));
+                    let continues = line_above.is_some_and(|line| line.block == above.block);
+                    let can_leave = !upper.is_blank() || continues;
+                    if !is_one_block && can_leave {
+                        lower.kind = BlockKind::Paragraph;
+                    }
                     lines.push(Planned {
                         line: upper,
                         is_joined,
@@ -353,7 +391,7 @@ impl Plan {
                         can_go: false,
                     });
                     lines.push(Planned {
-                        can_leave: true,
+                        can_leave,
                         ..planned(lower, None)
                     });
                     cursor = (index.saturating_add(1), 0);
@@ -400,7 +438,16 @@ impl Plan {
                     };
                     if above.is_cell() {
                         // Enter in a table only adds a line above or below it.
-                        let blank = if place == 0 { &mut upper } else { &mut lower };
+                        let is_first = matches!(
+                            above.kind,
+                            BlockKind::TableCell {
+                                row: 0,
+                                column: 0,
+                                ..
+                            }
+                        );
+                        let is_above = place == 0 && (is_first || lower.has_text());
+                        let blank = if is_above { &mut upper } else { &mut lower };
                         blank.kind = BlockKind::Blank;
                         blank.containers.clear();
                     }
@@ -500,7 +547,8 @@ impl Plan {
             }
             let is_same_block = next.block == below.block && !next.is_blank();
             let mut is_joined = is_joined.take().unwrap_or(Some(next.continues));
-            if let Some(kind) = kind.as_ref().filter(|_| is_same_block) {
+            let is_below_other = is_same_block && above.block != below.block;
+            if let Some(kind) = kind.as_ref().filter(|_| is_below_other) {
                 let is_heading = matches!(kind, BlockKind::Heading(_));
                 if is_heading && is_under {
                     is_joined = change.line_break.is_none().then_some(false);
@@ -542,14 +590,26 @@ impl Plan {
     fn settle(&mut self) {
         let mut seen: Vec<Container> = Vec::new();
         let mut above: Option<Line> = None;
-        for (index, planned) in self.lines.iter_mut().enumerate() {
+        let below = self.lines.iter().skip(1).map(Some).chain([None]);
+        let has_more: Vec<bool> = self
+            .lines
+            .iter()
+            .zip(below)
+            .map(|(planned, below)| {
+                below.is_some_and(|below| {
+                    below.line.continues && below.line.block == planned.line.block
+                })
+            })
+            .collect();
+        for ((index, planned), has_more) in self.lines.iter_mut().enumerate().zip(has_more) {
             let line = &mut planned.line;
             if self.changed.contains(&index) && line.can_join() {
                 let starts = |container: &&Container| {
                     starts_with_marker(&container.kind) && !seen.contains(container)
                 };
                 let is_first = line.containers.iter().any(|container| starts(&container));
-                let is_blank = matches!(line.kind, BlockKind::Paragraph | BlockKind::Blank)
+                let is_text = matches!(line.kind, BlockKind::Paragraph | BlockKind::Blank);
+                let is_blank = (is_text || planned.is_joined == Some(true) || has_more)
                     && !line.has_text()
                     && !is_first;
                 if is_blank {
@@ -601,7 +661,10 @@ impl Plan {
             let lines = self.lines.iter().take(index);
             lines.filter(|planned| !planned.line.is_blank()).count()
         };
-        let near = place_of(self.changed.start)..=place_of(self.changed.end);
+        let below = self.lines.iter().skip(self.changed.end);
+        let below = below.take_while(|planned| planned.is_joined == Some(true));
+        let end = self.changed.end.saturating_add(below.count());
+        let near = place_of(self.changed.start)..=place_of(end);
         let (mut added, mut missing) = (0_usize, 0_usize);
         // Each way to add or leave out blank lines: the places of the added ones, and the lines
         // left out.
@@ -693,11 +756,21 @@ impl Plan {
             if new.is_joined.is_some_and(|expected| expected != is_joined) {
                 return None;
             }
-            if !is_same_kind(&line.kind, &new.line.kind) {
+            let is_part_of_above = new.is_new
+                && is_joined
+                && above.is_some_and(|(_, above)| is_same_kind(&line.kind, &above.kind));
+            if !is_same_kind(&line.kind, &new.line.kind) && !is_part_of_above {
                 return None;
             }
-            let planned_starts = |container: &Container| !seen.contains(&container);
-            let starts = |container: &Container| !seen_actual.contains(&container);
+            // An item that takes the place of another has a different number.
+            let is_in = |seen: &[&Container], container: &Container| {
+                let mut seen = seen.iter();
+                seen.any(|seen| {
+                    seen.source == container.source && is_same_variant(&seen.kind, &container.kind)
+                })
+            };
+            let planned_starts = |container: &Container| !is_in(&seen, container);
+            let starts = |container: &Container| !is_in(&seen_actual, container);
             let looks = |containers: &[Container], others: &[Container]| {
                 containers.len() == others.len()
                     && containers
@@ -729,8 +802,7 @@ impl Plan {
                 }) {
                     return None;
                 }
-                let fills = above.is_some_and(|(above, _)| above.is_new);
-                if fills && !looks(containers, &line.containers) {
+                if !looks(containers, &line.containers) {
                     return None;
                 }
             } else if !is_joined {
@@ -753,8 +825,11 @@ impl Plan {
                     return None;
                 }
             }
-            seen.extend(containers);
-            seen_actual.extend(&line.containers);
+            // A joined line can be in what the line above is in instead.
+            if !is_joined || looks(containers, &line.containers) {
+                seen.extend(containers);
+                seen_actual.extend(&line.containers);
+            }
             joined.push(is_joined);
             above = Some((new, line));
         }
@@ -903,8 +978,13 @@ fn push_cells(
 
 /// Whether a line is a row of a table that has no pipes, and so goes away with its text.
 fn is_row_of_text(line: &Line, before: &Screen) -> bool {
-    let source = before.text.get(line.block.clone()).unwrap_or("");
-    line.is_cell() && !source.contains('|')
+    let above = before.text.get(..line.block.start).unwrap_or("");
+    let below = before.text.get(line.block.start..).unwrap_or("");
+    let row = [
+        above.rsplit(['\n', '\r']).next(),
+        below.split(['\n', '\r']).next(),
+    ];
+    line.is_cell() && !row.into_iter().flatten().any(|part| part.contains('|'))
 }
 
 /// Gives a numbered item the number of the first one in its list that goes.
@@ -927,8 +1007,10 @@ fn renumber(line: &mut Line, gone: &[Line]) {
                     number: Some(first),
                     ..
                 },
-            ..
+            source,
         }) = gone.containers.get(parents)
+            && !gone.continues
+            && gone.block.start <= source.start
             && first < number
         {
             *number = *first;
