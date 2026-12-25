@@ -18,7 +18,7 @@ This page plans 0.5 in detail. Tutor work starts once 0.5 is finished and the ma
 - habits, skills, practice and progress
 - import and export, beyond pasting from other apps
 - plugins
-- finished Linux and Windows versions. Both keep building and passing tests, so they don't fall behind.
+- finished Linux and Windows versions. Pull requests don't check them, so either one can stop building without anyone noticing.
 
 Unfinished features don't appear in the app, not even as disabled buttons.
 
@@ -49,7 +49,7 @@ Before any feature code:
 
 - the crates, with the dependency rules from [the architecture](architecture.md#shape) checked automatically
 - one command that runs every check a merge needs: formatting, lints, tests, dependency rules and licenses. The lints reject code that can panic, as [AGENTS.md](../AGENTS.md) requires
-- the same command on Mac, Linux and Windows for every pull request
+- the same command on a Mac for every pull request
 - an empty GPUI window that opens in a test
 - a check that `pliny-doc` and `pliny-editor` build and run without the rest of Pliny
 

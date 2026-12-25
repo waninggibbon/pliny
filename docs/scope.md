@@ -143,7 +143,7 @@ The code is open from the start, and the public v1 comes after the last stage. I
 
 ## Not in v1
 
-- finished Linux and Windows versions, though both keep building and passing tests
+- finished Linux and Windows versions
 - live collaboration
 - a page view while writing
 - custom themes, though the design leaves room for them
