@@ -11,7 +11,10 @@ mod random;
 mod script;
 
 use std::{
-    env, fs,
+    env,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -28,17 +31,17 @@ Usage:
       A failure prints a script that repeats it.";
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> = env::args().skip(1).collect();
-    match run(&arguments) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
-        }
+    let arguments: Vec<OsString> = env::args_os().skip(1).collect();
+    let Err(error) = run(&arguments) else {
+        return ExitCode::SUCCESS;
+    };
+    match writeln!(io::stderr(), "error: {error:#}") {
+        Ok(()) => ExitCode::from(1),
+        Err(_) => ExitCode::from(2),
     }
 }
 
-fn run(arguments: &[String]) -> Result<()> {
+fn run(arguments: &[OsString]) -> Result<()> {
     match arguments.split_first() {
         Some((command, paths)) if command == "scripts" && !paths.is_empty() => run_scripts(paths),
         Some((command, options)) if command == "random" => run_random(options),
@@ -46,19 +49,19 @@ fn run(arguments: &[String]) -> Result<()> {
     }
 }
 
-fn run_scripts(paths: &[String]) -> Result<()> {
+fn run_scripts(paths: &[OsString]) -> Result<()> {
     let mut passed: usize = 0;
     let mut failed: usize = 0;
     for path in paths {
         let files = find_scripts(Path::new(path))?;
-        ensure!(!files.is_empty(), "{path} has no scripts in it");
+        ensure!(!files.is_empty(), "{} has no scripts in it", path.display());
         for file in files {
             let text = fs::read_to_string(&file)
                 .with_context(|| format!("couldn't read {}", file.display()))?;
             let scripts = match script::parse(&text) {
                 Ok(scripts) => scripts,
                 Err(error) => {
-                    eprintln!("{}: {error:#}\n", file.display());
+                    writeln!(io::stderr(), "{}: {error:#}\n", file.display())?;
                     failed = failed.saturating_add(1);
                     continue;
                 }
@@ -67,7 +70,12 @@ fn run_scripts(paths: &[String]) -> Result<()> {
                 match script.run() {
                     Ok(()) => passed = passed.saturating_add(1),
                     Err(error) => {
-                        eprintln!("{}: {}\n{error:#}\n", file.display(), script.title);
+                        writeln!(
+                            io::stderr(),
+                            "{}: {}\n{error:#}\n",
+                            file.display(),
+                            script.title
+                        )?;
                         failed = failed.saturating_add(1);
                     }
                 }
@@ -75,8 +83,7 @@ fn run_scripts(paths: &[String]) -> Result<()> {
         }
     }
     ensure!(failed == 0, "{failed} failed and {passed} passed");
-    println!("{passed} scripts passed.");
-    Ok(())
+    writeln!(io::stdout(), "{passed} scripts passed.").context("couldn't print the result")
 }
 
 fn find_scripts(path: &Path) -> Result<Vec<PathBuf>> {
@@ -97,32 +104,35 @@ fn find_scripts(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn run_random(options: &[String]) -> Result<()> {
+fn run_random(options: &[OsString]) -> Result<()> {
     let mut seed: u64 = 0;
-    let mut count: usize = 1000;
+    let mut count: u64 = 1000;
     for option in options.chunks(2) {
         match option {
-            [name, value] if name == "--seed" => {
-                seed = value
-                    .parse()
-                    .with_context(|| format!("{value} isn't a seed"))?;
-            }
-            [name, value] if name == "--count" => {
-                count = value
-                    .parse()
-                    .with_context(|| format!("{value} isn't a count"))?;
-            }
+            [name, value] if name == "--seed" => seed = parse_number(value)?,
+            [name, value] if name == "--count" => count = parse_number(value)?,
             _ => bail!("can't read the arguments\n\n{USAGE}"),
         }
     }
-    ensure!(count > 0, "--count must be at least 1");
-    if let Err(failure) = random::run((seed..=u64::MAX).take(count)) {
-        print!("{}", failure.script);
-        return Err(failure.error.context(format!(
-            "random edits from seed {} failed, and the script above repeats it",
-            failure.seed
-        )));
+    let after_first = count.checked_sub(1).context("--count must be at least 1")?;
+    let last = seed
+        .checked_add(after_first)
+        .with_context(|| format!("there aren't {count} seeds from {seed} up"))?;
+    if let Err(failure) = random::run(seed..=last) {
+        let summary = format!("random edits from seed {} failed", failure.seed);
+        write!(io::stdout(), "{}", failure.script)
+            .with_context(|| format!("{summary}, and couldn't print the script that repeats it"))?;
+        return Err(failure
+            .error
+            .context(format!("{summary}, and the script above repeats it")));
     }
-    println!("{count} sequences of random edits passed.");
-    Ok(())
+    writeln!(io::stdout(), "{count} sequences of random edits passed.")
+        .context("couldn't print the result")
+}
+
+fn parse_number(value: &OsStr) -> Result<u64> {
+    value
+        .to_str()
+        .and_then(|value| value.parse().ok())
+        .with_context(|| format!("{} isn't a whole number", value.display()))
 }

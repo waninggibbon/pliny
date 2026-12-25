@@ -8,6 +8,7 @@
 )]
 
 use std::{
+    ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -128,18 +129,72 @@ fn arguments_that_run_nothing_fail() {
         &["random", "--count", "0"],
         &["random", "--count"],
         &["random", "--seeds", "1"],
+        &["random", "--seed", "18446744073709551615", "--count", "2"],
     ] {
         assert!(
             !pliny_cli(arguments).unwrap().status.success(),
             "{arguments:?}"
         );
     }
-    assert!(
-        pliny_cli(&["random", "--seed", "7", "--count", "2"])
-            .unwrap()
-            .status
-            .success()
-    );
+    for (seed, count) in [("7", "2"), ("18446744073709551615", "1")] {
+        let output = pliny_cli(&["random", "--seed", seed, "--count", count]).unwrap();
+        assert!(output.status.success(), "{}", error_text(&output));
+        let printed = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            printed,
+            format!("{count} sequences of random edits passed.\n")
+        );
+    }
+}
+
+#[test]
+fn closed_output_is_an_error_and_not_a_panic() {
+    let folder = empty_folder("closed-output").unwrap();
+    let passing = folder.join("passing.txt");
+    let wrong = folder.join("wrong.txt");
+    fs::write(&passing, PASSING).unwrap();
+    fs::write(&wrong, PASSING.replace("a⟦⟧", "b⟦⟧")).unwrap();
+    let command = |arguments: &[&OsStr]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pliny-cli"));
+        command.args(arguments);
+        command
+    };
+    let scripts = OsStr::new("scripts");
+    let random = ["random", "--count", "1"].map(OsStr::new);
+
+    for arguments in [&[scripts, passing.as_os_str()][..], &random] {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let output = command(arguments).stdout(writer).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(error_text(&output).contains("couldn't print"));
+    }
+    for arguments in [&[scripts, wrong.as_os_str()][..], &[scripts]] {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let output = command(arguments).stderr(writer).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn arguments_that_are_not_unicode_are_an_error_and_not_a_panic() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let invalid = OsStr::from_bytes(b"\xff");
+    for arguments in [
+        &[invalid][..],
+        &[OsStr::new("scripts"), invalid],
+        &[OsStr::new("random"), OsStr::new("--seed"), invalid],
+        &[OsStr::new("random"), invalid, OsStr::new("1")],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pliny-cli"))
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", error_text(&output));
+    }
 }
 
 /// The difficult markdown files, with their names.
