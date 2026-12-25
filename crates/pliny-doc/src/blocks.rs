@@ -616,7 +616,34 @@ impl Section {
             ending,
         };
         plan.spell_references(&self.footnotes_gone(&plan));
+        self.settle_headings(&mut plan);
         Some(plan)
+    }
+
+    /// Makes paragraphs of the headings that a plan leaves without text at the start of a task.
+    /// Markdown only has underlined headings there, and those need text.
+    fn settle_headings(&self, plan: &mut Plan) {
+        let is_break = |atom: &Atom| atom.kind == AtomKind::BlockBreak;
+        let texts = plan.wanted.atoms.split(is_break).map(is_blank);
+        let is_task = |container: &&Container| {
+            matches!(container.kind, ContainerKind::Item { done: Some(_), .. })
+        };
+        let pieces = plan.pieces.iter().zip(texts).enumerate();
+        let emptied: Vec<usize> = pieces
+            .filter(|(index, (piece, is_blank))| {
+                let task = piece.containers.last().filter(is_task);
+                *is_blank
+                    && matches!(piece.kind, BlockKind::Heading(_))
+                    && task.is_some_and(|task| self.starts_in_piece(plan, *index, task))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in emptied {
+            if let Some(piece) = plan.pieces.get_mut(index) {
+                piece.kind = BlockKind::Paragraph;
+                piece.after = None;
+            }
+        }
     }
 
     /// The labels of the footnotes that a plan leaves nothing of.

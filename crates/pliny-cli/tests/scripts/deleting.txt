@@ -187,3 +187,24 @@ Deleting all the text of a footnote's first paragraph
 [^1]:⟨U+0020⟩⟦⟧
 
     two
+⟨script⟩
+Deleting all the text of an underlined heading in a task
+
+- [ ] `⟦Title⟧`
+  ---
+> edit.backspace
+- [ ]⟨U+0020⟩⟦⟧
+⟨script⟩
+Deleting the only letter of an underlined heading in a task
+
+- [ ] **T⟦⟧**
+  ---
+> edit.backspace
+- [ ]⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter over all the text of an underlined heading in a task
+
+- [x] [⟦Title⟧](u.md)
+  ===
+> edit.new_line
+⟦⟧

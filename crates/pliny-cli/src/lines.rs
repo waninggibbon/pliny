@@ -863,9 +863,20 @@ impl Plan {
                 let is_blank = (is_text || planned.is_joined == Some(true) || has_more)
                     && !line.has_text()
                     && !is_first;
+                // Markdown only has underlined headings at the start of a task, and those need
+                // text.
+                let is_task = |container: &&Container| {
+                    matches!(container.kind, ContainerKind::Item { done: Some(_), .. })
+                };
+                let task = line.containers.last().filter(is_task);
+                let is_heading = matches!(line.kind, BlockKind::Heading(_));
+                let is_emptied_task = is_heading
+                    && !has_more
+                    && !line.has_text()
+                    && task.as_ref().is_some_and(starts);
                 if is_blank {
                     line.kind = BlockKind::Blank;
-                } else if line.is_blank() {
+                } else if line.is_blank() || is_emptied_task {
                     line.kind = BlockKind::Paragraph;
                 }
             }
