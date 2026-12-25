@@ -686,12 +686,14 @@ impl Plan {
         let item = containers.last().filter(is_item).cloned();
         // Out of an item on the first line of another one, the line is still in that.
         let going = item.as_ref().filter(|item| !(leaves && starts(item)));
+        // At the start of a task, the text and its check box move down together.
+        let is_above = is_at_start && !(is_at_end && !goes_on);
         let next = going.map(|item| {
             let mut next = item.clone();
             next.source.end = next.source.start;
             if let ContainerKind::Item { number, done } = &mut next.kind {
                 *number = number.map(|number| number.saturating_add(1));
-                *done = done.map(|_| false);
+                *done = done.map(|done| done && is_above);
             }
             next
         });
@@ -738,7 +740,13 @@ impl Plan {
             lines.push(planned(line, is_joined));
         } else if leaves {
         } else if let Some(item) = &item {
-            let empty = new(&BlockKind::Paragraph, line.containers.clone(), &[]);
+            let mut containers = line.containers.clone();
+            if let Some(ContainerKind::Item { done, .. }) =
+                containers.last_mut().map(|item| &mut item.kind)
+            {
+                *done = done.map(|done| done && !is_above);
+            }
+            let empty = new(&BlockKind::Paragraph, containers, &[]);
             lines.extend(starts(item).then_some(empty));
         } else {
             let is_apart = line.is_blank() || line.has_marker();
@@ -753,8 +761,7 @@ impl Plan {
         lines.extend((item.is_none() && has_blank).then(blank));
 
         let cursor = (lines.len(), 0);
-        let keeps_kind = is_at_start && !(is_at_end && !goes_on);
-        let kind = if keeps_kind {
+        let kind = if is_above {
             &line.kind
         } else {
             &BlockKind::Paragraph

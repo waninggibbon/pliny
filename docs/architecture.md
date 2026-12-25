@@ -112,7 +112,7 @@ Rules that hidden mode needs:
 | --- | --- |
 | Paragraph | Splits it in two, with a blank line between |
 | List item | Starts another item. It takes along everything in the item that's below the cursor, nested lists included. A new task isn't checked |
-| Start of a list item | Adds an empty item above |
+| Start of a list item | Adds an empty item above. In a task that one isn't checked, and the text keeps its check box |
 | Empty list item | Leaves the list, one level at a time. If the item has a list in it, Enter adds another item instead |
 | Quote | Starts a paragraph in the quote |
 | Empty line in a quote | Leaves the quote. In the middle, that splits the quote in two |

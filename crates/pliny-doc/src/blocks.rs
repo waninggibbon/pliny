@@ -758,9 +758,12 @@ impl Section {
         let next = old_item
             .as_ref()
             .filter(|item| !(leaves && is_first_line(item)));
+        // At the start of a task, the text and its check box move down together.
+        let is_above = is_start && !is_end;
+        let next_item = |item: &Container| self.next_item(item, is_above);
         if let Some(item) = next {
             containers.pop();
-            containers.push(self.next_item(item));
+            containers.push(next_item(item));
         }
 
         let own = Piece {
@@ -779,11 +782,23 @@ impl Section {
             ..blank.clone()
         };
         // Something has to follow the marker of an item.
-        let first_line = Piece {
+        let mut first_line = Piece {
             kind: BlockKind::Paragraph,
             after: None,
             ..own.clone()
         };
+        if let Some(Container {
+            kind:
+                ContainerKind::Item {
+                    done: Some(done @ true),
+                    ..
+                },
+            ..
+        }) = first_line.containers.last_mut().filter(|_| is_above)
+        {
+            *done = false;
+            first_line.before = None;
+        }
         let mut pieces = Vec::new();
         let mut converted = Vec::new();
         if !is_start {
@@ -887,7 +902,7 @@ impl Section {
             };
             for container in &mut piece.containers {
                 if next == Some(container) {
-                    *container = self.next_item(container);
+                    *container = next_item(container);
                 }
             }
             pieces.push(piece);
@@ -1088,12 +1103,13 @@ impl Section {
         Some(plan)
     }
 
-    /// A list item after another one. Its source is only the other one's marker.
-    fn next_item(&self, item: &Container) -> Container {
+    /// A list item after another one. Its source is only the other one's marker. A task isn't done,
+    /// unless it takes the other one's text.
+    fn next_item(&self, item: &Container, has_text: bool) -> Container {
         let mut next = item.clone();
         if let ContainerKind::Item { number, done } = &mut next.kind {
             *number = number.map(|number| number.saturating_add(1));
-            *done = done.map(|_| false);
+            *done = done.map(|done| done && has_text);
         }
         let source = self.text.get(item.source.clone()).unwrap_or("");
         let marker = source.find(|character: char| !character.is_ascii_digit());

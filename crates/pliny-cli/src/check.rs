@@ -2812,6 +2812,11 @@ mod tests {
                 "it should show",
             ),
             (
+                "- [x] ⟦⟧one\n> edit.new_line\n- [x] \n- [ ] ⟦⟧one",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
                 "- [x] one⟦⟧\n> edit.new_line\n- [x] one\n- [x] ⟦⟧",
                 ViewMode::Hidden,
                 "it should show",

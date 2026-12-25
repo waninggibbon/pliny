@@ -1095,3 +1095,64 @@ Shift+Enter before the space at the end of a nested item
   - two
   x⟦⟧  ⟨U+0020⟩
   - three
+⟨script⟩
+Enter at the start of a finished task adds an unfinished one above
+
+- [x] ⟦⟧done
+- [x] two
+> edit.new_line
+- [ ]⟨U+0020⟩
+- [x] ⟦⟧done
+- [x] two
+> edit.undo
+- [x] ⟦⟧done
+- [x] two
+⟨script⟩
+Enter at the start of a finished task in a quote
+
+> - [x] ⟦⟧done
+> edit.new_line
+> - [ ]⟨U+0020⟩
+> - [x] ⟦⟧done
+⟨script⟩
+Enter at the start of a finished task in a numbered list
+
+1. [X] ⟦⟧done
+
+   and more
+   - [x] nested
+2. [ ] two
+> edit.new_line
+1. [ ]⟨U+0020⟩
+1. [X] ⟦⟧done
+
+   and more
+   - [x] nested
+2. [ ] two
+⟨script⟩
+Enter at the start of a finished task that's nested with a tab
+
+- one
+⟨U+0009⟩- [x] ⟦⟧done
+⟨U+0009⟩- [ ] two
+> edit.new_line
+- one
+⟨U+0009⟩- [ ]⟨U+0020⟩
+⟨U+0009⟩- [x] ⟦⟧done
+⟨U+0009⟩- [ ] two
+⟨script⟩
+Enter in the middle or at the end of a finished task still starts an unfinished one
+
+- [x] do⟦⟧ne
+> edit.new_line
+- [x] do
+- [ ] ⟦⟧ne
+⟨script⟩
+Enter in a finished task without text that has a list in it
+
+- [x] ⟦⟧
+  - two
+> edit.new_line
+- [x]⟨U+0020⟩
+- [ ]⟨U+0020⟩⟦⟧
+  - two
