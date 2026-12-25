@@ -838,6 +838,16 @@ impl Section {
                 .rev()
                 .find(|(_, block)| block.containers.contains(item));
             region.end = last.map_or(region.end, |(last, _)| last + 1);
+            // Text that isn't indented enough for this item can be for the next one.
+            let next = self.next_shown(region.end);
+            let is_indented = self.blocks.get(next).is_some_and(|next| {
+                let line = self.text.get(next.source.start..).unwrap_or("");
+                block.containers.strip_suffix(std::slice::from_ref(item)) == Some(&next.containers)
+                    && line.starts_with([' ', '\t'])
+            });
+            if is_indented && !is_end {
+                region.end = next + 1;
+            }
         } else if let Some(below) = indented {
             // The items of a list have to stay in line.
             let is_item =

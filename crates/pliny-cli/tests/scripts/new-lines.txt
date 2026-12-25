@@ -1064,3 +1064,18 @@ two
   >
 
 two
+⟨script⟩
+Splitting an item that has two spaces after its marker keeps the text below out of the list
+
+-  one⟦⟧two
+
+  three
+> edit.new_line
+-  one
+- ⟦⟧two
+
+three
+> edit.undo
+-  one⟦⟧two
+
+  three
