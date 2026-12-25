@@ -1,0 +1,13 @@
+[package]
+name = "pliny-doc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/pliny_doc.rs"
+
+[lints]
+workspace = true

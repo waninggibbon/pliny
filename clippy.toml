@@ -1,0 +1,24 @@
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+
+# Clippy has no test option for these lists or for string_slice, so each crate allows all three
+# under cfg(test).
+disallowed-macros = [
+    { path = "std::assert", reason = "it panics" },
+    { path = "std::assert_eq", reason = "it panics" },
+    { path = "std::assert_ne", reason = "it panics" },
+]
+disallowed-methods = [
+    { path = "str::split_at", reason = "it panics off a character boundary, so use `split_at_checked`" },
+    { path = "str::split_at_mut", reason = "it panics off a character boundary, so use `split_at_mut_checked`" },
+    { path = "std::string::String::drain", reason = "it panics off a character boundary" },
+    { path = "std::string::String::extend_from_within", reason = "it panics off a character boundary, so use `get` and `push_str`" },
+    { path = "std::string::String::insert", reason = "it panics off a character boundary" },
+    { path = "std::string::String::insert_str", reason = "it panics off a character boundary" },
+    { path = "std::string::String::remove", reason = "it panics off a character boundary" },
+    { path = "std::string::String::replace_range", reason = "it panics off a character boundary" },
+    { path = "std::string::String::split_off", reason = "it panics off a character boundary, so use `split_at_checked`" },
+    { path = "std::string::String::truncate", reason = "it panics off a character boundary, so use `split_at_checked`" },
+]
