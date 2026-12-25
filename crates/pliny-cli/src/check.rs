@@ -1088,12 +1088,7 @@ fn check_several(
     let after = state.screen;
     let mut touched = before.blocks_in(&edit.removed);
     if touched.any(|block| block.kind == BlockKind::Source && !edit.is_whole(block)) {
-        ensure!(
-            has_only_rest(edit, after)?,
-            "it should leave only the text that isn't selected, but it gives {:?}",
-            after.text
-        );
-        return Ok(());
+        return check_rest_of_raw(edit, state);
     }
     let is_source = before
         .blocks_in(&edit.removed)
@@ -1116,30 +1111,157 @@ fn check_several(
         .map_or(Ok(()), |cursor| check_cursor(&fit, cursor, after))
 }
 
-/// Whether the text after an edit of part of some raw source is what isn't selected, with what was
-/// typed. What's left of the source can be anything, so only the characters count.
-fn has_only_rest(edit: &Edit<'_>, after: &Screen) -> Result<bool> {
-    let before = &edit.before;
-    let without_spaces =
-        |text: &str| -> String { text.split_whitespace().collect::<Vec<_>>().concat() };
-    let shown = |letters: &[Letter]| -> String {
-        let letters = letters.iter().map(|letter| letter.shown.as_str());
-        without_spaces(&letters.collect::<String>())
+/// Checks an edit that takes part of some raw source. What's left of that can turn into anything,
+/// so only its characters count. What's left of the other blocks has to stay as it is.
+fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
+    let (before, after) = (&edit.before, state.screen);
+    let wrong = |what: &str| {
+        format!(
+            "it should leave only the text that isn't selected, but {what} in {:?}",
+            after.text
+        )
     };
-    let part = |range: Range<usize>| shown(before.letters.get(range).unwrap_or(&[]));
-    let start = part(0..before.index_at(edit.removed.start));
-    let end = part(before.index_at(edit.removed.end)..before.letters.len());
-    let typed = without_spaces(edit.typed);
-    if shown(&after.letters) == [&*start, &typed, &end].concat()
-        || without_spaces(&after.text) == without_spaces(&edit.plain(edit.removed.clone()))
-    {
-        return Ok(true);
-    }
-    let end = before.text.get(edit.removed.end..).unwrap_or("").trim();
-    let Some(above) = after.text.trim_end().strip_suffix(end) else {
-        return Ok(false);
+    let touched: Vec<&ViewBlock> = before.blocks_in(&edit.removed).collect();
+    let ends = touched.first().zip(touched.last());
+    let (first, last) = ends.context("the edit is in no block")?;
+    let (old, new) = (before.faded.blocks(), after.faded.blocks());
+    let is_above = |block: &&ViewBlock| block.source.end <= first.source.start && block != first;
+    let above = old.iter().take_while(is_above).count();
+    let below = old
+        .len()
+        .saturating_sub(above.saturating_add(touched.len()));
+    let end = new.len().checked_sub(below).filter(|end| *end > above);
+    let end = end.with_context(|| wrong("other blocks are gone"))?;
+    let has_definition = touched.iter().any(|block| {
+        let source = before.text.get(block.source.clone()).unwrap_or("");
+        block.kind == BlockKind::Source && source.trim_start_matches([' ', '>']).starts_with('[')
+    });
+    let is_same = |(old, new): (&ViewBlock, &ViewBlock)| {
+        let source = |screen: &Screen, block: &ViewBlock| {
+            screen.text.get(block.source.clone()).map(str::to_owned)
+        };
+        // Without its definition, a link is text.
+        is_alike(old, new)
+            && (looks(before, &old.source).eq(looks(after, &new.source))
+                || has_definition && source(before, old) == source(after, new))
     };
-    Ok(shown(&Screen::of_text(above)?.letters) == [start, typed].concat())
+    ensure!(
+        old.iter().zip(new).take(above).all(is_same)
+            && old
+                .iter()
+                .rev()
+                .zip(new.iter().rev())
+                .take(below)
+                .all(is_same),
+        wrong("other blocks are different")
+    );
+
+    let middle = new.get(above..end).unwrap_or(&[]);
+    let (Some(start), Some(stop)) = (middle.first(), middle.last()) else {
+        bail!(wrong("the blocks are gone"));
+    };
+    let is_raw = |block: &ViewBlock| block.kind == BlockKind::Source;
+    let head = first.source.start..edit.removed.start;
+    let tail = edit.removed.end..last.source.end;
+    let kept: Vec<_> = looks(before, &head).filter(|_| !is_raw(first)).collect();
+    let rest: Vec<_> = looks(before, &tail).filter(|_| !is_raw(last)).collect();
+    let letters = after.letters.iter().filter(|letter| {
+        start.source.start <= letter.source.start && letter.source.end <= stop.source.end
+    });
+    let letters: Vec<&Letter> = letters.collect();
+    let split = letters.split_at_checked(kept.len());
+    let split = split.and_then(|(head, letters)| {
+        let middle = letters.len().checked_sub(rest.len())?;
+        let (letters, tail) = letters.split_at_checked(middle)?;
+        let is_same = |letters: &[&Letter], kept: &[_]| {
+            letters
+                .iter()
+                .map(|letter| look(letter))
+                .eq(kept.iter().copied())
+        };
+        (is_same(head, &kept) && is_same(tail, &rest)).then_some((letters, tail))
+    });
+    let (letters, tail_after) = split.with_context(|| wrong("the text beside it is different"))?;
+    // Text can join what's left of the source, if that's text too now.
+    let is_joined = is_raw(first) && middle.len() == 1 && stop.kind == BlockKind::Paragraph;
+    let is_right = (kept.is_empty() || is_alike(first, start))
+        && (rest.is_empty() || is_alike(last, stop) || is_joined);
+    ensure!(is_right, wrong("the block beside it is different"));
+
+    // Backslashes keep characters as text, and the symbols are those of the text beside it.
+    let plain = |text: &str| -> String {
+        let is_kept = |character: &char| !character.is_whitespace() && *character != '\\';
+        text.chars().filter(is_kept).collect()
+    };
+    let raw = |block: &ViewBlock, range: &Range<usize>| {
+        let raw = before.text.get(range.clone()).filter(|_| is_raw(block));
+        plain(raw.unwrap_or(""))
+    };
+    let above_cursor = [raw(first, &head), plain(edit.typed)].concat();
+    let wanted = [above_cursor.as_str(), &raw(last, &tail)].concat();
+    let from = letters
+        .first()
+        .map_or(stop.source.end, |letter| letter.source.start);
+    let from = if is_raw(first) {
+        start.source.start
+    } else {
+        from
+    };
+    let to = tail_after
+        .first()
+        .map_or(stop.source.end, |letter| letter.source.start);
+    let holds = |range: Range<usize>, wanted: &str| {
+        let symbols = ['*', '_', '~'];
+        let text = plain(after.text.get(range.clone()).unwrap_or(""));
+        let inside = letters
+            .iter()
+            .filter(|letter| range.contains(&letter.source.start));
+        let shown: String = inside.map(|letter| letter.shown.as_str()).collect();
+        text == wanted
+            || text.trim_matches(symbols) == wanted.trim_matches(symbols)
+            || plain(&shown) == wanted
+    };
+    ensure!(holds(from..to, &wanted), wrong("some of it is different"));
+    let is_right = state
+        .cursor
+        .is_none_or(|cursor| holds(from.min(cursor)..cursor, &above_cursor));
+    ensure!(is_right, wrong("the cursor is in the wrong place"));
+    Ok(())
+}
+
+/// The letters in a range of the source, as they look.
+fn looks<'a>(
+    screen: &'a Screen,
+    source: &Range<usize>,
+) -> impl Iterator<Item = (&'a str, Formats, Option<&'a Link>)> + use<'a> {
+    let source = source.clone();
+    let letters = screen.letters.iter();
+    let letters = letters.filter(move |letter| {
+        source.start <= letter.source.start && letter.source.end <= source.end
+    });
+    letters.map(look)
+}
+
+fn look(letter: &Letter) -> (&str, Formats, Option<&Link>) {
+    let link = letter.link.as_ref().map(|(_, link)| link);
+    (&letter.shown, letter.formats, link)
+}
+
+/// Whether two blocks are the same but for the numbers of list items and table rows.
+fn is_alike(first: &ViewBlock, second: &ViewBlock) -> bool {
+    let without_numbers = |block: &ViewBlock| {
+        let (mut kind, mut containers) = kinds(block);
+        if let BlockKind::TableCell { row, .. } = &mut kind {
+            *row = 0;
+        }
+        for container in &mut containers {
+            if let ContainerKind::Item { number, .. } = container {
+                *number = number.map(|_| 0);
+            }
+        }
+        (kind, containers)
+    };
+    without_numbers(first) == without_numbers(second)
 }
 
 fn check_cursor(fit: &Fit, cursor: usize, after: &Screen) -> Result<()> {
@@ -1784,8 +1906,8 @@ impl Edit<'_> {
         Ok(())
     }
 
-    /// Whether the text the edit touches starts with a tab or four spaces now, which makes it code
-    /// as in other markdown editors.
+    /// Whether the text starts with a tab or four spaces now because of what was typed, a space or
+    /// the first character after them. That's code, as in other markdown editors.
     fn makes_indented_code(&self, after: &Screen) -> bool {
         let is_code = |block: &ViewBlock| {
             block.kind
@@ -1798,7 +1920,11 @@ impl Edit<'_> {
                 })
         };
         let place = self.removed.start.saturating_add(self.typed.len());
-        after.blocks_in(&(place..place)).any(is_code)
+        let above = self.before.text.get(..self.removed.start).unwrap_or("");
+        let is_space = |text: &str| text.ends_with([' ', '\t']);
+        !self.typed.is_empty()
+            && (is_space(self.typed) || is_space(above))
+            && after.blocks_in(&(place..place)).any(is_code)
     }
 
     fn removed_letters(&self) -> Range<usize> {
@@ -2965,6 +3091,11 @@ mod tests {
                 "it should show",
             ),
             (
+                "x⟦⟧    one\n> edit.backspace\n    ⟦⟧one",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
                 "on⟦e\n\n<div>\ntw⟧o\n> edit.backspace\non⟦⟧e\n\n<div>\ntwo",
                 ViewMode::Hidden,
                 "it should leave only the text that isn't selected",
@@ -2973,6 +3104,41 @@ mod tests {
                 "on⟦e\n\n<div>\ntw⟧o\n> edit.type \"x\"\non⟦⟧\n\no",
                 ViewMode::Hidden,
                 "it should leave only the text that isn't selected",
+            ),
+            (
+                "# one\n\ntwo **three** four\n\n<div>\nfi⟦ve\n\nsi⟧x\n> edit.backspace\none\n\ntwo **three** four\n\n<div>\nfi⟦⟧\n\nx",
+                ViewMode::Hidden,
+                "other blocks are different",
+            ),
+            (
+                "# one\n\ntwo **three** four\n\n<div>\nfi⟦ve\n\nsi⟧x\n> edit.backspace\n# one\n\ntwo three four\n\n<div>\nfi⟦⟧\n\nx",
+                ViewMode::Hidden,
+                "other blocks are different",
+            ),
+            (
+                "# one\n\ntwo **three** four\n\n<div>\nfi⟦ve\n\nsi⟧x\n> edit.backspace\n# one\n\ntwo **three**four\n\n<div>\nfi⟦⟧\n\nx",
+                ViewMode::Hidden,
+                "other blocks are different",
+            ),
+            (
+                "# one\n\ntwo **three** four\n\n<div>\nfi⟦ve\n\nsi⟧x\n> edit.backspace\n# one\n\ntwo⟦⟧ **three** four\n\n<div>\nfi\n\nx",
+                ViewMode::Hidden,
+                "the cursor is in the wrong place",
+            ),
+            (
+                "# one\n\ntwo **three** four\n\n<div>\nfi⟦ve\n\nsi⟧x\n> edit.backspace\n# one\n\ntwo **three** four\n\n<div>\nf⟦⟧\n\nx",
+                ViewMode::Hidden,
+                "some of it is different",
+            ),
+            (
+                "# one\n\ntwo **three** four\n\n<div>\nfi⟦ve\n\nsi⟧x\n> edit.backspace\n# one\n\ntwo **three** four\n\n<div>\nfi⟦⟧\n\n- x",
+                ViewMode::Hidden,
+                "the block beside it is different",
+            ),
+            (
+                "one **two** th⟦ree\n\n<div>\nfo⟧ur\n> edit.backspace\none two th⟦⟧\n\nur",
+                ViewMode::Hidden,
+                "the text beside it is different",
             ),
             (
                 "one⟦⟧\n\n3. two\n4. three\n> edit.type \"x\"\nonex⟦⟧\n\n1. two\n2. three",

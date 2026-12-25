@@ -280,8 +280,8 @@ A script starts with a title and a blank line. Another command can follow the te
 The check lets the screen differ from what the writer asked for only in these cases:
 
 - **Faded mode.** The writer edits the source itself, so it only has to change as typed.
-- **A tab or four spaces at the start of a paragraph.** They turn it into code, as in other markdown editors.
-- **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into any kind of block, but its text has to stay.
+- **A tab or four spaces at the start of a paragraph.** Typing them, or the first letter after them, turns it into code, as in other markdown editors.
+- **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest of it can turn into any kind of block, but its characters have to stay. The text and blocks around it have to stay as they are.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some. So can a space, if the only better way has more formatting that ends inside a word and starts again. Spaces at the start or end of some formatting can have it or not.
 
 **Some edits still go wrong.** On new drafts, 20 of 18,150 in prose (1 in 908), 17 of 28,350 in Japanese (1 in 1,668) and 306 of 17,100 in hard text (1 in 56) failed the check. The limit is 1 in 1,000, so Japanese meets it, prose is just short of it and hard text is far from it. `cargo xtask check` fails on 11 of its 1,200 drafts: one in prose and 10 in hard text. Every undo was exact.
