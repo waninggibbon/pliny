@@ -1152,6 +1152,17 @@ fn line_block(
     }
 }
 
+/// How far the text of a list item is from the start of its marker, which `item` starts with.
+pub(crate) fn item_marker_width(item: &str) -> usize {
+    let after = item.trim_start_matches(|character: char| character.is_ascii_digit());
+    let after = after.get(1..).unwrap_or("");
+    let text = after.trim_start_matches(' ');
+    let spaces = after.len() - text.len();
+    let has_text = !text.is_empty() && !text.starts_with(['\n', '\r']);
+    let spaces = if has_text && spaces <= 4 { spaces } else { 1 };
+    item.len() - after.len() + spaces
+}
+
 /// Skips the symbols that start a list item or footnote, and the space after them.
 pub(crate) fn skip_item_marker(text: &str, start: usize, kind: &ContainerKind) -> usize {
     let after = text.get(start..line_end(text, start)).unwrap_or("");

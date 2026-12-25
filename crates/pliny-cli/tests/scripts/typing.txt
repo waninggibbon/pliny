@@ -252,3 +252,13 @@ Typing in indented code in a draft from Windows
 onex⟦⟧⟨cr⟩
 two⟨cr⟩
 ```
+⟨script⟩
+Typing before the last space of the indentation in a list item with two spaces after its marker
+
+3.  one
+
+   ⟦⟧ two
+> edit.type "x "
+3.  one
+
+    x ⟦⟧two

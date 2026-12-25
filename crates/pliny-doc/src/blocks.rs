@@ -81,8 +81,8 @@ pub(crate) struct Frame {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Marker {
     Here,
-    /// On a line above that's written again.
-    New,
+    /// On a line above that's written again, with some spaces before its text that don't show.
+    New(usize),
     /// Where it was in the draft.
     Old,
 }
@@ -166,6 +166,20 @@ fn part(atoms: &[Atom], range: Range<usize>) -> &[Atom] {
 }
 
 impl Plan {
+    /// The wanted atoms of a piece, and where they are.
+    fn atoms_of(&self, piece: usize) -> impl Iterator<Item = (usize, &Atom)> {
+        let mut pieces = 0;
+        self.wanted
+            .atoms
+            .iter()
+            .enumerate()
+            .filter(move |(_, atom)| {
+                let is_break = atom.kind == AtomKind::BlockBreak;
+                pieces += usize::from(is_break);
+                !is_break && pieces == piece
+            })
+    }
+
     /// Writes the references to some footnotes as text.
     fn spell_references(&mut self, labels: &BTreeSet<String>) {
         if labels.is_empty() {
@@ -1101,17 +1115,13 @@ impl Section {
                 .and_then(|line_break| breaks.get(line_break));
             let atom = line_break.and_then(|line_break| plan.wanted.atoms.get(*line_break));
             if let Some(piece) = piece.filter(|piece| piece.is_changed && is_plain) {
-                let start = line_break.map_or(0, |line_break| line_break + 1);
-                let end = breaks.get(index).copied();
-                let end = end.unwrap_or(plan.wanted.atoms.len());
                 // Indentation isn't part of the line break.
                 let prefix = self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
                 let quotes = prefix.trim_end_matches(' ').len();
                 let space = usize::from(quotes > 0);
                 let prefix = prefix.get(..quotes + space).unwrap_or("");
-                let atoms = plan.wanted.atoms.iter().enumerate().take(end).skip(start);
                 let mut is_start = false;
-                for (index, atom) in atoms {
+                for (index, atom) in plan.atoms_of(index) {
                     if atom.kind == AtomKind::LineBreak {
                         let line = markdown::line_start(&atom.text, atom.text.len());
                         let line_break = atom.text.get(..line).unwrap_or("");
@@ -1125,11 +1135,8 @@ impl Section {
                 }
             }
             if let Some(piece) = piece.filter(|piece| piece.is_moved && is_plain) {
-                let start = line_break.map_or(0, |line_break| line_break + 1);
-                let end = breaks.get(index).copied();
-                let end = end.unwrap_or(plan.wanted.atoms.len());
-                let atoms = plan.wanted.atoms.iter().enumerate().take(end).skip(start);
-                let lines = atoms.filter(|(_, atom)| atom.kind == AtomKind::Fixed);
+                let lines = plan.atoms_of(index);
+                let lines = lines.filter(|(_, atom)| atom.kind == AtomKind::Fixed);
                 let lines = lines.filter(|(_, atom)| atom.shown == "\n");
                 let text = |atom: &Atom| self.indented_like(piece, &atom.text);
                 frame
@@ -1417,22 +1424,20 @@ impl Section {
             let shared = self.shared_containers(plan, index.checked_sub(1), index + 1);
             return self.blank_line(&shared);
         }
-        let is_new = |container: &Container| {
+        let new_marker = |container: &Container| {
             let mut above = plan.pieces.iter().enumerate().take(index);
-            let first = above.find(|(_, piece)| piece.containers.contains(container));
-            is_plain
-                && first.is_some_and(|(first, piece)| {
-                    (piece.is_changed || piece.is_moved)
-                        && self.starts_in_piece(plan, first, container)
-                })
+            let (first, piece) = above.find(|(_, piece)| piece.containers.contains(container))?;
+            let is_written = (piece.is_changed || piece.is_moved)
+                && self.starts_in_piece(plan, first, container);
+            let atoms = plan.atoms_of(first);
+            let spaces = atoms.take_while(|(_, atom)| atom.is_hidden && !piece.is_moved);
+            (is_plain && is_written).then(|| Marker::New(spaces.count()))
         };
         let marker = |container: &Container| {
             if self.starts_in_piece(plan, index, container) {
                 Marker::Here
-            } else if is_new(container) {
-                Marker::New
             } else {
-                Marker::Old
+                new_marker(container).unwrap_or(Marker::Old)
             }
         };
         let prefix = self.prefix(&piece.containers, marker, symbols);
@@ -1609,14 +1614,11 @@ impl Section {
                         continue;
                     }
                     let mut width = digits.len() + 2;
-                    if marker == Marker::Old {
-                        let digits = digits.len().max(source.len() - after.len());
-                        let after = after.get(symbol.len_utf8()..).unwrap_or("");
-                        let text = after.trim_start_matches(' ');
-                        let spaces = after.len() - text.len();
-                        let has_text = !text.is_empty() && !text.starts_with(['\n', '\r']);
-                        let spaces = if has_text && spaces <= 4 { spaces } else { 1 };
-                        width = column.saturating_sub(prefix.len()) + digits + 1 + spaces;
+                    if let Marker::New(spaces) = marker {
+                        width += spaces;
+                    } else {
+                        let own = markdown::item_marker_width(source);
+                        width = column.saturating_sub(prefix.len()) + own.max(width);
                     }
                     prefix.push_str(&" ".repeat(width));
                 }

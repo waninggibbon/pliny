@@ -625,8 +625,7 @@ fn indentation(text: &str, block: &Block) -> usize {
     let length = containers.find_map(|container| {
         let start = container.source.start;
         let marker = match &container.kind {
-            ContainerKind::Item { number: None, .. } => "- ".len(),
-            ContainerKind::Item { .. } => text.get(start..)?.find(['.', ')'])? + ". ".len(),
+            ContainerKind::Item { .. } => markdown::item_marker_width(text.get(start..)?),
             // CommonMark has no footnotes. The parser wants four spaces, whatever the label.
             ContainerKind::Footnote { .. } => 4,
             ContainerKind::Quote | ContainerKind::Table => return None,

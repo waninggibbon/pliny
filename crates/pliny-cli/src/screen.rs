@@ -268,14 +268,19 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
     start..end.max(start)
 }
 
-/// How far the text of a list item or footnote is from the start of its first line.
+/// How far the lines of a list item or footnote have to be from the start of its first one.
 fn indentation(text: &str, block: &ViewBlock) -> usize {
     let marker = block.containers.iter().rev().find_map(|container| {
         let start = container.source.start;
         let marker = text.get(start..)?;
         let length = match container.kind {
-            ContainerKind::Item { number: None, .. } => 2,
-            ContainerKind::Item { .. } => marker.find(['.', ')'])?.saturating_add(2),
+            ContainerKind::Item { .. } => {
+                let symbols = marker.find(['-', '*', '+', '.', ')'])?.saturating_add(1);
+                let line = marker.get(symbols..)?.lines().next().unwrap_or("");
+                let spaces = line.find(|character| character != ' ');
+                let spaces = spaces.filter(|spaces| *spaces <= 4).unwrap_or(1);
+                symbols.saturating_add(spaces)
+            }
             ContainerKind::Footnote { .. } => 4,
             _ => return None,
         };
