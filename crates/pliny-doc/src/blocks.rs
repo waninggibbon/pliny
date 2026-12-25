@@ -391,14 +391,18 @@ impl Section {
             && !self.has_symbols(below);
         let is_in_item = |index: usize| {
             let block = self.blocks.get(index);
-            let last = if is_merged { &main } else { &last_piece };
-            let marker = last
-                .containers
-                .iter()
-                .rfind(|container| has_marker(container))
-                .filter(|container| matches!(container.kind, ContainerKind::Item { .. }));
-            marker
-                .is_some_and(|marker| block.is_some_and(|block| block.containers.contains(marker)))
+            let is_in_same = |piece: &Piece| {
+                let marker = piece
+                    .containers
+                    .iter()
+                    .rfind(|container| has_marker(container))
+                    .filter(|container| matches!(container.kind, ContainerKind::Item { .. }));
+                marker.is_some_and(|marker| {
+                    block.is_some_and(|block| block.containers.contains(marker))
+                })
+            };
+            let takes_place = !is_merged || main.containers.len() == last_piece.containers.len();
+            is_merged && is_in_same(&main) || takes_place && is_in_same(&last_piece)
         };
         // Markdown ends a list item at a blank line right after an empty first one.
         let is_emptied = if is_merged {
@@ -428,7 +432,8 @@ impl Section {
             for blank in (last + 1..next_shown).filter(|_| !is_short) {
                 around.push(Piece::of(self.blocks.get(blank)?, blank));
             }
-        } else if can_join(below) || loses_box {
+        }
+        if can_join(below) && !(empties_item && first == last) || loses_box {
             let is_gone = |container: &Container| {
                 below.containers.contains(container) && !new_containers.contains(container)
             };

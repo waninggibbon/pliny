@@ -449,8 +449,9 @@ impl Section {
         let (fenced, place) = self.with_fences(blocks)?;
         let replacement = edit(&fenced, &(place(range.start)..place(range.end)))?;
         if replacement.edits.is_empty() {
+            let is_before = replacement.cursor <= place(range.start);
             return Some(Replacement {
-                cursor: range.start,
+                cursor: if is_before { range.start } else { range.end },
                 ..replacement
             });
         }

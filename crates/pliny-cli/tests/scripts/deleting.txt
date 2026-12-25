@@ -640,3 +640,21 @@ Backspace on an empty line in the middle of a quote removes the line
 > edit.backspace
 > one⟦⟧
 > two
+⟨script⟩
+Deleting the text of two items keeps the paragraph below in the first one
+
+- ⟦one
+- two⟧
+
+  three
+- four
+> edit.backspace
+-⟨U+0020⟩⟦⟧
+  three
+- four
+> edit.undo
+- ⟦one
+- two⟧
+
+  three
+- four

@@ -286,3 +286,9 @@ x⟦⟧
 
 one
 ⟨U+0020⟩
+⟨script⟩
+Typing the letter that's already there in indented code moves past it
+
+    ⟦o⟧ne
+> edit.type "o"
+    o⟦⟧ne
