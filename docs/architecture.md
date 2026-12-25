@@ -46,6 +46,12 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 - a separate undo step for each automatic substitution
 - a single place to refuse draft edits from plugins and the tutor
 
+**One undo takes back a run of typing, not one letter.** A run ends when the cursor moves, a new line starts, typing switches to deleting or back, another command runs, or the writer pauses. `pliny-doc` has no clock, so the app tells it about a pause.
+
+**Deleting across a section break removes the text and keeps both sections.** Backspace at the start of a section does nothing, and so does forward delete at the end of one. Merging sections is a separate command.
+
+**Enter uses the line ending the file already has.**
+
 **View modes.** A view maps the source to the text on screen.
 
 | Mode | On screen |
@@ -187,6 +193,26 @@ bold part of a list item
 - one
 - t⟦wo⟧
 ```
+
+A script starts with a title and a blank line. Another command can follow the text after, and starts from that text.
+
+| In a script | Means |
+| --- | --- |
+| `⟦⟧` | the cursor |
+| `⟨section⟩` on its own line | a break between two sections |
+| `⟨script⟩` on its own line | the start of another script in the same file |
+| `⟨cr⟩` at the end of a line | the carriage return of a Windows line ending |
+| `⟨U+200D⟩` | any character, by its code |
+| `> edit.type "hello"` | five separate key presses |
+| `> test.select` | the same text follows, with the selection moved |
+| `> test.pause` | the writer pauses |
+| `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
+
+- **Only a dotted name after `> ` is a command,** with or without quoted text after it. Any other `>` line is a markdown quote in the draft. A quote that looks exactly like a command is written with a character code, such as `⟨U+003E⟩ edit.undo`. An unknown command is an error.
+- **Script brackets in a draft need character codes too.**
+- **The line break before a command, a section break or a script break belongs to the script.** A draft that ends in a line break shows an empty line there.
+
+`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does.
 
 A bug fix starts with a script that fails. The scripts also describe how the editor behaves, and anyone can read them without knowing Rust.
 
