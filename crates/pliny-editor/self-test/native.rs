@@ -1,0 +1,243 @@
+//! Sends the window AppKit events, and asks its view what input methods and screen readers ask.
+//! It all stays inside this process, so macOS doesn't ask for permission and no other app sees it.
+
+use std::{ops::Range, ptr, time::Instant};
+
+use anyhow::{Context as _, anyhow, bail};
+use gpui::Window;
+use objc2::{
+    class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, Bool, NSObject},
+};
+use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSString};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+const KEY_DOWN: usize = 10;
+const KEY_UP: usize = 11;
+/// What AppKit's `NSNotFound` is.
+const NOT_FOUND: usize = isize::MAX as usize;
+
+/// GPUI's view, which receives every event and talks to input methods.
+///
+/// Its methods must be called on the main thread, and not while GPUI is updating something.
+pub struct View {
+    view: Retained<NSObject>,
+    window: Retained<NSObject>,
+    height: f64,
+}
+
+/// A box in the window, measured from its top left.
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    pub left: f64,
+    pub top: f64,
+    pub bottom: f64,
+}
+
+impl View {
+    pub fn new(window: &Window) -> anyhow::Result<Self> {
+        let handle = HasWindowHandle::window_handle(window)
+            .map_err(|error| anyhow!("the window has no handle: {error}"))?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            bail!("the window isn't an AppKit window");
+        };
+        // SAFETY: GPUI's handle points to its live `NSView`, and this is the main thread.
+        let (view, owner) = unsafe {
+            let view = Retained::retain(handle.ns_view.as_ptr().cast::<NSObject>());
+            let view = view.context("the window has no view")?;
+            let owner: Option<Retained<NSObject>> = msg_send![&view, window];
+            (view, owner)
+        };
+        Ok(Self {
+            view,
+            window: owner.context("the view has no window")?,
+            height: f32::from(window.viewport_size().height).into(),
+        })
+    }
+
+    /// Presses a key that types `character`. Returns when the window was given the event.
+    pub fn press(&self, character: char) -> Instant {
+        self.send_key(KEY_DOWN, character)
+    }
+
+    pub fn release(&self, character: char) {
+        self.send_key(KEY_UP, character);
+    }
+
+    fn send_key(&self, kind: usize, character: char) -> Instant {
+        let characters = NSString::from_str(&character.to_string());
+        // SAFETY: the types are those of `NSEvent` and `NSWindow`.
+        unsafe {
+            let process: Retained<NSObject> = msg_send![class!(NSProcessInfo), processInfo];
+            let uptime: f64 = msg_send![&process, systemUptime];
+            let number: isize = msg_send![&self.window, windowNumber];
+            let event: Retained<NSObject> = msg_send![
+                class!(NSEvent),
+                keyEventWithType: kind,
+                location: NSPoint::new(0.0, 0.0),
+                modifierFlags: 0_usize,
+                timestamp: uptime,
+                windowNumber: number,
+                context: ptr::null::<AnyObject>(),
+                characters: &*characters,
+                charactersIgnoringModifiers: &*characters,
+                isARepeat: Bool::NO,
+                keyCode: key_code(character)
+            ];
+            let sent = Instant::now();
+            let _: () = msg_send![&self.window, sendEvent: &*event];
+            sent
+        }
+    }
+
+    pub fn set_marked_text(&self, text: &str, selected: Range<usize>) {
+        let text = NSString::from_str(text);
+        // SAFETY: the types are those of `NSTextInputClient`, as they are for the methods below.
+        unsafe {
+            msg_send![
+                &self.view,
+                setMarkedText: &*text,
+                selectedRange: NSRange::from(selected),
+                replacementRange: NSRange::new(NOT_FOUND, 0)
+            ]
+        }
+    }
+
+    pub fn insert_text(&self, text: &str, replaced: Option<Range<usize>>) {
+        let text = NSString::from_str(text);
+        let replaced = replaced.map_or(NSRange::new(NOT_FOUND, 0), NSRange::from);
+        unsafe { msg_send![&self.view, insertText: &*text, replacementRange: replaced] }
+    }
+
+    pub fn marked_range(&self) -> Option<Range<usize>> {
+        let range: NSRange = unsafe { msg_send![&self.view, markedRange] };
+        (range.location != NOT_FOUND).then(|| range.into())
+    }
+
+    pub fn selected_range(&self) -> Range<usize> {
+        let range: NSRange = unsafe { msg_send![&self.view, selectedRange] };
+        range.into()
+    }
+
+    /// Where an input method would put its list of choices for a range.
+    pub fn first_rect(&self, range: Range<usize>) -> Place {
+        let screen: NSRect = unsafe {
+            msg_send![
+                &self.view,
+                firstRectForCharacterRange: NSRange::from(range),
+                actualRange: ptr::null_mut::<NSRange>()
+            ]
+        };
+        self.place(screen)
+    }
+
+    fn place(&self, screen: NSRect) -> Place {
+        let rect: NSRect = unsafe { msg_send![&self.window, convertRectFromScreen: screen] };
+        let bottom = self.height - rect.origin.y;
+        Place {
+            left: rect.origin.x,
+            top: bottom - rect.size.height,
+            bottom,
+        }
+    }
+
+    /// The keyboard layout or input method in use, such as `com.apple.keylayout.US`.
+    pub fn input_source(&self) -> Option<String> {
+        unsafe {
+            let context: Option<Retained<NSObject>> = msg_send![&self.view, inputContext];
+            let source: Option<Retained<NSString>> =
+                msg_send![&context?, selectedKeyboardInputSource];
+            source.map(|source| source.to_string())
+        }
+    }
+
+    /// The text as a screen reader finds it. Looking for it makes GPUI start to describe the
+    /// window to screen readers.
+    pub fn accessible_text(&self) -> Option<AccessibleText> {
+        fn search(element: &NSObject) -> Option<AccessibleText> {
+            // SAFETY: everything under an accessibility element is one too.
+            unsafe {
+                let children: Option<Retained<NSArray<NSObject>>> =
+                    msg_send![element, accessibilityChildren];
+                children?.iter().find_map(|child| {
+                    let role: Option<Retained<NSString>> = msg_send![&child, accessibilityRole];
+                    if role.is_some_and(|role| role.to_string() == "AXTextArea") {
+                        return Some(AccessibleText(child));
+                    }
+                    search(&child)
+                })
+            }
+        }
+        // AccessKit answers on the view's superview.
+        let above: Option<Retained<NSObject>> = unsafe { msg_send![&self.view, superview] };
+        above.and_then(|above| search(&above))
+    }
+}
+
+/// The text of the window as a screen reader sees it. Its offsets are in UTF-16 units.
+pub struct AccessibleText(Retained<NSObject>);
+
+impl AccessibleText {
+    pub fn text(&self) -> String {
+        unsafe {
+            let length: isize = msg_send![&self.0, accessibilityNumberOfCharacters];
+            self.string(0..length.unsigned_abs())
+        }
+    }
+
+    pub fn string(&self, range: Range<usize>) -> String {
+        let range = NSRange::from(range);
+        let string: Option<Retained<NSString>> =
+            unsafe { msg_send![&self.0, accessibilityStringForRange: range] };
+        string.map(|string| string.to_string()).unwrap_or_default()
+    }
+
+    pub fn selected_range(&self) -> Range<usize> {
+        let range: NSRange = unsafe { msg_send![&self.0, accessibilitySelectedTextRange] };
+        range.into()
+    }
+
+    /// The row that a character is on.
+    pub fn row(&self, character: usize) -> Range<usize> {
+        let range: NSRange = unsafe {
+            let line: isize =
+                msg_send![&self.0, accessibilityLineForIndex: character.cast_signed()];
+            msg_send![&self.0, accessibilityRangeForLine: line]
+        };
+        range.into()
+    }
+
+    pub fn place(&self, range: Range<usize>, view: &View) -> Place {
+        let range = NSRange::from(range);
+        let screen: NSRect = unsafe { msg_send![&self.0, accessibilityFrameForRange: range] };
+        view.place(screen)
+    }
+}
+
+/// Keeps macOS from slowing down this process's timers, which it does to an app whose windows are
+/// covered. It lasts until the process ends or the result is dropped.
+pub fn stay_awake() -> Retained<NSObject> {
+    /// `NSActivityUserInitiatedAllowingIdleSystemSleep` and `NSActivityLatencyCritical`.
+    const OPTIONS: u64 = 0x00EF_FFFF | 0xFF_0000_0000;
+    let reason = NSString::from_str("Timing how soon typed letters appear");
+    // SAFETY: the types are those of `NSProcessInfo`.
+    unsafe {
+        let process: Retained<NSObject> = msg_send![class!(NSProcessInfo), processInfo];
+        msg_send![&process, beginActivityWithOptions: OPTIONS, reason: &*reason]
+    }
+}
+
+/// The key that types a lowercase letter on a US keyboard, or the space bar.
+fn key_code(character: char) -> u16 {
+    const LETTERS: [u16; 26] = [
+        0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16,
+        6,
+    ];
+    const SPACE: u16 = 49;
+    let index = u32::from(character).wrapping_sub('a'.into());
+    let code = usize::try_from(index)
+        .ok()
+        .and_then(|index| LETTERS.get(index));
+    code.copied().unwrap_or(SPACE)
+}

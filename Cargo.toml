@@ -21,6 +21,9 @@ gpui-base = "=1.1.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+raw-window-handle = "0.6"
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.12"
 
