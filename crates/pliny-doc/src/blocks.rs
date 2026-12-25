@@ -17,7 +17,7 @@ pub(crate) struct Piece {
     after: Option<usize>,
     pub is_changed: bool,
     /// Whether a list item, quote or footnote it was in is gone.
-    is_moved: bool,
+    pub is_moved: bool,
     /// Whether it can end up in the same block as the one above.
     pub can_join: bool,
     /// Whether it's text where there was none, which can be in the same quote or list item as
@@ -961,6 +961,132 @@ impl Section {
         })
     }
 
+    /// Works out what Backspace at the start of a block should leave.
+    ///
+    /// A heading becomes a paragraph. Other text leaves the innermost list item or footnote it's in,
+    /// along with everything below it there, or the quote that it's the first paragraph of. An empty
+    /// line can't be the last thing in a list item, so it leaves the ones that end there too.
+    ///
+    /// Returns `None` if there's nothing to leave.
+    pub fn plan_to_leave(&self, index: usize) -> Option<Plan> {
+        let block = self.blocks.get(index).filter(|block| can_join(block))?;
+        let above = index.checked_sub(1);
+        let above = above.and_then(|above| self.blocks.get(above));
+        let is_first = |container: &Container| {
+            self.starts_at(index, container)
+                && above.is_none_or(|above| !above.containers.contains(container))
+        };
+        let is_heading = matches!(block.kind, BlockKind::Heading(_));
+        let gone = block.containers.last().filter(|_| !is_heading);
+        let rest = self.blocks.iter().enumerate().skip(index + 1);
+        let end = match gone {
+            None if is_heading => index + 1,
+            Some(last) if last.kind == ContainerKind::Quote && is_first(last) => {
+                let blanks = rest.take_while(|(_, block)| {
+                    block.kind == BlockKind::Blank && block.containers.contains(last)
+                });
+                index + 1 + blanks.count()
+            }
+            Some(last)
+                if has_marker(last) && (block.kind != BlockKind::Blank || is_first(last)) =>
+            {
+                let last = rest
+                    .rev()
+                    .find(|(_, block)| block.containers.contains(last));
+                last.map_or(index, |(last, _)| last) + 1
+            }
+            _ => return None,
+        };
+        let outside = |containers: &[Container]| -> Vec<Container> {
+            let kept = containers
+                .iter()
+                .filter(|container| Some(*container) != gone);
+            kept.cloned().collect()
+        };
+
+        let region = index..end;
+        let draft = self.inline(&region)?;
+        let own = Piece {
+            kind: BlockKind::Paragraph,
+            containers: outside(&block.containers),
+            before: None,
+            after: None,
+            is_changed: true,
+            ..Piece::of(block, index)
+        };
+        let ending = self.line_ending_beside(index);
+        let line = self.inline(&(index..index + 1))?.atoms;
+        let mut wanted = draft.clone();
+        let mut pieces = Vec::new();
+        let mut removed = 0..0;
+        let mut added = 0..0;
+        let mut typed = 0..0;
+        let mut around = own.containers.iter();
+        let starts_other =
+            around.any(|container| has_marker(container) && self.starts_at(index, container));
+        if is_blank(&line) && !starts_other {
+            let below = self.blocks.get(self.next_shown(index + 1));
+            let ends = |container: &Container| {
+                has_marker(container)
+                    && below.is_none_or(|below| !below.containers.contains(container))
+            };
+            let mut containers = own.containers.clone();
+            while containers.pop_if(|last| ends(last)).is_some() {}
+            let is_filled = |index: Option<usize>| {
+                let block = index.and_then(|index| self.blocks.get(index));
+                block.is_some_and(|block| block.kind != BlockKind::Blank)
+            };
+            let blank = Piece {
+                kind: BlockKind::Blank,
+                containers,
+                is_moved: true,
+                ..own
+            };
+            let empty = Piece {
+                is_new: true,
+                ..blank.clone()
+            };
+            let above = is_filled(index.checked_sub(1)).then(|| blank.clone());
+            let below = is_filled(Some(index + 1)).then_some(blank);
+            typed.end = usize::from(above.is_some());
+            added.end = typed.end + usize::from(below.is_some());
+            removed.end = line.len();
+            let line_break = Atom::new(
+                AtomKind::BlockBreak,
+                ending.into(),
+                Formats::default(),
+                None,
+            );
+            wanted.replace(removed.clone(), vec![line_break; added.end]);
+            pieces.extend(above.into_iter().chain([empty]).chain(below));
+        } else {
+            pieces.push(own);
+        }
+        for index in index + 1..end {
+            let block = self.blocks.get(index)?;
+            pieces.push(Piece {
+                containers: outside(&block.containers),
+                is_moved: true,
+                ..Piece::of(block, index)
+            });
+        }
+        let mut plan = Plan {
+            region,
+            draft,
+            wanted,
+            pieces,
+            removed,
+            added,
+            spaces: typed.start..typed.start,
+            typed,
+            link: None,
+            is_short: false,
+            ending: ending.into(),
+        };
+        plan.spell_references(&self.footnotes_gone(&plan));
+        Some(plan)
+    }
+
     /// A list item after another one. Its source is only the other one's marker.
     fn next_item(&self, item: &Container) -> Container {
         let mut next = item.clone();
@@ -1621,8 +1747,13 @@ impl Section {
                     let after =
                         source.trim_start_matches(|character: char| character.is_ascii_digit());
                     let symbol = after.chars().next().unwrap_or('-');
-                    let digits = number.map_or(String::new(), |number| number.to_string());
                     let start = container.source.start;
+                    let block = self.blocks.get(self.block_at(start));
+                    let is_old = block.is_some_and(|block| block.containers.contains(container));
+                    let own = source.strip_suffix(after).filter(|_| is_old);
+                    let digits = number.map_or(String::new(), |number| {
+                        own.map_or_else(|| number.to_string(), String::from)
+                    });
                     let column = start - markdown::line_start(&self.text, start);
                     if marker == Marker::Here {
                         if symbols == Symbols::Own {

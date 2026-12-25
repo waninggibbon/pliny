@@ -803,6 +803,112 @@ impl Plan {
         Some(plan)
     }
 
+    /// The lines after Backspace at the start of a block, or `None` if there's nothing for it to
+    /// leave.
+    ///
+    /// A heading becomes a paragraph. Other text leaves the innermost list item or footnote it's in,
+    /// and what's below it there does too. The first paragraph of a quote leaves that alone.
+    /// An empty line can't be the last thing in a list item, so it leaves the ones that end there too.
+    pub fn leaving(before: &Screen, block: &Range<usize>) -> Option<Self> {
+        let mut old = lines_of(before, &before.letters);
+        let first = old.iter().position(|line| line.block == *block)?;
+        let line = old.get(first).filter(|line| line.can_join())?.clone();
+        let is_first = |container: &Container| {
+            let mut above = old.iter().take(first);
+            !above.any(|above| above.containers.contains(container))
+        };
+        let own = old.iter().skip(first);
+        let own = own.take_while(|line| line.block == *block).count();
+        let end = first.saturating_add(own);
+        let is_heading = matches!(line.kind, BlockKind::Heading(_));
+        let gone = line.containers.last().filter(|_| !is_heading);
+        let moved = match gone {
+            None if is_heading => 0,
+            Some(gone) if gone.kind == ContainerKind::Quote && is_first(gone) => {
+                let below = old.iter().skip(end);
+                below.take_while(|line| line.is_blank()).count()
+            }
+            Some(gone)
+                if starts_with_marker(&gone.kind) && (!line.is_blank() || is_first(gone)) =>
+            {
+                old.len().saturating_sub(end)
+            }
+            _ => return None,
+        };
+        let starts_other = line.containers.iter().any(|container| {
+            starts_with_marker(&container.kind) && Some(container) != gone && is_first(container)
+        });
+        let is_empty = !has_text(&line.letters) && own == 1 && !starts_other;
+        let below = old.iter().skip(end).find(|line| !line.is_blank());
+        let ends = |container: &Container| {
+            starts_with_marker(&container.kind)
+                && below.is_none_or(|below| !below.containers.contains(container))
+        };
+        let mut left = line.containers.clone();
+        left.retain(|container| Some(container) != gone);
+        while is_empty && left.pop_if(|last| ends(last)).is_some() {}
+        let has_blank = |line: Option<&Line>| line.is_some_and(|line| !line.is_blank());
+        let has_above =
+            is_empty && has_blank(first.checked_sub(1).and_then(|above| old.get(above)));
+        let has_below = is_empty && has_blank(old.get(end));
+        for (index, line) in old.iter_mut().enumerate().skip(first) {
+            if index < end {
+                line.kind = BlockKind::Paragraph;
+                line.containers.clone_from(&left);
+            } else if index < end.saturating_add(moved) {
+                line.containers.retain(|container| Some(container) != gone);
+            }
+        }
+
+        let blank = Line {
+            letters: Vec::new(),
+            line_break: old.iter().find_map(|line| line.line_break.clone()),
+            kind: BlockKind::Blank,
+            ..old.get(first)?.clone()
+        };
+        let mut lines = Vec::new();
+        for (index, mut line) in old.into_iter().enumerate() {
+            let shown = without_edge_spaces(&line.letters);
+            let shown = shown.iter().filter_map(|index| line.letters.get(*index));
+            line.letters = shown.cloned().collect();
+            let is_above = has_above && index == first;
+            let is_below = has_below && index.checked_add(1) == Some(end);
+            lines.extend(is_above.then(|| blank.clone()));
+            lines.push(line);
+            lines.extend(is_below.then(|| blank.clone()));
+        }
+        let lines = lines.into_iter().map(|line| Planned {
+            is_joined: Some(line.continues),
+            line,
+            is_new: false,
+            can_leave: false,
+            can_go: false,
+        });
+        let added = usize::from(has_above).saturating_add(usize::from(has_below));
+        let mut plan = Self {
+            lines: lines.collect(),
+            cursor: (first.saturating_add(usize::from(has_above)), 0),
+            typed: 0,
+            ignores_spaces: true,
+            changed: first..end.saturating_add(added),
+            joins_lines: false,
+        };
+        plan.settle();
+        Some(plan)
+    }
+
+    /// Whether the blank lines on screen are in as many quotes as the planned ones.
+    pub fn has_quoted_blanks(&self, after: &Screen) -> bool {
+        let quotes = |line: &Line| {
+            let containers = line.containers.iter();
+            let quotes = containers.filter(|container| container.kind == ContainerKind::Quote);
+            line.is_blank().then(|| quotes.count())
+        };
+        let lines = lines_of(after, &after.letters);
+        let planned = self.lines.iter().map(|planned| quotes(&planned.line));
+        lines.iter().map(quotes).eq(planned)
+    }
+
     /// Writes the references to some footnotes as text, which is what markdown makes of them without
     /// the footnote.
     pub fn spell_references(&mut self, labels: &BTreeSet<String>) {

@@ -78,7 +78,7 @@ Each is tried without blank lines first, then with one above or below what chang
 Rules that hidden mode needs:
 
 - Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at either end goes outside them. Typing over a selection takes the formatting of its first letter.
-- Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\*\*`. A `*` that formats nothing stays as typed. The same goes for italic, strikethrough, inline code, links, images and character codes such as `&amp;`.
+- Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\**`. A `*` that formats nothing stays as typed. The same goes for italic, strikethrough, inline code, links, images and character codes such as `&amp;`.
 - **Code that an edit changes has fences.** If only indentation marked it, the edit writes the block with ``` around it, or with a longer fence if the code has one in it. The same goes for an edit that joins, splits or deletes part of such a block. Undo brings the indentation back. Code that no edit changes keeps its bytes. In faded mode the indentation shows, so it stays.
 - **Inline code ends at every line break and starts again after it.** Code in a draft can go on over one, until an edit changes that paragraph. A backtick typed on another line than its pair stays text.
 - Symbols that would start a list, heading or quote stay text when typed, and get a backslash. Faded mode takes them as they are.
@@ -89,6 +89,12 @@ Rules that hidden mode needs:
 - Deleting across blocks joins what's left into the first one, which stays what it is. If nothing is left on the first line, the last block stays what it is instead, and a numbered item takes the number of the first one that went. What was nested in an item that goes is then nested in the one that takes its place, or in nothing.
 - Lines the edit doesn't touch never join or leave a block, except that text typed on a blank line can join the text beside it, and quotes that end up beside each other can become one.
 - If a blank line has to stay, such as one above a list that starts at 2 or a heading of several lines, Backspace and Delete beside it join the text above and below instead. If those can't be joined, only the cursor moves.
+- **Backspace at the start of a block takes its whole marker off in one press.** The next press joins it to the text above.
+  - A heading becomes a paragraph.
+  - The text of a list item, task or footnote becomes a paragraph one level out, where the item was. Everything below it in the item moves out one level too. The numbers of other items stay as they are in the source.
+  - The first paragraph of a quote leaves that quote, one level, and the rest stays in it. A later one has no marker of its own, so it joins the paragraph above.
+  - A later paragraph of a list item or footnote leaves it, along with what's below it there.
+  - An empty item becomes an empty line. At the end of a list that's outside all the items that end there, because markdown can't have an empty line at the end of an item.
 - Backspace on an empty line in the middle of a quote or list item removes the line.
 - Text never joins code, frontmatter, a table, a scene break, raw HTML or a link definition. Backspace and Delete beside one remove blank lines for as long as both blocks stay what they are, and then do nothing.
 - Deleting a selection that crosses such a block removes the selected text on both sides and keeps the block's symbols. A block that's selected whole goes away. Code selected with its fences keeps them, because they aren't on screen.
@@ -274,7 +280,6 @@ A script starts with a title and a blank line. Another command can follow the te
 The check lets the screen differ from what the writer asked for only in these cases:
 
 - **Faded mode.** The writer edits the source itself, so it only has to change as typed.
-- **Backspace at the start of a list item, heading or quote.** It deletes one symbol, and the rest can show. The blocks beside it have to stay what they are, with as few blank lines as that takes.
 - **A tab or four spaces at the start of a paragraph.** They turn it into code, as in other markdown editors.
 - **Code, frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into any kind of block, but its text has to stay.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some.

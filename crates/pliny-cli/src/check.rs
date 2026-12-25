@@ -452,7 +452,7 @@ impl Checker {
                         can_join(block) || block.kind == BlockKind::SceneBreak
                     }),
                 removed: selected.clone(),
-                exception: (step.mode == ViewMode::Faded).then_some(Exception::Faded),
+                is_faded: step.mode == ViewMode::Faded,
                 selected,
                 before,
             };
@@ -473,9 +473,13 @@ impl Checker {
                         self.next = self.next.filter(|_| is_same);
                         continue;
                     }
-                    Beside::BlockSymbol(range) => {
-                        edit.removed = range;
-                        edit.exception = Some(Exception::BlockSymbol);
+                    Beside::Block(plan) => {
+                        self.check_leaving(&edit, *plan, step, &state)?;
+                        check_fences(&edit, &after)?;
+                        check_code_lines(&edit.before, &after)?;
+                        let (around, _) = around(&after, step.to.head.offset, step.mode)?;
+                        self.next = self.next.filter(|next| *next != around);
+                        continue;
                     }
                 }
                 edit.selected = edit.removed.clone();
@@ -551,8 +555,47 @@ impl Checker {
         }
     }
 
-    /// Checks that what's typed next on the empty line after Enter is in the quotes and list items
-    /// that the line should be in, and no others.
+    /// Checks Backspace at the start of a heading, list item, quote or footnote.
+    fn check_leaving(
+        &mut self,
+        edit: &Edit<'_>,
+        mut plan: Plan,
+        step: &Step<'_>,
+        state: &State<'_>,
+    ) -> Result<()> {
+        let mut gone = footnotes(&edit.before);
+        gone.retain(|label| !footnotes(state.screen).contains(label));
+        plan.spell_references(&gone);
+        let (letters, near) = plan.exact().context("the cursor is on no line")?;
+        let has_quoted_blanks = plan.has_quoted_blanks(state.screen);
+        let intent = Intent {
+            letters,
+            near,
+            plans: vec![plan],
+            can_become_literal: false,
+        };
+        count(&mut self.tally.edits);
+        self.check_letters(edit, &intent, &[], step.mode, state)?;
+        let is_different = intent.fit(state).is_some_and(|fit| fit.is_different());
+        ensure!(
+            is_different || has_quoted_blanks,
+            "a blank line should leave the quote or stay in it, but it gives {:?}",
+            state.screen.text
+        );
+        let old = item_markers(&edit.before);
+        let new = item_markers(state.screen);
+        let mut rest = old.iter();
+        ensure!(
+            new.iter().all(|marker| rest.any(|other| other == marker))
+                && old.len() <= new.len().saturating_add(1),
+            "the markers of the other items should stay {old:?}, but they are {new:?}"
+        );
+        let plan = intent.plans.first().context("there should be a plan")?;
+        Self::check_empty_line(plan, step)
+    }
+
+    /// Checks that what's typed next on an empty line is in the quotes and list items that the line
+    /// should be in, and no others.
     fn check_empty_line(plan: &Plan, step: &Step<'_>) -> Result<()> {
         let Some(containers) = plan.empty_line() else {
             return Ok(());
@@ -566,7 +609,7 @@ impl Checker {
         let actual = block.map(|block| kinds(block).1);
         ensure!(
             outcome == Outcome::Done && actual.as_ref() == Some(&containers),
-            "a letter typed after Enter should be in {containers:?}, but it's in {actual:?} in \
+            "a letter typed there should be in {containers:?}, but it's in {actual:?} in \
              {:?}",
             typed.text
         );
@@ -594,10 +637,6 @@ impl Checker {
         let formats = first.map(|letter| letter.formats).or(self.next);
         let formats = formats.unwrap_or(formats_around);
         let is_source = step.mode == ViewMode::Faded && !matches!(edit.blocks(), Touched::Text);
-        if edit.exception == Some(Exception::BlockSymbol) {
-            check_symbol(edit, state)?;
-            return Ok(self.next.filter(|_| edit.removed.is_empty()));
-        }
         if is_source || edit.is_literal(self.next) {
             let (range, text) = if edit.is_new_block {
                 continued_line(before, edit.removed.start, edit.typed)
@@ -686,9 +725,7 @@ impl Checker {
         let better =
             |miss| search::find_better(&edit.before, &intent.letters, &intent.near, miss, miss_of);
         let Some(fit) = intent.fit(state) else {
-            if is_raw
-                && (edit.exception == Some(Exception::Faded) || edit.makes_indented_code(after))
-            {
+            if is_raw && (edit.is_faded || edit.makes_indented_code(after)) {
                 let mut raw = raw.iter().filter(|raw| raw.screen.text == after.text);
                 ensure!(
                     raw.any(|raw| state.cursor.is_none_or(|cursor| cursor == raw.cursor)),
@@ -738,30 +775,14 @@ impl Checker {
     }
 }
 
-const LINE_BREAKS: [&str; 3] = ["\n", "\r\n", "\r"];
-
-/// Where the screen after an edit may differ from what the writer asked for. Anything else is a
-/// failure.
-///
-/// There is one more, [`Edit::makes_indented_code`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Exception {
-    /// Faded mode shows the symbols, so the writer edits the source itself, and it can turn into
-    /// something else.
-    Faded,
-    /// Backspace at the start of a list item, heading or quote deletes its last symbol, which can
-    /// show what's left of them.
-    BlockSymbol,
-}
-
 /// What Backspace or Delete is about to remove.
 enum Beside {
     /// A letter, or the line break between two blocks. Empty if there is nothing to delete.
     Letter(Range<usize>),
     /// A blank line next to a block that text can't join.
     BlankLine(Blank),
-    /// The last character of the symbols that start a block.
-    BlockSymbol(Range<usize>),
+    /// Nothing, because the text leaves the heading, list item, quote or footnote that it starts.
+    Block(Box<Plan>),
 }
 
 /// The index of a blank line in the faded view, and its source with one line break.
@@ -779,84 +800,17 @@ enum Touched {
     Several,
 }
 
-/// Whether every block but one is the same in another text.
-fn keeps_rest(before: &Screen, index: usize, text: &str) -> Result<bool> {
-    let after = Screen::of_text(text)?;
-    let (before, after) = (before.view.blocks(), after.view.blocks());
-    let below = before.len().saturating_sub(index.saturating_add(1));
-    let changed = before.get(index);
-    let is_blank_line = changed.is_some_and(|block| block.kind == BlockKind::Blank);
-    // The numbers after the first of a list depend on the items above.
-    let look = |blocks: &[ViewBlock], index: usize| {
-        let block = blocks.get(index)?;
-        let above = blocks.get(..index)?.iter();
-        let above = above.rev().find(|above| above.kind != BlockKind::Blank);
-        let (kind, mut containers, text) = described(block);
-        // Whether a blank line is in a list item depends on what's below it, and doesn't show.
-        containers.retain(|container| {
-            kind != BlockKind::Blank || matches!(container, ContainerKind::Quote)
-        });
-        for container in &mut containers {
-            if let ContainerKind::Item { number, .. } = container {
-                *number = number.map(|_| 0);
-            }
-        }
-        // Text that leaves the start of a quote doesn't change how the rest looks, but a blank line
-        // that leaves the middle splits it.
-        let shown = block.containers.iter().filter(|container| {
-            kind != BlockKind::Blank && (is_blank_line || container.kind != ContainerKind::Quote)
-        });
-        let starts =
-            shown.map(|container| above.is_none_or(|above| !above.containers.contains(container)));
-        let starts: Vec<bool> = starts.collect();
-        Some((kind, containers, text, starts))
-    };
-    Ok(after.len() >= index.saturating_add(below)
-        && (0..index).all(|index| look(before, index) == look(after, index))
-        && (1..=below).all(|end| {
-            let index = |blocks: &[ViewBlock]| blocks.len().saturating_sub(end);
-            look(before, index(before)) == look(after, index(after))
-        }))
-}
-
-/// Checks that a symbol at the start of a block goes, whatever that makes of the block. The blocks
-/// beside it stay what they are, with as few blank lines as that takes.
-fn check_symbol(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
-    let before = &edit.before;
-    let index = before.view.blocks().iter().position(|block| {
-        block.source.start <= edit.removed.start && edit.removed.end <= block.source.end
+/// The number and symbol of each list item, as they are in the source.
+fn item_markers(screen: &Screen) -> Vec<&str> {
+    let blocks = screen.view.blocks().iter();
+    let containers = blocks.flat_map(|block| &block.containers);
+    let items = containers.filter(|container| matches!(container.kind, ContainerKind::Item { .. }));
+    let starts: BTreeSet<usize> = items.map(|item| item.source.start).collect();
+    let markers = starts.into_iter().filter_map(|start| {
+        let marker = screen.text.get(start..)?.split([' ', '\t', '\r', '\n']);
+        marker.into_iter().next()
     });
-    let index = index.context("a symbol should be in a block")?;
-    let source = before.view.blocks().get(index).map(|block| &block.source);
-    let source = source.context("a symbol should be in a block")?;
-    let plain = edit.plain(edit.removed.clone());
-    let end = source.end.saturating_sub(edit.removed.len());
-    let with_blanks = |line_break: &str, is_above: bool, is_below: bool| {
-        let below = replaced(&plain, &(end..end), if is_below { line_break } else { "" });
-        let start = source.start..source.start;
-        replaced(&below, &start, if is_above { line_break } else { "" })
-    };
-    let after = &state.screen.text;
-    let place = edit.removed.start;
-    for (is_above, is_below) in [(false, false), (false, true), (true, false), (true, true)] {
-        let line_break = LINE_BREAKS
-            .iter()
-            .find(|line_break| *after == with_blanks(line_break, is_above, is_below));
-        let is_right = keeps_rest(before, index, &with_blanks("\n", is_above, is_below))?;
-        if let Some(line_break) = line_break.filter(|_| is_right) {
-            let added = if is_above { line_break.len() } else { 0 };
-            return ensure_cursor(state.cursor, place.saturating_add(added));
-        }
-        ensure!(
-            !is_right,
-            "it should only delete the symbol, but it gives {after:?}"
-        );
-    }
-    ensure!(
-        *after == plain,
-        "it should give {plain:?} but it gives {after:?}"
-    );
-    ensure_cursor(state.cursor, place)
+    markers.collect()
 }
 
 /// Checks that a blank line goes, or that it stays if the blocks beside it need it.
@@ -923,7 +877,7 @@ fn check_fences(edit: &Edit<'_>, after: &Screen) -> Result<()> {
         .iter()
         .all(|code| before.any(|other| other == *code));
     ensure!(
-        is_old || edit.exception.is_some() || edit.makes_indented_code(after),
+        is_old || edit.is_faded || edit.makes_indented_code(after),
         "code that changes should have fences, but it gives {:?}",
         after.text
     );
@@ -1424,7 +1378,9 @@ struct Edit<'a> {
     selected: Range<usize>,
     /// The same, or what Backspace or Delete removes.
     removed: Range<usize>,
-    exception: Option<Exception>,
+    /// Faded mode shows the symbols, so the writer edits the source itself, and it can turn into
+    /// something else.
+    is_faded: bool,
 }
 
 impl Edit<'_> {
@@ -1447,17 +1403,12 @@ impl Edit<'_> {
                 run.kind == RunKind::Symbol && run.source.start < offset && offset < run.source.end
             })
         };
-        match self.exception {
-            None => false,
-            Some(Exception::BlockSymbol) => true,
-            Some(Exception::Faded) => {
-                !self.removed.is_empty()
-                    || self.typed.is_empty()
-                    || self.is_line_break
-                    || next.is_none() && !self.is_blank()
-                    || is_inside_symbol()
-            }
-        }
+        self.is_faded
+            && (!self.removed.is_empty()
+                || self.typed.is_empty()
+                || self.is_line_break
+                || next.is_none() && !self.is_blank()
+                || is_inside_symbol())
     }
 
     /// The same edit in a draft that has fences around the code that it's in, if that has only
@@ -1502,7 +1453,7 @@ impl Edit<'_> {
             is_new_block: self.is_new_block,
             selected: part(&self.selected)?,
             removed: part(&self.removed)?,
-            exception: self.exception,
+            is_faded: self.is_faded,
             before: with_fences,
         }))
     }
@@ -1567,7 +1518,7 @@ impl Edit<'_> {
             is_new_block: false,
             selected: removed.clone(),
             removed,
-            exception: self.exception,
+            is_faded: self.is_faded,
         }))
     }
 
@@ -1795,7 +1746,7 @@ impl Edit<'_> {
     fn places(&self) -> Vec<usize> {
         let before = &self.before;
         let start = self.removed.start;
-        if self.exception == Some(Exception::Faded) {
+        if self.is_faded {
             return vec![start];
         }
         // Enter at the start of a block goes above it, whatever doesn't show there.
@@ -2277,7 +2228,7 @@ impl Step<'_> {
             let is_backspace = *command == Command::Backspace;
             match beside(&screen, removed.start, is_backspace, self.mode)? {
                 Beside::Letter(range) => removed = range,
-                Beside::BlankLine(_) | Beside::BlockSymbol(_) => return Ok(false),
+                Beside::BlankLine(_) | Beside::Block(_) => return Ok(false),
             }
         }
         let note = screen.index_at(removed.start).checked_sub(1);
@@ -2445,27 +2396,11 @@ fn beside(screen: &Screen, offset: usize, is_before: bool, mode: ViewMode) -> Re
         .iter()
         .position(|block| block.source == shown.source)
         .context("the cursor is in no block")?;
-    let content = screen.content_at(shown.source.end);
-    if is_before && can_join(shown) && content.start != shown.source.start {
-        // Before all of the symbols, the cursor looks the same as after them, and so it does after
-        // the symbols of formatting that starts the text.
-        let end = if offset <= shown.source.start {
-            content.start
-        } else {
-            offset.min(content.start)
-        };
-        let symbol = beside_in_source(&screen.text, end, true)?;
-        // Without its symbols, a blank line can split the quote it's in. Its indentation doesn't
-        // show.
-        let symbols = shown.source.start..end;
-        let is_indentation = screen.text.get(symbols.clone());
-        let is_indentation = is_indentation.is_some_and(|symbols| symbols.trim().is_empty());
-        let without = replaced(&screen.text, &symbols, "");
-        if shown.kind != BlockKind::Blank
-            || !is_indentation && keeps_rest(screen, place.block, &without)?
-        {
-            return Ok(Beside::BlockSymbol(symbol));
-        }
+    if let Some(plan) = is_before
+        .then(|| Plan::leaving(screen, &shown.source))
+        .flatten()
+    {
+        return Ok(Beside::Block(Box::new(plan)));
     }
     let first = if is_before {
         index.checked_sub(1)
@@ -2550,7 +2485,7 @@ mod tests {
             ),
             // Without the blank line, the text would be part of the item above.
             (
-                "- one\n- ⟦⟧two\n> edit.backspace\n- one\n\n-⟦⟧two",
+                "- one\n- ⟦⟧two\n> edit.backspace\n- one\n\n⟦⟧two",
                 ViewMode::Hidden,
             ),
             // A list item without text can't come right under a paragraph.
@@ -2822,9 +2757,49 @@ mod tests {
                 "it should show",
             ),
             (
-                "one\n\n- ⟦⟧two\n> edit.backspace\none\n\n\n-⟦⟧two",
+                "one\n\n- ⟦⟧two\n> edit.backspace\none\n\n-⟦⟧two",
                 ViewMode::Hidden,
-                "it should only delete the symbol",
+                "it should show",
+            ),
+            (
+                "## ⟦⟧one\n> edit.backspace\n# ⟦⟧one",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "- a\n  - ⟦⟧b\n    - c\n> edit.backspace\n- a\n\n⟦⟧b\n- c",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "- a\n  - ⟦⟧b\n    - c\n> edit.backspace\n- a\n\n  ⟦⟧b\n\n  c",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "- ⟦⟧one\n- two\n> edit.backspace\n⟦⟧one\n\n- two",
+                ViewMode::Hidden,
+                "the blank lines aren't needed",
+            ),
+            (
+                "1. a\n2. ⟦⟧b\n3. c\n> edit.backspace\n1. a\n\n⟦⟧b\n1. c",
+                ViewMode::Hidden,
+                "the markers of the other items",
+            ),
+            (
+                "- one\n- ⟦⟧\n- two\n> edit.backspace\n- one\n\n⟦⟧\n- two",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "> ⟦⟧one\n>\n> two\n> edit.backspace\n⟦⟧one\n\ntwo",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "> ⟦⟧one\n>\n> two\n> edit.backspace\n⟦⟧one\n>\n> two",
+                ViewMode::Hidden,
+                "a blank line should leave the quote",
             ),
             (
                 "**on⟦e** [two](a \"b\") three⟧\n> format.bold\n**on⟦e [two](a) three⟧**",
@@ -2844,12 +2819,12 @@ mod tests {
             (
                 "> one⟦⟧\n> edit.new_line\n> one\n\n⟦⟧",
                 ViewMode::Hidden,
-                "a letter typed after Enter should be in",
+                "a letter typed there should be in",
             ),
             (
                 "- one\n- ⟦⟧\n> edit.new_line\n- one\n-\n- ⟦⟧",
                 ViewMode::Hidden,
-                "a letter typed after Enter should be in",
+                "a letter typed there should be in",
             ),
             (
                 "- o⟦⟧ne\n  - two\n> edit.new_line\n- o\n  - two\n- ⟦⟧ne",

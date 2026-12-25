@@ -165,12 +165,32 @@ impl Section {
         character_beside(&inline, inline.index_at(offset), is_before)
     }
 
-    /// Deletes what's before or after a place where there is no character, in hidden mode.
+    /// Takes the text at a place out of the heading, list item, quote or footnote that it starts.
+    /// Returns `None` if it starts none, and no edits if that can't be done.
+    pub fn leave_block(&self, offset: usize, formats: Option<Formats>) -> Option<Replacement> {
+        let offset = self.on_screen(offset);
+        let index = self.block_at(offset);
+        self.plan_to_leave(index)?;
+        let mode = ViewMode::Hidden;
+        let plan = |section: &Self, range: &Range<usize>| {
+            section.plan_to_leave(section.block_at(range.start))
+        };
+        let around = formats.unwrap_or_else(|| self.formats_at(offset, mode));
+        let place = offset..offset;
+        let left = self.write_plan(plan, &place, Typed::Nothing, mode, around);
+        Some(Replacement {
+            formats,
+            ..left.unwrap_or_else(|| Replacement {
+                edits: Edits::new(),
+                ..plain(place, Typed::Nothing)
+            })
+        })
+    }
+
+    /// Deletes the line break before or after a place where there is no character, in hidden mode.
     ///
     /// Text joins only other text. Next to a table, a scene break, code and so on, this deletes
     /// blank lines for as long as the blocks beside them don't need one, and then nothing.
-    ///
-    /// At the start of a block that has symbols there, such as a list item, it deletes the last one.
     pub fn delete_beside(
         &self,
         offset: usize,
@@ -179,42 +199,6 @@ impl Section {
     ) -> Replacement {
         let offset = self.on_screen(offset);
         let index = self.block_at(offset);
-        let block = self.blocks.get(index);
-        let inline = self.inline(&(index..index + 1));
-        let symbols = block.zip(inline).and_then(|(block, inline)| {
-            let start = block.source.start;
-            // Before all of the symbols, the cursor looks the same as after them, and so it does
-            // after the symbols of formatting that starts the text.
-            let end = if offset <= start {
-                inline.source.start
-            } else {
-                offset.min(inline.source.start)
-            };
-            let symbols = self.text.get(start..end)?;
-            let last = symbols.graphemes(true).next_back()?;
-            (is_before && can_join(block) && inline.source.start > start)
-                .then_some(end - last.len()..end)
-        });
-        // Without its symbols, a blank line would split the quote it's in. Its indentation doesn't
-        // show.
-        let is_line = block.is_some_and(|block| {
-            let next = self.next_shown(index);
-            let below = self
-                .blocks
-                .get(next)
-                .map_or(&[][..], |below| &below.containers);
-            let last = block.containers.last();
-            let is_shared = |last| below.contains(last) && !self.starts_at(next, last);
-            let is_indentation = symbols.clone().is_some_and(|symbol| {
-                let lead = self.text.get(block.source.start..symbol.end);
-                lead.is_some_and(|lead| lead.trim().is_empty())
-            });
-            is_blank(block) && (is_indentation || last.is_some_and(is_shared))
-        });
-        if let Some(symbol) = symbols.filter(|_| !is_line) {
-            let deletion = self.delete_symbol(&symbol);
-            return deletion.unwrap_or_else(|| plain(symbol, Typed::Nothing));
-        }
         let above = if is_before {
             index.checked_sub(1)
         } else {
@@ -273,41 +257,6 @@ impl Section {
             }),
             _ => deletion.filter(|_| !is_before || can_join(above) && !is_blank(above)),
         }
-    }
-
-    /// Deletes a symbol at the start of a block. That can change the block, but not the ones beside
-    /// it, or it returns `None`.
-    fn delete_symbol(&self, range: &Range<usize>) -> Option<Replacement> {
-        let index = self.block_at(range.start);
-        let source = self.blocks.get(index)?.source.clone();
-        let line_break = self.line_ending_beside(index);
-        let ways = [
-            ("", ""),
-            ("", line_break),
-            (line_break, ""),
-            (line_break, line_break),
-        ];
-        ways.into_iter().find_map(|(before, after)| {
-            let edits: Edits = [
-                (source.start..source.start, before.to_string()),
-                (range.clone(), String::new()),
-                (source.end..source.end, after.to_string()),
-            ]
-            .into_iter()
-            .filter(|(range, text)| !range.is_empty() || !text.is_empty())
-            .collect();
-            let after = self.with_edits(&edits);
-            let cursor = range.start + before.len();
-            let next = self.next_shown(index + 1);
-            let starts_below = |container: &Container| self.starts_at(next, container);
-            self.is_rest_same(&(index..index + 1), &after, starts_below)
-                .then_some(Replacement {
-                    edits,
-                    cursor,
-                    substitution: None,
-                    formats: None,
-                })
-        })
     }
 
     /// Puts what was typed in place of a range, and keeps the formatting of everything else.
@@ -1656,7 +1605,8 @@ impl Section {
                 )
             };
             let depth = |containers: &[Container]| containers.iter().filter(is_shown).count();
-            let is_in_place = !piece.is_new || depth(&piece.containers) == depth(&block.containers);
+            let is_in_place = !piece.is_new && !piece.is_moved
+                || depth(&piece.containers) == depth(&block.containers);
             return is_joined || is_blank(block) && is_in_place;
         }
         if !is_kind(&piece.kind, &block.kind) {

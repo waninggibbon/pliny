@@ -670,24 +670,11 @@ all of an item's text goes, and its second paragraph stays
   And eggs.
 - Pay
 ⟨script⟩
-the first item of a numbered list goes one symbol at a time
+the first item of a numbered list goes in one press, and the rest keep their numbers
 
 Steps:
 
 1. ⟦⟧
-2. Pay
-3. Rest
-> edit.backspace
-Steps:
-
-1.⟦⟧
-2. Pay
-3. Rest
-> edit.backspace
-Steps:
-
-1⟦⟧
-
 2. Pay
 3. Rest
 > edit.backspace
@@ -1016,7 +1003,7 @@ deleting the first word of an item with symbols on screen
 - **⟦⟧** two
   - three
 ⟨script⟩
-Backspace joins text with a heading of several lines if the blank line can't go
+Backspace at the start of a heading of several lines makes it a paragraph before it joins
 
 one
 
@@ -1024,7 +1011,18 @@ one
 three
 ===
 > edit.backspace
-one⟦⟧two
+one
+
+⟦⟧two
+three
+> test.pause
+one
+
+⟦⟧two
+three
+> edit.backspace
+one
+⟦⟧two
 three
 ⟨script⟩
 Delete joins text with a heading of several lines if the blank line can't go

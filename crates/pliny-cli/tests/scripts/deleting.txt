@@ -562,13 +562,13 @@ Backspace at the start of an item that starts with bold leaves that alone
 
 - **⟦⟧one** two
 > edit.backspace
--⟦⟧**one** two
+⟦⟧**one** two
 ⟨script⟩
 Backspace at the start of a quote that starts with code leaves that alone
 
 > `⟦⟧one` two
 > edit.backspace
->⟦⟧`one` two
+⟦⟧`one` two
 ⟨script⟩
 Deleting what's between two numbered lists makes them one
 
@@ -605,7 +605,7 @@ Text that joins a list item leaves an indented list below out of it
   - four
 - five
 ⟨script⟩
-Deleting the mark of a quote's first line keeps it apart from the text above
+The first line of a quote that leaves it stays apart from the text above
 
 one
 >⟦⟧two
@@ -615,7 +615,7 @@ one
 one
 
 ⟦⟧two
->
+
 > three
 ⟨script⟩
 A footnote reference can't be right before a link that is only partly bold or that has code

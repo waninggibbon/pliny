@@ -181,8 +181,8 @@ fn section(document: &Document, position: Position) -> Result<Section, EditError
         .ok_or(EditError::NoSuchPosition(position))
 }
 
-/// Deletes the character before or after the cursor. Where a block's own symbols are in the way, it
-/// deletes one of those.
+/// Deletes the character before or after the cursor. At the start of a heading, list item, quote or
+/// footnote, Backspace takes the text out of that.
 fn delete_beside(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
@@ -204,9 +204,17 @@ fn delete_beside(
         match (line, section.character_beside(cursor.offset, is_before)) {
             (None, Some(character)) => (at(character.start), at(character.end)),
             (line, _) => {
-                let deletion = match line {
-                    Some((change, place)) => Section::take_back(change, place.offset, formats),
-                    None => section.delete_beside(cursor.offset, is_before, formats),
+                let left = || {
+                    let is_start = is_before && line.is_none();
+                    is_start.then(|| section.leave_block(cursor.offset, formats))?
+                };
+                let deletion = match (line, left()) {
+                    (Some((change, place)), _) => Section::take_back(change, place.offset, formats),
+                    (None, Some(left)) if left.edits.is_empty() => {
+                        return Ok(Outcome::CannotDelete);
+                    }
+                    (None, Some(left)) => left,
+                    (None, None) => section.delete_beside(cursor.offset, is_before, formats),
                 };
                 let origin = Origin::Deleting;
                 apply(document, viewpoint, cursor, deletion, Vec::new(), origin)?;
