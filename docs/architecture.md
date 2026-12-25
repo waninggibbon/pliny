@@ -1,6 +1,6 @@
 # Pliny architecture
 
-Status: decisions agreed 2026-12-23, updated 2026-12-24 for the 0.5 release. What Pliny does is in [scope.md](scope.md). The order we build it in is in [plan.md](plan.md).
+Status: decisions agreed 2026-12-23, updated 2026-12-24 for the 0.5 release and to focus v1 on the Mac and iPhone. What Pliny does is in [scope.md](scope.md). The order we build it in is in [plan.md](plan.md).
 
 This covers the parts that are expensive to change later. Items marked **(test)** depend on a test in the plan. The editor prototypes, their results and their workaround notes are in git history at `d4b15a3`.
 
@@ -129,8 +129,8 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 | Need | Approach |
 | --- | --- |
-| Spellcheck | System checker on Mac and Windows, `spellbook` on Linux with an English dictionary included |
-| Smart quotes, text replacement | System settings on Mac, our own rules elsewhere. Saved in the file, with a switch to turn them off per project |
+| Spellcheck | System checker on Mac. After v1, the system checker on Windows, and `spellbook` on Linux with an English dictionary included |
+| Smart quotes, text replacement | System settings on Mac. After v1, our own rules on Linux and Windows. Saved in the file, with a switch to turn them off per project |
 | Pasting formatted text | Our own clipboard layer for HTML and RTF, converted to markdown |
 | Right-click menu, find and replace | Ours |
 | Checks for repeated words, sentence length and filler | Ours. The Harper grammar checker doesn't cover these the way the scope describes |
@@ -214,6 +214,6 @@ Zed's editor is GPL and Pliny is MPL 2.0. Read it for ideas about architecture a
 - iPad. 0.5 is designed for the iPhone
 - whether 0.5 goes to other people, and how
 - the oldest macOS and iOS versions we support
-- a check on a real Linux machine. A virtual one won't show graphics or keyboard problems. If GPUI fails there, we reopen the desktop choice
+- whether GPUI is good enough on Linux. We check on a real machine before Linux work starts, after v1, because a virtual one won't show graphics or keyboard problems. If GPUI fails there, we reopen the desktop choice then
 - how to sign in to GitHub, before blog publishing
 - how to prune session and comment files as they pile up, before blog publishing

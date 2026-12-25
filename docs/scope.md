@@ -1,6 +1,6 @@
 # Pliny feature scope
 
-Status: agreed 2026-12-22, updated 2026-12-23 with decisions from technical planning and 2026-12-24 to make the editor its own release, 0.5. This covers what Pliny does. How it looks is in [design.md](design.md), how it's built is in [architecture.md](architecture.md), and the build order in detail is in [plan.md](plan.md).
+Status: agreed 2026-12-22, updated 2026-12-23 with decisions from technical planning and 2026-12-24 to make the editor its own release, 0.5, and to focus v1 on the Mac and iPhone. This covers what Pliny does. How it looks is in [design.md](design.md), how it's built is in [architecture.md](architecture.md), and the build order in detail is in [plan.md](plan.md).
 
 ## What it is
 
@@ -9,6 +9,8 @@ Pliny is an open source writing app with a tutor in it. You write, the tutor rea
 It has more structure than Obsidian and fewer opinions about your process than Scrivener. The tutor is the reason to use it. The editor and organizer need to be solid and pleasant, but v1 doesn't try to match either app feature for feature.
 
 The first user is someone who writes essays, blog posts and the occasional short story, and wants to get better at it. Dedicated support for novels, email and design docs comes soon after v1.
+
+v1 is for the Mac and the iPhone. Finished Linux and Windows versions come after it.
 
 ## The rule
 
@@ -113,7 +115,7 @@ The first real test is an Astro blog, where posts are markdown files in a conten
 
 The phone app is a companion for the iPhone. 0.5 has first drafts, quick edits, reading, and your own comments to read. The rest arrives by v1, alongside the features it depends on.
 
-| On the phone by v1 | Desktop only in v1 |
+| On the phone by v1 | Mac only in v1 |
 | --- | --- |
 | First drafts, offline included | Full draft reviews |
 | Quick edits | Community plugins |
@@ -135,12 +137,13 @@ You should be able to use each stage before the next one starts.
 2. **The tutor.** Briefs, and reviews with margin notes.
 3. **Blog publishing.** Sessions, snapshots and the git plugin.
 4. **Learning over time.** Profile, habits, skills, progress and practice.
-5. **Reach.** Import and export with comments, idea capture on the phone, finished Linux and Windows versions, and the experimental plugin API.
+5. **Reach.** Import and export with comments, idea capture on the phone, and the experimental plugin API.
 
 The code is open from the start, and the public v1 comes after the last stage. If the tutor's feedback isn't useful, fix that before starting blog publishing.
 
 ## Not in v1
 
+- finished Linux and Windows versions, though both keep building and passing tests
 - live collaboration
 - a page view while writing
 - custom themes, though the design leaves room for them
