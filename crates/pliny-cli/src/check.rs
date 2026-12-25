@@ -667,7 +667,9 @@ impl Checker {
                     .then(|| edit.with_fences())
                     .transpose()?
                     .flatten();
-                check_source(with_fences.as_ref().unwrap_or(edit), state)?;
+                let edit = with_fences.as_ref().unwrap_or(edit);
+                let with_longer_fence = edit.with_longer_fence()?;
+                check_source(with_longer_fence.as_ref().unwrap_or(edit), state)?;
                 return Ok(Some(formats));
             }
             Touched::Several => {
@@ -1455,6 +1457,77 @@ impl Edit<'_> {
             removed: part(&self.removed)?,
             is_faded: self.is_faded,
             before: with_fences,
+        }))
+    }
+
+    /// The same edit in a draft with a longer fence around the code that it's in, if a line would
+    /// close that after the edit.
+    fn with_longer_fence(&self) -> Result<Option<Self>> {
+        let before = &self.before;
+        let block = before.view.screen_position(self.removed.start).block;
+        let code = before.view.blocks().get(block);
+        let code = code.filter(|code| matches!(code.kind, BlockKind::Code { .. }));
+        let Some(code) = code else {
+            return Ok(None);
+        };
+        let content = before.content_at(code.source.end);
+        let lead = before.text.get(code.source.start..content.start);
+        let Some(open) = lead.and_then(|lead| lead.find(['`', '~'])) else {
+            return Ok(None);
+        };
+        let open = code.source.start.saturating_add(open);
+        let run_at = |offset: usize| {
+            let run = before.text.get(offset..).unwrap_or("");
+            let mark = run.chars().next().unwrap_or('`');
+            let rest = run.trim_start_matches(mark);
+            (mark, run.len().saturating_sub(rest.len()))
+        };
+        let (mark, length) = run_at(open);
+        let removed = self.removed_letters();
+        let letters = before.letters.iter().enumerate();
+        let letters = letters.filter(|(_, letter)| letter.block == block);
+        let part = |is_in: &dyn Fn(usize) -> bool| -> String {
+            let part = letters.clone().filter(|(index, _)| is_in(*index));
+            let part = part.filter(|(_, letter)| letter.kind != LetterKind::BlockBreak);
+            part.map(|(_, letter)| letter.shown.as_str()).collect()
+        };
+        let above = part(&|index| index < removed.start);
+        let below = part(&|index| index >= removed.end);
+        let shown = [above.as_str(), self.typed, &below].concat();
+        let closing = shown.split(['\n', '\r']).filter_map(|line| {
+            let text = line.trim_start_matches(' ');
+            let rest = text.trim_start_matches(mark);
+            let is_near = line.len().saturating_sub(text.len()) < 4;
+            let length = text.len().saturating_sub(rest.len());
+            (is_near && rest.trim().is_empty()).then_some(length)
+        });
+        let Some(longest) = closing.max().filter(|longest| *longest >= length) else {
+            return Ok(None);
+        };
+        let fence = String::from(mark).repeat(longest.saturating_add(1));
+        let own = |start: usize| start..start.saturating_add(length);
+        let close = before.text.get(content.end..code.source.end);
+        let close = close.and_then(|close| close.find(mark));
+        let close = close.map(|close| content.end.saturating_add(close));
+        let text = close.map_or_else(
+            || before.text.clone(),
+            |close| {
+                let close = close..close.saturating_add(run_at(close).1);
+                replaced(&before.text, &close, &fence)
+            },
+        );
+        let added = fence.len().saturating_sub(length);
+        let part = |range: &Range<usize>| {
+            range.start.saturating_add(added)..range.end.saturating_add(added)
+        };
+        Ok(Some(Self {
+            typed: self.typed,
+            is_line_break: self.is_line_break,
+            is_new_block: self.is_new_block,
+            selected: part(&self.selected),
+            removed: part(&self.removed),
+            is_faded: self.is_faded,
+            before: Screen::of_text(&replaced(&text, &own(open), &fence))?,
         }))
     }
 
@@ -2810,6 +2883,11 @@ mod tests {
                 "one⟦⟧two\n> edit.new_line\none\n⟦⟧two",
                 ViewMode::Hidden,
                 "it should show",
+            ),
+            (
+                "```\n⟦⟧\n```\n\ntwo\n> edit.type \"```\"\n```\n```⟦⟧\n```\n\ntwo",
+                ViewMode::Hidden,
+                "only change the letters",
             ),
             (
                 "- [x] ⟦⟧one\n> edit.new_line\n- [x] \n- [ ] ⟦⟧one",

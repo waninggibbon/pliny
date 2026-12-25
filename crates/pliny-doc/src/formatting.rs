@@ -354,6 +354,7 @@ impl Section {
                 _ => "",
             };
             let replacement = self.replace_source(range.clone(), typed);
+            let replacement = self.with_longer_fence(blocks.start, replacement);
             return if rest.is_empty() {
                 replacement
             } else {
@@ -606,6 +607,49 @@ impl Section {
             substitution: None,
             formats: None,
         }
+    }
+
+    /// The same change with a longer fence around some code, if a line that it leaves in the code
+    /// would close that.
+    fn with_longer_fence(&self, index: usize, mut replacement: Replacement) -> Replacement {
+        let fences = self.blocks.get(index).and_then(|block| {
+            let start = block.source.start + self.prefix_length(block);
+            let start = markdown::skip_spaces(&self.text, start);
+            let lead = self.text.get(start..block.content.start)?;
+            let mark = lead
+                .chars()
+                .next()
+                .filter(|mark| matches!(mark, '`' | '~'))?;
+            let close = self.text.get(block.content.end..block.source.end)?;
+            let close = close.find(mark).map(|close| block.content.end + close);
+            matches!(block.kind, BlockKind::Code { .. }).then_some((block, mark, start, close))
+        });
+        let Some((block, mark, start, close)) = fences else {
+            return replacement;
+        };
+        let run_length = |text: &str| text.len() - text.trim_start_matches(mark).len();
+        let length = run_length(self.text.get(start..).unwrap_or(""));
+        let after = self.with_edits(&replacement.edits);
+        let below = self.text.len() - block.content.end;
+        let end = after.text.len().saturating_sub(below);
+        let code = after.text.get(block.content.start..end);
+        let lines = code.unwrap_or("").split(['\n', '\r']);
+        let closing = lines.filter_map(|line| {
+            let line = line.trim_start_matches([' ', '\t', '>']);
+            let length = run_length(line);
+            line.get(length..)?.trim().is_empty().then_some(length)
+        });
+        let longest = closing.max().filter(|longest| *longest >= length);
+        let is_closed = after.blocks.get(index).map(|block| block.content.end) != Some(end);
+        if let Some(longest) = longest.filter(|_| is_closed) {
+            let more = String::from(mark).repeat(longest + 1 - length);
+            replacement.cursor += more.len();
+            replacement.edits.insert(0, (start..start, more.clone()));
+            replacement
+                .edits
+                .extend(close.map(|close| (close..close, more)));
+        }
+        replacement
     }
 
     /// Where an empty line of code ends, and what it needs there before any text, if it doesn't have

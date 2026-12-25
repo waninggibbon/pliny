@@ -79,7 +79,7 @@ Rules that hidden mode needs:
 
 - Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at either end goes outside them. Typing over a selection takes the formatting of its first letter.
 - Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\**`. A `*` that formats nothing stays as typed. The same goes for italic, strikethrough, inline code, links, images and character codes such as `&amp;`.
-- **Code that an edit changes has fences.** If only indentation marked it, the edit writes the block with ``` around it, or with a longer fence if the code has one in it. The same goes for an edit that joins, splits or deletes part of such a block. Undo brings the indentation back. Code that no edit changes keeps its bytes. In faded mode the indentation shows, so it stays.
+- **Code that an edit changes has fences.** If only indentation marked it, the edit writes the block with ``` around it, or with a longer fence if the code has one in it. The same goes for an edit that joins, splits or deletes part of such a block. Undo brings the indentation back. Code that no edit changes keeps its bytes. A line typed in code that would close the block stays text, because the block's own fence gets longer. In faded mode the indentation shows, so it stays.
 - **Inline code ends at every line break and starts again after it.** Code in a draft can go on over one, until an edit changes that paragraph. A backtick typed on another line than its pair stays text.
 - Symbols that would start a list, heading or quote stay text when typed, and get a backslash. Faded mode takes them as they are.
 - Markdown doesn't allow bold to end in a space. When you type a space in bold text, the space goes after the closing symbols until the next letter arrives.
@@ -281,7 +281,7 @@ The check lets the screen differ from what the writer asked for only in these ca
 
 - **Faded mode.** The writer edits the source itself, so it only has to change as typed.
 - **A tab or four spaces at the start of a paragraph.** They turn it into code, as in other markdown editors.
-- **Code, frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into any kind of block, but its text has to stay.
+- **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into any kind of block, but its text has to stay.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some.
 
 **Some edits still go wrong.** On new drafts, 20 of 18,150 in prose (1 in 908), 17 of 28,350 in Japanese (1 in 1,668) and 306 of 17,100 in hard text (1 in 56) failed the check. The limit is 1 in 1,000, so Japanese meets it, prose is just short of it and hard text is far from it. `cargo xtask check` fails on 11 of its 1,200 drafts: one in prose and 10 in hard text. Every undo was exact.
