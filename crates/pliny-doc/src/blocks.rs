@@ -642,32 +642,38 @@ impl Section {
             ending,
         };
         plan.spell_references(&self.footnotes_gone(&plan));
-        self.settle_headings(&mut plan);
+        self.settle_tasks(&mut plan);
         Some(plan)
     }
 
-    /// Makes paragraphs of the headings that a plan leaves without text at the start of a task.
-    /// Markdown only has underlined headings there, and those need text.
-    fn settle_headings(&self, plan: &mut Plan) {
+    /// Leaves out what markdown can't have right after a check box: a quote or list around the
+    /// text, or an underlined heading without text.
+    fn settle_tasks(&self, plan: &mut Plan) {
         let is_break = |atom: &Atom| atom.kind == AtomKind::BlockBreak;
         let texts = plan.wanted.atoms.split(is_break).map(is_blank);
-        let is_task = |container: &&Container| {
+        let is_task = |container: &Container| {
             matches!(container.kind, ContainerKind::Item { done: Some(_), .. })
         };
         let pieces = plan.pieces.iter().zip(texts).enumerate();
-        let emptied: Vec<usize> = pieces
-            .filter(|(index, (piece, is_blank))| {
-                let task = piece.containers.last().filter(is_task);
-                *is_blank
-                    && matches!(piece.kind, BlockKind::Heading(_))
-                    && task.is_some_and(|task| self.starts_in_piece(plan, *index, task))
+        let tasks: Vec<(usize, usize, bool)> = pieces
+            .filter(|(_, (piece, _))| {
+                piece.is_changed
+                    && matches!(piece.kind, BlockKind::Paragraph | BlockKind::Heading(_))
             })
-            .map(|(index, _)| index)
+            .filter_map(|(index, (piece, is_blank))| {
+                let task = piece.containers.iter().position(|container| {
+                    is_task(container) && self.starts_in_piece(plan, index, container)
+                });
+                Some((index, task?, is_blank))
+            })
             .collect();
-        for index in emptied {
+        for (index, task, is_blank) in tasks {
             if let Some(piece) = plan.pieces.get_mut(index) {
-                piece.kind = BlockKind::Paragraph;
-                piece.after = None;
+                piece.containers.truncate(task + 1);
+                if is_blank && matches!(piece.kind, BlockKind::Heading(_)) {
+                    piece.kind = BlockKind::Paragraph;
+                    piece.after = None;
+                }
             }
         }
     }

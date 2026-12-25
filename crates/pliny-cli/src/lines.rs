@@ -912,6 +912,15 @@ impl Plan {
                 let starts = |container: &&Container| {
                     starts_with_marker(&container.kind) && !seen.contains(container)
                 };
+                // The text right after a check box can't be in anything else, such as a quote.
+                let task = line.containers.iter().position(|container| {
+                    let is_task =
+                        matches!(container.kind, ContainerKind::Item { done: Some(_), .. });
+                    is_task && starts(&container)
+                });
+                if let Some(task) = task {
+                    line.containers.truncate(task.saturating_add(1));
+                }
                 let is_first = line.containers.iter().any(|container| starts(&container));
                 let is_text = matches!(line.kind, BlockKind::Paragraph | BlockKind::Blank);
                 let is_blank = (is_text || planned.is_joined == Some(true) || has_more)
