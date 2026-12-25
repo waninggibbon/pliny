@@ -892,3 +892,21 @@ Enter in a footnote in faded mode adds one line
 > edit.type "two"
 [^1]: one
 two⟦⟧
+⟨script⟩
+Enter in a footnote with another paragraph, then typing
+
+[^1]: one⟦⟧
+
+    two
+> edit.new_line
+[^1]: one
+
+⟦⟧
+
+    two
+> edit.type "x"
+[^1]: one
+
+    x⟦⟧
+
+    two

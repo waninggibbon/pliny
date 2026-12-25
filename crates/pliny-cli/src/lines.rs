@@ -17,6 +17,8 @@ pub struct Line {
     pub block: Range<usize>,
     /// Whether it's in the same block as the line above.
     continues: bool,
+    /// The number of each list that starts on it.
+    first_numbers: Vec<u64>,
 }
 
 impl Line {
@@ -128,6 +130,7 @@ fn split_lines(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
             containers: block.containers.clone(),
             block: block.source.clone(),
             continues,
+            first_numbers: Vec::new(),
         };
         let mut line = new(line_break, false);
         while let Some(letter) =
@@ -141,7 +144,38 @@ fn split_lines(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
         }
         lines.push(line);
     }
+    let mut above: Option<&Line> = None;
+    let mut first_numbers = Vec::new();
+    for line in &lines {
+        let numbers = first_numbers_on(line, above);
+        first_numbers.push(numbers);
+        above = Some(line).filter(|line| !line.is_blank()).or(above);
+    }
+    for (line, numbers) in lines.iter_mut().zip(first_numbers) {
+        line.first_numbers = numbers;
+    }
     lines
+}
+
+/// The number of each list that starts on a line. `above` is the last line before it that isn't
+/// blank.
+fn first_numbers_on(line: &Line, above: Option<&Line>) -> Vec<u64> {
+    let number_of = |container: &Container| match container.kind {
+        ContainerKind::Item { number, .. } => number,
+        _ => None,
+    };
+    let numbers = line.containers.iter().enumerate();
+    let numbers = numbers.filter_map(|(depth, container)| {
+        let number = number_of(container)?;
+        let is_on_line = !line.continues && line.block.start <= container.source.start;
+        let above = above
+            .map(|above| above.containers.as_slice())
+            .unwrap_or(&[]);
+        let is_next = above.get(..depth) == line.containers.get(..depth)
+            && above.get(depth).and_then(number_of) == number.checked_sub(1);
+        (is_on_line && !is_next).then_some(number)
+    });
+    numbers.collect()
 }
 
 /// The same, but a line of some text can have only symbols on it, and counts as blank.
@@ -241,9 +275,16 @@ fn starts_with_marker(kind: &ContainerKind) -> bool {
 /// Whether two kinds of block are the same. The number of a table's row depends on the rows above it.
 fn is_same_kind(first: &BlockKind, second: &BlockKind) -> bool {
     match (first, second) {
-        (BlockKind::TableCell { column, .. }, BlockKind::TableCell { column: other, .. }) => {
-            column == other
-        }
+        (
+            BlockKind::TableCell {
+                column, alignment, ..
+            },
+            BlockKind::TableCell {
+                column: other,
+                alignment: other_alignment,
+                ..
+            },
+        ) => (column, alignment) == (other, other_alignment),
         _ => first == second,
     }
 }
@@ -653,6 +694,7 @@ impl Plan {
                 containers,
                 block: line.block.clone(),
                 continues: false,
+                first_numbers: Vec::new(),
             };
             planned(line, Some(false))
         };
@@ -908,10 +950,22 @@ impl Plan {
         let mut seen_actual: Vec<&Container> = Vec::new();
         let mut above: Option<(&Planned, &Line)> = None;
         let mut joined = Vec::new();
-        for (index, ((_, new), (blanks, line))) in planned.iter().zip(actual).enumerate() {
+        let is_changed = |line: &Planned| {
+            let mut changed = self.changed_lines();
+            changed.any(|changed| std::ptr::eq(changed, line))
+        };
+        for (index, ((old_blanks, new), (blanks, line))) in planned.iter().zip(actual).enumerate() {
             let (Some(new), Some(line)) = (new, line) else {
                 return (new.is_none() && line.is_none()).then_some(joined);
             };
+            if !is_changed(new) {
+                let (numbers, actual) = (&new.line.first_numbers, &line.first_numbers);
+                // Next to a change, a list can join another one or lose its first item.
+                let mut beside = old_blanks.iter().copied().chain(above.map(|(new, _)| new));
+                if numbers != actual && (numbers.len() == actual.len() || !beside.any(is_changed)) {
+                    return None;
+                }
+            }
             let next = planned
                 .get(index.saturating_add(1))
                 .and_then(|(_, next)| *next);
@@ -982,10 +1036,7 @@ impl Plan {
                             planned_starts(container) == starts(other)
                                 || container.kind == ContainerKind::Quote
                         });
-                let is_changed = self
-                    .changed_lines()
-                    .any(|changed| std::ptr::eq(changed, *new));
-                if !is_same || is_changed && !has_same_numbers(containers, &line.containers) {
+                if !is_same || is_changed(new) && !has_same_numbers(containers, &line.containers) {
                     return None;
                 }
             }
