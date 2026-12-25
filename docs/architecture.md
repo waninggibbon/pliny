@@ -68,11 +68,10 @@ Pliny first works out what the touched blocks should be after the edit: their ki
 1. only what was typed or deleted
 2. the blocks' own symbols and indentation, written again
 3. the plainest symbols for each kind of block, such as `#` for a heading that had a line under it
-4. the same with four spaces after a list marker, so that indented text below stays out of the item
 
 Each is tried without blank lines first, then with one above or below what changed. Within the text, only the formatting around the edit is written again, or that of the whole block if that isn't enough. It gets `**`, `*`, `~~` and backticks, whatever was there before. Characters that the parser takes for symbols by mistake get a backslash.
 
-**If nothing gives the plan, formatting goes before words do.** Pliny tries again without the inline code in the blocks that change, then without any of their formatting and links, and then lets those blocks become other kinds. In all of these no word is lost, no symbol shows and no other block changes. A deletion across blocks that still doesn't work is done in steps, first what's selected of code and raw source, then the rest without joining the first and last block. If that fails too, a deletion does nothing and says so, so the app can tell the writer. What you type always goes in.
+**If nothing gives the plan, formatting goes before words do.** Pliny first puts fences around any indented code beside the edit, because that moves without changing the list items near it. Then it tries again without the formatting and links in the blocks that change, and then lets those blocks become other kinds. In all of these no word is lost, no symbol shows and no other block changes. A deletion across blocks that still doesn't work is done in steps, first what's selected of code and raw source, then the rest without joining the first and last block. If that fails too, a deletion does nothing and says so, so the app can tell the writer. What you type always goes in.
 
 **Markdown can't express all formatting.** For example, `**"one"**two` isn't bold. A formatting command that hits such a limit changes nothing and says so, even if only one of several sections has the problem. Typing always goes in. If it can't have the right formatting, punctuation loses some first, then the typed text, and then as few other letters as possible.
 
@@ -80,6 +79,8 @@ Rules that hidden mode needs:
 
 - Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at either end goes outside them. Typing over a selection takes the formatting of its first letter.
 - Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\*\*`. A `*` that formats nothing stays as typed. The same goes for italic, strikethrough, inline code, links, images and character codes such as `&amp;`.
+- **Code that an edit changes has fences.** If only indentation marked it, the edit writes the block with ``` around it, or with a longer fence if the code has one in it. The same goes for an edit that joins, splits or deletes part of such a block. Undo brings the indentation back. Code that no edit changes keeps its bytes. In faded mode the indentation shows, so it stays.
+- **Inline code ends at every line break and starts again after it.** Code in a draft can go on over one, until an edit changes that paragraph. A backtick typed on another line than its pair stays text.
 - Symbols that would start a list, heading or quote stay text when typed, and get a backslash. Faded mode takes them as they are.
 - Markdown doesn't allow bold to end in a space. When you type a space in bold text, the space goes after the closing symbols until the next letter arrives.
 - If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type. Moving the cursor cancels it.
@@ -94,6 +95,8 @@ Rules that hidden mode needs:
 - Typing next to a scene break or a link definition adds a blank line if that's what keeps it from changing. So does deleting all the text of the first list item right under a paragraph, and that blank line stays when you type in the item again. Text typed at a scene break goes on a new line below it.
 - A link needs text other than spaces. Without any, the link goes away.
 - A heading with a line under it needs text in a list item with a check box. Without any, it becomes an empty item.
+- Only text can follow a check box. The text of a quote that Delete brings up to one leaves the quote, and a task that only has code left loses its check box.
+- A footnote reference can't be right before a link, because markdown reads `[^1][link](a.md)` as one link. Deleting what's between them does nothing and says so.
 - Deleting a footnote leaves the references to it as text, such as `[^1]`.
 - An emptied table cell stays a cell. In a row without pipes, it gets them.
 
@@ -115,7 +118,7 @@ Rules that hidden mode needs:
 - **Markdown has no empty paragraphs.** While one is empty, it's an empty line with a blank line, or an end of the draft, on either side. Typing in it needs no other change.
 - **Backspace right after Enter or Shift+Enter takes it back exactly,** and so does one undo.
 - **Over a selection,** both delete it and then do what they do at that place, in one undo step. In a table they only delete.
-- Enter inside bold text or a link ends it there and starts it again in the new paragraph.
+- Enter inside bold text, inline code or a link ends it there and starts it again in the new paragraph.
 - There's no blank line between a list item and the new one. The numbers in the source of the items below stay as they are, because markdown counts from the first one.
 - Shift+Enter on a list item without text starts another item, because markdown would end the item at an empty line.
 
@@ -276,16 +279,17 @@ The check lets the screen differ from what the writer asked for only in these ca
 - **Code, frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into any kind of block, but its text has to stay.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some.
 
-**Some edits still go wrong.** On new drafts, 46 of 24,800 in prose (1 in 539), 52 of 33,450 in Japanese (1 in 643) and 266 of 13,350 in hard text (1 in 50) failed the check. The limit is 1 in 1,000, so neither ordinary text nor hard text meets it yet. `cargo xtask check` fails on 12 of its 1,200 drafts: one each in prose and Japanese, and 10 in hard text. No word was lost and every undo was exact. Some of the failures are the check's own mistakes, such as when a deletion turns two lists into one.
+**Some edits still go wrong.** On new drafts, 20 of 18,150 in prose (1 in 908), 17 of 28,350 in Japanese (1 in 1,668) and 306 of 17,100 in hard text (1 in 56) failed the check. The limit is 1 in 1,000, so Japanese meets it, prose is just short of it and hard text is far from it. `cargo xtask check` fails on 11 of its 1,200 drafts: one in prose and 10 in hard text. Every undo was exact.
 
 In ordinary drafts:
 
-- When a task loses its text and the next line starts code or a quote, the check box goes and what's below can leave the item. Markdown has no such task.
-- Indented code right below a list item or footnote becomes part of it when the edit takes away what kept them apart. In markdown the code can't stay outside.
+- When a task without text has a quote below, Shift+Enter in the quote can take the text out of it.
 - A code block in a list item that has no closing fence ends at the first line that isn't indented, so an edit there can move text out of the code or into it.
 - A bold or italic command is sometimes refused, or a letter beside the edit loses its formatting, when the text has loose `*` characters next to formatted text. This is almost only in Japanese, which has no spaces between words.
 - In a table whose rows have too few pipes, deleting a selection can put what's left in another cell or row.
-- Deleting what's between a footnote reference and a link takes the formatting and the link targets off the whole paragraph, because markdown can't have the two side by side.
+- When a deletion takes the item around a numbered list, that list can join another one below, and the numbers there go on from it.
+- Typing a space over a selection that starts in text and ends in code or a table can put the space in the code or table.
+- On a line that only has spaces, the cursor can end up one space off after Enter or Backspace.
 - Now and then a blank line or a character code for a space is added that isn't needed.
 
 In hard text, also:
