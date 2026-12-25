@@ -1,1 +1,2 @@
+crates/pliny-cli/tests/markdown/** -text
 crates/pliny-cli/tests/scripts/** -text

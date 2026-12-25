@@ -13,6 +13,8 @@ use std::{
     process::{Command, Output},
 };
 
+use pliny_doc::{Command as Edit, Document, Position, Selection};
+
 const PASSING: &str = "typing
 
 ⟦⟧
@@ -138,4 +140,93 @@ fn arguments_that_run_nothing_fail() {
             .status
             .success()
     );
+}
+
+/// The difficult markdown files, with their names.
+fn markdown_files() -> io::Result<Vec<(String, String)>> {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/markdown");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        files.push((name, fs::read_to_string(entry.path())?));
+    }
+    files.sort();
+    Ok(files)
+}
+
+#[test]
+fn git_left_the_markdown_files_alone() {
+    for (name, text) in markdown_files().unwrap() {
+        let windows = text.matches("\r\n").count();
+        let other = text.matches('\n').count() - windows;
+        match name.as_str() {
+            "empty.md" => assert!(text.is_empty()),
+            "mixed-line-endings.md" => {
+                assert!(windows > 0 && other > 0);
+                assert!(text.matches('\r').count() > windows);
+            }
+            "byte-order-mark.md" => {
+                assert!(text.starts_with('\u{feff}'));
+                assert!(windows > 0 && other == 0);
+            }
+            "windows-line-endings.md" => assert!(windows > 0 && other == 0),
+            _ => assert!(windows == 0 && other > 0, "{name}"),
+        }
+        assert_eq!(
+            name == "no-final-newline.md",
+            name != "empty.md" && !text.ends_with(['\r', '\n', ' ']),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn markdown_files_come_back_the_same() {
+    let files = markdown_files().unwrap();
+    assert_eq!(files.len(), 8);
+    let texts = || files.iter().map(|(_, text)| text.as_str());
+    let mut document = Document::new(texts());
+    let saved = |document: &Document| -> Vec<String> {
+        (0..files.len())
+            .map(|section| document.file_text(section).unwrap())
+            .collect()
+    };
+    assert!(texts().eq(saved(&document)));
+
+    for (section, (name, text)) in files.iter().enumerate() {
+        let start = Position { section, offset: 0 };
+        let end = Position {
+            section,
+            offset: document.section_text(section).unwrap().len(),
+        };
+        let middle = document.next_character(Position {
+            section,
+            offset: text.floor_char_boundary(end.offset / 2),
+        });
+        for position in [start, middle.unwrap(), end] {
+            Edit::Type("typed".into())
+                .run(&mut document, Selection::cursor(position))
+                .unwrap();
+            let edited = document.file_text(section).unwrap();
+            assert_eq!(edited.replacen("typed", "", 1), *text, "{name}");
+            document.undo().unwrap();
+            assert!(texts().eq(saved(&document)), "{name}");
+        }
+    }
+
+    let everything = Selection {
+        anchor: Position {
+            section: 0,
+            offset: 0,
+        },
+        head: Position {
+            section: files.len() - 1,
+            offset: document.section_text(files.len() - 1).unwrap().len(),
+        },
+    };
+    Edit::Backspace.run(&mut document, everything).unwrap();
+    assert!((0..files.len()).all(|section| document.section_text(section).unwrap().is_empty()));
+    document.undo().unwrap();
+    assert!(texts().eq(saved(&document)));
 }
