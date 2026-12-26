@@ -560,3 +560,64 @@ on**⟦e**
 | **a** | **b** |
 | --- | --- |
 | **c** | **d**⟧ |
+⟨script⟩
+Typing over code that starts a list item and part of the next item
+
+- ```
+  dd⟦
+  ee
+  ```
+- f⟧f
+- gg
+> edit.type "x"
+- x⟦⟧f
+- gg
+⟨script⟩
+A space typed over code that starts a list item and part of the next item
+
+- ```
+  dd⟦
+  ee
+  ```
+- f⟧f
+- gg
+> edit.type " "
+-  ⟦⟧f
+- gg
+⟨script⟩
+Backspace over code that starts a list item and part of the next item
+
+- ```
+  dd⟦
+  ee
+  ```
+- f⟧f
+- gg
+> edit.backspace
+- ⟦⟧f
+- gg
+⟨script⟩
+Typing over code that starts a list item and part of the next paragraph in it
+
+- ```
+  d⟦d
+  ```
+
+  f⟧f
+- gg
+> edit.type "x"
+- x⟦⟧f
+- gg
+⟨script⟩
+Backspace over the code that starts a list item and a blank line below it
+
+- ab
+- ```
+  ⟦dd
+  ```
+⟧
+  ff
+> edit.backspace
+- ab
+-⟨U+0020⟩⟦⟧
+  ff

@@ -376,7 +376,8 @@ impl Section {
         }
         if main.is_blank() || above_goes || goes_below {
             main.kind = BlockKind::Paragraph;
-            main.is_new = true;
+            // Text in place of what a list item or footnote starts with keeps its marker.
+            main.is_new = goes_below || main.containers.is_empty() || !self.has_marker_at(first);
         }
         let mut has_symbols = !main.is_new && self.has_symbols(above);
         let mut previous = None;

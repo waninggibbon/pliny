@@ -427,7 +427,8 @@ impl Plan {
             } else {
                 Some(above.continues && !above_goes)
             };
-            let is_new = !takes_place_of_last && (above.is_blank() || above_goes);
+            let is_new =
+                !takes_place_of_last && !line.has_marker() && (above.is_blank() || above_goes);
             joined = Some(line.clone());
             match change.line_break {
                 Some(line_break) => {
