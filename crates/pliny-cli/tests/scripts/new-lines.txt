@@ -1464,3 +1464,203 @@ Shift+Enter before italic text that starts below the marker of its item
 > edit.line_break
 -
 - ⟦⟧*one*
+⟨script⟩
+Enter in the middle of bold text, then Backspace
+
+one **tw⟦⟧o** three
+> edit.new_line
+one **tw**
+
+⟦⟧**o** three
+> edit.backspace
+one **tw⟦⟧o** three
+> edit.undo
+one **tw**
+
+⟦⟧**o** three
+> edit.undo
+one **tw⟦⟧o** three
+⟨script⟩
+Enter in the middle of bold text in a list item
+
+- one **tw⟦⟧o** three
+- four
+> edit.new_line
+- one **tw**
+- ⟦⟧**o** three
+- four
+> edit.undo
+- one **tw⟦⟧o** three
+- four
+⟨script⟩
+Enter in the middle of italic text in a quote
+
+> one *tw⟦⟧o* three
+> edit.new_line
+> one *tw*
+>
+> ⟦⟧*o* three
+> edit.undo
+> one *tw⟦⟧o* three
+⟨script⟩
+Enter in the middle of bold text in a heading
+
+# One **tw⟦⟧o** three
+> edit.new_line
+# One **tw**
+
+⟦⟧**o** three
+> edit.undo
+# One **tw⟦⟧o** three
+⟨script⟩
+Enter at the start of a nested item
+
+- one
+  - ⟦⟧two
+> edit.new_line
+- one
+
+  -⟨U+0020⟩
+  - ⟦⟧two
+> edit.undo
+- one
+  - ⟦⟧two
+⟨script⟩
+Enter at the end of a nested numbered item, then typing
+
+1. one
+   1. two⟦⟧
+2. three
+> edit.new_line
+1. one
+   1. two
+   2. ⟦⟧
+2. three
+> edit.type "x"
+1. one
+   1. two
+   2. x⟦⟧
+2. three
+> edit.undo
+1. one
+   1. two
+   2. ⟦⟧
+2. three
+> edit.undo
+1. one
+   1. two⟦⟧
+2. three
+⟨script⟩
+Enter at the start of a quote
+
+> ⟦⟧one
+> edit.new_line
+>⟨U+0020⟩
+>
+> ⟦⟧one
+> edit.undo
+> ⟦⟧one
+⟨script⟩
+Writing a list an item at a time, and undoing it
+
+- one⟦⟧
+> edit.new_line
+- one
+- ⟦⟧
+> edit.type "two"
+- one
+- two⟦⟧
+> edit.new_line
+- one
+- two
+- ⟦⟧
+> edit.type "three"
+- one
+- two
+- three⟦⟧
+> edit.undo
+- one
+- two
+- ⟦⟧
+> edit.undo
+- one
+- two⟦⟧
+> edit.undo
+- one
+- ⟦⟧
+> edit.undo
+- one⟦⟧
+⟨script⟩
+Shift+Enter in the middle of a paragraph, then Backspace
+
+on⟦⟧e
+
+two
+> edit.line_break
+on
+⟦⟧e
+
+two
+> edit.backspace
+on⟦⟧e
+
+two
+⟨script⟩
+Shift+Enter in the middle of bold text, then Backspace
+
+**on⟦⟧e** two
+> edit.line_break
+**on
+⟦⟧e** two
+> edit.backspace
+**on⟦⟧e** two
+⟨script⟩
+Shift+Enter in a nested item, then typing
+
+- one
+  - two⟦⟧
+  - three
+> edit.line_break
+- one
+  - two
+    ⟦⟧
+  - three
+> edit.type "x"
+- one
+  - two
+    x⟦⟧
+  - three
+> edit.undo
+- one
+  - two
+    ⟦⟧
+  - three
+> edit.undo
+- one
+  - two⟦⟧
+  - three
+⟨script⟩
+Backspace right after Enter in a heading, a quote and a task
+
+# On⟦⟧e
+> edit.new_line
+# On
+
+⟦⟧e
+> edit.backspace
+# On⟦⟧e
+> test.change "outside"
+> on⟦⟧e
+> edit.new_line
+> on
+>
+> ⟦⟧e
+> edit.backspace
+> on⟦⟧e
+> test.change "outside"
+- [x] on⟦⟧e
+> edit.new_line
+- [x] on
+- [ ] ⟦⟧e
+> edit.backspace
+- [x] on⟦⟧e

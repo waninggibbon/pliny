@@ -906,3 +906,57 @@ A space at the end of bold text in a link in faded mode stays in the link
 [**one⟦⟧**](a.md)
 > edit.type " "
 [**one** ⟦⟧](a.md)
+⟨script⟩
+Typing at both ends of bold text in a list item
+
+- one **two⟦⟧** three
+> edit.type "x"
+- one **twox⟦⟧** three
+> test.select
+- one ⟦⟧**twox** three
+> edit.type "y"
+- one y⟦⟧**twox** three
+> edit.undo
+- one ⟦⟧**twox** three
+> edit.undo
+- one **two⟦⟧** three
+⟨script⟩
+Typing at both ends of a link in a quote
+
+> one [two](a.md)⟦⟧ three
+> edit.type "x"
+> one [two](a.md)x⟦⟧ three
+> test.select
+> one ⟦⟧[two](a.md)x three
+> edit.type "y"
+> one y⟦⟧[two](a.md)x three
+> edit.undo
+> one ⟦⟧[two](a.md)x three
+> edit.undo
+> one [two](a.md)⟦⟧ three
+⟨script⟩
+Typing a sentence with a bold word in it
+
+⟦⟧
+> edit.type "One "
+One ⟦⟧
+> format.bold
+One ⟦⟧
+> edit.type "two"
+One **two⟦⟧**
+> format.bold
+One **two⟦⟧**
+> edit.type " three."
+One **two** three.⟦⟧
+⟨script⟩
+Deleting from the middle of bold text to the next paragraph
+
+one **t⟦wo** three
+
+fo⟧ur
+> edit.backspace
+one **t⟦⟧**ur
+> edit.undo
+one **t⟦wo** three
+
+fo⟧ur

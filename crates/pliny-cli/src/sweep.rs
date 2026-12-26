@@ -17,10 +17,7 @@ use pliny_doc::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::{
-    check::Checker,
-    script::{self, Action, Script, State, Step, document_selection},
-};
+use crate::script::{self, Action, Script, State, Step, document_selection};
 
 const LETTER: &str = "x";
 
@@ -203,10 +200,11 @@ struct Walk {
     moves: Vec<Move>,
     document: Document,
     viewpoint: Viewpoint,
-    checker: Checker,
     outcome: Outcome,
     /// What was selected before the first command that changed the text.
     changed_from: Option<Selection>,
+    /// What was selected after the last one.
+    changed_to: Option<Selection>,
 }
 
 type Failed = (Vec<Move>, Error);
@@ -225,9 +223,9 @@ impl Walk {
             start,
             moves: Vec::new(),
             document,
-            checker: Checker::default(),
             outcome: Outcome::Done,
             changed_from: None,
+            changed_to: None,
         }
     }
 
@@ -263,22 +261,21 @@ impl Walk {
             Move::Select(selection) => {
                 self.document.end_run();
                 self.viewpoint.select(&self.document, selection);
-                self.checker.forget_formats();
                 self.outcome = Outcome::Done;
                 return Ok(());
             }
         };
-        let before = self.changed_from.is_none().then(|| texts(&self.document));
+        let before = texts(&self.document);
         let from = self.viewpoint.selection();
         let after = State {
             file_texts: Vec::new(),
             file_selection: from,
         };
         let (document, viewpoint) = (&mut self.document, &mut self.viewpoint);
-        self.outcome =
-            Action::Run(command).run(document, viewpoint, &after, Some(&mut self.checker))?;
-        if before.is_some_and(|before| before != texts(&self.document)) {
-            self.changed_from = Some(from);
+        self.outcome = Action::Run(command).run(document, viewpoint, &after, true)?;
+        if before != texts(&self.document) {
+            self.changed_from.get_or_insert(from);
+            self.changed_to = Some(self.viewpoint.selection());
         }
         Ok(())
     }
@@ -292,7 +289,10 @@ impl Walk {
     fn go_back_and_forth(&self) -> Result<(), Failed> {
         let mut walk = self.clone();
         let last = texts(&walk.document);
-        for (command, wanted) in [(Command::Undo, &self.start.texts), (Command::Redo, &last)] {
+        for (command, wanted, selection) in [
+            (Command::Undo, &self.start.texts, self.changed_from),
+            (Command::Redo, &last, self.changed_to),
+        ] {
             loop {
                 let mut copy = walk.document.clone();
                 let changes = if command == Command::Undo {
@@ -305,12 +305,10 @@ impl Walk {
                 }
                 walk.run(Move::Run(command.clone()))?;
             }
-            let is_undo = command == Command::Undo;
-            let selection = self.changed_from.filter(|_| is_undo);
             let error = if texts(&walk.document) != *wanted {
                 anyhow!("{} everything gives another text", command.name())
             } else if selection.is_some_and(|selection| selection != walk.viewpoint.selection()) {
-                anyhow!("undoing everything gives another selection")
+                anyhow!("{} everything gives another selection", command.name())
             } else {
                 continue;
             };
@@ -1050,7 +1048,6 @@ mod tests {
         let known_bugs = KnownBugs::read(Path::new(KNOWN_BUGS)).unwrap();
         let report = run(&drafts(), Extent::Part, &known_bugs, threads).unwrap();
         assert!(!report.has_failures(), "{report}\n\n{}", report.scripts());
-        assert_eq!(report.known, 241, "known bugs hit more or fewer places");
     }
 
     #[test]

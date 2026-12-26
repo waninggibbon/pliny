@@ -451,3 +451,95 @@ Typing a space at the start of an item with inline code turned on
 - ⟦⟧one
 > edit.type " a"
 -  `a⟦⟧`one
+⟨script⟩
+Typing in the middle of a paragraph, a heading, an item, a task and a quote
+
+# On⟦⟧e
+
+two
+
+1. three
+   - [ ] four
+
+> five
+> edit.type "x"
+# Onx⟦⟧e
+
+two
+
+1. three
+   - [ ] four
+
+> five
+> test.select
+# Onxe
+
+tw⟦⟧o
+
+1. three
+   - [ ] four
+
+> five
+> edit.type "x"
+# Onxe
+
+twx⟦⟧o
+
+1. three
+   - [ ] four
+
+> five
+> test.select
+# Onxe
+
+twxo
+
+1. ⟦⟧three
+   - [ ] four
+
+> five
+> edit.type "x"
+# Onxe
+
+twxo
+
+1. x⟦⟧three
+   - [ ] four
+
+> five
+> test.select
+# Onxe
+
+twxo
+
+1. xthree
+   - [ ] four⟦⟧
+
+> five
+> edit.type "x"
+# Onxe
+
+twxo
+
+1. xthree
+   - [ ] fourx⟦⟧
+
+> five
+> test.select
+# Onxe
+
+twxo
+
+1. xthree
+   - [ ] fourx
+
+> ⟦⟧five
+> edit.type "x"
+# Onxe
+
+twxo
+
+1. xthree
+   - [ ] fourx
+
+> x⟦⟧five
