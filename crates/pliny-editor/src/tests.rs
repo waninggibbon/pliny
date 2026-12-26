@@ -601,6 +601,41 @@ fn every_press_with_shift_changes_the_selection() {
     }
 }
 
+#[test]
+fn giving_up_unfinished_text_keeps_where_a_selection_started() {
+    for layout in LayoutKind::ALL {
+        let draft = "above\n\n```\nfirst\nsecond\n```\n\nbelow\n";
+        let mut page = Page::open(draft, ViewMode::Hidden, layout, WINDOW);
+        page.go_to("second");
+        page.press("shift-down shift-down");
+        assert!(page.selected_text().starts_with("first"));
+        page.compose("に");
+        page.compose("");
+        assert!(page.selected_text().starts_with("first"));
+        page.press("shift-up shift-up");
+        assert_eq!(page.selected_text(), "");
+    }
+}
+
+#[test]
+fn dragging_into_tall_code_does_not_scroll() {
+    for layout in LayoutKind::ALL {
+        let code = "a line of code\n".repeat(60);
+        let draft = format!("above\n\n```\n{code}```\n\nbelow\n");
+        let window = size(px(600.), px(400.));
+        let mut page = Page::open(&draft, ViewMode::Hidden, layout, window);
+        let letters = page.letters();
+        let start = page.cursor().center();
+        let code = page.rows()[4].1.center();
+        let none = Modifiers::none();
+        page.cx.simulate_mouse_down(start, MouseButton::Left, none);
+        page.cx.simulate_mouse_move(code, MouseButton::Left, none);
+        assert!(page.selected_text().ends_with("a line of code"));
+        assert!(page.selected_text().len() > 800);
+        assert_eq!(page.letters(), letters, "{layout:?} moved the text");
+    }
+}
+
 fn above(top: Pixels, letters: Vec<Bounds<ScaledPixels>>) -> Vec<Bounds<ScaledPixels>> {
     let is_above = |letter: &Bounds<ScaledPixels>| letter.bottom().0 < top.as_f32() * 2.;
     letters.into_iter().filter(is_above).collect()
@@ -923,6 +958,32 @@ fn a_command_that_cannot_run_says_so() {
         page.select(4..8);
         page.update(|editor, cx| editor.run(&Command::Format(Format::Bold), cx));
         assert_eq!(*problems.borrow(), ["CannotFormat"]);
+    }
+}
+
+#[test]
+fn a_deletion_that_markdown_cannot_write_says_so() {
+    let draft = "One[^1] two [three](a.md)\n\n[^1]: Four\n";
+    for layout in LayoutKind::ALL {
+        let mut page = Page::open(draft, ViewMode::Hidden, layout, WINDOW);
+        let problems = page.problems();
+        page.select(7..12);
+        page.press("backspace");
+        assert_eq!(*problems.borrow(), ["CannotDelete"]);
+        assert_eq!(page.text(), draft);
+
+        page.go_to("two");
+        let place = page.cursor();
+        page.select(7..12);
+        page.compose("に");
+        assert!(
+            page.cursor().left() < place.left() + px(20.),
+            "unfinished text isn't where the selection starts"
+        );
+        page.with_input(|editor, window, cx| {
+            editor.replace_text_in_range(None, "日", window, cx);
+        });
+        assert_eq!(page.text(), draft.replace(" two ", "日"));
     }
 }
 

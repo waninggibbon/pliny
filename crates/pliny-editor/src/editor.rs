@@ -86,9 +86,9 @@ pub enum PassageLook {
 pub struct Editor {
     document: Document,
     pub(crate) viewpoint: Viewpoint,
-    /// Where the writer started selecting. The viewpoint's selection can start further away, to
-    /// take in a whole code block or table.
-    selected_from: Position,
+    /// What the writer selected. The viewpoint's selection can be larger, to take in a whole code
+    /// block or table.
+    pub(crate) chosen: Selection,
     sections: Vec<Section>,
     pub(crate) passages: Vec<Passage>,
     pub(crate) tokens: Rc<Tokens>,
@@ -129,7 +129,7 @@ pub(crate) struct Composition {
 pub(crate) struct Replacing {
     document: Document,
     viewpoint: Viewpoint,
-    selected_from: Position,
+    chosen: Selection,
     passages: Vec<Passage>,
     anchor: Anchor,
 }
@@ -187,7 +187,7 @@ impl Editor {
         let mut editor = Self {
             viewpoint: Viewpoint::new(&document, selection, mode),
             document,
-            selected_from: anchor.position,
+            chosen: selection,
             sections: Vec::new(),
             passages: Vec::new(),
             layout: layout.build(&tokens, cx),
@@ -282,7 +282,7 @@ impl Editor {
                 self.read_changes(sections, start, cx);
             }
         }
-        self.selected_from = self.viewpoint.selection().anchor;
+        self.chosen = self.viewpoint.selection();
         self.is_at_row_end = false;
         self.column_x = None;
         self.changed(cx);
@@ -378,7 +378,7 @@ impl Editor {
         is_at_row_end: bool,
         cx: &mut Context<Self>,
     ) {
-        self.selected_from = selection.anchor;
+        self.chosen = selection;
         self.viewpoint.select(&self.document, selection);
         self.document.end_run();
         self.is_at_row_end = is_at_row_end;
@@ -393,7 +393,7 @@ impl Editor {
         is_at_row_end: bool,
         cx: &mut Context<Self>,
     ) {
-        let anchor = if selects { self.selected_from } else { head };
+        let anchor = if selects { self.chosen.anchor } else { head };
         self.move_selection(Selection { anchor, head }, is_at_row_end, cx);
     }
 
@@ -663,17 +663,20 @@ impl Editor {
         }
     }
 
-    /// Starts showing unfinished text at the cursor, or in place of the selection.
+    /// Starts showing unfinished text at the cursor, or in place of the selection. If the selection
+    /// can't be deleted, the unfinished text goes before it.
     pub(crate) fn start_composition(&mut self, cx: &mut Context<Self>) {
         let replacing = (!self.viewpoint.selection().is_cursor()).then(|| Replacing {
             document: self.document.clone(),
             viewpoint: self.viewpoint.clone(),
-            selected_from: self.selected_from,
+            chosen: self.chosen,
             passages: self.passages.clone(),
             anchor: self.anchor,
         });
         if replacing.is_some() {
             self.run_now(&Command::Delete, cx);
+            let start = self.viewpoint.selection().start();
+            self.move_selection(Selection::cursor(start), false, cx);
         }
         self.composition = Some(Composition {
             text: String::new(),
@@ -689,7 +692,7 @@ impl Editor {
         if let Some(replacing) = composition.replacing {
             self.document = replacing.document;
             self.viewpoint = replacing.viewpoint;
-            self.selected_from = replacing.selected_from;
+            self.chosen = replacing.chosen;
             self.passages = replacing.passages;
             self.anchor = replacing.anchor;
             self.read_sections(cx);

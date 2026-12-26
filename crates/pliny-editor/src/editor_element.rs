@@ -288,7 +288,7 @@ impl Editor {
             };
         }
         if shift == px(0.) && self.should_show_cursor {
-            let head = self.viewpoint.selection().head;
+            let head = self.chosen.head;
             let Some(cursor) = self.cursor_place(head, frame) else {
                 return Some(Anchor {
                     position: self.piece_start(head)?,
