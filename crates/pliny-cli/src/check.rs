@@ -479,12 +479,14 @@ impl Checker {
                     Beside::Letter(range) => edit.removed = range,
                     Beside::BlankLine(blank) => {
                         check_blank_line(&edit, &blank, &state)?;
+                        check_rest_of_source(&edit.before, &edit.selected, &after)?;
                         let is_same = after.text == edit.before.text;
                         self.next = self.next.filter(|_| is_same);
                         continue;
                     }
                     Beside::Block(plan) => {
                         self.check_leaving(&edit, *plan, step, &state)?;
+                        check_rest_of_source(&edit.before, &edit.selected, &after)?;
                         check_fences(&edit, &after)?;
                         check_code_lines(&edit.before, &after)?;
                         let (around, _) = around(&after, step.to.head.offset, step.mode)?;
@@ -503,6 +505,7 @@ impl Checker {
                 Some(joined) => self.check_beside_blank(&edit, &joined, step, &state)?,
                 None => self.check_replacement(&edit, step, &state)?,
             };
+            check_rest_of_source(&edit.before, &edit.selected, &after)?;
             if step.mode == ViewMode::Hidden {
                 check_fences(&edit, &after)?;
                 check_code_lines(&edit.before, &after)?;
@@ -818,6 +821,139 @@ impl Checker {
         }
         Ok(())
     }
+}
+
+/// Checks that the source is the same as before, except in the blocks that an edit touches. Blank
+/// lines beside those don't count.
+///
+/// What's below can get other indentation if it's now in another list item or footnote, and so can
+/// the first block, which could end up in the item above it.
+fn check_rest_of_source(before: &Screen, edited: &Range<usize>, after: &Screen) -> Result<()> {
+    let blocks = before.faded.blocks();
+    let is_shown = |block: &ViewBlock| block.kind != BlockKind::Blank;
+    let is_above = |block: &ViewBlock, start: usize| {
+        // Only a cell ends where a selection starts, and that one is part of the edit.
+        let is_touched = !edited.is_empty() && block.source.end == edited.start;
+        is_shown(block) && block.source.end <= start && block.source.start < start && !is_touched
+    };
+    let is_below = |block: &ViewBlock, end: usize| {
+        is_shown(block) && end <= block.source.start && end < block.source.end
+    };
+    let touched: Vec<&ViewBlock> = before.blocks_in(edited).collect();
+    let mut first = touched.first().map_or(0, |first| first.source.start);
+    let mut last = touched.last().map_or(0, |last| last.source.end);
+    // Text on an empty line can go on in the lines beside it, and so can what's left when a line
+    // break next to one goes.
+    let is_empty =
+        |block: &&ViewBlock| !is_shown(block) || before.content_at(block.source.end).is_empty();
+    if touched.first().is_some_and(is_empty) {
+        let above = blocks.iter().rfind(|block| block.source.end < first);
+        first = above.map_or(first, |above| above.source.start);
+    }
+    if touched.last().is_some_and(is_empty) {
+        let below = blocks.iter().find(|block| last < block.source.start);
+        last = below.map_or(last, |below| below.source.end);
+    }
+    let above = blocks.iter().rfind(|block| is_above(block, first));
+    let above = above.map_or(0, |above| above.source.end);
+    let source = before.text.get(..above).unwrap_or("");
+    ensure!(
+        after.text.starts_with(source),
+        "the source should still start with {source:?}, but it gives {:?}",
+        after.text
+    );
+    let below: Vec<&ViewBlock> = blocks
+        .iter()
+        .filter(|block| is_below(block, last))
+        .collect();
+    let start = below
+        .first()
+        .map_or(before.text.len(), |below| below.source.start);
+    let source = before.text.get(start..).unwrap_or("");
+    let others = after.faded.blocks().iter().filter(|block| is_shown(block));
+    let others: Vec<&ViewBlock> = others.collect();
+    let count = below.len();
+    let pairs = below.iter().rev().zip(others.iter().rev()).zip(1..);
+    // The marker of an item can go with what's selected.
+    let loses_marker = |block: &ViewBlock| {
+        let mut starts = block.containers.iter().map(|item| item.source.start);
+        starts.any(|start| first < start && start < last)
+    };
+    let is_same = |((old, new), index): ((&&ViewBlock, &&ViewBlock), usize)| {
+        let is_moved =
+            index == count || loses_marker(old) || place(before, old) != place(after, new);
+        is_same_source(before, old, after, new, is_moved)
+    };
+    let is_moved = |((old, new), index): ((&&ViewBlock, &&ViewBlock), usize)| {
+        index == count && !is_same_source(before, old, after, new, false)
+            || place(before, old) != place(after, new)
+    };
+    ensure!(
+        after.text.ends_with(source)
+            || others.len() >= count
+                && pairs.clone().any(is_moved)
+                && pairs.into_iter().all(is_same),
+        "the source should still end with {source:?}, but it gives {:?}",
+        after.text
+    );
+    Ok(())
+}
+
+/// Whether a block has the same source as before. If it's moved, its indentation can differ, code
+/// that had only that can get fences, and a line can need a backslash to stay text.
+fn is_same_source(
+    before: &Screen,
+    old: &ViewBlock,
+    after: &Screen,
+    new: &ViewBlock,
+    is_moved: bool,
+) -> bool {
+    let (source, new_source) = (
+        before.text.get(old.source.clone()).unwrap_or(""),
+        after.text.get(new.source.clone()).unwrap_or(""),
+    );
+    let without_symbols = |source: &str| -> Vec<String> {
+        let source = format!("{source}\n");
+        let lines = source.split_inclusive('\n');
+        let lines = lines.map(|line| {
+            let line = line.trim_start_matches([' ', '\t', '>']);
+            line.replace('\\', "")
+        });
+        lines.collect()
+    };
+    let shown = |screen: &Screen, block: &ViewBlock| {
+        let mut blocks = screen.view.blocks().iter();
+        let shown = blocks.find(|shown| shown.source == block.source)?;
+        let has_fence = indented_lead(screen, shown).is_none();
+        Some((has_fence, shown.kind.clone(), shown.text.clone()))
+    };
+    let gets_fences = || {
+        let (old, new) = shown(before, old).zip(shown(after, new))?;
+        Some(!old.0 && new.0 && (old.1, old.2) == (new.1, new.2))
+    };
+    let (lines, new_lines) = (without_symbols(source), without_symbols(new_source));
+    // Code in a list item or footnote can end with that instead of a fence.
+    let gets_closing_fence = || {
+        let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
+        let new_lines: Vec<&str> = new_lines.iter().map(|line| line.trim_end()).collect();
+        let rest = new_lines.strip_prefix(lines.as_slice())?;
+        let is_fence = |line: &str| line.starts_with("```") || line.starts_with("~~~");
+        let is_code = matches!(new.kind, BlockKind::Code { .. });
+        Some(is_code && matches!(rest, [fence] if is_fence(fence)))
+    };
+    let backslashes = |source: &str| source.matches('\\').count();
+    source == new_source
+        || is_moved
+            && backslashes(source) <= backslashes(new_source)
+            && (lines == new_lines
+                || gets_fences() == Some(true)
+                || gets_closing_fence() == Some(true))
+}
+
+/// How many containers a block is in, and how far its lines have to be indented for those.
+fn place(screen: &Screen, block: &ViewBlock) -> (usize, usize) {
+    let indentation = screen::indentation(&screen.text, block);
+    (block.containers.len(), indentation)
 }
 
 /// What Backspace or Delete is about to remove.
@@ -1224,23 +1360,25 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
         && (rest.is_empty() || is_alike(last, stop) || is_joined);
     ensure!(is_right, wrong("the block beside it is different"));
 
-    // Backslashes keep characters as text, and the symbols are those of the text beside it.
+    // How far a line is indented depends on the block it's in.
     let plain = |text: &str| -> String {
-        let is_kept = |character: &char| !character.is_whitespace() && *character != '\\';
-        text.chars().filter(is_kept).collect()
+        let lines = text.lines().map(str::trim);
+        let lines: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+        lines.join("\n")
     };
     let raw = |block: &ViewBlock, range: &Range<usize>| {
         let raw = before.text.get(range.clone()).filter(|_| is_raw(block));
-        plain(raw.unwrap_or(""))
+        raw.unwrap_or("").to_string()
     };
     let is_code = |block: &ViewBlock| matches!(block.kind, BlockKind::Code { .. });
     let joins_code = middle.len() == 1
         && is_code(start)
-        && (is_code(first) && !raw(last, &tail).is_empty()
-            || is_code(last) && !raw(first, &head).is_empty());
+        && (is_code(first) && !plain(&raw(last, &tail)).is_empty()
+            || is_code(last) && !plain(&raw(first, &head)).is_empty());
     ensure!(!joins_code, wrong("the source became part of the code"));
-    let above_cursor = [raw(first, &head), plain(edit.typed)].concat();
+    let above_cursor = [&raw(first, &head), edit.typed].concat();
     let wanted = [above_cursor.as_str(), &raw(last, &tail)].concat();
+    let wanted_lines = plain(&wanted);
     let from = letters
         .first()
         .map_or(stop.source.end, |letter| letter.source.start);
@@ -1254,22 +1392,50 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
         |letter| letter.source.start,
     );
     let holds = |range: Range<usize>, wanted: &str| {
-        let symbols = ['*', '_', '~'];
+        let wanted = plain(wanted);
         let text = plain(after.text.get(range.clone()).unwrap_or(""));
         let inside = letters
             .iter()
             .filter(|letter| range.contains(&letter.source.start));
         let shown: String = inside.map(|letter| letter.shown.as_str()).collect();
-        text == wanted
-            || text.trim_matches(symbols) == wanted.trim_matches(symbols)
-            || plain(&shown) == wanted
+        is_escaped(&text, &wanted) || plain(&shown) == wanted
     };
     ensure!(holds(from..to, &wanted), wrong("some of it is different"));
+    // What's left can have the symbols of a heading or a list by itself, but not get new ones.
+    let is_left = |block: &ViewBlock| {
+        let source = after.text.get(block.source.clone()).unwrap_or("");
+        let is_plain = matches!(
+            block.kind,
+            BlockKind::Paragraph | BlockKind::Blank | BlockKind::Source
+        );
+        is_plain && block.containers.is_empty()
+            || is_in_table(block) && (is_in_table(first) || is_in_table(last))
+            || is_alike(block, first)
+            || is_alike(block, last)
+            || wanted_lines.contains(&plain(source))
+    };
+    ensure!(
+        middle.iter().all(is_left),
+        wrong("what's left has new symbols")
+    );
     let is_right = state
         .cursor
         .is_none_or(|cursor| holds(from.min(cursor)..cursor, &above_cursor));
     ensure!(is_right, wrong("the cursor is in the wrong place"));
     Ok(())
+}
+
+/// Whether some markdown is a text with backslashes that keep its characters from being symbols.
+fn is_escaped(markdown: &str, text: &str) -> bool {
+    let mut markdown = markdown.chars().peekable();
+    let is_right = text.chars().all(|character| {
+        let mut next = markdown.next();
+        while next != Some(character) && next == Some('\\') {
+            next = markdown.next_if(char::is_ascii_punctuation);
+        }
+        next == Some(character)
+    });
+    is_right && markdown.next().is_none()
 }
 
 /// What a letter shows, with its formatting and link.
@@ -1528,10 +1694,15 @@ fn can_have_break(screen: &Screen, selected: &Range<usize>) -> bool {
     let below = blocks.get(index.saturating_add(1));
     let is_table = |block: &&ViewBlock| is_in_table(block);
     let content = screen.content_at(block.source.end);
-    // Spaces that don't show count as nothing.
+    // Spaces that don't show count as nothing, and so do the ones in an empty cell.
+    let text = screen.text.get(content.clone()).unwrap_or("");
+    let is_empty = text.trim_matches([' ', '\t']).is_empty();
     let index = |offset: usize| {
         let letters = screen.letters.get(..screen.index_at(offset)).unwrap_or(&[]);
-        letters.iter().filter(|letter| !letter.is_hidden).count()
+        let is_nothing = |letter: &&Letter| {
+            letter.is_hidden || is_empty && block.source.start <= letter.source.start
+        };
+        letters.iter().filter(|letter| !is_nothing(letter)).count()
     };
     index(selected.start) == index(selected.end)
         && (above.filter(is_table).is_none() && index(selected.start) <= index(content.start)
@@ -2896,7 +3067,7 @@ mod tests {
                 ViewMode::Hidden,
             ),
             (
-                "one⟦⟧\n\n_two_\n> edit.type \"x\"\nonex⟦⟧\n\n*two*",
+                "one⟦⟧\n\n_two_\n> edit.type \"x\"\nonex⟦⟧\n\n_two_",
                 ViewMode::Hidden,
             ),
             (
@@ -2923,11 +3094,11 @@ mod tests {
             ),
             // A list keeps its number, unless it joins another one.
             (
-                "1. one\n\n⟦two⟧\n\n5. three\n> edit.backspace\n1. one\n\n⟦⟧\n\n2. three",
+                "1. one\n\n⟦two⟧\n\n5. three\n> edit.backspace\n1. one\n\n⟦⟧\n\n5. three",
                 ViewMode::Hidden,
             ),
             (
-                "one⟦⟧\n\n3. two\n3. three\n> edit.type \"x\"\nonex⟦⟧\n\n3) two\n4) three",
+                "one⟦⟧\n\n3. two\n3. three\n> edit.type \"x\"\nonex⟦⟧\n\n3. two\n3. three",
                 ViewMode::Hidden,
             ),
         ] {
@@ -2938,6 +3109,66 @@ mod tests {
     #[test]
     fn it_notices_a_wrong_result() {
         for (script, mode, reason) in [
+            (
+                "one⟦⟧\n\n__two__\n> edit.type \"x\"\nonex⟦⟧\n\n**two**",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "one⟦⟧\n\nTitle\n===\n> edit.type \"x\"\nonex⟦⟧\n\n# Title",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "one⟦⟧\n\n[a][r] b\n\n[r]: u.md\n> edit.type \"x\"\nonex⟦⟧\n\n[a](u.md) b\n\n[r]: u.md",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "one⟦⟧\n\na \\* b\n> edit.type \"x\"\nonex⟦⟧\n\na * b",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "one⟦⟧\n\ntwo\n\n* a\n* b\n> edit.type \"x\"\nonex⟦⟧\n\ntwo\n\n- a\n- b",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "1. one\n\n⟦two⟧\n\n5. three\n> edit.backspace\n1. one\n\n⟦⟧\n\n2. three",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "__one__\n\ntwo⟦⟧\n> edit.type \"x\"\n**one**\n\ntwox⟦⟧",
+                ViewMode::Hidden,
+                "should still start with",
+            ),
+            (
+                "one ⟦⟧two\n> edit.new_line\none\n\n⟦⟧two",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "one ⟦two\n\n<div>\nx⟧ keep these words\n</div>\n> edit.backspace\none ⟦⟧keepthesewords\n</div>",
+                ViewMode::Hidden,
+                "some of it is different",
+            ),
+            (
+                "one ⟦two\n\n<div>\nx⟧ keep these\n</div>\n> edit.backspace\none ⟦⟧ ***keep these\n</div>",
+                ViewMode::Hidden,
+                "some of it is different",
+            ),
+            (
+                "one ⟦two\n\n<div>\nx⟧ C:\\dir\n</div>\n> edit.backspace\none ⟦⟧ C:dir\n</div>",
+                ViewMode::Hidden,
+                "some of it is different",
+            ),
+            (
+                "one ⟦two\n\n<div>\nx⟧ keep\nmore\n</div>\n> edit.backspace\none ⟦⟧\n\n# keep\n\nmore\n</div>",
+                ViewMode::Hidden,
+                "new symbols",
+            ),
             (
                 "**one⟦⟧** two\n> edit.type \"x\"\n**one⟦⟧x** two",
                 ViewMode::Hidden,

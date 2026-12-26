@@ -80,31 +80,6 @@ fn has_text(letters: &[Letter]) -> bool {
     !letters.iter().all(is_space)
 }
 
-/// The indexes of the letters that aren't spaces at the start or the end of a line of text.
-fn without_edge_spaces(letters: &[Letter]) -> Vec<usize> {
-    let is_space = |index: &usize| {
-        let letter = letters.get(*index);
-        letter.is_some_and(|letter| {
-            letter.kind != LetterKind::Fixed && matches!(letter.shown.as_str(), " " | "\t")
-        })
-    };
-    let mut kept = Vec::new();
-    let mut start = 0_usize;
-    for line in letters.split_inclusive(|letter| letter.shown == "\n") {
-        let end = start.saturating_add(line.len());
-        let has_break = line.last().is_some_and(|last| last.shown == "\n");
-        let text = start..end.saturating_sub(usize::from(has_break));
-        let first = text.clone().find(|index| !is_space(index));
-        let last = text.rev().find(|index| !is_space(index));
-        if let Some((first, last)) = first.zip(last) {
-            kept.extend(first..=last);
-        }
-        kept.extend(has_break.then_some(end.saturating_sub(1)));
-        start = end;
-    }
-    kept
-}
-
 /// The line that a letter is on, and how many letters are before it there.
 fn line_at(lines: &[Line], index: usize) -> (usize, usize) {
     let mut column = index;
@@ -239,9 +214,6 @@ pub struct Plan {
     /// The line that the cursor is on, and how many of its letters are before it.
     cursor: (usize, usize),
     typed: usize,
-    /// Whether spaces at the start and the end of a line can be there or not. They don't show, and
-    /// the plan has none.
-    ignores_spaces: bool,
     /// Which of the lines are different from the ones before the edit.
     changed: Range<usize>,
     /// Whether the edit deletes a line break, which can make two lists one.
@@ -506,6 +478,16 @@ impl Plan {
                 }
                 let line = with(above, letters);
                 if let Some(line_break) = change.line_break {
+                    let is_first = matches!(
+                        above.kind,
+                        BlockKind::TableCell {
+                            row: 0,
+                            column: 0,
+                            ..
+                        }
+                    );
+                    let is_empty = is_first && !line.has_text();
+                    let place = if is_empty { 0 } else { place };
                     let mut upper = line.clone();
                     let mut lower = Line {
                         letters: upper.letters.split_off(place),
@@ -514,14 +496,6 @@ impl Plan {
                     };
                     if above.is_cell() {
                         // Enter in a table only adds a line above or below it.
-                        let is_first = matches!(
-                            above.kind,
-                            BlockKind::TableCell {
-                                row: 0,
-                                column: 0,
-                                ..
-                            }
-                        );
                         let is_above = place == 0 && (is_first || lower.has_text());
                         let blank = if is_above { &mut upper } else { &mut lower };
                         blank.kind = BlockKind::Blank;
@@ -633,7 +607,6 @@ impl Plan {
             } else {
                 change.typed.len()
             },
-            ignores_spaces: false,
             changed,
             joins_lines: first != last,
         };
@@ -652,7 +625,14 @@ impl Plan {
         let line = old.get(index)?;
         let (above, below) = (old.get(..index)?, old.get(index.saturating_add(1)..)?);
         let is_filled = |line: Option<&Line>| line.is_some_and(|line| !line.is_blank());
-        let (head, tail) = line.letters.split_at_checked(column)?;
+        let (_, tail) = line.letters.split_at_checked(column)?;
+        // Spaces that don't show would on an empty line of their own.
+        let hidden = tail.iter().take_while(|letter| letter.is_hidden).count();
+        let is_empty_text = line.can_join() && !has_text(tail);
+        let hidden = if is_empty_text { hidden } else { 0 };
+        let (head, tail) = line
+            .letters
+            .split_at_checked(column.saturating_add(hidden))?;
         let is_heading = matches!(line.kind, BlockKind::Heading(_));
         let is_in_block =
             |other: Option<&Line>| other.is_some_and(|other| other.block == line.block);
@@ -679,6 +659,8 @@ impl Plan {
         };
         let mut containers = line.containers.clone();
         let leaves = is_empty && !is_heading && containers.last().is_some_and(is_alone);
+        // The spaces after the last symbol go with it.
+        let tail = if leaves { &[] } else { tail };
         if leaves {
             containers.pop();
         }
@@ -795,17 +777,9 @@ impl Plan {
             lines,
             cursor,
             typed: 1,
-            ignores_spaces: true,
             changed,
             joins_lines: false,
         };
-        for planned in &mut plan.lines {
-            let shown = without_edge_spaces(&planned.line.letters);
-            let shown = shown
-                .iter()
-                .filter_map(|index| planned.line.letters.get(*index));
-            planned.line.letters = shown.cloned().collect();
-        }
         plan.settle();
         Some(plan)
     }
@@ -897,7 +871,6 @@ impl Plan {
             lines: lines.collect(),
             cursor: (first.saturating_add(usize::from(has_above)), 0),
             typed: 0,
-            ignores_spaces: false,
             changed: first..end.saturating_add(added),
             joins_lines: false,
         };
@@ -1149,30 +1122,12 @@ impl Plan {
                     .for_each(|(_, less)| less.extend(all.clone()));
             }
         }
-        let kept: Vec<usize> = if self.ignores_spaces {
-            without_edge_spaces(&after.letters)
-        } else {
-            (0..after.letters.len()).collect()
-        };
-        let indented = if self.ignores_spaces {
-            self.clone()
-        } else {
-            self.with_indentation(&lines)
-        };
+        let indented = self.with_indentation(&lines);
         let fits = ways.iter().filter_map(|(more, less)| {
-            let (planned, near) = indented.letters(more, less)?;
-            if planned.len() != kept.len() {
+            let (letters, near) = indented.letters(more, less)?;
+            if letters.len() != after.letters.len() {
                 return None;
             }
-            let mut letters = after.letters.clone();
-            for (index, letter) in kept.iter().zip(planned) {
-                *letters.get_mut(*index)? = letter;
-            }
-            let place = |count: usize| {
-                let last = count.checked_sub(1).and_then(|last| kept.get(last));
-                last.map_or(0, |last| last.saturating_add(1))
-            };
-            let near = place(near.start)..place(near.end);
             Some(Fit {
                 miss: miss(&letters, &near, &after.letters, can_become_literal)?,
                 letters,
