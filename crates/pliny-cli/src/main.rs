@@ -28,7 +28,12 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_core as _;
 
-use crate::{check::Tally, random::Text, script::Script, sweep::Extent};
+use crate::{
+    check::Tally,
+    random::Text,
+    script::Script,
+    sweep::{Extent, KnownBugs},
+};
 
 const USAGE: &str = "\
 Usage:
@@ -38,10 +43,12 @@ Usage:
       Run sequences of random edits, one for each seed counting up from the first. The text is
       hard unless you say otherwise.
       A failure prints a script that repeats it.
-  pliny-cli sweep [--part] [--threads <number>] <file or folder>...
+  pliny-cli sweep [--part] [--known <file>] [--threads <number>] <file or folder>...
       Try every edit at every place in some drafts, over every selection, and one after another.
       In a folder, every file is a draft, and every folder is a draft with a section for each file.
       With --part, do only the edits that `cargo xtask check` does.
+      With --known, leave out the failures of the bugs in a file of scripts, and fail if one of
+      those bugs no longer happens.
       Failures print as scripts that repeat them, one for each group that comes down to the same.";
 
 fn main() -> ExitCode {
@@ -158,12 +165,16 @@ fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<Tally
 
 fn run_sweep(options: &[OsString]) -> Result<()> {
     let mut extent = Extent::All;
+    let mut known_bugs = KnownBugs::default();
     let mut threads = thread::available_parallelism()?.get();
     let mut paths = Vec::new();
     let mut options = options.iter();
     while let Some(option) = options.next() {
         if option == "--part" {
             extent = Extent::Part;
+        } else if option == "--known" {
+            let file = options.next().context("--known needs a file")?;
+            known_bugs = KnownBugs::read(Path::new(file))?;
         } else if option == "--threads" {
             let number = options.next().context("--threads needs a number")?;
             threads = parse_number(number)?.try_into()?;
@@ -174,7 +185,7 @@ fn run_sweep(options: &[OsString]) -> Result<()> {
     ensure!(!paths.is_empty(), "there are no drafts\n\n{USAGE}");
     let drafts = paths.iter().map(|path| sweep::read_draft(path));
     let drafts = drafts.collect::<Result<Vec<_>>>()?;
-    let report = sweep::run(&drafts, extent, threads)?;
+    let report = sweep::run(&drafts, extent, &known_bugs, threads)?;
     if report.has_failures() {
         write!(io::stdout(), "{}", report.scripts()).context("couldn't print the scripts")?;
         bail!("{report}");

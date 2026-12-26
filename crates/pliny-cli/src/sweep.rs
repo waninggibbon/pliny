@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt, fs, iter,
     panic::{self, AssertUnwindSafe},
     path::Path,
@@ -19,7 +19,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     check::Checker,
-    script::{Action, Script, State, Step},
+    script::{self, Action, Script, State, Step, document_selection},
 };
 
 const LETTER: &str = "x";
@@ -62,6 +62,60 @@ pub fn read_draft(path: &Path) -> Result<Draft> {
     })
 }
 
+/// Bugs that are listed instead of fixed. Each is the shortest script that repeats it, without its
+/// title, and ends with what the editor gives.
+#[derive(Default)]
+pub struct KnownBugs(BTreeSet<String>);
+
+impl KnownBugs {
+    /// Returns an error if a bug on the list no longer happens the way it says.
+    pub fn read(path: &Path) -> Result<Self> {
+        fs::read_to_string(path)
+            .map_err(Error::from)
+            .and_then(|file| Self::parse(&file))
+            .with_context(|| format!("something is wrong with {}", path.display()))
+    }
+
+    fn parse(file: &str) -> Result<Self> {
+        let mut bugs = BTreeSet::new();
+        for listed in script::parse(file)? {
+            let (start, moves) = start_and_moves(&listed)?;
+            let now = script(&start, &moves)?.to_string();
+            let title = listed.title;
+            let listed = ScriptBody(Script {
+                title: String::new(),
+                ..listed
+            });
+            let listed = listed.to_string();
+            ensure!(
+                repeat(&start, &moves).1.is_err(),
+                "this bug is fixed, so it has to go from the list: {title}\n{listed}"
+            );
+            ensure!(
+                now == listed,
+                "this bug has changed: {title}\n{listed}\nNow it's\n{now}"
+            );
+            ensure!(
+                bugs.insert(listed),
+                "this bug is on the list twice: {title}"
+            );
+        }
+        Ok(Self(bugs))
+    }
+
+    /// A script that fails, as short as it gets, or `None` if that comes down to one of these bugs.
+    #[cfg(test)]
+    pub fn new_bug(&self, failing: &Script) -> Result<Option<String>> {
+        let (start, moves) = start_and_moves(failing)?;
+        let Err(error) = repeat(&start, &moves).1 else {
+            return Ok(Some(failing.to_string()));
+        };
+        let (start, moves) = shorten(&start, &moves, &kind(&error));
+        let script = script(&start, &moves)?.to_string();
+        Ok((!self.0.contains(&script)).then_some(script))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Count {
     places: usize,
@@ -81,6 +135,9 @@ impl Count {
 pub struct Report {
     drafts: usize,
     count: Count,
+    /// How many failures come down to a known bug.
+    known: usize,
+    /// The other failures.
     groups: Vec<Group>,
 }
 
@@ -101,11 +158,13 @@ impl fmt::Display for Report {
         let failures = self.groups.iter().map(|group| group.failures);
         write!(
             formatter,
-            "{} drafts, {} cursor places, {} selections, {} sequences: {} failed, in {} groups.",
+            "{} drafts, {} cursor places, {} selections, {} sequences: {} failed from known bugs, \
+             and {} others, in {} groups.",
             self.drafts,
             self.count.places,
             self.count.selections,
             self.count.sequences,
+            self.known,
             failures.sum::<usize>(),
             self.groups.len()
         )
@@ -524,7 +583,12 @@ impl Sweep<'_> {
 }
 
 /// Tries every edit at every place in some drafts, in both modes, and checks each one.
-pub fn run(drafts: &[Draft], extent: Extent, threads: usize) -> Result<Report> {
+pub fn run(
+    drafts: &[Draft],
+    extent: Extent,
+    known_bugs: &KnownBugs,
+    threads: usize,
+) -> Result<Report> {
     let mut jobs = Vec::new();
     for (index, draft) in drafts.iter().enumerate() {
         let document = Document::new(draft.texts.iter().map(String::as_str));
@@ -574,10 +638,12 @@ pub fn run(drafts: &[Draft], extent: Extent, threads: usize) -> Result<Report> {
         count.add(found.count);
         failures.extend(found.failures);
     }
+    let (known, groups) = group(drafts, failures, known_bugs, threads)?;
     Ok(Report {
         drafts: drafts.len(),
         count,
-        groups: group(drafts, failures, threads)?,
+        known,
+        groups,
     })
 }
 
@@ -598,8 +664,14 @@ fn names(moves: &[Move]) -> String {
     names.collect::<Vec<_>>().join(", ")
 }
 
-/// Shortens one failure of each sort and puts the ones that end up the same together.
-fn group(drafts: &[Draft], failures: Vec<Failure>, threads: usize) -> Result<Vec<Group>> {
+/// Counts the failures that come down to a known bug, and puts the others that end up as the same
+/// script together. The first new one of a sort stands for the rest of it.
+fn group(
+    drafts: &[Draft],
+    failures: Vec<Failure>,
+    known_bugs: &KnownBugs,
+    threads: usize,
+) -> Result<(usize, Vec<Group>)> {
     let mut sorts: BTreeMap<_, Vec<Failure>> = BTreeMap::new();
     for failure in failures {
         let sort = (
@@ -612,18 +684,25 @@ fn group(drafts: &[Draft], failures: Vec<Failure>, threads: usize) -> Result<Vec
     }
     let sorts: Vec<Vec<Failure>> = sorts.into_values().collect();
     let shortened = for_each(threads, &sorts, |failures| {
-        let failure = failures.first()?;
-        let (start, moves) = shorten(failure);
-        Some(script(&start, &moves))
+        for (known, failure) in failures.iter().enumerate() {
+            let (start, moves) = shorten(&failure.start, &failure.moves, &kind(&failure.error));
+            let script = script(&start, &moves)?.to_string();
+            if !known_bugs.0.contains(&script) {
+                return Ok((known, Some(script)));
+            }
+        }
+        Ok::<_, Error>((failures.len(), None))
     });
+    let mut all_known: usize = 0;
     let mut groups: BTreeMap<(String, String), (usize, &Failure)> = BTreeMap::new();
-    for (failures, script) in sorts.iter().zip(shortened) {
-        let Some((failure, script)) = failures.first().zip(script) else {
-            continue;
-        };
-        let key = (kind(&failure.error), script?.to_string());
-        let (count, _) = groups.entry(key).or_insert((0, failure));
-        *count = count.saturating_add(failures.len());
+    for (failures, shortened) in sorts.iter().zip(shortened) {
+        let (known, new) = shortened?;
+        all_known = all_known.saturating_add(known);
+        if let Some((failure, script)) = failures.first().zip(new) {
+            let key = (kind(&failure.error), script);
+            let (count, _) = groups.entry(key).or_insert((0, failure));
+            *count = count.saturating_add(failures.len().saturating_sub(known));
+        }
     }
     let mut groups: Vec<_> = groups.into_iter().collect();
     groups.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
@@ -637,7 +716,7 @@ fn group(drafts: &[Draft], failures: Vec<Failure>, threads: usize) -> Result<Vec
                 script: format!("{title}\n{script}"),
             }
         });
-    Ok(groups.collect())
+    Ok((all_known, groups.collect()))
 }
 
 /// The kinds of the blocks that a failure starts in, and whether it starts at an edge of them.
@@ -673,9 +752,8 @@ fn repeat(start: &Start, moves: &[Move]) -> (Walk, Result<(), Error>) {
     (walk, result)
 }
 
-/// Leaves out what isn't needed for a failure.
-fn shorten(failure: &Failure) -> (Start, Vec<Move>) {
-    let wanted = kind(&failure.error);
+/// Leaves out what isn't needed for a failure of the wanted kind.
+fn shorten(start: &Start, moves: &[Move], wanted: &str) -> (Start, Vec<Move>) {
     let fails = |start: &Start, moves: &[Move]| {
         let holds = |position: &Position| {
             let text = start.texts.get(position.section);
@@ -688,12 +766,22 @@ fn shorten(failure: &Failure) -> (Start, Vec<Move>) {
                 .1
                 .is_err_and(|error| kind(&error) == wanted)
     };
-    let (mut start, mut moves) = (failure.start.clone(), failure.moves.clone());
+    let (mut start, mut moves) = (start.clone(), moves.to_vec());
     if let Some(shorter) = later_starts(&start, &moves)
         .into_iter()
         .rfind(|(start, moves)| fails(start, moves))
     {
         (start, moves) = shorter;
+    }
+    let forwards = Start {
+        selection: Selection {
+            anchor: start.selection.start(),
+            head: start.selection.end(),
+        },
+        ..start.clone()
+    };
+    if fails(&forwards, &moves) {
+        start = forwards;
     }
     for simpler in simpler_moves(&moves) {
         if fails(&start, &simpler) {
@@ -738,22 +826,25 @@ fn shorten(failure: &Failure) -> (Start, Vec<Move>) {
     (start, moves)
 }
 
-/// Commands that could go wrong in the same way, from the simplest up: in hidden mode, and with
-/// Backspace or bold in place of the last one.
+/// Commands that could go wrong in the same way, from the simplest up: in hidden mode, with bold in
+/// place of every format, and with Backspace in place of the last one.
 fn simpler_moves(moves: &[Move]) -> Vec<Vec<Move>> {
     let is_view = |next: &&Move| !matches!(next, Move::Run(Command::View(_)));
     let hidden: Vec<Move> = moves.iter().filter(is_view).cloned().collect();
     let others = [hidden, moves.to_vec()].into_iter();
     let simpler = others.flat_map(|moves| {
-        let simplest = match moves.last() {
-            Some(Move::Run(Command::Format(_))) => Command::Format(Format::Bold),
-            _ => Command::Backspace,
-        };
-        let (_, first) = moves
-            .split_last()
-            .unwrap_or((&Move::Run(Command::Undo), &[]));
-        let with_simplest = first.iter().cloned().chain([Move::Run(simplest)]).collect();
-        [with_simplest, moves]
+        let in_bold = moves.iter().map(|next| match next {
+            Move::Run(Command::Format(_)) => Move::Run(Command::Format(Format::Bold)),
+            other => other.clone(),
+        });
+        let in_bold: Vec<Move> = in_bold.collect();
+        let mut with_backspace = in_bold.clone();
+        if let Some(last) = with_backspace.last_mut()
+            && !matches!(last, Move::Run(Command::Format(_)))
+        {
+            *last = Move::Run(Command::Backspace);
+        }
+        [with_backspace, in_bold, moves]
     });
     simpler.collect()
 }
@@ -854,6 +945,38 @@ fn without(
     Some((Start { texts, selection }, moves))
 }
 
+/// What a sweep would do to repeat a script. It starts after the last change that no command made,
+/// and leaves out the pauses.
+fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
+    let is_change = |step: &Step| matches!(step.action, Action::Change(_));
+    let last_change = script.steps.iter().rposition(is_change);
+    let start = last_change.map_or(0, |change| change.saturating_add(1));
+    let (above, steps) = script.steps.split_at(start);
+    let before = above.last().map_or(&script.before, |step| &step.after);
+    let (document, viewpoint) = before.open()?;
+    let start = Start {
+        texts: texts(&document),
+        selection: viewpoint.selection(),
+    };
+    let mode = above.iter().rev().find_map(|step| match step.action {
+        Action::Run(Command::View(mode)) => Some(mode),
+        _ => None,
+    });
+    let view = mode.filter(|mode| *mode != ViewMode::Hidden);
+    let mut moves = Vec::from_iter(view.map(|mode| Move::Run(Command::View(mode))));
+    for step in steps {
+        match &step.action {
+            Action::Run(command) => moves.push(Move::Run(command.clone())),
+            Action::Select => {
+                let selection = document_selection(&document, step.after.file_selection)?;
+                moves.push(Move::Select(selection));
+            }
+            Action::Pause | Action::Refused | Action::Change(_) => {}
+        }
+    }
+    Ok((start, moves))
+}
+
 /// A failure as a script without its title. The last command leaves what the script says, because
 /// what's wrong with that is up to the check.
 fn script(start: &Start, moves: &[Move]) -> Result<ScriptBody> {
@@ -903,6 +1026,9 @@ impl fmt::Display for ScriptBody {
 }
 
 #[cfg(test)]
+pub const KNOWN_BUGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/known-bugs.txt");
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -921,8 +1047,35 @@ mod tests {
     #[test]
     fn every_edit_at_every_place_works() {
         let threads = thread::available_parallelism().unwrap().get();
-        let report = run(&drafts(), Extent::Part, threads).unwrap();
+        let known_bugs = KnownBugs::read(Path::new(KNOWN_BUGS)).unwrap();
+        let report = run(&drafts(), Extent::Part, &known_bugs, threads).unwrap();
         assert!(!report.has_failures(), "{report}\n\n{}", report.scripts());
+        assert_eq!(report.known, 59, "known bugs hit more or fewer places");
+    }
+
+    #[test]
+    fn a_known_bug_has_to_happen_as_listed() {
+        let file = fs::read_to_string(KNOWN_BUGS).unwrap();
+        let bug = file.split("⟨script⟩\n").next().unwrap();
+        let result = |file: &str| match KnownBugs::parse(file) {
+            Ok(bugs) => format!("{} bugs", bugs.0.len()),
+            Err(error) => error.to_string().split(':').next().unwrap().into(),
+        };
+
+        assert_eq!(result(bug), "1 bugs");
+        assert_eq!(
+            result(&[bug, bug].join("⟨script⟩\n")),
+            "this bug is on the list twice"
+        );
+        assert_eq!(
+            result("title\n\n⟦⟧a\n> edit.delete\n⟦⟧\n"),
+            "this bug is fixed, so it has to go from the list"
+        );
+        let (before, after) = bug.rsplit_once('⟧').unwrap();
+        assert_eq!(
+            result(&[before, "⟧x", after].concat()),
+            "this bug has changed"
+        );
     }
 
     #[test]

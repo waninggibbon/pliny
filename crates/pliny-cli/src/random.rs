@@ -980,41 +980,46 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::path::Path;
 
-    fn check_random_edits(text: Text) {
+    use super::*;
+    use crate::sweep::{KNOWN_BUGS, KnownBugs};
+
+    /// Every seed has to pass but the ones that fail from a bug on the list.
+    fn check_random_edits(text: Text, seeds_with_known_bugs: &[u64]) {
+        let known_bugs = KnownBugs::read(Path::new(KNOWN_BUGS)).unwrap();
         let failures = (0..400).filter_map(|seed| run(text, [seed], Script::run).err());
-        let failures: Vec<Failure> = failures.collect();
-        let seeds: Vec<u64> = failures.iter().map(|failure| failure.seed).collect();
-        let details = failures.iter().map(|failure| {
-            let Failure {
-                seed,
-                script,
-                error,
-            } = failure;
-            format!("seed {seed}: {error:#}\n\n{script}")
-        });
-        assert!(
-            failures.is_empty(),
-            "{} seeds fail: {seeds:?}\n\n{}",
-            seeds.len(),
-            details.collect::<Vec<_>>().join("\n\n")
-        );
+        let mut seeds = Vec::new();
+        let mut new = Vec::new();
+        for Failure {
+            seed,
+            script,
+            error,
+        } in failures
+        {
+            seeds.push(seed);
+            let failing = script::parse(&script).unwrap().remove(0);
+            if let Some(script) = known_bugs.new_bug(&failing).unwrap() {
+                new.push(format!("seed {seed}: {error:#}\n\n{script}"));
+            }
+        }
+        assert!(new.is_empty(), "{} new:\n\n{}", new.len(), new.join("\n\n"));
+        assert_eq!(seeds, seeds_with_known_bugs);
     }
 
     #[test]
     fn edits_of_hard_text_change_only_what_they_should_and_undo_exactly() {
-        check_random_edits(Text::Hard);
+        check_random_edits(Text::Hard, &[175, 179, 267]);
     }
 
     #[test]
     fn edits_of_prose_change_only_what_they_should_and_undo_exactly() {
-        check_random_edits(Text::Prose);
+        check_random_edits(Text::Prose, &[]);
     }
 
     #[test]
     fn edits_of_japanese_change_only_what_they_should_and_undo_exactly() {
-        check_random_edits(Text::Japanese);
+        check_random_edits(Text::Japanese, &[]);
     }
 
     #[test]

@@ -297,7 +297,7 @@ A script starts with a title and a blank line. Another command can follow the te
 - After each of the first six, the cursor moves to every other place in the same block and the ones right above and below, and each of the six runs there.
 - Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete and each kind of formatting. Backwards, a letter and bold.
 
-After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. That's what `cargo xtask check` runs. Failures print as scripts, one for each group that comes down to the same one.
+After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
 
 `pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting, images, lists, tables, code, quotes, footnotes and now and then raw HTML. Those two use the different markers and indentation that other apps write. What's selected in them can run backwards, and in hidden mode it starts and ends where a click could put the cursor, which includes places inside code and tables.
 
@@ -310,27 +310,21 @@ The check lets the screen differ from what the writer asked for only in these ca
 - **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest of it can turn into any kind of block, but its characters and the spaces between them have to stay, and it can't get new symbols. The text and blocks around it have to stay as they are.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some. So can a space, if the only better way has more formatting that ends inside a word and starts again. Spaces at the start or end of some formatting can have it or not.
 
-**Some edits still go wrong.** On new drafts, 19 of 8,350 in prose (1 in 439), 8 of 11,200 in Japanese (1 in 1,400) and 105 of 7,600 in hard text (1 in 72) failed the check. The limit is 1 in 1,000, so only Japanese met it in that run. Measured on their own, ordinary drafts failed about once in 43,000 edits in hidden mode and once in 99,000 in faded mode. `cargo xtask check` fails on 7 of its 1,200 drafts, all of them hard text. No undo gave back the wrong text.
+**Some edits still go wrong.** The ones found in ordinary drafts are listed in `crates/pliny-cli/tests/known-bugs.txt`. Each is a short script whose title gives the cause and what should happen, and whose last text is what the editor gives now. The sweep and the random edits pass only if every failure comes down to a script on the list, and every script on it still fails the same way. So a new bug fails the check, and so does a fixed one that's still listed. The check also fails if the known bugs hit more or fewer places, or other seeds. `pliny-cli sweep --known <file>` does the same for the whole sweep.
 
-In ordinary drafts:
+None of them loses words or breaks undo. In ordinary drafts:
 
-- After a selection that takes part of some raw HTML, what's typed next can end up in the HTML that's left, or change a block beside it.
-- Enter in front of raw HTML, such as `one⟦⟧<b>`, only gives a line break if there's more text on the next line. Markdown would make all of that raw HTML.
-- A bold or italic command is sometimes refused, or a letter beside the edit loses its formatting, when the text has loose `*` characters next to formatted text. This is almost only in Japanese, which has no spaces between words.
-- A space between words that are bold, italic and struck through can lose some of that.
-- A code block without a closing fence in a list item or footnote ends at the first line that isn't indented, so an edit there can move text out of the code or into it.
-- Typing over a selection that starts in text and ends in a list can put a space on the wrong side, or leave an empty line.
-- In a table whose rows have too few or too many cells, an edit can put text in another cell or row, or do nothing.
-- When a deletion takes what's between two numbered lists, they become one, and the numbers of the second go on from the first.
-- Now and then a blank line is added that isn't needed.
+- Spaces typed on a blank line right below a list item bring the line into the item.
+- In a footnote that starts with a list, Enter can leave the footnote, or start a paragraph where it should start an item. Backspace sometimes does nothing there.
+- Enter in front of raw HTML, such as `one⟦⟧<b>`, only gives a line break if there's more text after the tag. After a selection that takes part of some raw HTML, the rest of it can turn into formatted text.
+- Beside a space written as `&#32;`, Enter can give one blank line too many or too few.
+- Text typed under a nested item that's indented with a tab can end up in the nested item.
+- In a table row with more cells than the header, an edit can move text to another cell.
+- Next to loose `*` characters, a deletion can change the formatting of a space or letter beside it.
+- Spaces typed at the start of text in a quote can turn it into code without fences.
+- In faded mode, a space typed right before closing symbols can end the formatting, a format turned on inside a raw HTML tag is lost, and Enter in a quote inside a list can give the new line the wrong symbols.
 
-In hard text, also:
-
-- Deleting or typing a link definition or footnote changes how links to it look in other blocks.
-- Raw HTML at the start of a list item can't always be emptied. The deletion does nothing and says so.
-- Enter at the end of a footnote that's inside a quote or list item leaves the footnote.
-- Text typed next to `***` or `---` can turn a scene break into text.
-- Typing in code right after a carriage return alone can add a line break.
+A few entries are places where the check asks for too much, and say so. Drafts of random symbols can still go wrong in ways that aren't listed.
 
 A bug fix starts with a script that fails. The scripts also describe how the editor behaves, and anyone can read them without knowing Rust.
 

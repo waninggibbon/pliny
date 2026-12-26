@@ -419,7 +419,7 @@ fn byte_order_mark_length(document: &Document, section: usize) -> Result<usize> 
         .with_context(|| format!("there is no section {section}"))
 }
 
-fn document_selection(document: &Document, file_selection: Selection) -> Result<Selection> {
+pub fn document_selection(document: &Document, file_selection: Selection) -> Result<Selection> {
     let convert = |position: Position| {
         let skipped = byte_order_mark_length(document, position.section)?;
         Ok::<_, anyhow::Error>(Position {
