@@ -6,7 +6,7 @@ use pliny_doc::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::check::{Checker, Tally, with_whole_blocks};
+use crate::check;
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 const SCRIPT_BREAK: &str = "⟨script⟩";
@@ -266,21 +266,21 @@ impl Action {
         Ok(action)
     }
 
-    /// Without a checker, it only does what the action says.
+    /// Checks what a command does, unless `is_checked` is off.
     pub fn run(
         &self,
         document: &mut Document,
         viewpoint: &mut Viewpoint,
         after: &State,
-        mut checker: Option<&mut Checker>,
+        is_checked: bool,
     ) -> Result<Outcome> {
-        let mut run =
-            |command: &Command, document: &mut Document, viewpoint: &mut Viewpoint| match checker
-                .as_deref_mut()
-            {
-                Some(checker) => checker.run(command, document, viewpoint),
-                None => Ok(command.run(document, viewpoint)?),
-            };
+        let run = |command: &Command, document: &mut Document, viewpoint: &mut Viewpoint| {
+            if is_checked {
+                check::run(command, document, viewpoint)
+            } else {
+                Ok(command.run(document, viewpoint)?)
+            }
+        };
         match self {
             Self::Run(Command::Type(text)) => {
                 for key in text.graphemes(true) {
@@ -316,9 +316,6 @@ impl Action {
                 document.end_run();
                 let selection = document_selection(document, after.file_selection)?;
                 viewpoint.select(document, selection);
-                if let Some(checker) = checker {
-                    checker.forget_formats();
-                }
             }
             Self::Pause => document.end_run(),
             Self::Refused => {}
@@ -331,9 +328,6 @@ impl Action {
                     selection_after,
                 })?;
                 viewpoint.select(document, selection_after);
-                if let Some(checker) = checker {
-                    checker.forget();
-                }
             }
         }
         Ok(Outcome::Done)
@@ -358,9 +352,9 @@ impl State {
     /// What's selected in hidden mode if the writer selects what this shows.
     fn with_whole_blocks(&self, document: &Document) -> Result<Self> {
         let selection = document_selection(document, self.file_selection)?;
-        let selection = with_whole_blocks(document, selection)?;
+        let viewpoint = Viewpoint::new(document, selection, ViewMode::Hidden);
         Ok(Self {
-            file_selection: file_selection(document, selection)?,
+            file_selection: file_selection(document, viewpoint.selection())?,
             ..self.clone()
         })
     }
@@ -369,24 +363,21 @@ impl State {
 impl Script {
     /// Returns an error if a command fails, or leaves anything but the text and selection that
     /// follow it.
-    pub fn run(&self) -> Result<Tally> {
+    pub fn run(&self) -> Result<()> {
         let (mut document, mut viewpoint) = self.before.open()?;
-        let mut checker = Checker::default();
         let mut outcome = Outcome::Done;
-        let next = self.steps.iter().skip(1).map(Some).chain([None]);
-        for (step, next) in self.steps.iter().zip(next) {
+        for step in &self.steps {
             let Step {
                 line,
                 action,
                 after,
             } = step;
-            checker.can_refuse = next.is_some_and(|next| next.action == Action::Refused);
             ensure!(
                 *action != Action::Refused || outcome != Outcome::Done,
                 "line {line}: the command before {action} worked"
             );
             outcome = action
-                .run(&mut document, &mut viewpoint, after, Some(&mut checker))
+                .run(&mut document, &mut viewpoint, after, true)
                 .with_context(|| format!("line {line}: {action} failed"))?;
             let is_request = matches!(action, Action::Select | Action::Change(_));
             let after = if is_request && viewpoint.mode() == ViewMode::Hidden {
@@ -400,7 +391,7 @@ impl Script {
                 "line {line}: {action} should give\n\n{after}\nbut it gave\n\n{actual}"
             );
         }
-        Ok(checker.tally)
+        Ok(())
     }
 }
 
@@ -641,8 +632,7 @@ mod tests {
     use super::*;
 
     fn error(file: &str) -> String {
-        let result = parse(file)
-            .and_then(|scripts| scripts.iter().try_for_each(|script| script.run().map(drop)));
+        let result = parse(file).and_then(|scripts| scripts.iter().try_for_each(Script::run));
         format!("{:#}", result.expect_err(file))
     }
 

@@ -8,11 +8,8 @@
 )]
 
 mod check;
-mod lines;
 mod random;
-mod screen;
 mod script;
-mod search;
 mod sweep;
 
 use std::{
@@ -29,7 +26,6 @@ use anyhow::{Context as _, Result, bail, ensure};
 use pliny_core as _;
 
 use crate::{
-    check::Tally,
     random::Text,
     script::Script,
     sweep::{Extent, KnownBugs},
@@ -126,7 +122,7 @@ fn find_scripts(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<Tally>) -> Result<()> {
+fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<()>) -> Result<()> {
     let mut text = Text::Hard;
     let mut seed: u64 = 0;
     let mut count: u64 = 1000;
@@ -144,23 +140,16 @@ fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<Tally
     let last = seed
         .checked_add(after_first)
         .with_context(|| format!("there aren't {count} seeds from {seed} up"))?;
-    let tally = match random::run(text, seed..=last, run_script) {
-        Ok(tally) => tally,
-        Err(failure) => {
-            let summary = format!("random edits from seed {} failed", failure.seed);
-            write!(io::stdout(), "{}", failure.script).with_context(|| {
-                format!("{summary}, and couldn't print the script that repeats it")
-            })?;
-            return Err(failure
-                .error
-                .context(format!("{summary}, and the script above repeats it")));
-        }
-    };
-    writeln!(
-        io::stdout(),
-        "{count} sequences of random edits passed.\n{tally}"
-    )
-    .context("couldn't print the result")
+    if let Err(failure) = random::run(text, seed..=last, run_script) {
+        let summary = format!("random edits from seed {} failed", failure.seed);
+        write!(io::stdout(), "{}", failure.script)
+            .with_context(|| format!("{summary}, and couldn't print the script that repeats it"))?;
+        return Err(failure
+            .error
+            .context(format!("{summary}, and the script above repeats it")));
+    }
+    writeln!(io::stdout(), "{count} sequences of random edits passed.")
+        .context("couldn't print the result")
 }
 
 fn run_sweep(options: &[OsString]) -> Result<()> {

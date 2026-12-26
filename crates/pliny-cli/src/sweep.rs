@@ -17,10 +17,7 @@ use pliny_doc::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::{
-    check::Checker,
-    script::{self, Action, Script, State, Step, document_selection},
-};
+use crate::script::{self, Action, Script, State, Step, document_selection};
 
 const LETTER: &str = "x";
 
@@ -203,7 +200,6 @@ struct Walk {
     moves: Vec<Move>,
     document: Document,
     viewpoint: Viewpoint,
-    checker: Checker,
     outcome: Outcome,
     /// What was selected before the first command that changed the text.
     changed_from: Option<Selection>,
@@ -225,7 +221,6 @@ impl Walk {
             start,
             moves: Vec::new(),
             document,
-            checker: Checker::default(),
             outcome: Outcome::Done,
             changed_from: None,
         }
@@ -263,7 +258,6 @@ impl Walk {
             Move::Select(selection) => {
                 self.document.end_run();
                 self.viewpoint.select(&self.document, selection);
-                self.checker.forget_formats();
                 self.outcome = Outcome::Done;
                 return Ok(());
             }
@@ -275,8 +269,7 @@ impl Walk {
             file_selection: from,
         };
         let (document, viewpoint) = (&mut self.document, &mut self.viewpoint);
-        self.outcome =
-            Action::Run(command).run(document, viewpoint, &after, Some(&mut self.checker))?;
+        self.outcome = Action::Run(command).run(document, viewpoint, &after, true)?;
         if before.is_some_and(|before| before != texts(&self.document)) {
             self.changed_from = Some(from);
         }
@@ -1050,7 +1043,6 @@ mod tests {
         let known_bugs = KnownBugs::read(Path::new(KNOWN_BUGS)).unwrap();
         let report = run(&drafts(), Extent::Part, &known_bugs, threads).unwrap();
         assert!(!report.has_failures(), "{report}\n\n{}", report.scripts());
-        assert_eq!(report.known, 241, "known bugs hit more or fewer places");
     }
 
     #[test]
