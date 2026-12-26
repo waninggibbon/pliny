@@ -146,12 +146,15 @@ pub fn bind_keys(cx: &mut App) {
     let run = |keys, command| KeyBinding::new(keys, RunCommand(command), Some(KEY_CONTEXT));
     cx.bind_keys([
         run("enter", Command::NewLine),
+        run("shift-enter", Command::LineBreak),
         run("backspace", Command::Backspace),
         run("delete", Command::Delete),
         run("cmd-z", Command::Undo),
         run("cmd-shift-z", Command::Redo),
         run("cmd-b", Command::Format(Format::Bold)),
         run("cmd-i", Command::Format(Format::Italic)),
+        run("cmd-shift-x", Command::Format(Format::Strikethrough)),
+        run("cmd-e", Command::Format(Format::Code)),
     ]);
     let step = |keys, direction, selects| {
         KeyBinding::new(keys, Move { direction, selects }, Some(KEY_CONTEXT))

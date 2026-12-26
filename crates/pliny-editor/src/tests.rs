@@ -988,6 +988,168 @@ fn a_deletion_that_markdown_cannot_write_says_so() {
 }
 
 #[test]
+fn keys_break_lines_and_format() {
+    for layout in LayoutKind::ALL {
+        for (keys, expected) in [
+            ("enter", "one\n\ntwo\n"),
+            ("shift-enter", "one\ntwo\n"),
+            ("cmd-shift-right cmd-b", "one**two**\n"),
+            ("cmd-shift-right cmd-i", "one*two*\n"),
+            ("cmd-shift-right cmd-shift-x", "one~~two~~\n"),
+            ("cmd-shift-right cmd-e", "one`two`\n"),
+        ] {
+            let mut page = Page::open("onetwo\n", ViewMode::Hidden, layout, WINDOW);
+            page.go_to("two");
+            page.press(keys);
+            assert_eq!(page.text(), expected, "{keys}");
+        }
+    }
+}
+
+/// Has every kind of block, with and without text, and inside each other.
+const EVERY_KIND: &str = "\
+# \n
+- one
+- \n  - nested
+- \n
+  below
+- two
+
+  second paragraph
+
+  - deep
+    1. deeper
+
+10. ten
+11. \n
+- [ ] \n- [x] done
+
+> \n
+> a **b**
+> \n> - q
+>   - r
+
+```
+```
+
+- ```
+  code
+
+  more
+  ```
+- # heading
+- > quote
+- ***
+- | a |  |
+  |---|---|
+  | b | c |
+
+[^1]: \n
+[^2]: - item
+
+    later[^1]
+
+---
+
+end\n\n\n";
+
+/// The cursor in every place that Right goes to from the start.
+fn walk(page: &mut Page) -> Vec<(Position, Bounds<Pixels>)> {
+    page.select(0..0);
+    let mut places = vec![(page.selection().head, page.cursor())];
+    loop {
+        page.press("right");
+        let head = page.selection().head;
+        let (last, last_cursor) = places[places.len() - 1];
+        if head == last {
+            return places;
+        }
+        let cursor = page.cursor();
+        assert_ne!(cursor, last_cursor, "it looked stuck at {head:?}");
+        places.push((head, cursor));
+    }
+}
+
+#[test]
+fn the_cursor_goes_everywhere_in_every_kind_of_block() {
+    for layout in LayoutKind::ALL {
+        for mode in MODES {
+            eprintln!("{layout:?}, {mode:?}");
+            let mut page = Page::open(EVERY_KIND, mode, layout, size(px(760.), px(2400.)));
+            check_every_text_has_rows(&mut page, "every kind");
+            let places = walk(&mut page);
+            assert_eq!(places[places.len() - 1].0.offset, EVERY_KIND.len());
+            for (_, cursor) in places.iter().rev().skip(1) {
+                page.press("left");
+                assert_eq!(page.cursor(), *cursor);
+            }
+            for (_, cursor) in &places {
+                let place = cursor.center() + point(px(0.4), px(0.));
+                page.cx.simulate_click(place, Modifiers::none());
+                assert_eq!(page.cursor(), *cursor);
+            }
+
+            let mut levels: Vec<Pixels> = page.rows().iter().map(|(_, row)| row.top()).collect();
+            levels.dedup_by(|one, other| close(*one, *other));
+            page.select(0..0);
+            for _ in 1..levels.len() {
+                let above = page.cursor();
+                page.press("down");
+                assert!(page.cursor().top() > above.top());
+            }
+            assert_eq!(page.selection().head.offset, EVERY_KIND.len());
+        }
+    }
+}
+
+#[test]
+fn typed_text_shows_at_the_cursor_in_every_kind_of_block() {
+    for layout in LayoutKind::ALL {
+        for mode in MODES {
+            eprintln!("{layout:?}, {mode:?}");
+            let mut page = Page::open(EVERY_KIND, mode, layout, size(px(760.), px(2400.)));
+            let is_letter = |at: usize| {
+                EVERY_KIND
+                    .as_bytes()
+                    .get(at)
+                    .is_some_and(u8::is_ascii_alphabetic)
+            };
+            let mut places: Vec<usize> = walk(&mut page)
+                .into_iter()
+                .map(|(place, _)| place.offset)
+                .collect();
+            places.retain(|at| *at == 0 || !is_letter(*at) || !is_letter(at - 1));
+            for at in places {
+                for keys in ["x", "enter x", "shift-enter x", "backspace x", "delete x"] {
+                    page.select(at..at);
+                    page.press(keys);
+                    let text = page.text();
+                    let head = page.selection().head;
+                    let shown = page.update(|editor, _| {
+                        let view = editor.view(0).unwrap();
+                        let place = view.screen_position(head.offset);
+                        view.blocks()[place.block].text[..place.offset].to_owned()
+                    });
+                    assert!(shown.ends_with('x'), "{keys} at {at} gives {text:?}");
+                    let cursor = page.cursor();
+                    let is_in_row = page.rows().into_iter().any(|(text, row)| {
+                        text.contains('x')
+                            && row.contains(&(cursor.center() - point(px(1.), px(0.))))
+                    });
+                    assert!(is_in_row, "{keys} at {at} gives {text:?}");
+                    for _ in 0..4 {
+                        if page.text() != EVERY_KIND {
+                            page.press("cmd-z");
+                        }
+                    }
+                    assert_eq!(page.text(), EVERY_KIND, "{keys} at {at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_screen_reader_gets_the_text_by_rows() {
     Page::each(|page| {
         page.cx.simulate_accessibility_activation();
