@@ -239,7 +239,12 @@ impl Screen {
         let is_shown = |block: &&&ViewBlock| block.kind != BlockKind::TableRule;
         let last = blocks.iter().rfind(is_shown)?;
         let text = content_of(&self.text, first).start..content_of(&self.text, last).end;
-        Some((start..end, text))
+        // An empty line at the end of some code ends after its indentation.
+        let rest = self.text.get(text.end..end).unwrap_or("");
+        let line = rest.trim_start_matches([' ', '\t', '>']);
+        let has_line = line.starts_with(['\n', '\r']);
+        let indentation = if has_line { rest.len() - line.len() } else { 0 };
+        Some((start..end, text.start..text.end + indentation))
     }
 
     pub fn is_after_escape(&self, offset: usize) -> bool {

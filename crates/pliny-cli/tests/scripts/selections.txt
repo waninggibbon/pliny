@@ -503,3 +503,28 @@ A selection from code without text into the text below takes in the code
 tw⟧o
 > edit.delete
 ⟦⟧o
+⟨script⟩
+A selection into code that ends in an empty line, in a list item
+
+- on⟦e
+
+  ```
+  tw⟧o
+ ⟨U+0020⟩
+  ```
+> test.pause
+- on⟦e
+
+  ```
+  two
+ ⟨U+0020⟩⟧
+  ```
+> test.select
+- on⟦e
+
+  ```
+  two
+ ⟧⟨U+0020⟩
+  ```
+> edit.delete
+- on⟦⟧
