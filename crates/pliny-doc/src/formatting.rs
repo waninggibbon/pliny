@@ -500,7 +500,6 @@ impl Section {
         if let Some(replacement) = with_fences {
             return replacement;
         }
-        let range = self.with_empty_code(range);
         let blocks = self.blocks_in(&range);
         let first = self.blocks.get(blocks.start);
         let is_source =
@@ -537,16 +536,8 @@ impl Section {
             return self.replace(range, Typed::Nothing, mode, formats);
         }
         let shown = typed.text();
-        let is_part_of_code = |index: usize| {
-            self.blocks.get(index).is_some_and(|block| {
-                let is_whole = range.start <= block.source.start && block.source.end <= range.end;
-                matches!(block.kind, BlockKind::Code { .. }) && blocks.len() > 1 && !is_whole
-            })
-        };
-        let cuts_code = is_part_of_code(blocks.start) || is_part_of_code(blocks.end - 1);
         let place = [shown.to_string(), escaped(shown)]
             .into_iter()
-            .filter(|_| !cuts_code)
             .find(|text| self.is_readable_after(&range, text, shown));
         match place {
             Some(text) => self.replace_plainly(range, Typed::Text(&text), formats),
@@ -583,49 +574,6 @@ impl Section {
             edits: vec![smallest_edit(0, &self.text, &after.text)],
             ..replacement
         })
-    }
-
-    /// A selection of several blocks with the lines of code at either end that it leaves without
-    /// text. If nothing else is left, that's all of the code.
-    fn with_empty_code(&self, mut range: Range<usize>) -> Range<usize> {
-        let blocks = self.blocks_in(&range);
-        let code_at = |index: usize| {
-            let block = self.blocks.get(index).filter(|_| blocks.len() > 1)?;
-            matches!(block.kind, BlockKind::Code { .. }).then_some((block, index..index + 1))
-        };
-        let is_empty = |atom: &Atom| atom.shown.trim().is_empty();
-        let part = |code: &Range<usize>, part: Range<usize>| {
-            let inline = self.inline(code);
-            let atoms = inline.map(|inline| {
-                let atoms = inline.index_at(part.start)..inline.index_at(part.end);
-                inline.atoms.get(atoms).map(<[Atom]>::to_vec)
-            });
-            atoms.flatten().unwrap_or_default()
-        };
-        if let Some((block, code)) = code_at(blocks.end - 1) {
-            let left = part(&code, range.end..block.source.end);
-            let end = match left.iter().position(|atom| !is_empty(atom)) {
-                None => Some(block.content.end),
-                Some(text) => {
-                    let mut above = left.iter().take(text).rev();
-                    let line_break = above.find(|atom| atom.shown == "\n");
-                    line_break.and_then(|line_break| Some(line_break.source.as_ref()?.end))
-                }
-            };
-            range.end = end.map_or(range.end, |end| end.max(range.end));
-        }
-        if let Some((block, code)) = code_at(blocks.start)
-            && part(&code, block.source.start..range.start)
-                .iter()
-                .all(is_empty)
-        {
-            range.start = if block.content.is_empty() {
-                block.source.start
-            } else {
-                block.content.start.min(range.start)
-            };
-        }
-        range
     }
 
     /// The same draft with what a selection of several blocks leaves of raw source as text, and
