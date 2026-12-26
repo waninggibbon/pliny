@@ -27,7 +27,6 @@ self-test = [
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
-gpui-base.workspace = true
 gpui_platform = { workspace = true, optional = true }
 pliny-doc.workspace = true
 unicode-linebreak.workspace = true

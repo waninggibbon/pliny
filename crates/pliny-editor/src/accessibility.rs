@@ -93,7 +93,7 @@ impl TextRuns {
     }
 
     fn add_piece(&mut self, editor: &Editor, piece: &PlacedPiece, scale: f32) {
-        let Some(geometry) = piece.geometry(editor.layout.as_ref()) else {
+        let Some(geometry) = piece.geometry(&editor.layout) else {
             return;
         };
         let rows = geometry.rows();
@@ -256,7 +256,7 @@ fn row_characters<'a>(
     leaf: &'a Leaf,
     row: &Row,
     index: usize,
-    geometry: &dyn Geometry,
+    geometry: &Geometry,
 ) -> Vec<Character<'a>> {
     let text = leaf.text.get(row.range.clone()).unwrap_or_default();
     let mut start = row.range.start;

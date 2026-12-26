@@ -249,7 +249,7 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let frame = self.frame.as_ref()?;
-        let layout = self.layout.as_ref();
+        let layout = &self.layout;
         let place = frame.place_at(layout, point(place.x, place.y))?;
         let (section, screen, into_unfinished) = frame.screen_position(place, layout)?;
         let offset = self.view(section)?.source_offset(screen)?;
@@ -285,7 +285,7 @@ impl Editor {
         };
         let screen = self.screen_position(position)?;
         let frame = self.frame.as_ref()?;
-        let layout = self.layout.as_ref();
+        let layout = &self.layout;
         let is_after = into_unfinished == unfinished && bytes > middle_start + unfinished;
         let into = if is_after { 0 } else { into_unfinished };
         let place = frame.place(layout, section, screen, into, false)?;

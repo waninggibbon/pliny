@@ -20,7 +20,7 @@ use pliny_doc::{Command, Document, Format, Position, Selection, ViewMode};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    Editor, LayoutKind, Passage, PassageLook, Problem, Tokens,
+    Editor, Passage, PassageLook, Problem, Tokens,
     accessibility::TextRuns,
     bind_keys,
     editor::{changes, follow},
@@ -37,19 +37,14 @@ const MODES: [ViewMode; 2] = [ViewMode::Hidden, ViewMode::Faded];
 /// An editor in a window that's never on screen, with the Mac's real fonts.
 struct Page {
     editor: Entity<Editor>,
-    kind: (LayoutKind, ViewMode),
+    mode: ViewMode,
     cx: VisualTestContext,
 }
 
-fn new_editor(
-    draft: &str,
-    mode: ViewMode,
-    layout: LayoutKind,
-    cx: &mut gpui::Context<Editor>,
-) -> Editor {
+fn new_editor(draft: &str, mode: ViewMode, cx: &mut gpui::Context<Editor>) -> Editor {
     let pictures = sample::pictures(cx).unwrap();
     let document = Document::new([draft]);
-    let mut editor = Editor::new(document, mode, layout, Tokens::light(), pictures, cx);
+    let mut editor = Editor::new(document, mode, Tokens::light(), pictures, cx);
     if draft == sample::DRAFT {
         editor.set_passages(sample::passages(), cx);
     }
@@ -57,33 +52,27 @@ fn new_editor(
 }
 
 impl Page {
-    fn open(draft: &str, mode: ViewMode, layout: LayoutKind, window: Size<Pixels>) -> Self {
+    fn open(draft: &str, mode: ViewMode, window: Size<Pixels>) -> Self {
         let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
         let mut cx =
             TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
         cx.update(bind_keys);
         let window = cx.open_window(window, |window, cx| {
-            let editor = new_editor(draft, mode, layout, cx);
+            let editor = new_editor(draft, mode, cx);
             window.focus(&editor.focus_handle(cx), cx);
             editor
         });
         let editor = window.root(&mut cx).unwrap();
         let cx = VisualTestContext::from_window(window.into(), &cx);
         cx.run_until_parked();
-        Self {
-            editor,
-            kind: (layout, mode),
-            cx,
-        }
+        Self { editor, mode, cx }
     }
 
-    /// Runs a check on the sample draft in both layouts and both modes.
+    /// Runs a check on the sample draft in both modes.
     fn each(check: impl Fn(&mut Self)) {
-        for layout in LayoutKind::ALL {
-            for mode in MODES {
-                eprintln!("{layout:?}, {mode:?}");
-                check(&mut Self::open(sample::DRAFT, mode, layout, WINDOW));
-            }
+        for mode in MODES {
+            eprintln!("{mode:?}");
+            check(&mut Self::open(sample::DRAFT, mode, WINDOW));
         }
     }
 
@@ -153,7 +142,7 @@ impl Page {
             let head = editor.viewpoint.selection().head;
             let place = editor.cursor_place(head, &frame).unwrap();
             let tokens = editor.tokens.clone();
-            let bounds = frame.cursor_bounds(editor.layout.as_ref(), place, &tokens);
+            let bounds = frame.cursor_bounds(&editor.layout, place, &tokens);
             editor.frame = Some(frame);
             bounds.unwrap()
         })
@@ -165,7 +154,7 @@ impl Page {
             let frame = editor.frame.as_ref().unwrap();
             let mut rows = Vec::new();
             for placed in &frame.pieces {
-                let geometry = placed.geometry(editor.layout.as_ref()).unwrap();
+                let geometry = placed.geometry(&editor.layout).unwrap();
                 for row in geometry.rows() {
                     let text = &placed.piece.leaves[row.leaf].text[row.range.clone()];
                     rows.push((text.to_owned(), row.bounds + placed.origin));
@@ -242,7 +231,7 @@ fn rows_cover_all_of_the_text_in_order() {
         page.update(|editor, _| {
             let frame = editor.frame.as_ref().unwrap();
             for placed in &frame.pieces {
-                let geometry = placed.geometry(editor.layout.as_ref()).unwrap();
+                let geometry = placed.geometry(&editor.layout).unwrap();
                 for (index, leaf) in placed.piece.leaves.iter().enumerate() {
                     let rows = geometry.rows().iter().filter(|row| row.leaf == index);
                     let mut end = 0;
@@ -500,101 +489,97 @@ const WHOLE_BLOCKS: [(&str, &str); 4] = [
 #[test]
 fn a_selection_that_grew_shrinks_when_the_mouse_goes_back() {
     let none = Modifiers::none();
-    for layout in LayoutKind::ALL {
-        for (draft, whole) in WHOLE_BLOCKS {
-            eprintln!("{layout:?}, {draft:?}");
-            let mut page = Page::open(draft, ViewMode::Hidden, layout, WINDOW);
-            let mut place = |words: &str| {
-                page.go_to(words);
-                page.cursor().center()
-            };
-            let (above, below) = (place("bove"), place("elow"));
-            let (inside, later) = (place("irst"), place("econd"));
-            let start = draft.find(whole).unwrap();
-            let end = start + whole.len();
-            let above_at = draft.find("bove").unwrap();
-            let below_at = draft.find("elow").unwrap();
-            let inside_at = draft.find("irst").unwrap();
-            let later_at = draft.find("econd").unwrap();
-            for (from, to) in [
-                (
-                    above,
-                    vec![(inside, above_at..end), (above, above_at..above_at)],
-                ),
-                (
-                    below,
-                    vec![(later, below_at..start), (below, below_at..below_at)],
-                ),
-                (
-                    inside,
-                    vec![
-                        (below, start..below_at),
-                        (later, inside_at..later_at),
-                        (above, end..above_at),
-                        (inside, inside_at..inside_at),
-                    ],
-                ),
-            ] {
-                page.cx.simulate_mouse_down(from, MouseButton::Left, none);
-                for (to, expected) in to {
-                    page.cx.simulate_mouse_move(to, MouseButton::Left, none);
-                    let selection = page.selection();
-                    let offsets = selection.anchor.offset..selection.head.offset;
-                    assert_eq!(offsets, expected);
-                }
-                page.cx.simulate_mouse_up(from, MouseButton::Left, none);
+    for (draft, whole) in WHOLE_BLOCKS {
+        eprintln!("{draft:?}");
+        let mut page = Page::open(draft, ViewMode::Hidden, WINDOW);
+        let mut place = |words: &str| {
+            page.go_to(words);
+            page.cursor().center()
+        };
+        let (above, below) = (place("bove"), place("elow"));
+        let (inside, later) = (place("irst"), place("econd"));
+        let start = draft.find(whole).unwrap();
+        let end = start + whole.len();
+        let above_at = draft.find("bove").unwrap();
+        let below_at = draft.find("elow").unwrap();
+        let inside_at = draft.find("irst").unwrap();
+        let later_at = draft.find("econd").unwrap();
+        for (from, to) in [
+            (
+                above,
+                vec![(inside, above_at..end), (above, above_at..above_at)],
+            ),
+            (
+                below,
+                vec![(later, below_at..start), (below, below_at..below_at)],
+            ),
+            (
+                inside,
+                vec![
+                    (below, start..below_at),
+                    (later, inside_at..later_at),
+                    (above, end..above_at),
+                    (inside, inside_at..inside_at),
+                ],
+            ),
+        ] {
+            page.cx.simulate_mouse_down(from, MouseButton::Left, none);
+            for (to, expected) in to {
+                page.cx.simulate_mouse_move(to, MouseButton::Left, none);
+                let selection = page.selection();
+                let offsets = selection.anchor.offset..selection.head.offset;
+                assert_eq!(offsets, expected);
             }
+            page.cx.simulate_mouse_up(from, MouseButton::Left, none);
         }
     }
 }
 
 #[test]
 fn every_press_with_shift_changes_the_selection() {
-    for layout in LayoutKind::ALL {
-        for (draft, _) in WHOLE_BLOCKS {
-            for (forward, backward) in [("shift-down", "shift-up"), ("shift-right", "shift-left")] {
-                eprintln!("{layout:?}, {draft:?}, {forward}");
-                let mut page = Page::open(draft, ViewMode::Hidden, layout, WINDOW);
-                for (start, end, there, back) in [
-                    ("bove", "elow", forward, backward),
-                    ("elow", "bove", backward, forward),
-                    ("irst", "elow", forward, backward),
-                    ("econd", "bove", backward, forward),
-                ] {
-                    page.go_to(start);
-                    let from = page.selection().head;
-                    let is_there = |page: &mut Page| {
-                        let end = draft.find(end).unwrap();
-                        let head = page.selection().head.offset;
-                        if there == forward {
-                            head >= end
-                        } else {
-                            head <= end
-                        }
-                    };
-                    let mut presses = 0;
-                    while !is_there(&mut page) {
-                        let before = page.selection();
-                        page.press(there);
-                        assert_ne!(page.selection(), before, "{there} did nothing");
-                        presses += 1;
-                        assert!(presses < 40);
+    for (draft, _) in WHOLE_BLOCKS {
+        for (forward, backward) in [("shift-down", "shift-up"), ("shift-right", "shift-left")] {
+            eprintln!("{draft:?}, {forward}");
+            let mut page = Page::open(draft, ViewMode::Hidden, WINDOW);
+            for (start, end, there, back) in [
+                ("bove", "elow", forward, backward),
+                ("elow", "bove", backward, forward),
+                ("irst", "elow", forward, backward),
+                ("econd", "bove", backward, forward),
+            ] {
+                page.go_to(start);
+                let from = page.selection().head;
+                let is_there = |page: &mut Page| {
+                    let end = draft.find(end).unwrap();
+                    let head = page.selection().head.offset;
+                    if there == forward {
+                        head >= end
+                    } else {
+                        head <= end
                     }
-                    let is_back = |page: &mut Page| {
-                        let head = page.selection().head;
-                        if there == forward {
-                            head <= from
-                        } else {
-                            head >= from
-                        }
-                    };
-                    while !is_back(&mut page) {
-                        let before = page.selection();
-                        page.press(back);
-                        assert_ne!(page.selection(), before, "{back} did nothing");
-                        presses += 1;
-                        assert!(presses < 80);
+                };
+                let mut presses = 0;
+                while !is_there(&mut page) {
+                    let before = page.selection();
+                    page.press(there);
+                    assert_ne!(page.selection(), before, "{there} did nothing");
+                    presses += 1;
+                    assert!(presses < 40);
+                }
+                let is_back = |page: &mut Page| {
+                    let head = page.selection().head;
+                    if there == forward {
+                        head <= from
+                    } else {
+                        head >= from
                     }
+                };
+                while !is_back(&mut page) {
+                    let before = page.selection();
+                    page.press(back);
+                    assert_ne!(page.selection(), before, "{back} did nothing");
+                    presses += 1;
+                    assert!(presses < 80);
                 }
             }
         }
@@ -603,37 +588,33 @@ fn every_press_with_shift_changes_the_selection() {
 
 #[test]
 fn giving_up_unfinished_text_keeps_where_a_selection_started() {
-    for layout in LayoutKind::ALL {
-        let draft = "above\n\n```\nfirst\nsecond\n```\n\nbelow\n";
-        let mut page = Page::open(draft, ViewMode::Hidden, layout, WINDOW);
-        page.go_to("second");
-        page.press("shift-down shift-down");
-        assert!(page.selected_text().starts_with("first"));
-        page.compose("に");
-        page.compose("");
-        assert!(page.selected_text().starts_with("first"));
-        page.press("shift-up shift-up");
-        assert_eq!(page.selected_text(), "");
-    }
+    let draft = "above\n\n```\nfirst\nsecond\n```\n\nbelow\n";
+    let mut page = Page::open(draft, ViewMode::Hidden, WINDOW);
+    page.go_to("second");
+    page.press("shift-down shift-down");
+    assert!(page.selected_text().starts_with("first"));
+    page.compose("に");
+    page.compose("");
+    assert!(page.selected_text().starts_with("first"));
+    page.press("shift-up shift-up");
+    assert_eq!(page.selected_text(), "");
 }
 
 #[test]
 fn dragging_into_tall_code_does_not_scroll() {
-    for layout in LayoutKind::ALL {
-        let code = "a line of code\n".repeat(60);
-        let draft = format!("above\n\n```\n{code}```\n\nbelow\n");
-        let window = size(px(600.), px(400.));
-        let mut page = Page::open(&draft, ViewMode::Hidden, layout, window);
-        let letters = page.letters();
-        let start = page.cursor().center();
-        let code = page.rows()[4].1.center();
-        let none = Modifiers::none();
-        page.cx.simulate_mouse_down(start, MouseButton::Left, none);
-        page.cx.simulate_mouse_move(code, MouseButton::Left, none);
-        assert!(page.selected_text().ends_with("a line of code"));
-        assert!(page.selected_text().len() > 800);
-        assert_eq!(page.letters(), letters, "{layout:?} moved the text");
-    }
+    let code = "a line of code\n".repeat(60);
+    let draft = format!("above\n\n```\n{code}```\n\nbelow\n");
+    let window = size(px(600.), px(400.));
+    let mut page = Page::open(&draft, ViewMode::Hidden, window);
+    let letters = page.letters();
+    let start = page.cursor().center();
+    let code = page.rows()[4].1.center();
+    let none = Modifiers::none();
+    page.cx.simulate_mouse_down(start, MouseButton::Left, none);
+    page.cx.simulate_mouse_move(code, MouseButton::Left, none);
+    assert!(page.selected_text().ends_with("a line of code"));
+    assert!(page.selected_text().len() > 800);
+    assert_eq!(page.letters(), letters, "dragging moved the text");
 }
 
 fn above(top: Pixels, letters: Vec<Bounds<ScaledPixels>>) -> Vec<Bounds<ScaledPixels>> {
@@ -676,52 +657,48 @@ fn text_moves_only_when_it_is_edited() {
 
 #[test]
 fn a_scrolled_page_stays_still() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            let mut page = Page::open(&sample::DRAFT.repeat(3), mode, layout, WINDOW);
-            page.scroll(px(-1500.));
-            let letters = page.letters();
-            let rows = page.rows().into_iter();
-            let mut middle = rows.filter(|(_, row)| row.top() > px(400.) && row.top() < px(1500.));
-            let (_, row) = middle
-                .find(|(text, _)| text.contains("the drawers"))
-                .unwrap();
-            page.cx.simulate_click(row.center(), Modifiers::none());
-            assert_eq!(page.letters(), letters, "a click moved the text");
-            for keys in ["down", "up", "shift-right"] {
-                page.press(keys);
-                assert_eq!(page.letters(), letters, "{keys} moved the text");
-            }
-
-            page.press("left x");
-            let top = page.cursor().top() - px(10.);
-            assert_ne!(page.letters(), letters);
-            let still = above(top, letters);
-            assert!(still.len() > 50);
-            assert_eq!(above(top, page.letters()), still);
+    for mode in MODES {
+        let mut page = Page::open(&sample::DRAFT.repeat(3), mode, WINDOW);
+        page.scroll(px(-1500.));
+        let letters = page.letters();
+        let rows = page.rows().into_iter();
+        let mut middle = rows.filter(|(_, row)| row.top() > px(400.) && row.top() < px(1500.));
+        let (_, row) = middle
+            .find(|(text, _)| text.contains("the drawers"))
+            .unwrap();
+        page.cx.simulate_click(row.center(), Modifiers::none());
+        assert_eq!(page.letters(), letters, "a click moved the text");
+        for keys in ["down", "up", "shift-right"] {
+            page.press(keys);
+            assert_eq!(page.letters(), letters, "{keys} moved the text");
         }
+
+        page.press("left x");
+        let top = page.cursor().top() - px(10.);
+        assert_ne!(page.letters(), letters);
+        let still = above(top, letters);
+        assert!(still.len() > 50);
+        assert_eq!(above(top, page.letters()), still);
     }
 }
 
 #[test]
 fn an_edited_page_looks_like_a_newly_opened_one() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            let mut page = Page::open(sample::DRAFT, mode, layout, WINDOW);
-            page.go_to("looked up");
-            page.cx.simulate_input("slowly ");
-            page.go_to("bottom");
-            page.cx.simulate_input("the very ");
-            page.go_to("lamp with");
-            page.press("enter cmd-z backspace");
-            page.go_to("two planes");
-            page.press("shift-right shift-right shift-right cmd-b");
-            page.select(0..0);
-            let text = page.text();
-            let mut new = Page::open(&text, mode, layout, WINDOW);
-            assert_eq!(page.rows(), new.rows());
-            assert_eq!(page.letters(), new.letters(), "{layout:?}, {mode:?}");
-        }
+    for mode in MODES {
+        let mut page = Page::open(sample::DRAFT, mode, WINDOW);
+        page.go_to("looked up");
+        page.cx.simulate_input("slowly ");
+        page.go_to("bottom");
+        page.cx.simulate_input("the very ");
+        page.go_to("lamp with");
+        page.press("enter cmd-z backspace");
+        page.go_to("two planes");
+        page.press("shift-right shift-right shift-right cmd-b");
+        page.select(0..0);
+        let text = page.text();
+        let mut new = Page::open(&text, mode, WINDOW);
+        assert_eq!(page.rows(), new.rows());
+        assert_eq!(page.letters(), new.letters(), "{mode:?}");
     }
 }
 
@@ -872,137 +849,124 @@ fn an_input_method_can_replace_text_near_the_cursor() {
 #[test]
 fn the_cursor_stays_in_sight_and_scrolling_is_exact() {
     let draft = "The kettle clicked off and nobody in the workshop looked up from the bench.\n\n";
-    for layout in LayoutKind::ALL {
-        let window = size(px(600.), px(400.));
-        let mut page = Page::open(&draft.repeat(60), ViewMode::Hidden, layout, window);
-        for _ in 0..40 {
-            page.press("down");
-            let cursor = page.cursor();
-            assert!(cursor.top() >= px(0.) && cursor.bottom() <= window.height);
-        }
-        let before = page.cursor();
-        page.scroll(px(-37.));
-        assert!(close(page.cursor().top(), before.top() - px(37.)));
-
-        let end = page.text().len();
-        page.select(end..end);
-        page.cx.simulate_input(
-            "It was still raining when the lamp went out. "
-                .repeat(6)
-                .as_str(),
-        );
-        let cursor = page.cursor();
-        assert!(cursor.top() >= px(0.) && cursor.bottom() <= window.height);
-
-        page.scroll(px(100_000.));
-        assert!(close(page.rows()[0].1.top(), Tokens::light().page_margin));
+    let window = size(px(600.), px(400.));
+    let mut page = Page::open(&draft.repeat(60), ViewMode::Hidden, window);
+    for _ in 0..40 {
         page.press("down");
         let cursor = page.cursor();
         assert!(cursor.top() >= px(0.) && cursor.bottom() <= window.height);
     }
+    let before = page.cursor();
+    page.scroll(px(-37.));
+    assert!(close(page.cursor().top(), before.top() - px(37.)));
+
+    let end = page.text().len();
+    page.select(end..end);
+    page.cx.simulate_input(
+        "It was still raining when the lamp went out. "
+            .repeat(6)
+            .as_str(),
+    );
+    let cursor = page.cursor();
+    assert!(cursor.top() >= px(0.) && cursor.bottom() <= window.height);
+
+    page.scroll(px(100_000.));
+    assert!(close(page.rows()[0].1.top(), Tokens::light().page_margin));
+    page.press("down");
+    let cursor = page.cursor();
+    assert!(cursor.top() >= px(0.) && cursor.bottom() <= window.height);
 }
 
 #[test]
 fn moves_between_sections() {
-    for layout in LayoutKind::ALL {
-        let mut page = Page::open("One\n", ViewMode::Hidden, layout, WINDOW);
-        page.update(|editor, cx| {
-            let pictures = editor.pictures.clone();
-            let document = Document::new(["One\n", "Two\n"]);
-            let mode = ViewMode::Hidden;
-            *editor = Editor::new(document, mode, layout, Tokens::light(), pictures, cx);
-        });
-        page.cx.update(|window, cx| {
-            let focus = page.editor.focus_handle(cx);
-            window.focus(&focus, cx);
-        });
-        page.press("down down");
-        assert_eq!(page.selection().head.section, 1);
-        page.press("x");
-        let texts = page.update(|editor, _| {
-            [0, 1].map(|section| editor.document().section_text(section).unwrap())
-        });
-        assert_eq!(texts, ["One\n", "xTwo\n"]);
-        page.press("left left");
-        assert_eq!(page.selection().head.section, 0);
-    }
+    let mut page = Page::open("One\n", ViewMode::Hidden, WINDOW);
+    page.update(|editor, cx| {
+        let pictures = editor.pictures.clone();
+        let document = Document::new(["One\n", "Two\n"]);
+        let mode = ViewMode::Hidden;
+        *editor = Editor::new(document, mode, Tokens::light(), pictures, cx);
+    });
+    page.cx.update(|window, cx| {
+        let focus = page.editor.focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    page.press("down down");
+    assert_eq!(page.selection().head.section, 1);
+    page.press("x");
+    let texts = page
+        .update(|editor, _| [0, 1].map(|section| editor.document().section_text(section).unwrap()));
+    assert_eq!(texts, ["One\n", "xTwo\n"]);
+    page.press("left left");
+    assert_eq!(page.selection().head.section, 0);
 }
 
 #[test]
 fn a_space_at_the_end_of_a_cell_does_not_wrap_it() {
-    for layout in LayoutKind::ALL {
-        let draft = "| one two | b |\n|---|---|\n| three | four |\n";
-        let mut page = Page::open(draft, ViewMode::Faded, layout, WINDOW);
-        let cells = page.rows().into_iter().map(|(text, _)| text);
-        let cells: Vec<String> = cells.take(6).collect();
-        assert_eq!(
-            cells,
-            [
-                "| one two ",
-                "| b |",
-                "|---",
-                "|---|",
-                "| three ",
-                "| four |"
-            ]
-        );
-        assert_eq!(page.text(), draft);
-    }
+    let draft = "| one two | b |\n|---|---|\n| three | four |\n";
+    let mut page = Page::open(draft, ViewMode::Faded, WINDOW);
+    let cells = page.rows().into_iter().map(|(text, _)| text);
+    let cells: Vec<String> = cells.take(6).collect();
+    assert_eq!(
+        cells,
+        [
+            "| one two ",
+            "| b |",
+            "|---",
+            "|---|",
+            "| three ",
+            "| four |"
+        ]
+    );
+    assert_eq!(page.text(), draft);
 }
 
 #[test]
 fn a_command_that_cannot_run_says_so() {
-    for layout in LayoutKind::ALL {
-        let mut page = Page::open("```\ncode\n```\n", ViewMode::Hidden, layout, WINDOW);
-        let problems = page.problems();
-        page.select(4..8);
-        page.update(|editor, cx| editor.run(&Command::Format(Format::Bold), cx));
-        assert_eq!(*problems.borrow(), ["CannotFormat"]);
-    }
+    let mut page = Page::open("```\ncode\n```\n", ViewMode::Hidden, WINDOW);
+    let problems = page.problems();
+    page.select(4..8);
+    page.update(|editor, cx| editor.run(&Command::Format(Format::Bold), cx));
+    assert_eq!(*problems.borrow(), ["CannotFormat"]);
 }
 
 #[test]
 fn a_deletion_that_markdown_cannot_write_says_so() {
     let draft = "One[^1] two [three](a.md)\n\n[^1]: Four\n";
-    for layout in LayoutKind::ALL {
-        let mut page = Page::open(draft, ViewMode::Hidden, layout, WINDOW);
-        let problems = page.problems();
-        page.select(7..12);
-        page.press("backspace");
-        assert_eq!(*problems.borrow(), ["CannotDelete"]);
-        assert_eq!(page.text(), draft);
+    let mut page = Page::open(draft, ViewMode::Hidden, WINDOW);
+    let problems = page.problems();
+    page.select(7..12);
+    page.press("backspace");
+    assert_eq!(*problems.borrow(), ["CannotDelete"]);
+    assert_eq!(page.text(), draft);
 
-        page.go_to("two");
-        let place = page.cursor();
-        page.select(7..12);
-        page.compose("に");
-        assert!(
-            page.cursor().left() < place.left() + px(20.),
-            "unfinished text isn't where the selection starts"
-        );
-        page.with_input(|editor, window, cx| {
-            editor.replace_text_in_range(None, "日", window, cx);
-        });
-        assert_eq!(page.text(), draft.replace(" two ", "日"));
-    }
+    page.go_to("two");
+    let place = page.cursor();
+    page.select(7..12);
+    page.compose("に");
+    assert!(
+        page.cursor().left() < place.left() + px(20.),
+        "unfinished text isn't where the selection starts"
+    );
+    page.with_input(|editor, window, cx| {
+        editor.replace_text_in_range(None, "日", window, cx);
+    });
+    assert_eq!(page.text(), draft.replace(" two ", "日"));
 }
 
 #[test]
 fn keys_break_lines_and_format() {
-    for layout in LayoutKind::ALL {
-        for (keys, expected) in [
-            ("enter", "one\n\ntwo\n"),
-            ("shift-enter", "one\ntwo\n"),
-            ("cmd-shift-right cmd-b", "one**two**\n"),
-            ("cmd-shift-right cmd-i", "one*two*\n"),
-            ("cmd-shift-right cmd-shift-x", "one~~two~~\n"),
-            ("cmd-shift-right cmd-e", "one`two`\n"),
-        ] {
-            let mut page = Page::open("onetwo\n", ViewMode::Hidden, layout, WINDOW);
-            page.go_to("two");
-            page.press(keys);
-            assert_eq!(page.text(), expected, "{keys}");
-        }
+    for (keys, expected) in [
+        ("enter", "one\n\ntwo\n"),
+        ("shift-enter", "one\ntwo\n"),
+        ("cmd-shift-right cmd-b", "one**two**\n"),
+        ("cmd-shift-right cmd-i", "one*two*\n"),
+        ("cmd-shift-right cmd-shift-x", "one~~two~~\n"),
+        ("cmd-shift-right cmd-e", "one`two`\n"),
+    ] {
+        let mut page = Page::open("onetwo\n", ViewMode::Hidden, WINDOW);
+        page.go_to("two");
+        page.press(keys);
+        assert_eq!(page.text(), expected, "{keys}");
     }
 }
 
@@ -1072,78 +1036,73 @@ fn walk(page: &mut Page) -> Vec<(Position, Bounds<Pixels>)> {
 
 #[test]
 fn the_cursor_goes_everywhere_in_every_kind_of_block() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            eprintln!("{layout:?}, {mode:?}");
-            let mut page = Page::open(EVERY_KIND, mode, layout, size(px(760.), px(2400.)));
-            check_every_text_has_rows(&mut page, "every kind");
-            let places = walk(&mut page);
-            assert_eq!(places[places.len() - 1].0.offset, EVERY_KIND.len());
-            for (_, cursor) in places.iter().rev().skip(1) {
-                page.press("left");
-                assert_eq!(page.cursor(), *cursor);
-            }
-            for (_, cursor) in &places {
-                let place = cursor.center() + point(px(0.4), px(0.));
-                page.cx.simulate_click(place, Modifiers::none());
-                assert_eq!(page.cursor(), *cursor);
-            }
-
-            let mut levels: Vec<Pixels> = page.rows().iter().map(|(_, row)| row.top()).collect();
-            levels.dedup_by(|one, other| close(*one, *other));
-            page.select(0..0);
-            for _ in 1..levels.len() {
-                let above = page.cursor();
-                page.press("down");
-                assert!(page.cursor().top() > above.top());
-            }
-            assert_eq!(page.selection().head.offset, EVERY_KIND.len());
+    for mode in MODES {
+        eprintln!("{mode:?}");
+        let mut page = Page::open(EVERY_KIND, mode, size(px(760.), px(2400.)));
+        check_every_text_has_rows(&mut page, "every kind");
+        let places = walk(&mut page);
+        assert_eq!(places[places.len() - 1].0.offset, EVERY_KIND.len());
+        for (_, cursor) in places.iter().rev().skip(1) {
+            page.press("left");
+            assert_eq!(page.cursor(), *cursor);
         }
+        for (_, cursor) in &places {
+            let place = cursor.center() + point(px(0.4), px(0.));
+            page.cx.simulate_click(place, Modifiers::none());
+            assert_eq!(page.cursor(), *cursor);
+        }
+
+        let mut levels: Vec<Pixels> = page.rows().iter().map(|(_, row)| row.top()).collect();
+        levels.dedup_by(|one, other| close(*one, *other));
+        page.select(0..0);
+        for _ in 1..levels.len() {
+            let above = page.cursor();
+            page.press("down");
+            assert!(page.cursor().top() > above.top());
+        }
+        assert_eq!(page.selection().head.offset, EVERY_KIND.len());
     }
 }
 
 #[test]
 fn typed_text_shows_at_the_cursor_in_every_kind_of_block() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            eprintln!("{layout:?}, {mode:?}");
-            let mut page = Page::open(EVERY_KIND, mode, layout, size(px(760.), px(2400.)));
-            let is_letter = |at: usize| {
-                EVERY_KIND
-                    .as_bytes()
-                    .get(at)
-                    .is_some_and(u8::is_ascii_alphabetic)
-            };
-            let mut places: Vec<usize> = walk(&mut page)
-                .into_iter()
-                .map(|(place, _)| place.offset)
-                .collect();
-            places.retain(|at| *at == 0 || !is_letter(*at) || !is_letter(at - 1));
-            for at in places {
-                for keys in ["x", "enter x", "shift-enter x", "backspace x", "delete x"] {
-                    page.select(at..at);
-                    page.press(keys);
-                    let text = page.text();
-                    let head = page.selection().head;
-                    let shown = page.update(|editor, _| {
-                        let view = editor.view(0).unwrap();
-                        let place = view.screen_position(head.offset);
-                        view.blocks()[place.block].text[..place.offset].to_owned()
-                    });
-                    assert!(shown.ends_with('x'), "{keys} at {at} gives {text:?}");
-                    let cursor = page.cursor();
-                    let is_in_row = page.rows().into_iter().any(|(text, row)| {
-                        text.contains('x')
-                            && row.contains(&(cursor.center() - point(px(1.), px(0.))))
-                    });
-                    assert!(is_in_row, "{keys} at {at} gives {text:?}");
-                    for _ in 0..4 {
-                        if page.text() != EVERY_KIND {
-                            page.press("cmd-z");
-                        }
+    for mode in MODES {
+        eprintln!("{mode:?}");
+        let mut page = Page::open(EVERY_KIND, mode, size(px(760.), px(2400.)));
+        let is_letter = |at: usize| {
+            EVERY_KIND
+                .as_bytes()
+                .get(at)
+                .is_some_and(u8::is_ascii_alphabetic)
+        };
+        let mut places: Vec<usize> = walk(&mut page)
+            .into_iter()
+            .map(|(place, _)| place.offset)
+            .collect();
+        places.retain(|at| *at == 0 || !is_letter(*at) || !is_letter(at - 1));
+        for at in places {
+            for keys in ["x", "enter x", "shift-enter x", "backspace x", "delete x"] {
+                page.select(at..at);
+                page.press(keys);
+                let text = page.text();
+                let head = page.selection().head;
+                let shown = page.update(|editor, _| {
+                    let view = editor.view(0).unwrap();
+                    let place = view.screen_position(head.offset);
+                    view.blocks()[place.block].text[..place.offset].to_owned()
+                });
+                assert!(shown.ends_with('x'), "{keys} at {at} gives {text:?}");
+                let cursor = page.cursor();
+                let is_in_row = page.rows().into_iter().any(|(text, row)| {
+                    text.contains('x') && row.contains(&(cursor.center() - point(px(1.), px(0.))))
+                });
+                assert!(is_in_row, "{keys} at {at} gives {text:?}");
+                for _ in 0..4 {
+                    if page.text() != EVERY_KIND {
+                        page.press("cmd-z");
                     }
-                    assert_eq!(page.text(), EVERY_KIND, "{keys} at {at}");
                 }
+                assert_eq!(page.text(), EVERY_KIND, "{keys} at {at}");
             }
         }
     }
@@ -1229,7 +1188,7 @@ fn check_every_text_has_rows(page: &mut Page, name: &str) {
         let view = editor.view(0).unwrap();
         let mut shown = Vec::new();
         for placed in &frame.pieces {
-            let geometry = placed.geometry(editor.layout.as_ref());
+            let geometry = placed.geometry(&editor.layout);
             let geometry = geometry.unwrap_or_else(|| panic!("{name:?} has no geometry"));
             let mut cells = HashSet::new();
             for leaf in &placed.piece.leaves {
@@ -1271,13 +1230,11 @@ fn check_every_text_has_rows(page: &mut Page, name: &str) {
 
 #[test]
 fn every_text_has_rows_and_every_place_a_cursor() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            eprintln!("{layout:?}, {mode:?}");
-            for draft in ODD_DRAFTS {
-                let mut page = Page::open(draft, mode, layout, WINDOW);
-                check_every_text_has_rows(&mut page, draft);
-            }
+    for mode in MODES {
+        eprintln!("{mode:?}");
+        for draft in ODD_DRAFTS {
+            let mut page = Page::open(draft, mode, WINDOW);
+            check_every_text_has_rows(&mut page, draft);
         }
     }
 }
@@ -1285,18 +1242,16 @@ fn every_text_has_rows_and_every_place_a_cursor() {
 #[test]
 fn typing_a_pipe_anywhere_in_a_table_keeps_its_text() {
     let draft = "| a | b |\n|---|---|\n| x | y |\n";
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            eprintln!("{layout:?}, {mode:?}");
-            let mut page = Page::open(draft, mode, layout, WINDOW);
-            for offset in 0..=draft.len() {
-                page.select(offset..offset);
-                page.cx.simulate_input("|");
-                let text = page.text();
-                check_every_text_has_rows(&mut page, &text);
-                page.press("cmd-z");
-                assert_eq!(page.text(), draft);
-            }
+    for mode in MODES {
+        eprintln!("{mode:?}");
+        let mut page = Page::open(draft, mode, WINDOW);
+        for offset in 0..=draft.len() {
+            page.select(offset..offset);
+            page.cx.simulate_input("|");
+            let text = page.text();
+            check_every_text_has_rows(&mut page, &text);
+            page.press("cmd-z");
+            assert_eq!(page.text(), draft);
         }
     }
 }
@@ -1412,154 +1367,139 @@ fn a_screen_reader_can_move_the_cursor() {
 fn right_to_left_text_stays_on_the_page() {
     let words = "המנורה דלקה על השולחן ואיש לא הביט בה עד שהגשם פסק ";
     let mixed = "The sign over the door said ".to_owned() + &words.repeat(3) + "and then more. ";
-    for layout in LayoutKind::ALL {
-        for draft in [words.repeat(8), mixed.repeat(2)] {
-            let draft = draft.trim_end().to_owned() + "\n\nAfter\n";
-            let mut page = Page::open(&draft, ViewMode::Hidden, layout, WINDOW);
-            let tokens = Tokens::light();
-            let left = (WINDOW.width - tokens.column_width) / 2. - px(2.);
-            let right = WINDOW.width - left;
-            let letters = page.letters();
-            // Spaces between Hebrew words are painted like letters.
-            let count = draft.split_whitespace().flat_map(str::chars).count();
-            assert!(
-                letters.len() >= count,
-                "{layout:?} doesn't paint every letter"
-            );
-            for letter in letters {
-                let inside = letter.left().0 >= left.as_f32() * 2.
-                    && letter.right().0 <= right.as_f32() * 2.;
-                assert!(inside, "{layout:?} paints a letter at {letter:?}");
-            }
-            let rows = page.rows();
-            // GPUI wraps right-to-left text in the order it's drawn and has one cursor place for all
-            // of it, so `editor_host` can't say where these rows are.
-            if layout == LayoutKind::Own {
-                assert!(rows.len() >= 6, "there are {} rows", rows.len());
-                for (text, row) in &rows {
-                    assert!(row.size.width <= tokens.column_width, "{text:?}");
-                }
-            }
-            let text: String = rows.into_iter().map(|(text, _)| text).collect();
-            assert_eq!(text, draft.replace('\n', ""));
+    for draft in [words.repeat(8), mixed.repeat(2)] {
+        let draft = draft.trim_end().to_owned() + "\n\nAfter\n";
+        let mut page = Page::open(&draft, ViewMode::Hidden, WINDOW);
+        let tokens = Tokens::light();
+        let left = (WINDOW.width - tokens.column_width) / 2. - px(2.);
+        let right = WINDOW.width - left;
+        let letters = page.letters();
+        // Spaces between Hebrew words are painted like letters.
+        let count = draft.split_whitespace().flat_map(str::chars).count();
+        assert!(letters.len() >= count, "some letters aren't painted");
+        for letter in letters {
+            let inside =
+                letter.left().0 >= left.as_f32() * 2. && letter.right().0 <= right.as_f32() * 2.;
+            assert!(inside, "a letter is painted at {letter:?}");
         }
+        let rows = page.rows();
+        assert!(rows.len() >= 6, "there are {} rows", rows.len());
+        for (text, row) in &rows {
+            assert!(row.size.width <= tokens.column_width, "{text:?}");
+        }
+        let text: String = rows.into_iter().map(|(text, _)| text).collect();
+        assert_eq!(text, draft.replace('\n', ""));
     }
 }
 
 #[test]
 fn unfinished_text_can_replace_a_selection() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            eprintln!("{layout:?}, {mode:?}");
-            for (draft, start, end, expected) in [
-                ("one two three\n", "two", " three", "one 日本 three\n"),
-                ("one two\n\nthree four\n", "two", " four", "one 日本 four\n"),
-            ] {
-                let mut page = Page::open(draft, mode, layout, WINDOW);
-                let passage = Passage {
-                    section: 0,
-                    range: 2..draft.len() - 3,
-                    look: PassageLook::Tint,
-                };
-                let passages = vec![passage];
-                page.update(|editor, cx| editor.set_passages(passages.clone(), cx));
-                let range = draft.find(start).unwrap()..draft.find(end).unwrap();
-                page.select(range.clone());
-                let selection = page.selection();
-                page.compose("に");
-                page.compose("にほ");
-                assert_eq!(page.text(), draft, "the draft changed too soon");
-                let shown: String = page.rows().into_iter().map(|(text, _)| text).collect();
-                assert_eq!(shown, expected.trim().replace("日本", "にほ"));
+    for mode in MODES {
+        eprintln!("{mode:?}");
+        for (draft, start, end, expected) in [
+            ("one two three\n", "two", " three", "one 日本 three\n"),
+            ("one two\n\nthree four\n", "two", " four", "one 日本 four\n"),
+        ] {
+            let mut page = Page::open(draft, mode, WINDOW);
+            let passage = Passage {
+                section: 0,
+                range: 2..draft.len() - 3,
+                look: PassageLook::Tint,
+            };
+            let passages = vec![passage];
+            page.update(|editor, cx| editor.set_passages(passages.clone(), cx));
+            let range = draft.find(start).unwrap()..draft.find(end).unwrap();
+            page.select(range.clone());
+            let selection = page.selection();
+            page.compose("に");
+            page.compose("にほ");
+            assert_eq!(page.text(), draft, "the draft changed too soon");
+            let shown: String = page.rows().into_iter().map(|(text, _)| text).collect();
+            assert_eq!(shown, expected.trim().replace("日本", "にほ"));
 
-                page.compose("");
-                assert_eq!(page.text(), draft, "giving up lost the selected text");
-                assert_eq!(page.selection(), selection);
-                assert_eq!(
-                    page.update(|editor, _| editor.passages().to_vec()),
-                    passages
-                );
+            page.compose("");
+            assert_eq!(page.text(), draft, "giving up lost the selected text");
+            assert_eq!(page.selection(), selection);
+            assert_eq!(
+                page.update(|editor, _| editor.passages().to_vec()),
+                passages
+            );
 
-                page.compose("にほ");
-                page.with_input(|editor, window, cx| {
-                    editor.replace_text_in_range(None, "日本", window, cx);
-                });
-                assert_eq!(page.text(), expected);
-                page.press("cmd-z");
-                assert_eq!(page.text(), draft, "one undo takes it back");
-                assert_eq!(page.selection(), selection);
-            }
+            page.compose("にほ");
+            page.with_input(|editor, window, cx| {
+                editor.replace_text_in_range(None, "日本", window, cx);
+            });
+            assert_eq!(page.text(), expected);
+            page.press("cmd-z");
+            assert_eq!(page.text(), draft, "one undo takes it back");
+            assert_eq!(page.selection(), selection);
         }
     }
 }
 
 #[test]
 fn giving_up_brings_back_the_page_from_before() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            eprintln!("{layout:?}, {mode:?}");
-            let mut page = Page::open(&sample::DRAFT.repeat(3), mode, layout, WINDOW);
-            let text = page.text();
-            let (end, _) = text.match_indices("Nobody minded").nth(1).unwrap();
-            page.select(10..end);
-            page.scroll(px(-300.));
-            let seen = |page: &mut Page| {
-                let mut rows = page.rows();
-                rows.retain(|(_, row)| row.bottom() > px(0.) && row.top() < WINDOW.height);
-                rows
-            };
-            let before = seen(&mut page);
-            page.compose("に");
-            assert_ne!(seen(&mut page), before);
-            page.compose("");
-            let after = seen(&mut page);
-            assert_eq!(after.len(), before.len());
-            for ((text, row), (text_before, row_before)) in after.iter().zip(&before) {
-                assert_eq!(text, text_before);
-                assert!(close(row.top(), row_before.top()), "{text:?} moved");
-            }
+    for mode in MODES {
+        eprintln!("{mode:?}");
+        let mut page = Page::open(&sample::DRAFT.repeat(3), mode, WINDOW);
+        let text = page.text();
+        let (end, _) = text.match_indices("Nobody minded").nth(1).unwrap();
+        page.select(10..end);
+        page.scroll(px(-300.));
+        let seen = |page: &mut Page| {
+            let mut rows = page.rows();
+            rows.retain(|(_, row)| row.bottom() > px(0.) && row.top() < WINDOW.height);
+            rows
+        };
+        let before = seen(&mut page);
+        page.compose("に");
+        assert_ne!(seen(&mut page), before);
+        page.compose("");
+        let after = seen(&mut page);
+        assert_eq!(after.len(), before.len());
+        for ((text, row), (text_before, row_before)) in after.iter().zip(&before) {
+            assert_eq!(text, text_before);
+            assert!(close(row.top(), row_before.top()), "{text:?} moved");
         }
     }
 }
 
 #[test]
 fn passages_can_change_while_text_is_unfinished() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            eprintln!("{layout:?}, {mode:?}");
-            let tint = Tokens::light().passage_tint;
-            let mut page = Page::open("one two three four\n", mode, layout, WINDOW);
-            let passages = vec![Passage {
-                section: 0,
-                range: 8..13,
-                look: PassageLook::Tint,
-            }];
-            let set_passages = |page: &mut Page, passages: &[Passage]| {
-                page.update(|editor, cx| editor.set_passages(passages.to_vec(), cx));
-            };
-            set_passages(&mut page, &passages);
-            let tinted = page.painted(tint);
-            assert_eq!(tinted.len(), 1);
-            set_passages(&mut page, &[]);
+    for mode in MODES {
+        eprintln!("{mode:?}");
+        let tint = Tokens::light().passage_tint;
+        let mut page = Page::open("one two three four\n", mode, WINDOW);
+        let passages = vec![Passage {
+            section: 0,
+            range: 8..13,
+            look: PassageLook::Tint,
+        }];
+        let set_passages = |page: &mut Page, passages: &[Passage]| {
+            page.update(|editor, cx| editor.set_passages(passages.to_vec(), cx));
+        };
+        set_passages(&mut page, &passages);
+        let tinted = page.painted(tint);
+        assert_eq!(tinted.len(), 1);
+        set_passages(&mut page, &[]);
 
-            page.select(4..7);
-            page.compose("にほ");
-            set_passages(&mut page, &passages);
-            let tinted_with_unfinished = page.painted(tint);
-            page.compose("");
-            assert_eq!(page.painted(tint), tinted, "after giving up");
+        page.select(4..7);
+        page.compose("にほ");
+        set_passages(&mut page, &passages);
+        let tinted_with_unfinished = page.painted(tint);
+        page.compose("");
+        assert_eq!(page.painted(tint), tinted, "after giving up");
 
-            set_passages(&mut page, &[]);
-            page.compose("にほ");
-            set_passages(&mut page, &passages);
-            page.with_input(|editor, window, cx| {
-                editor.replace_text_in_range(None, "にほ", window, cx);
-            });
-            assert_eq!(page.text(), "one にほ three four\n");
-            let range = page.update(|editor, _| editor.passages()[0].range.clone());
-            assert_eq!(&page.text()[range], "three");
-            assert_eq!(page.painted(tint), tinted_with_unfinished);
-        }
+        set_passages(&mut page, &[]);
+        page.compose("にほ");
+        set_passages(&mut page, &passages);
+        page.with_input(|editor, window, cx| {
+            editor.replace_text_in_range(None, "にほ", window, cx);
+        });
+        assert_eq!(page.text(), "one にほ three four\n");
+        let range = page.update(|editor, _| editor.passages()[0].range.clone());
+        assert_eq!(&page.text()[range], "three");
+        assert_eq!(page.painted(tint), tinted_with_unfinished);
     }
 }
 
@@ -1579,25 +1519,23 @@ const UNFINISHED: [(&str, Range<usize>, &str); 2] = [
 
 #[test]
 fn an_input_method_can_point_past_unfinished_text() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            for (draft, selected, shown) in UNFINISHED {
-                eprintln!("{layout:?}, {mode:?}, {draft:?}");
-                let mut finished = Page::open(shown, mode, layout, WINDOW);
-                let mut page = Page::open(draft, mode, layout, WINDOW);
-                page.select(selected);
-                page.compose("にほ");
-                for (index, (offset, character)) in shown.char_indices().enumerate() {
-                    if character == '\n' {
-                        continue;
-                    }
-                    finished.select(offset..offset);
-                    let place = finished.cursor().center() + point(px(1.), px(0.));
-                    let found = page.with_input(|editor, window, cx| {
-                        editor.character_index_for_point(place, window, cx)
-                    });
-                    assert_eq!(found, Some(index), "{character} at {offset}");
+    for mode in MODES {
+        for (draft, selected, shown) in UNFINISHED {
+            eprintln!("{mode:?}, {draft:?}");
+            let mut finished = Page::open(shown, mode, WINDOW);
+            let mut page = Page::open(draft, mode, WINDOW);
+            page.select(selected);
+            page.compose("にほ");
+            for (index, (offset, character)) in shown.char_indices().enumerate() {
+                if character == '\n' {
+                    continue;
                 }
+                finished.select(offset..offset);
+                let place = finished.cursor().center() + point(px(1.), px(0.));
+                let found = page.with_input(|editor, window, cx| {
+                    editor.character_index_for_point(place, window, cx)
+                });
+                assert_eq!(found, Some(index), "{character} at {offset}");
             }
         }
     }
@@ -1605,37 +1543,35 @@ fn an_input_method_can_point_past_unfinished_text() {
 
 #[test]
 fn a_screen_reader_can_move_the_cursor_past_unfinished_text() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            for (draft, selected, shown) in UNFINISHED {
-                eprintln!("{layout:?}, {mode:?}, {draft:?}");
-                let row = shown.lines().next().unwrap();
-                for character_index in 0..=row.chars().count() {
-                    let mut page = Page::open(draft, mode, layout, WINDOW);
-                    page.cx.simulate_accessibility_activation();
-                    page.select(0..0);
-                    let start = page.update(|editor, _| {
-                        let runs = editor.text_runs.borrow();
-                        runs.selected_positions().unwrap().0
-                    });
-                    page.select(selected.clone());
-                    page.compose("にほ");
-                    let position = TextPosition {
-                        character_index,
-                        ..start
-                    };
-                    let selection = TextSelection {
-                        anchor: position,
-                        focus: position,
-                    };
-                    page.update(|editor, cx| {
-                        let data = ActionData::SetTextSelection(selection);
-                        editor.on_accessible_selection(Some(&data), cx);
-                    });
-                    assert_eq!(page.text(), shown);
-                    let offset: usize = row.chars().take(character_index).map(char::len_utf8).sum();
-                    assert_eq!(page.selection().head.offset, offset);
-                }
+    for mode in MODES {
+        for (draft, selected, shown) in UNFINISHED {
+            eprintln!("{mode:?}, {draft:?}");
+            let row = shown.lines().next().unwrap();
+            for character_index in 0..=row.chars().count() {
+                let mut page = Page::open(draft, mode, WINDOW);
+                page.cx.simulate_accessibility_activation();
+                page.select(0..0);
+                let start = page.update(|editor, _| {
+                    let runs = editor.text_runs.borrow();
+                    runs.selected_positions().unwrap().0
+                });
+                page.select(selected.clone());
+                page.compose("にほ");
+                let position = TextPosition {
+                    character_index,
+                    ..start
+                };
+                let selection = TextSelection {
+                    anchor: position,
+                    focus: position,
+                };
+                page.update(|editor, cx| {
+                    let data = ActionData::SetTextSelection(selection);
+                    editor.on_accessible_selection(Some(&data), cx);
+                });
+                assert_eq!(page.text(), shown);
+                let offset: usize = row.chars().take(character_index).map(char::len_utf8).sum();
+                assert_eq!(page.selection().head.offset, offset);
             }
         }
     }
@@ -1643,157 +1579,146 @@ fn a_screen_reader_can_move_the_cursor_past_unfinished_text() {
 
 #[test]
 fn input_methods_count_utf16_units() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            let draft = "Before\n\n🔧 and 𠮷 é then\n";
-            let mut page = Page::open(draft, mode, layout, WINDOW);
-            for (words, units) in [("🔧", 0), (" and", 2), ("𠮷", 7), (" é", 9), ("then", 12)]
-            {
-                page.go_to(words);
-                let cursor = page.cursor();
-                let head = page.selection().head;
-                page.with_input(|editor, window, cx| {
-                    let selected = editor.selected_text_range(false, window, cx).unwrap();
-                    assert_eq!(selected.range, units..units, "{words}");
-                    let length = words.encode_utf16().count();
-                    let mut adjusted = None;
-                    let range = units..units + length;
-                    let text = editor.text_for_range(range.clone(), &mut adjusted, window, cx);
-                    assert_eq!(text.as_deref(), Some(words));
-                    let bounds = editor.bounds_for_range(range, Bounds::default(), window, cx);
-                    assert!(close(bounds.unwrap().left(), cursor.left()), "{words}");
-                    let place = cursor.center() + point(px(1.), px(0.));
-                    let index = editor.character_index_for_point(place, window, cx);
-                    assert_eq!(index, Some(units), "{words}");
-                    let range = Some(units..units);
-                    editor.replace_text_in_range(range, "x", window, cx);
-                });
-                let expected = [&draft[..head.offset], "x", &draft[head.offset..]].concat();
-                assert_eq!(page.text(), expected);
-                page.press("cmd-z");
-            }
-
-            page.go_to("then");
+    for mode in MODES {
+        let draft = "Before\n\n🔧 and 𠮷 é then\n";
+        let mut page = Page::open(draft, mode, WINDOW);
+        for (words, units) in [("🔧", 0), (" and", 2), ("𠮷", 7), (" é", 9), ("then", 12)] {
+            page.go_to(words);
+            let cursor = page.cursor();
+            let head = page.selection().head;
             page.with_input(|editor, window, cx| {
-                editor.replace_and_mark_text_in_range(None, "𠮷も", Some(2..3), window, cx);
-                let marked = editor.marked_text_range(window, cx);
-                assert_eq!(marked, Some(12..15));
                 let selected = editor.selected_text_range(false, window, cx).unwrap();
-                assert_eq!(selected.range, 14..15);
+                assert_eq!(selected.range, units..units, "{words}");
+                let length = words.encode_utf16().count();
+                let mut adjusted = None;
+                let range = units..units + length;
+                let text = editor.text_for_range(range.clone(), &mut adjusted, window, cx);
+                assert_eq!(text.as_deref(), Some(words));
+                let bounds = editor.bounds_for_range(range, Bounds::default(), window, cx);
+                assert!(close(bounds.unwrap().left(), cursor.left()), "{words}");
+                let place = cursor.center() + point(px(1.), px(0.));
+                let index = editor.character_index_for_point(place, window, cx);
+                assert_eq!(index, Some(units), "{words}");
+                let range = Some(units..units);
+                editor.replace_text_in_range(range, "x", window, cx);
             });
+            let expected = [&draft[..head.offset], "x", &draft[head.offset..]].concat();
+            assert_eq!(page.text(), expected);
+            page.press("cmd-z");
         }
+
+        page.go_to("then");
+        page.with_input(|editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, "𠮷も", Some(2..3), window, cx);
+            let marked = editor.marked_text_range(window, cx);
+            assert_eq!(marked, Some(12..15));
+            let selected = editor.selected_text_range(false, window, cx).unwrap();
+            assert_eq!(selected.range, 14..15);
+        });
     }
 }
 
 #[test]
 fn a_passage_never_starts_inside_a_character() {
-    for layout in LayoutKind::ALL {
-        for (selected, typed, expected) in [
-            ("あ", "も", "もいう"),
-            ("い", "も", "あもう"),
-            ("う", "ぅ", "あいぅ"),
-            ("あいう", "も", "も"),
-            ("あ", "もも", "ももいう"),
-            ("い", "もも", "あももう"),
-            ("う", "もも", "あいもも"),
-            ("あ", "Â", "Âいう"),
-            ("う", "Æ", "あいÆ"),
-            ("あ", "", "いう"),
-            ("い", "", "あう"),
-        ] {
-            let draft = "xあいう y\n";
-            let mut page = Page::open(draft, ViewMode::Hidden, layout, WINDOW);
-            let start = draft.find('あ').unwrap();
-            let passage = Passage {
-                section: 0,
-                range: start..start + "あいう".len(),
-                look: PassageLook::Tint,
-            };
-            page.update(|editor, cx| editor.set_passages(vec![passage], cx));
-            let start = draft.find(selected).unwrap();
-            let end = start + selected.len();
-            if typed.is_empty() {
-                page.select(end..end);
-                page.press("backspace");
-            } else {
-                page.select(start..end);
-                page.with_input(|editor, window, cx| {
-                    editor.replace_text_in_range(None, typed, window, cx);
-                });
-            }
-            let text = page.text();
-            assert_eq!(text, draft.replace(selected, typed));
-            let passages = page.update(|editor, _| editor.passages().to_vec());
-            let words = passages.iter().map(|it| text.get(it.range.clone()));
-            let words: Option<String> = words.collect();
-            assert_eq!(words.as_deref(), Some(expected), "{selected} to {typed}");
+    for (selected, typed, expected) in [
+        ("あ", "も", "もいう"),
+        ("い", "も", "あもう"),
+        ("う", "ぅ", "あいぅ"),
+        ("あいう", "も", "も"),
+        ("あ", "もも", "ももいう"),
+        ("い", "もも", "あももう"),
+        ("う", "もも", "あいもも"),
+        ("あ", "Â", "Âいう"),
+        ("う", "Æ", "あいÆ"),
+        ("あ", "", "いう"),
+        ("い", "", "あう"),
+    ] {
+        let draft = "xあいう y\n";
+        let mut page = Page::open(draft, ViewMode::Hidden, WINDOW);
+        let start = draft.find('あ').unwrap();
+        let passage = Passage {
+            section: 0,
+            range: start..start + "あいう".len(),
+            look: PassageLook::Tint,
+        };
+        page.update(|editor, cx| editor.set_passages(vec![passage], cx));
+        let start = draft.find(selected).unwrap();
+        let end = start + selected.len();
+        if typed.is_empty() {
+            page.select(end..end);
+            page.press("backspace");
+        } else {
+            page.select(start..end);
+            page.with_input(|editor, window, cx| {
+                editor.replace_text_in_range(None, typed, window, cx);
+            });
         }
+        let text = page.text();
+        assert_eq!(text, draft.replace(selected, typed));
+        let passages = page.update(|editor, _| editor.passages().to_vec());
+        let words = passages.iter().map(|it| text.get(it.range.clone()));
+        let words: Option<String> = words.collect();
+        assert_eq!(words.as_deref(), Some(expected), "{selected} to {typed}");
     }
 }
 
 #[test]
 fn an_edit_moves_only_the_passages_of_its_section() {
-    for layout in LayoutKind::ALL {
-        let mut page = Page::open("", ViewMode::Hidden, layout, WINDOW);
-        let passage = |section, range| Passage {
-            section,
-            range,
-            look: PassageLook::Tint,
-        };
-        page.update(|editor, cx| {
-            let pictures = editor.pictures.clone();
-            let document = Document::new(["One two\n", "Three four\n"]);
-            let mode = ViewMode::Hidden;
-            *editor = Editor::new(document, mode, layout, Tokens::light(), pictures, cx);
-            editor.set_passages(vec![passage(0, 4..7), passage(1, 6..10)], cx);
-            editor.run(&Command::Type("Now ".into()), cx);
-        });
-        let passages = page.update(|editor, _| editor.passages().to_vec());
-        assert_eq!(passages, [passage(0, 8..11), passage(1, 6..10)]);
-    }
+    let mut page = Page::open("", ViewMode::Hidden, WINDOW);
+    let passage = |section, range| Passage {
+        section,
+        range,
+        look: PassageLook::Tint,
+    };
+    page.update(|editor, cx| {
+        let pictures = editor.pictures.clone();
+        let document = Document::new(["One two\n", "Three four\n"]);
+        let mode = ViewMode::Hidden;
+        *editor = Editor::new(document, mode, Tokens::light(), pictures, cx);
+        editor.set_passages(vec![passage(0, 4..7), passage(1, 6..10)], cx);
+        editor.run(&Command::Type("Now ".into()), cx);
+    });
+    let passages = page.update(|editor, _| editor.passages().to_vec());
+    assert_eq!(passages, [passage(0, 8..11), passage(1, 6..10)]);
 }
 
 #[test]
 fn an_edit_that_fails_says_so() {
-    for layout in LayoutKind::ALL {
-        let mut page = Page::open("One\n", ViewMode::Hidden, layout, WINDOW);
-        let problems = page.problems();
-        page.select(40..40);
-        page.press("x");
-        assert_eq!(page.text(), "One\n");
-        let problems = problems.borrow();
-        assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("CannotEdit"), "{problems:?}");
-    }
+    let mut page = Page::open("One\n", ViewMode::Hidden, WINDOW);
+    let problems = page.problems();
+    page.select(40..40);
+    page.press("x");
+    assert_eq!(page.text(), "One\n");
+    let problems = problems.borrow();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].starts_with("CannotEdit"), "{problems:?}");
 }
 
 #[test]
 fn the_first_row_keeps_its_margin() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            for draft in [sample::DRAFT.repeat(3), "One line\n\n".repeat(90)] {
-                let window = size(px(760.), px(600.));
-                let mut page = Page::open(&draft, mode, layout, window);
-                let margin = Tokens::light().page_margin;
-                let mut check = |keys: &str| {
-                    page.press(keys);
-                    let top = page.rows()[0].1.top();
-                    assert_eq!(top, margin, "{layout:?}, {mode:?}, after {keys:?}");
-                };
-                check("");
-                check("right");
-                check("down");
-                page.scroll(px(-3000.));
-                page.scroll(px(9000.));
-                assert_eq!(page.rows()[0].1.top(), margin, "after scrolling");
-                for _ in 0..30 {
-                    page.press("down");
-                }
-                for _ in 0..60 {
-                    page.press("up");
-                }
-                assert_eq!(page.rows()[0].1.top(), margin, "after coming back");
+    for mode in MODES {
+        for draft in [sample::DRAFT.repeat(3), "One line\n\n".repeat(90)] {
+            let window = size(px(760.), px(600.));
+            let mut page = Page::open(&draft, mode, window);
+            let margin = Tokens::light().page_margin;
+            let mut check = |keys: &str| {
+                page.press(keys);
+                let top = page.rows()[0].1.top();
+                assert_eq!(top, margin, "{mode:?}, after {keys:?}");
+            };
+            check("");
+            check("right");
+            check("down");
+            page.scroll(px(-3000.));
+            page.scroll(px(9000.));
+            assert_eq!(page.rows()[0].1.top(), margin, "after scrolling");
+            for _ in 0..30 {
+                page.press("down");
             }
+            for _ in 0..60 {
+                page.press("up");
+            }
+            assert_eq!(page.rows()[0].1.top(), margin, "after coming back");
         }
     }
 }
@@ -1801,12 +1726,12 @@ fn the_first_row_keeps_its_margin() {
 #[test]
 fn a_new_width_lays_the_page_out_again() {
     Page::each(|page| {
-        let (layout, mode) = page.kind;
+        let mode = page.mode;
         for width in [px(480.), px(620.), WINDOW.width] {
             let window = size(width, WINDOW.height);
             page.cx.simulate_resize(window);
             page.cx.run_until_parked();
-            let mut new = Page::open(sample::DRAFT, mode, layout, window);
+            let mut new = Page::open(sample::DRAFT, mode, window);
             assert_eq!(page.rows(), new.rows(), "{width}");
             assert_eq!(page.letters(), new.letters(), "{width}");
         }
@@ -1815,61 +1740,58 @@ fn a_new_width_lays_the_page_out_again() {
 
 #[test]
 fn lines_and_raised_numbers_are_drawn() {
-    for layout in LayoutKind::ALL {
-        let tokens = Tokens::light();
-        let draft = "One ~~two~~ three[^1]\n\n***\n\n[^1]: Four\n";
-        let mut page = Page::open(draft, ViewMode::Hidden, layout, WINDOW);
+    let tokens = Tokens::light();
+    let draft = "One ~~two~~ three[^1]\n\n***\n\n[^1]: Four\n";
+    let mut page = Page::open(draft, ViewMode::Hidden, WINDOW);
 
-        let rule = page.painted(tokens.line);
-        assert_eq!(rule.len(), 1, "{layout:?} draws one scene break");
-        assert!(close(rule[0].size.width, tokens.column_width));
-        let rows = page.rows();
-        let row = rows.iter().find(|(text, _)| text == "One two three1");
-        let row = row.unwrap().1;
-        assert!(rule[0].top() > row.bottom());
+    let rule = page.painted(tokens.line);
+    assert_eq!(rule.len(), 1, "one scene break is drawn");
+    assert!(close(rule[0].size.width, tokens.column_width));
+    let rows = page.rows();
+    let row = rows.iter().find(|(text, _)| text == "One two three1");
+    let row = row.unwrap().1;
+    assert!(rule[0].top() > row.bottom());
 
-        page.go_to("~~ three");
-        let end = page.cursor();
-        page.go_to("two");
-        let start = page.cursor();
-        let lines = page.lines(tokens.text);
-        assert_eq!(lines.len(), 1, "{layout:?} draws one line through text");
-        assert!(close(lines[0].left(), start.left()));
-        assert!(close(lines[0].right(), end.left()));
-        let middle = start.center().y;
-        assert!((lines[0].top() - middle).abs() < px(5.));
+    page.go_to("~~ three");
+    let end = page.cursor();
+    page.go_to("two");
+    let start = page.cursor();
+    let lines = page.lines(tokens.text);
+    assert_eq!(lines.len(), 1, "one line is drawn through text");
+    assert!(close(lines[0].left(), start.left()));
+    assert!(close(lines[0].right(), end.left()));
+    let middle = start.center().y;
+    assert!((lines[0].top() - middle).abs() < px(5.));
 
-        let is_in_row = |letter: &&Bounds<ScaledPixels>| {
-            letter.top().0 > row.top().as_f32() * 2.
-                && letter.bottom().0 < row.bottom().as_f32() * 2.
-        };
-        let letters = page.letters();
-        let in_row: Vec<_> = letters.iter().filter(is_in_row).collect();
-        let last = in_row.iter().max_by_key(|letter| letter.left()).unwrap();
-        let first = in_row.iter().min_by_key(|letter| letter.left()).unwrap();
-        assert!(last.size.height < first.size.height);
-        assert!(
-            last.bottom().0 < first.bottom().0 - 8.,
-            "{layout:?} doesn't raise the number"
-        );
+    let is_in_row = |letter: &&Bounds<ScaledPixels>| {
+        letter.top().0 > row.top().as_f32() * 2. && letter.bottom().0 < row.bottom().as_f32() * 2.
+    };
+    let letters = page.letters();
+    let in_row: Vec<_> = letters.iter().filter(is_in_row).collect();
+    let last = in_row.iter().max_by_key(|letter| letter.left()).unwrap();
+    let first = in_row.iter().min_by_key(|letter| letter.left()).unwrap();
+    assert!(last.size.height < first.size.height);
+    assert!(
+        last.bottom().0 < first.bottom().0 - 8.,
+        "the number isn't raised"
+    );
 
-        page.go_to("three");
-        page.with_input(|editor, window, cx| {
-            editor.replace_and_mark_text_in_range(None, "にほん", None, window, cx);
-        });
-        let line = *page
-            .lines(tokens.text)
-            .iter()
-            .max_by_key(|line| line.top())
-            .unwrap();
-        let end = page.cursor();
-        assert!(
-            close(line.right(), end.left()),
-            "{layout:?} underlines unfinished text"
-        );
-        assert!(line.size.width > px(40.));
-        assert!(line.top() > end.center().y && line.bottom() <= row.bottom());
-    }
+    page.go_to("three");
+    page.with_input(|editor, window, cx| {
+        editor.replace_and_mark_text_in_range(None, "にほん", None, window, cx);
+    });
+    let line = *page
+        .lines(tokens.text)
+        .iter()
+        .max_by_key(|line| line.top())
+        .unwrap();
+    let end = page.cursor();
+    assert!(
+        close(line.right(), end.left()),
+        "unfinished text is underlined"
+    );
+    assert!(line.size.width > px(40.));
+    assert!(line.top() > end.center().y && line.bottom() <= row.bottom());
 }
 
 /// How much a pixel's color can differ before it counts as another color.
@@ -1885,46 +1807,44 @@ const PIXEL_TOLERANCE: usize = 100;
 
 #[test]
 fn looks_the_same_as_its_screenshots() {
-    for layout in LayoutKind::ALL {
-        for mode in MODES {
-            let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
-            let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
-                gpui_platform::current_headless_renderer()
-            });
-            let window = cx
-                .open_window(WINDOW, |window, cx| {
-                    let editor = cx.new(|cx| new_editor(sample::DRAFT, mode, layout, cx));
-                    window.focus(&editor.focus_handle(cx), cx);
-                    editor
-                })
-                .unwrap();
-            cx.run_until_parked();
-            let screenshot = cx.capture_screenshot(window.into()).unwrap();
+    for mode in MODES {
+        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+            gpui_platform::current_headless_renderer()
+        });
+        let window = cx
+            .open_window(WINDOW, |window, cx| {
+                let editor = cx.new(|cx| new_editor(sample::DRAFT, mode, cx));
+                window.focus(&editor.focus_handle(cx), cx);
+                editor
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let screenshot = cx.capture_screenshot(window.into()).unwrap();
 
-            let name = format!("{layout:?}-{mode:?}.png");
-            let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
-            let expected = folder.join(&name);
-            if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
-                std::fs::create_dir_all(&folder).unwrap();
-                screenshot.save(&expected).unwrap();
-            }
-            let expected = image::open(&expected).unwrap().into_rgba8();
-            assert_eq!(screenshot.dimensions(), expected.dimensions(), "{name}");
-            let is_different = |(x, y): (u32, u32)| {
-                let channels = screenshot.get_pixel(x, y).0;
-                let mut channels = channels.iter().zip(expected.get_pixel(x, y).0);
-                channels.any(|(channel, expected)| channel.abs_diff(expected) > COLOR_TOLERANCE)
-            };
-            let (width, height) = screenshot.dimensions();
-            let mut different = HashMap::new();
-            for place in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
-                if is_different(place) {
-                    let square = (place.0 / SQUARE, place.1 / SQUARE);
-                    *different.entry(square).or_insert(0) += 1;
-                }
-            }
-            different.retain(|_, count| *count > PIXEL_TOLERANCE);
-            assert!(different.is_empty(), "{name} is different in {different:?}");
+        let name = format!("{mode:?}.png");
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
+        let expected = folder.join(&name);
+        if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
+            std::fs::create_dir_all(&folder).unwrap();
+            screenshot.save(&expected).unwrap();
         }
+        let expected = image::open(&expected).unwrap().into_rgba8();
+        assert_eq!(screenshot.dimensions(), expected.dimensions(), "{name}");
+        let is_different = |(x, y): (u32, u32)| {
+            let channels = screenshot.get_pixel(x, y).0;
+            let mut channels = channels.iter().zip(expected.get_pixel(x, y).0);
+            channels.any(|(channel, expected)| channel.abs_diff(expected) > COLOR_TOLERANCE)
+        };
+        let (width, height) = screenshot.dimensions();
+        let mut different = HashMap::new();
+        for place in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+            if is_different(place) {
+                let square = (place.0 / SQUARE, place.1 / SQUARE);
+                *different.entry(square).or_insert(0) += 1;
+            }
+        }
+        different.retain(|_, count| *count > PIXEL_TOLERANCE);
+        assert!(different.is_empty(), "{name} is different in {different:?}");
     }
 }

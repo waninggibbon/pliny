@@ -8,9 +8,9 @@ use pliny_doc::{
 
 use crate::tokens::Tokens;
 
-/// What a layout lays out at once: a block of text, or a whole table.
+/// What the layout lays out at once: a block of text, or a whole table.
 ///
-/// Two pieces that are equal look the same, so a layout can use its work again. A piece doesn't
+/// Two pieces that are equal look the same, so the layout can use its work again. A piece doesn't
 /// know where in the document it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {

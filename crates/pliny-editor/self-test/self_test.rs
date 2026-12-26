@@ -5,8 +5,8 @@
 //! cargo run --release --package=pliny-editor --features=self-test --bin=self-test
 //! ```
 //!
-//! It opens windows for about three minutes, and doesn't take the keyboard from the app in front.
-//! The screen has to be unlocked, and nothing may cover the windows. The end says how much
+//! It opens windows for about a minute and a half, and doesn't take the keyboard from the app in
+//! front. The screen has to be unlocked, and nothing may cover the windows. The end says how much
 //! passed.
 //!
 //! A letter's time starts just before the window gets the key event. It's compared with the limits
@@ -14,8 +14,8 @@
 //! on when the screen next changes. If macOS doesn't confirm that for every letter, the result is
 //! NOT TESTED.
 //!
-//! Arguments choose a part of it: `own` or `editor-host`, `hidden` or `faded`, `input` or
-//! `typing`, and `short`, `mixed`, `long` or `sections`.
+//! Arguments choose a part of it: `hidden` or `faded`, `input` or `typing`, and `short`,
+//! `mixed`, `long` or `sections`.
 
 #![cfg_attr(test, allow(clippy::disallowed_macros))]
 

@@ -66,8 +66,8 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.0.update(cx, |editor, cx| {
-            editor.lay_out(bounds, window, cx);
+        self.0.update(cx, |editor, _| {
+            editor.lay_out(bounds, window);
             if window.is_a11y_active() {
                 let runs = TextRuns::new(editor, window.scale_factor());
                 editor.text_runs.replace(runs);
@@ -99,10 +99,10 @@ impl Element for EditorElement {
 }
 
 impl Editor {
-    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         for attempt in 1..=ATTEMPTS {
             let placed = window.transact(|window| {
-                let frame = self.try_to_lay_out(bounds, window, cx);
+                let frame = self.try_to_lay_out(bounds, window);
                 match self.better_anchor(&frame, bounds) {
                     Some(anchor) if attempt < ATTEMPTS => Err(anchor),
                     _ => Ok(frame),
@@ -123,12 +123,7 @@ impl Editor {
 
     /// Lays out what fits in the editor, and at least one piece past each edge, so that the
     /// cursor can move there.
-    fn try_to_lay_out(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Frame {
+    fn try_to_lay_out(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Frame {
         self.layout.start_frame();
         let mut pieces = Vec::new();
         let Some(first) = self.piece_at(self.anchor.position) else {
@@ -137,7 +132,7 @@ impl Editor {
         let mut top = bounds.top() + self.anchor.top;
         let mut next = Some(first.clone());
         while let Some(piecing) = next {
-            let piece = self.place(&piecing, top, bounds, pieces.len(), window, cx);
+            let piece = self.place(&piecing, top, bounds, pieces.len(), window);
             let is_past_edge = top > bounds.bottom();
             top = piece.bottom();
             pieces.push(piece);
@@ -152,7 +147,7 @@ impl Editor {
         let mut next = self.piece_beside(&first, false);
         while let Some(piecing) = next {
             let slot = pieces.len() + above.len();
-            let mut piece = self.place(&piecing, bottom, bounds, slot, window, cx);
+            let mut piece = self.place(&piecing, bottom, bounds, slot, window);
             let is_past_edge = bottom < bounds.top();
             bottom -= piece.height;
             piece.origin.y = bottom;
@@ -166,7 +161,7 @@ impl Editor {
         above.reverse();
         above.append(&mut pieces);
         for piece in &above {
-            self.layout.prepaint(piece.slot, piece.origin, window, cx);
+            self.layout.prepaint(piece.slot, piece.origin);
         }
         Frame { pieces: above }
     }
@@ -177,8 +172,7 @@ impl Editor {
         top: Pixels,
         bounds: Bounds<Pixels>,
         slot: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        window: &Window,
     ) -> PlacedPiece {
         let mode = self.viewpoint.mode();
         let unfinished = self
@@ -206,7 +200,7 @@ impl Editor {
         let left = bounds.left() + (bounds.size.width - column) / 2.;
         let indent = tokens.indent * surroundings.levels as f32;
         let width = (column - indent).max(tokens.indent);
-        let mut height = self.layout.lay_out(&piece, width, window, cx);
+        let mut height = self.layout.lay_out(&piece, width, window);
         for picture in &surroundings.pictures {
             height += picture.size(width).height;
         }
@@ -295,7 +289,7 @@ impl Editor {
                     top: bounds.size.height / 3.,
                 });
             };
-            let layout = self.layout.as_ref();
+            let layout = &self.layout;
             let mut seen = frame.row_bounds(layout, cursor)?;
             if seen.size.height + margin * 2. > bounds.size.height {
                 seen = frame.cursor_bounds(layout, cursor, &self.tokens)?;
@@ -394,7 +388,7 @@ impl Editor {
                 }
             }
             self.paint_surroundings(piece, window, cx)?;
-            self.layout.paint(piece.slot, window, cx)?;
+            self.layout.paint(piece.slot, window)?;
         }
         for (piece, part) in underlines {
             let line_height = piece.piece.kind.line_height(&tokens);
@@ -443,7 +437,7 @@ impl Editor {
         } else {
             after
         };
-        piece.boxes(&(start..end), line_break_width, self.layout.as_ref())
+        piece.boxes(&(start..end), line_break_width, &self.layout)
     }
 
     fn paint_surroundings(
@@ -496,7 +490,7 @@ impl Editor {
 
     fn paint_unfinished_and_cursor(&mut self, frame: &Frame, window: &mut Window) {
         let tokens = self.tokens.clone();
-        let layout = self.layout.as_ref();
+        let layout = &self.layout;
         for piece in &frame.pieces {
             let Some(unfinished) = &piece.unfinished else {
                 continue;
@@ -516,7 +510,7 @@ impl Editor {
             return;
         }
         let place = self.cursor_place(selection.head, frame);
-        let layout = self.layout.as_ref();
+        let layout = &self.layout;
         let cursor = place.and_then(|place| frame.cursor_bounds(layout, place, &tokens));
         if let Some(mut cursor) = cursor {
             cursor.origin.x -= tokens.cursor_width / 2.;

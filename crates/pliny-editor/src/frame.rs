@@ -69,7 +69,7 @@ impl PlacedPiece {
         self.origin.y + self.height
     }
 
-    pub fn geometry<'a>(&self, layout: &'a dyn TextLayout) -> Option<&'a dyn Geometry> {
+    pub fn geometry<'a>(&self, layout: &'a TextLayout) -> Option<&'a Geometry> {
         layout.geometry(self.slot)
     }
 
@@ -124,7 +124,7 @@ impl PlacedPiece {
         &self,
         stretch: &Range<ScreenPosition>,
         line_break_width: Pixels,
-        layout: &dyn TextLayout,
+        layout: &TextLayout,
     ) -> Vec<Bounds<Pixels>> {
         let Some(geometry) = self.geometry(layout) else {
             return Vec::new();
@@ -137,7 +137,7 @@ impl PlacedPiece {
     pub fn unfinished_boxes(
         &self,
         unfinished: &Unfinished,
-        layout: &dyn TextLayout,
+        layout: &TextLayout,
     ) -> Vec<Bounds<Pixels>> {
         let start = unfinished.position;
         let end = ScreenPosition {
@@ -154,7 +154,7 @@ impl PlacedPiece {
         &self,
         stretch: &Range<ScreenPosition>,
         line_break_width: Pixels,
-        geometry: &dyn Geometry,
+        geometry: &Geometry,
     ) -> Vec<Bounds<Pixels>> {
         let from = (stretch.start.block, stretch.start.offset);
         let to = (stretch.end.block, stretch.end.offset);
@@ -201,7 +201,7 @@ impl Frame {
     /// `into_unfinished` says how far into unfinished text it is, in bytes.
     pub fn place(
         &self,
-        layout: &dyn TextLayout,
+        layout: &TextLayout,
         section: usize,
         screen: ScreenPosition,
         into_unfinished: usize,
@@ -234,7 +234,7 @@ impl Frame {
     pub fn screen_position(
         &self,
         place: Place,
-        layout: &dyn TextLayout,
+        layout: &TextLayout,
     ) -> Option<(usize, ScreenPosition, usize)> {
         let (piece, _, row) = self.row(layout, place)?;
         let leaf = piece.piece.leaves.get(row.leaf)?;
@@ -252,9 +252,9 @@ impl Frame {
 
     fn row<'a>(
         &'a self,
-        layout: &'a dyn TextLayout,
+        layout: &'a TextLayout,
         place: Place,
-    ) -> Option<(&'a PlacedPiece, &'a dyn Geometry, &'a Row)> {
+    ) -> Option<(&'a PlacedPiece, &'a Geometry, &'a Row)> {
         let piece = self.pieces.get(place.piece)?;
         let geometry = piece.geometry(layout)?;
         Some((piece, geometry, geometry.rows().get(place.row)?))
@@ -263,7 +263,7 @@ impl Frame {
     /// The box a cursor fills. It has no width.
     pub fn cursor_bounds(
         &self,
-        layout: &dyn TextLayout,
+        layout: &TextLayout,
         place: Place,
         tokens: &Tokens,
     ) -> Option<Bounds<Pixels>> {
@@ -282,13 +282,13 @@ impl Frame {
         Some(Bounds::new(corner, size(px(0.), height)))
     }
 
-    pub fn row_bounds(&self, layout: &dyn TextLayout, place: Place) -> Option<Bounds<Pixels>> {
+    pub fn row_bounds(&self, layout: &TextLayout, place: Place) -> Option<Bounds<Pixels>> {
         let (piece, _, row) = self.row(layout, place)?;
         Some(row.bounds + piece.origin)
     }
 
     /// Whether a place is at the end of a row that wraps.
-    pub fn is_at_wrap(&self, layout: &dyn TextLayout, place: Place) -> bool {
+    pub fn is_at_wrap(&self, layout: &TextLayout, place: Place) -> bool {
         let next = Place {
             row: place.row + 1,
             ..place
@@ -301,7 +301,7 @@ impl Frame {
         })
     }
 
-    pub fn row_end(&self, layout: &dyn TextLayout, place: Place, is_end: bool) -> Option<Place> {
+    pub fn row_end(&self, layout: &TextLayout, place: Place, is_end: bool) -> Option<Place> {
         let (_, _, row) = self.row(layout, place)?;
         let offset = if is_end {
             row.range.end
@@ -315,7 +315,7 @@ impl Frame {
     /// very start or end of the text.
     pub fn row_beside(
         &self,
-        layout: &dyn TextLayout,
+        layout: &TextLayout,
         place: Place,
         x: Pixels,
         is_down: bool,
@@ -359,7 +359,7 @@ impl Frame {
     /// Goes into the nearest cell of a table's row, or into the only leaf of another piece.
     fn enter(
         &self,
-        layout: &dyn TextLayout,
+        layout: &TextLayout,
         piece: usize,
         table_row: usize,
         x: Pixels,
@@ -388,7 +388,7 @@ impl Frame {
 
     fn closest_in_row(
         &self,
-        layout: &dyn TextLayout,
+        layout: &TextLayout,
         piece: usize,
         row: usize,
         x: Pixels,
@@ -399,7 +399,7 @@ impl Frame {
     }
 
     /// The place closest to a point in the window.
-    pub fn place_at(&self, layout: &dyn TextLayout, place: Point<Pixels>) -> Option<Place> {
+    pub fn place_at(&self, layout: &TextLayout, place: Point<Pixels>) -> Option<Place> {
         let pieces = self.pieces.iter().enumerate();
         let below = |piece: &PlacedPiece| distance(place.y, piece.origin.y..piece.bottom());
         let (index, piece) = pieces.min_by_key(|(_, piece)| below(piece))?;

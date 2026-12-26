@@ -8,15 +8,14 @@
 )]
 
 //! Opens the sample draft, or one for trying things out with `practice` as an argument.
-//! `editor-host` lays it out with GPUI Kit's `editor_host`, and `faded` shows the markdown symbols.
-//! Without them, it uses Pliny's own layout and hides the symbols. Nothing is saved.
+//! `faded` shows the markdown symbols, which are hidden without it. Nothing is saved.
 
 use anyhow::anyhow;
 use gpui::{
     App, AppContext as _, Focusable as _, KeyBinding, QuitMode, Task, WindowHandle, WindowOptions,
 };
 use pliny_doc::{Command, Document, ViewMode};
-use pliny_editor::{Editor, LayoutKind, Problem, RunCommand, Tokens};
+use pliny_editor::{Editor, Problem, RunCommand, Tokens};
 
 #[path = "../sample/sample.rs"]
 mod sample;
@@ -26,16 +25,11 @@ const PRACTICE: &str = include_str!("../sample/practice.md");
 #[derive(Clone, Copy)]
 struct Choices {
     draft: &'static str,
-    layout: LayoutKind,
     mode: ViewMode,
 }
 
 fn open_window(choices: Choices, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Editor>>> {
-    let Choices {
-        draft,
-        layout,
-        mode,
-    } = choices;
+    let Choices { draft, mode } = choices;
     let pictures = match sample::pictures(cx) {
         Ok(pictures) => pictures,
         Err(error) => return Task::ready(Err(error)),
@@ -46,10 +40,9 @@ fn open_window(choices: Choices, cx: &mut App) -> Task<anyhow::Result<WindowHand
         KeyBinding::new("cmd-2", RunCommand(Command::View(ViewMode::Faded)), None),
     ]);
     cx.open_window(WindowOptions::default(), move |window, cx| {
-        window.set_window_title(&format!("{layout:?}"));
         let editor = cx.new(|cx| {
             let document = Document::new([draft]);
-            let mut editor = Editor::new(document, mode, layout, Tokens::light(), pictures, cx);
+            let mut editor = Editor::new(document, mode, Tokens::light(), pictures, cx);
             if draft == sample::DRAFT {
                 editor.set_passages(sample::passages(), cx);
             }
@@ -68,15 +61,13 @@ fn open_window(choices: Choices, cx: &mut App) -> Task<anyhow::Result<WindowHand
 fn choices(arguments: impl Iterator<Item = String>) -> anyhow::Result<Choices> {
     let mut choices = Choices {
         draft: sample::DRAFT,
-        layout: LayoutKind::Own,
         mode: ViewMode::Hidden,
     };
     for argument in arguments {
         match argument.as_str() {
             "practice" => choices.draft = PRACTICE,
-            "editor-host" => choices.layout = LayoutKind::EditorHost,
             "faded" => choices.mode = ViewMode::Faded,
-            _ => return Err(anyhow!("{argument} isn't practice, editor-host or faded")),
+            _ => return Err(anyhow!("{argument} isn't practice or faded")),
         }
     }
     Ok(choices)
@@ -107,24 +98,12 @@ mod tests {
 
     #[gpui::test]
     async fn opens_the_example_window(cx: &mut TestAppContext) {
-        for (arguments, layout, mode, draft) in [
-            ("", LayoutKind::Own, ViewMode::Hidden, sample::DRAFT),
-            ("practice", LayoutKind::Own, ViewMode::Hidden, PRACTICE),
-            (
-                "editor-host practice",
-                LayoutKind::EditorHost,
-                ViewMode::Hidden,
-                PRACTICE,
-            ),
-            (
-                "practice faded editor-host",
-                LayoutKind::EditorHost,
-                ViewMode::Faded,
-                PRACTICE,
-            ),
+        for (arguments, mode, draft) in [
+            ("", ViewMode::Hidden, sample::DRAFT),
+            ("practice", ViewMode::Hidden, PRACTICE),
+            ("practice faded", ViewMode::Faded, PRACTICE),
         ] {
             let choices = choices(arguments.split_whitespace().map(str::to_owned)).unwrap();
-            assert_eq!(choices.layout, layout);
             let window = cx.update(|cx| open_window(choices, cx)).await.unwrap();
             window
                 .update(cx, |editor, _, _| {

@@ -15,7 +15,7 @@ use crate::{
     accessibility::TextRuns,
     editor_element::EditorElement,
     frame::{Anchor, Frame, Place},
-    layout::{LayoutKind, TextLayout},
+    layout::TextLayout,
     piece::{Pictures, Unfinished, piece_around},
     tokens::Tokens,
 };
@@ -93,7 +93,7 @@ pub struct Editor {
     pub(crate) passages: Vec<Passage>,
     pub(crate) tokens: Rc<Tokens>,
     pub(crate) pictures: Pictures,
-    pub(crate) layout: Box<dyn TextLayout>,
+    pub(crate) layout: TextLayout,
     pub(crate) focus: FocusHandle,
     pub(crate) anchor: Anchor,
     pub(crate) frame: Option<Frame>,
@@ -179,7 +179,6 @@ impl Editor {
     pub fn new(
         document: Document,
         mode: ViewMode,
-        layout: LayoutKind,
         tokens: Tokens,
         pictures: Pictures,
         cx: &mut Context<Self>,
@@ -193,7 +192,7 @@ impl Editor {
             chosen: selection,
             sections: Vec::new(),
             passages: Vec::new(),
-            layout: layout.build(&tokens, cx),
+            layout: TextLayout::new(tokens.clone()),
             tokens,
             pictures,
             focus: cx.focus_handle(),
@@ -367,7 +366,7 @@ impl Editor {
         let composition = self.composition.as_ref();
         let into_unfinished = composition.map_or(0, |composition| composition.selected.end);
         frame.place(
-            self.layout.as_ref(),
+            &self.layout,
             position.section,
             screen,
             into_unfinished,
@@ -501,7 +500,7 @@ impl Editor {
         };
         let head = self.viewpoint.selection().head;
         let target = self.cursor_place(head, &frame).and_then(|cursor| {
-            let layout = self.layout.as_ref();
+            let layout = &self.layout;
             let cursor_x = || Some(frame.cursor_bounds(layout, cursor, &self.tokens)?.left());
             let x = self.column_x.or_else(cursor_x)?;
             let is_vertical = matches!(movement.direction, Direction::Up | Direction::Down);
@@ -521,7 +520,7 @@ impl Editor {
 
     fn click(&mut self, place: Point<Pixels>, selects: bool, cx: &mut Context<Self>) {
         if let Some(frame) = self.frame.take() {
-            let target = frame.place_at(self.layout.as_ref(), place);
+            let target = frame.place_at(&self.layout, place);
             if let Some((head, is_at_row_end)) = self.position_in(target, &frame) {
                 self.move_head(head, selects, is_at_row_end, cx);
             }
@@ -533,7 +532,7 @@ impl Editor {
     /// a row that wraps.
     fn position_in(&mut self, place: Option<Place>, frame: &Frame) -> Option<(Position, bool)> {
         let place = place?;
-        let layout = self.layout.as_ref();
+        let layout = &self.layout;
         let is_at_row_end = frame.is_at_wrap(layout, place);
         let (section, screen, _) = frame.screen_position(place, layout)?;
         let offset = self.view(section)?.source_offset(screen)?;

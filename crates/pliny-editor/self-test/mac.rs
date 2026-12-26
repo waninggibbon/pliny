@@ -10,7 +10,7 @@ use gpui::{
     px, size,
 };
 use pliny_doc::{Command, Document, Outcome, Position, Selection, View, ViewMode, Viewpoint};
-use pliny_editor::{Editor, LayoutKind, Tokens};
+use pliny_editor::{Editor, Tokens};
 
 use crate::{native, sample};
 
@@ -77,13 +77,6 @@ const DRAFTS: [Draft; 4] = [
 
 pub fn run() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let layouts = choose(
-        LayoutKind::ALL.map(|layout| match layout {
-            LayoutKind::Own => ("own", layout),
-            LayoutKind::EditorHost => ("editor-host", layout),
-        }),
-        &arguments,
-    );
     let modes = choose(
         [("hidden", ViewMode::Hidden), ("faded", ViewMode::Faded)],
         &arguments,
@@ -118,22 +111,20 @@ pub fn run() -> anyhow::Result<()> {
                     println!("FAILED      {name}: {problem:#}");
                 }
             };
-            for (_, layout) in &layouts {
-                for (_, mode) in &modes {
-                    for (_, part) in &parts {
-                        let name = format!("{layout:?}, {mode:?}");
-                        match part {
-                            Part::Input => {
-                                let result = input_methods(*layout, *mode, cx).await;
-                                report(format!("{name}, input methods"), result);
-                                let result = screen_reader(*layout, *mode, cx).await;
-                                report(format!("{name}, screen reader"), result);
-                            }
-                            Part::Typing => {
-                                for (_, draft) in &drafts {
-                                    let result = typing(*layout, *mode, draft, cx).await;
-                                    report(format!("{name}, typing, {}", draft.name), result);
-                                }
+            for (_, mode) in &modes {
+                for (_, part) in &parts {
+                    let name = format!("{mode:?}");
+                    match part {
+                        Part::Input => {
+                            let result = input_methods(*mode, cx).await;
+                            report(format!("{name}, input methods"), result);
+                            let result = screen_reader(*mode, cx).await;
+                            report(format!("{name}, screen reader"), result);
+                        }
+                        Part::Typing => {
+                            for (_, draft) in &drafts {
+                                let result = typing(*mode, draft, cx).await;
+                                report(format!("{name}, typing, {}", draft.name), result);
                             }
                         }
                     }
@@ -217,7 +208,6 @@ impl Drop for TestWindow {
 impl TestWindow {
     /// Opens a window and waits until it shows.
     async fn open(
-        layout: LayoutKind,
         document: Document,
         viewpoint: &Viewpoint,
         cx: &mut AsyncApp,
@@ -241,7 +231,7 @@ impl TestWindow {
             anyhow::Ok(cx.open_window(options, move |window, cx| {
                 let editor = cx.new(|cx| {
                     let tokens = Tokens::light();
-                    let mut editor = Editor::new(document, mode, layout, tokens, pictures, cx);
+                    let mut editor = Editor::new(document, mode, tokens, pictures, cx);
                     editor.select(selection, cx);
                     editor
                 });
@@ -340,12 +330,7 @@ struct Frame {
     present: Option<(Instant, Instant)>,
 }
 
-async fn typing(
-    layout: LayoutKind,
-    mode: ViewMode,
-    draft: &Draft,
-    cx: &mut AsyncApp,
-) -> anyhow::Result<Finding> {
+async fn typing(mode: ViewMode, draft: &Draft, cx: &mut AsyncApp) -> anyhow::Result<Finding> {
     let half = invented(draft.words / draft.sections / 2);
     let text = [&half, draft.middle, &half].concat();
     let document = Document::new((0..draft.sections).map(|_| text.as_str()));
@@ -355,7 +340,7 @@ async fn typing(
         offset: half.len() + offset.context("the draft has no kettle")?,
     };
     let viewpoint = Viewpoint::new(&document, Selection::cursor(start), mode);
-    let mut test = TestWindow::open(layout, document.clone(), &viewpoint, cx).await?;
+    let mut test = TestWindow::open(document.clone(), &viewpoint, cx).await?;
 
     let mut handed_over = Vec::new();
     let mut presented = Vec::new();
@@ -522,17 +507,13 @@ fn invented(words: usize) -> String {
     draft
 }
 
-async fn open_sample(
-    layout: LayoutKind,
-    mode: ViewMode,
-    cx: &mut AsyncApp,
-) -> anyhow::Result<(TestWindow, usize)> {
+async fn open_sample(mode: ViewMode, cx: &mut AsyncApp) -> anyhow::Result<(TestWindow, usize)> {
     let words = "Nobody minded";
     let offset = sample::DRAFT.find(words).context("the sample changed")? + words.len();
     let cursor = Selection::cursor(Position { section: 0, offset });
     let document = Document::new([sample::DRAFT]);
     let viewpoint = Viewpoint::new(&document, cursor, mode);
-    let mut test = TestWindow::open(layout, document, &viewpoint, cx).await?;
+    let mut test = TestWindow::open(document, &viewpoint, cx).await?;
     test.window.update(&mut test.cx, |editor, _, cx| {
         editor.set_passages(sample::passages(), cx);
     })?;
@@ -540,12 +521,8 @@ async fn open_sample(
 }
 
 /// Makes the calls that a Japanese input method and the press-and-hold menu for accents make.
-async fn input_methods(
-    layout: LayoutKind,
-    mode: ViewMode,
-    cx: &mut AsyncApp,
-) -> anyhow::Result<Finding> {
-    let (mut test, offset) = open_sample(layout, mode, cx).await?;
+async fn input_methods(mode: ViewMode, cx: &mut AsyncApp) -> anyhow::Result<Finding> {
+    let (mut test, offset) = open_sample(mode, cx).await?;
     let cursor = test.view.selected_range().start;
 
     test.view.set_marked_text("あめ", 2..2);
@@ -595,12 +572,8 @@ async fn input_methods(
 }
 
 /// Asks for the text as VoiceOver would.
-async fn screen_reader(
-    layout: LayoutKind,
-    mode: ViewMode,
-    cx: &mut AsyncApp,
-) -> anyhow::Result<Finding> {
-    let (mut test, _) = open_sample(layout, mode, cx).await?;
+async fn screen_reader(mode: ViewMode, cx: &mut AsyncApp) -> anyhow::Result<Finding> {
+    let (mut test, _) = open_sample(mode, cx).await?;
     test.view.accessible_text();
     test.settle().await?;
     let text = test.view.accessible_text();
