@@ -1239,26 +1239,14 @@ impl Section {
     /// marker of a list item, before the item's first text.
     fn is_empty_item(&self, offset: usize) -> bool {
         let index = self.block_at(offset);
-        let is_empty = |index: usize| {
-            let block = self.blocks.get(index);
-            let text = block.and_then(|block| self.text.get(block.content.clone()));
-            text.is_some_and(|text| text.trim().is_empty())
-                && block.is_some_and(can_join)
-                && self.has_marker_at(index)
-        };
         let is_below_marker = || {
-            let (above, block) = (
-                self.blocks.get(index.checked_sub(1)?)?,
-                self.blocks.get(index)?,
-            );
-            let item = above.containers.iter().rfind(|own| has_marker(own))?;
+            let block = self.blocks.get(index)?;
             let inline = self.inline(&(index..index + 1))?;
             let head = inline.atoms.get(..inline.index_at(offset))?;
-            let is_in_item =
-                matches!(item.kind, ContainerKind::Item { .. }) && block.containers.contains(item);
-            Some(is_in_item && head.iter().all(Atom::is_space) && is_empty(index - 1))
+            let is_start = head.iter().all(Atom::is_space);
+            Some(is_start && self.is_below_empty_marker(index.checked_sub(1)?, &block.containers))
         };
-        is_empty(index) || is_below_marker().unwrap_or(false)
+        self.is_empty_marker(index) || is_below_marker().unwrap_or(false)
     }
 
     /// Whether there is any text in a range, not counting the line breaks between blocks.

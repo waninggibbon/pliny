@@ -510,7 +510,8 @@ impl Section {
                         column > markdown::column(&outside, outside.len())
                     })
             };
-            // The indentation of other text would put it in the item above it.
+            // The indentation of other text would put it in the item above it. Markdown doesn't do
+            // that below an empty item with a blank line under it.
             let is_pulled_in = |block: &Block, piece: Option<&Piece>| {
                 let above = piece.map_or(&new_containers, |piece| &piece.containers);
                 let pairs = above.iter().zip(&block.containers);
@@ -529,7 +530,7 @@ impl Section {
                 let start = markdown::skip_line_prefix(&self.text, block.source.start, shared);
                 let start = markdown::skip_spaces(&self.text, start);
                 let item = above.get(depth).filter(|item| has_marker(item));
-                item.is_some_and(|item| !below.containers.contains(item))
+                item.is_some_and(|item| has_text || !below.containers.contains(item))
                     && markdown::column(&self.text, start) >= markdown::column(&least, least.len())
             };
             // What's in an item that moves goes along.
@@ -1183,6 +1184,13 @@ impl Section {
             };
             let mut containers = own.containers.clone();
             while containers.pop_if(|last| ends(last)).is_some() {}
+            // Markdown ends an item whose first two lines are empty.
+            if index
+                .checked_sub(1)
+                .is_some_and(|above| self.is_below_empty_marker(above, &containers))
+            {
+                return None;
+            }
             let is_filled = |index: Option<usize>| {
                 let block = index.and_then(|index| self.blocks.get(index));
                 block.is_some_and(|block| block.kind != BlockKind::Blank)
@@ -1288,6 +1296,25 @@ impl Section {
         let block = self.blocks.get(index);
         let mut containers = block.map_or(&[][..], |block| &block.containers).iter();
         containers.any(|container| has_marker(container) && self.starts_at(index, container))
+    }
+
+    /// Whether a block is the first in a list item or footnote and has no text.
+    pub fn is_empty_marker(&self, index: usize) -> bool {
+        let block = self.blocks.get(index);
+        let text = block.and_then(|block| self.text.get(block.content.clone()));
+        text.is_some_and(|text| text.trim().is_empty())
+            && block.is_some_and(can_join)
+            && self.has_marker_at(index)
+    }
+
+    /// Whether a line in some containers would be right below the empty first line of a list item
+    /// that it's in, given the block above it.
+    pub fn is_below_empty_marker(&self, above: usize, containers: &[Container]) -> bool {
+        let own = self.blocks.get(above).map(|above| &above.containers);
+        let item = own.and_then(|own| own.iter().rfind(|own| has_marker(own)));
+        item.is_some_and(|item| {
+            matches!(item.kind, ContainerKind::Item { .. }) && containers.contains(item)
+        }) && self.is_empty_marker(above)
     }
 
     /// Whether a block starts with symbols of its own, so that it stays when its text goes.

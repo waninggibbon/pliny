@@ -503,3 +503,44 @@ A numbered list that moves out of an item stays apart from one below that starts
 ⟦⟧two
 1) three
 2. four
+⟨script⟩
+Typing in an empty nested item above a paragraph of the item around it
+
+- one
+
+  -⟦⟧
+
+    two
+> edit.type "x"
+- one
+
+  - x⟦⟧
+
+  two
+⟨script⟩
+Typing in an empty item above an indented paragraph
+
+one
+
+-⟦⟧
+
+  two
+> edit.type "x"
+one
+
+- x⟦⟧
+
+two
+⟨script⟩
+Backspace in an empty item right below the empty first line of another
+
+-
+  -⟦⟧
+  one
+> edit.backspace
+-⟦⟧
+  one
+> edit.undo
+-
+  -⟦⟧
+  one

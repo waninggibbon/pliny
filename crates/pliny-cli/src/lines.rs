@@ -844,6 +844,20 @@ impl Plan {
         let mut left = line.containers.clone();
         left.retain(|container| Some(container) != gone);
         while is_empty && left.pop_if(|last| ends(last)).is_some() {}
+        // Markdown ends an item whose first two lines are empty, so the line can only go.
+        let above = first.checked_sub(1).and_then(|above| old.get(above));
+        let is_below_marker = above.is_some_and(|above| {
+            let mut own = above.containers.iter().rev();
+            let item = own.find(|own| starts_with_marker(&own.kind));
+            above.has_marker()
+                && !has_text(&above.letters)
+                && item.is_some_and(|item| {
+                    matches!(item.kind, ContainerKind::Item { .. }) && left.contains(item)
+                })
+        });
+        if is_empty && is_below_marker {
+            return None;
+        }
         let has_blank = |line: Option<&Line>| line.is_some_and(|line| !line.is_blank());
         let has_above =
             is_empty && has_blank(first.checked_sub(1).and_then(|above| old.get(above)));

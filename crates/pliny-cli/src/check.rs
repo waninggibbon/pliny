@@ -548,7 +548,9 @@ impl Checker {
                 }
                 edit.selected = edit.removed.clone();
             }
-            let joined = if matches!(command, Command::Backspace | Command::Delete) {
+            // Both keys do the same to a selection, so what's on either side of it doesn't join.
+            let is_deletion = matches!(command, Command::Backspace | Command::Delete);
+            let joined = if is_deletion && step.from.is_cursor() {
                 edit.joined(*command == Command::Backspace)?
             } else {
                 None
