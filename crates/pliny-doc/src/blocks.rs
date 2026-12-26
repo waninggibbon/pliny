@@ -1306,7 +1306,7 @@ impl Section {
                 let lines = plan.atoms_of(index);
                 let lines = lines.filter(|(_, atom)| atom.kind == AtomKind::Fixed);
                 let lines = lines.filter(|(_, atom)| atom.shown == "\n");
-                let text = |atom: &Atom| self.indented_like(piece, &atom.text);
+                let text = |atom: &Atom| self.indented_like(plan, index, piece, &atom.text);
                 frame
                     .texts
                     .extend(lines.map(|(index, atom)| (index, text(atom))));
@@ -1332,10 +1332,10 @@ impl Section {
             let is_left = symbols == Symbols::Left || !is_changed(above) && !is_changed(piece);
             let (mut trail, mut lead) = match (above, piece) {
                 _ if !is_left => (
-                    above.map_or(String::new(), |above| {
+                    index.checked_sub(1).map_or(String::new(), |above| {
                         let below = self.blocks.get(plan.region.end).map(|block| &block.kind);
                         let below = piece.map(|piece| &piece.kind).or(below);
-                        self.trail(above, below, is_plain)
+                        self.trail(plan, above, below, is_plain)
                     }),
                     piece.map_or(String::new(), |piece| {
                         self.lead(plan, index, piece, symbols)
@@ -1518,7 +1518,7 @@ impl Section {
 
     /// Some lines of code that moves, with the indentation that it needs in the list items it's in
     /// now. The first line keeps what it has.
-    fn indented_like(&self, piece: &Piece, lines: &str) -> String {
+    fn indented_like(&self, plan: &Plan, index: usize, piece: &Piece, lines: &str) -> String {
         let block = piece.before.and_then(|before| self.blocks.get(before));
         let Some(block) = block.filter(|_| piece.is_moved) else {
             return lines.into();
@@ -1535,7 +1535,11 @@ impl Section {
         let containers = block.containers.iter();
         let quotes = containers.filter(|container| container.kind == ContainerKind::Quote);
         let quotes = quotes.count();
-        let new = self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
+        let marker = |container: &Container| {
+            let new = self.new_marker(plan, index, container);
+            new.unwrap_or(Marker::Old)
+        };
+        let new = self.prefix(&piece.containers, marker, Symbols::Plain);
         let lines = lines.split_inclusive('\n').enumerate();
         let lines = lines.map(|(index, line)| {
             if index == 0 {
@@ -1562,7 +1566,16 @@ impl Section {
         lines.collect()
     }
 
-    fn trail(&self, piece: &Piece, below: Option<&BlockKind>, is_plain: bool) -> String {
+    fn trail(
+        &self,
+        plan: &Plan,
+        index: usize,
+        below: Option<&BlockKind>,
+        is_plain: bool,
+    ) -> String {
+        let Some(piece) = plan.pieces.get(index) else {
+            return String::new();
+        };
         let is_last_cell = !matches!(below, Some(BlockKind::TableCell { column: 1.., .. }));
         let own = piece.after.map_or("", |after| self.symbols_after(after));
         let is_spaces = own.chars().all(|character| matches!(character, ' ' | '\t'));
@@ -1575,7 +1588,7 @@ impl Section {
             BlockKind::TableCell { .. } if is_plain && !own.starts_with([' ', '\t']) => {
                 format!(" {own}")
             }
-            _ if is_plain => self.indented_like(piece, own),
+            _ if is_plain => self.indented_like(plan, index, piece, own),
             _ => own.into(),
         }
     }
@@ -1620,21 +1633,12 @@ impl Section {
             let shared = self.shared_containers(plan, index.checked_sub(1), index + 1);
             return self.blank_line(&shared);
         }
-        let new_marker = |container: &Container| {
-            let mut above = plan.pieces.iter().enumerate().take(index);
-            let (first, piece) = above.find(|(_, piece)| piece.containers.contains(container))?;
-            let is_written = (piece.is_changed || piece.is_moved)
-                && self.starts_in_piece(plan, first, container);
-            let atoms = plan.atoms_of(first);
-            let spaces = atoms.take_while(|(_, atom)| atom.is_hidden && !piece.is_moved);
-            let place = self.place_left(piece, container);
-            (is_plain && is_written).then(|| Marker::New(place, spaces.count()))
-        };
         let marker = |container: &Container| {
             if self.starts_in_piece(plan, index, container) {
                 Marker::Here(self.place_left(piece, container).filter(|_| is_plain))
             } else {
-                new_marker(container).unwrap_or(Marker::Old)
+                let new = self.new_marker(plan, index, container);
+                new.filter(|_| is_plain).unwrap_or(Marker::Old)
             }
         };
         let prefix = self.prefix(&piece.containers, marker, symbols);
@@ -1651,9 +1655,21 @@ impl Section {
                 let block = block.filter(|_| piece.is_moved);
                 let spaces = block.map_or("", |block| self.fence_indentation(block));
                 let own = own.strip_prefix(spaces).unwrap_or(own);
-                prefix + &self.indented_like(piece, own)
+                prefix + &self.indented_like(plan, index, piece, own)
             }
         }
+    }
+
+    /// The marker of a list item that starts in a piece above, if that's written again.
+    fn new_marker(&self, plan: &Plan, index: usize, container: &Container) -> Option<Marker> {
+        let mut above = plan.pieces.iter().enumerate().take(index);
+        let (first, piece) = above.find(|(_, piece)| piece.containers.contains(container))?;
+        let is_written =
+            (piece.is_changed || piece.is_moved) && self.starts_in_piece(plan, first, container);
+        let atoms = plan.atoms_of(first);
+        let spaces = atoms.take_while(|(_, atom)| atom.is_hidden && !piece.is_moved);
+        let place = self.place_left(piece, container);
+        is_written.then(|| Marker::New(place, spaces.count()))
     }
 
     /// Where the marker of the list item right around another one was, if a piece leaves only that.

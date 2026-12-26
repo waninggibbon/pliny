@@ -753,3 +753,16 @@ Deleting the text before raw HTML leaves only that
 ⟦one⟧<br>
 > edit.backspace
 ⟦⟧<br>
+⟨script⟩
+Delete before an item with code when the item above is indented
+
+  - one⟦⟧
+- two
+  ```
+  three
+  ```
+> edit.delete
+- one⟦⟧two
+  ```
+  three
+  ```
