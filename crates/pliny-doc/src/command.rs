@@ -127,11 +127,16 @@ impl Command {
             }
             Self::Type(_) | Self::NewLine => return end_line(document, viewpoint, false),
             Self::LineBreak => return end_line(document, viewpoint, true),
-            Self::Backspace | Self::Delete if selection.is_cursor() => {
-                return delete_beside(document, viewpoint, *self == Self::Backspace);
-            }
             Self::Backspace | Self::Delete => {
-                return replace_selection(document, viewpoint, Typed::Nothing, Origin::Deleting);
+                let outcome = if selection.is_cursor() {
+                    delete_beside(document, viewpoint, *self == Self::Backspace)?
+                } else {
+                    replace_selection(document, viewpoint, Typed::Nothing, Origin::Deleting)?
+                };
+                if outcome == Outcome::CannotDelete {
+                    document.end_run();
+                }
+                return Ok(outcome);
             }
             Self::Undo => viewpoint.follow(&document.undo()?),
             Self::Redo => viewpoint.follow(&document.redo()?),
