@@ -620,7 +620,7 @@ a line break in a list item, then Backspace
   - nested
 > edit.line_break
 - on
-⟦⟧e
+  ⟦⟧e
   - nested
 > edit.backspace
 - on⟦⟧e
@@ -674,7 +674,7 @@ a line break over a selection across list items
 - tw⟧o
 > edit.line_break
 - on
-⟦⟧o
+  ⟦⟧o
 > edit.undo
 - on⟦e
 - tw⟧o
@@ -1396,3 +1396,32 @@ Enter in a list item with a wider line of spaces below it
 -⟨U+0020⟩⟦⟧
    ⟨U+0020⟩
 - cd
+⟨script⟩
+Shift+Enter in the middle of a list item indents the new line
+
+- on⟦⟧e
+- two
+> edit.line_break
+- on
+  ⟦⟧e
+- two
+> edit.type "x"
+- on
+  x⟦⟧e
+- two
+⟨script⟩
+Shift+Enter in the middle of a footnote indents the new line
+
+[^1]: on⟦⟧e
+> edit.line_break
+[^1]: on
+    ⟦⟧e
+⟨script⟩
+Shift+Enter in a list item in faded mode only adds the line ending
+
+- on⟦⟧e
+> view.faded
+- on⟦⟧e
+> edit.line_break
+- on
+⟦⟧e

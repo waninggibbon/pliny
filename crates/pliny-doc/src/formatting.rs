@@ -1465,7 +1465,7 @@ impl Section {
         let last = rewrite.plan.typed.end.checked_sub(1);
         let is_break = |last: &usize| {
             let atom = rewrite.wanted.atoms.get(*last);
-            atom.is_some_and(|atom| atom.kind == AtomKind::BlockBreak)
+            atom.is_some_and(Atom::is_break)
         };
         // A list item can have more than one space after its marker, and the text is after those.
         let written = last.filter(is_break).and_then(|last| {
@@ -2378,9 +2378,12 @@ fn is_same_atom(
         return false;
     };
     let is_kind = |kind| (wanted_atom.kind == kind) == (atom.kind == kind);
+    // The line below shows the same with any indentation.
+    let [wanted_break, line_break] =
+        [wanted_atom, atom].map(|atom| atom.text.trim_end_matches([' ', '\t']));
     let is_same_break = atom.kind != AtomKind::LineBreak
         || wanted_atom.is_code() == atom.is_code()
-            && (wanted_atom.kind != AtomKind::LineBreak || wanted_atom.text == atom.text);
+            && (wanted_atom.kind != AtomKind::LineBreak || wanted_break == line_break);
     let link = |inline: &Inline, atom: &Atom| {
         let link = inline.links.get(atom.link?)?;
         let address = (!link.is_address).then(|| link.link.clone());

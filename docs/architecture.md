@@ -135,7 +135,7 @@ In hidden mode, Shift+Enter does this:
 | --- | --- |
 | Paragraph | Starts a line in it. On an empty line, adds another empty line |
 | Quote, list item, footnote | Starts a line in it, with the quote marks or indentation that keep it there. Pressed twice, what you type next is a second paragraph in the same quote, item or footnote |
-| List item without text | Starts another item, because markdown would end the item at an empty line |
+| Empty list item | The same as Enter |
 | Heading | Markdown can't have two lines in one. At the start, adds an empty line above. Anywhere else, what's after the cursor becomes a paragraph right below. With all its text selected, the heading stays, empty |
 | Scene break | Starts a line below, in the same list item or quote |
 | Table cell | The same as Enter |

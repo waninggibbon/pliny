@@ -630,10 +630,10 @@ a line break at the end of bold text in a list item
 - one **two⟦⟧** three
 > edit.line_break
 - one **two**
-⟦⟧ three
+  ⟦⟧ three
 > edit.type "x"
 - one **two
-x⟦⟧** three
+  x⟦⟧** three
 ⟨script⟩
 a line break before a space in a paragraph
 
