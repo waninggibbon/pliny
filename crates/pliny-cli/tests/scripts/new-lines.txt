@@ -1207,3 +1207,20 @@ Enter on a line of spaces in a list item doesn't take them into the new item
 - one
 -⟨U+0020⟩⟦⟧
   two
+⟨script⟩
+Enter in a footnote in a list item in faded mode starts another item
+
+- [^1]: one⟦⟧two
+> view.faded
+- [^1]: one⟦⟧two
+> edit.new_line
+- [^1]: one
+- ⟦⟧two
+⟨script⟩
+Enter on an empty item in a footnote in faded mode takes its marker off
+
+[^1]: *⟦⟧
+> view.faded
+[^1]: *⟦⟧
+> edit.new_line
+[^1]:⟨U+0020⟩⟦⟧

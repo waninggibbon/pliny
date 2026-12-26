@@ -346,3 +346,62 @@ A wide space below raw HTML isn't part of it
 <div>
 
 ⟨U+3000⟩⟦⟧
+⟨script⟩
+Typing a list under a paragraph in faded mode
+
+Shopping:
+⟦⟧
+> view.faded
+Shopping:
+⟦⟧
+> edit.type "- milk"
+Shopping:
+- milk⟦⟧
+⟨script⟩
+Typing a nested list in faded mode
+
+- a
+⟦⟧
+> view.faded
+- a
+⟦⟧
+> edit.type "  - b"
+- a
+  - b⟦⟧
+⟨script⟩
+Typing a space after the line under a heading in faded mode
+
+Title
+===⟦⟧
+> view.faded
+Title
+===⟦⟧
+> edit.type " "
+Title
+===⟨U+0020⟩⟦⟧
+⟨script⟩
+Typing a task in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "- [ ] a"
+- [ ] a⟦⟧
+⟨script⟩
+Typing a space at the start of bold text in faded mode
+
+a **⟦⟧one**
+> view.faded
+a **⟦⟧one**
+> edit.type " "
+a ** ⟦⟧one**
+⟨script⟩
+Taking the check off a task in faded mode
+
+- [x⟦⟧] a
+> view.faded
+- [x⟦⟧] a
+> edit.backspace
+- [⟦⟧] a
+> edit.type " "
+- [ ⟦⟧] a

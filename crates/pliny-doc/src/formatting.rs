@@ -11,7 +11,7 @@ use crate::{
     Change, Container, ContainerKind, ViewMode,
     blocks::{Fence, Frame, Plan, Symbols, can_join, footnotes, has_marker, is_cell, table_in},
     inline::{self, Atom, AtomKind, Inline, Stop},
-    markdown::{self, Block, BlockKind, Format, Formats, RunKind, Shown, Span},
+    markdown::{self, Block, BlockKind, Format, Formats, NodeKind, RunKind, Shown, Span},
     symbols::{self, Loss},
 };
 
@@ -78,6 +78,13 @@ struct Way<'a> {
     plan: &'a Plan,
     formats: Formats,
     frames: Vec<Frame>,
+}
+
+/// The symbols that go in around a letter typed in faded mode, and what they take the place of.
+struct InSource {
+    lead: String,
+    tail: String,
+    place: Range<usize>,
 }
 
 /// How much the blocks that change can differ from the plan.
@@ -177,7 +184,7 @@ impl Section {
         };
         let around = formats.unwrap_or_else(|| self.formats_at(offset, mode));
         let place = offset..offset;
-        let left = self.write_plan(plan, &place, Typed::Nothing, mode, around);
+        let left = self.write_plan(plan, &place, Typed::Nothing, around);
         Some(Replacement {
             formats,
             ..left.unwrap_or_else(|| Replacement {
@@ -229,8 +236,7 @@ impl Section {
         }
         let delete = |above: &Block, below: &Block| {
             let range = above.source.end..below.source.start;
-            let deletion =
-                self.replace_formatted(&range, Typed::Nothing, ViewMode::Hidden, formats)?;
+            let deletion = self.replace_formatted(&range, Typed::Nothing, formats)?;
             Some(self.finished(&range, Typed::Nothing, ViewMode::Hidden, formats, deletion))
         };
         let deletion = delete(above, below);
@@ -301,32 +307,183 @@ impl Section {
         mode: ViewMode,
         formats: Option<Formats>,
     ) -> Replacement {
-        // The symbols are on screen in faded mode, so the writer edits them like other text.
-        let is_literal = mode == ViewMode::Faded
-            && (!range.is_empty()
-                || !matches!(typed, Typed::Text(_))
-                || self.is_inside_symbol(range.start)
-                || formats.is_none() && !typed.is_blank());
-        if is_literal {
-            return Replacement {
-                formats: formats.filter(|_| range.is_empty()),
-                ..plain(range, typed)
-            };
+        if mode == ViewMode::Faded {
+            return self.replace_in_source(range, typed, formats);
         }
-        if mode == ViewMode::Hidden {
-            let range = self.on_screen(range.start)..self.on_screen(range.end);
-            let Some((section, place)) = self.with_rest_as_text(&range) else {
-                return self.replace_on_screen(range, typed, formats);
-            };
-            let replacement = section.replace_on_screen(place, typed, formats);
-            let after = section.with_edits(&replacement.edits);
-            return Replacement {
-                edits: vec![smallest_edit(0, &self.text, &after.text)],
-                ..replacement
-            };
+        let range = self.on_screen(range.start)..self.on_screen(range.end);
+        let Some((section, place)) = self.with_rest_as_text(&range) else {
+            return self.replace_on_screen(range, typed, formats);
+        };
+        let replacement = section.replace_on_screen(place, typed, formats);
+        let after = section.with_edits(&replacement.edits);
+        Replacement {
+            edits: vec![smallest_edit(0, &self.text, &after.text)],
+            ..replacement
         }
-        self.replace_formatted(&range, typed, mode, formats)
-            .unwrap_or_else(|| self.replace_plainly(range, typed, mode, formats))
+    }
+
+    /// Edits the source as the writer sees it in faded mode. Only the symbols of formatting that
+    /// waits for a letter go in along with it, and a space at the end of some formatting goes after
+    /// the symbols there.
+    fn replace_in_source(
+        &self,
+        range: Range<usize>,
+        typed: Typed<'_>,
+        formats: Option<Formats>,
+    ) -> Replacement {
+        let formats = formats.filter(|_| range.is_empty());
+        let as_typed = Replacement {
+            formats,
+            ..plain(range.clone(), typed)
+        };
+        let Typed::Text(text) = typed else {
+            return as_typed;
+        };
+        if !range.is_empty() || self.is_inside_symbol(range.start) {
+            return as_typed;
+        }
+        let place = range.start;
+        if !typed.is_blank() {
+            let ways = formats.map(|formats| (formats, self.ways_to_format(place, formats)));
+            let formatted = ways.and_then(|(formats, ways)| {
+                let mut ways = ways.iter();
+                ways.find_map(|way| self.type_in_source(place, text, way, Some(formats)))
+            });
+            let text = |typed: &Replacement| self.with_edits(&typed.edits).text;
+            let formatted = formatted.filter(|formatted| text(formatted) != text(&as_typed));
+            return formatted.unwrap_or(as_typed);
+        }
+        let ends = self.ends_of_formats(place);
+        if ends.is_empty() {
+            return as_typed;
+        }
+        let ways = std::iter::once(place).chain(ends).map(|place| InSource {
+            lead: String::new(),
+            tail: String::new(),
+            place: place..place,
+        });
+        let mut written = ways.filter_map(|way| self.type_in_source(place, text, &way, None));
+        match written.next() {
+            Some(written) if written.cursor != as_typed.cursor => Replacement {
+                formats: formats.or(Some(self.formats_at(place, ViewMode::Faded))),
+                ..written
+            },
+            _ => as_typed,
+        }
+    }
+
+    /// The ways to give a letter typed in faded mode some formatting, from the fewest symbols on.
+    /// The first moves the symbols that end the same formatting before the spaces there.
+    fn ways_to_format(&self, place: usize, formats: Formats) -> Vec<InSource> {
+        let way = |offset: usize, around: Formats| {
+            let (open, close) = symbols_for(formats.without_all(around));
+            let (reopen, end) = symbols_for(around.without_all(formats));
+            InSource {
+                lead: end + &open,
+                tail: close + &reopen,
+                place: offset..offset,
+            }
+        };
+        let index = self.block_at(place);
+        let block = self.blocks.get(index);
+        let inline = self.inline(&(index..index + 1));
+        let Some((block, inline)) = block.zip(inline) else {
+            return Vec::new();
+        };
+        if !block.holds_formatting() && block.kind != BlockKind::TableRule {
+            return Vec::new();
+        }
+        let atom = inline.index_at(place);
+        let is_symbols = |text: &str| text.chars().all(|symbol| "*_~`".contains(symbol));
+        let stops = inline.stops_before(atom).filter(|stop| {
+            let between = stop.offset.min(place)..stop.offset.max(place);
+            block.source.start <= stop.offset && self.text.get(between).is_some_and(is_symbols)
+        });
+        let mut ways: Vec<InSource> = stops.map(|stop| way(stop.offset, stop.formats)).collect();
+        if ways.is_empty() {
+            ways.push(way(place, Formats::default()));
+        }
+        ways.sort_by_key(|way| way.lead.len());
+
+        let before = inline.atoms.iter().take(atom).rev();
+        let spaces = before.take_while(|atom| atom.is_space()).count();
+        let mut stops = inline.stops_before(atom - spaces);
+        let end = stops.find(|stop| stop.formats == formats && stop.offset < place);
+        let moved = end.and_then(|end| {
+            let symbols = self.text.get(end.offset..place)?.trim_end();
+            let spaces = self.text.get(end.offset + symbols.len()..place)?;
+            let can_move = !spaces.is_empty() && is_symbols(symbols);
+            can_move.then(|| InSource {
+                lead: spaces.into(),
+                tail: symbols.into(),
+                place: end.offset..place,
+            })
+        });
+        ways.splice(..0, moved);
+        ways
+    }
+
+    /// Types something in faded mode, unless that changes more than any letter at that place would,
+    /// or doesn't give what's typed the wanted formatting.
+    fn type_in_source(
+        &self,
+        place: usize,
+        typed: &str,
+        way: &InSource,
+        formats: Option<Formats>,
+    ) -> Option<Replacement> {
+        let start = way.place.start + way.lead.len();
+        let cursor = start + typed.len();
+        let text = format!("{}{typed}{}", way.lead, way.tail);
+        let edits = vec![(way.place.clone(), text)];
+        let after = self.with_edits(&edits);
+        // A letter can join the lines beside it, or make a paragraph of an empty one.
+        let with_letter = self.with_edits(&vec![(place..place, "x".into())]);
+        let changed = with_letter.block_at(place + 1);
+        let mut pairs = with_letter.blocks.iter().zip(&after.blocks).enumerate();
+        let is_same = with_letter.blocks.len() == after.blocks.len()
+            && pairs.all(|(index, (old, new))| {
+                is_same_block(old, new) || index == changed && is_same_kind(old, new)
+            });
+
+        let old = || {
+            let source = &with_letter.blocks.get(changed)?.source;
+            let mut blocks = self.blocks.iter();
+            let first = blocks.position(|block| source.start <= block.source.start)?;
+            let mut blocks = self.blocks.iter();
+            let last = blocks.rposition(|block| block.source.end < source.end)?;
+            self.inline(&(first..last + 1))
+        };
+        let new = after.inline(&(changed..changed + 1)).filter(|_| is_same)?;
+        let typed_atoms = new.index_at(start)..new.index_at(cursor);
+        let letters = |inline: &Inline, skipped: &Range<usize>| -> Vec<usize> {
+            let atoms = inline.atoms.iter().enumerate();
+            let letters =
+                atoms.filter(|(index, atom)| !atom.is_space() && !skipped.contains(index));
+            letters.map(|(index, _)| index).collect()
+        };
+        let others = letters(&new, &typed_atoms);
+        let is_like = |inline: &Inline, skipped: Range<usize>| {
+            let expected = letters(inline, &skipped);
+            let mut pairs = expected.iter().zip(&others);
+            expected.len() == others.len()
+                && pairs.all(|(before, index)| is_same_atom(inline, *before, &new, *index))
+        };
+        let with_letter = with_letter.inline(&(changed..changed + 1))?;
+        let letter = with_letter.index_at(place)..with_letter.index_at(place + 1);
+        let is_rest_same =
+            old().is_some_and(|old| is_like(&old, 0..0)) || is_like(&with_letter, letter);
+
+        let typed_atoms = new.atoms.get(typed_atoms)?;
+        let shown: String = typed_atoms.iter().map(|atom| atom.shown.as_str()).collect();
+        let is_wanted = |atom: &Atom| formats.is_none_or(|formats| atom.formats == formats);
+        let is_right = is_rest_same && shown == typed && typed_atoms.iter().all(is_wanted);
+        is_right.then_some(Replacement {
+            edits,
+            cursor,
+            substitution: None,
+            formats: None,
+        })
     }
 
     fn replace_on_screen(
@@ -373,7 +530,7 @@ impl Section {
                 }
             };
         }
-        if let Some(replacement) = self.replace_formatted(&range, typed, mode, formats) {
+        if let Some(replacement) = self.replace_formatted(&range, typed, formats) {
             return replacement;
         }
         if is_enter && first.is_some_and(is_row) {
@@ -392,7 +549,7 @@ impl Section {
             .filter(|_| !cuts_code)
             .find(|text| self.is_readable_after(&range, text, shown));
         match place {
-            Some(text) => self.replace_plainly(range, Typed::Text(&text), mode, formats),
+            Some(text) => self.replace_plainly(range, Typed::Text(&text), formats),
             None if blocks.len() > 1 => self.replace_in_steps(&range, blocks, typed, formats),
             // No text goes in place of the selection, so it stays.
             None if shown.is_empty() => Replacement {
@@ -401,7 +558,7 @@ impl Section {
                 substitution: None,
                 formats,
             },
-            None => self.replace_plainly(range, typed, mode, formats),
+            None => self.replace_plainly(range, typed, formats),
         }
     }
 
@@ -849,6 +1006,25 @@ impl Section {
         })
     }
 
+    /// The places after each of the symbols that end bold, italic or struck text at a place.
+    fn ends_of_formats(&self, offset: usize) -> Vec<usize> {
+        let Some(block) = self.blocks.get(self.block_at(offset)) else {
+            return Vec::new();
+        };
+        let spans = block.spans.iter();
+        let spans = spans.skip_while(|span| span.source.start != offset);
+        let closing = spans.take_while(|span| {
+            let node = match span.shown {
+                Shown::Close(node) => block.nodes.get(node),
+                _ => None,
+            };
+            node.is_some_and(
+                |node| matches!(node.kind, NodeKind::Format(format) if format != Format::Code),
+            )
+        });
+        closing.map(|span| span.source.end).collect()
+    }
+
     fn span_at(&self, offset: usize) -> Option<&Span> {
         let index = self
             .blocks
@@ -865,13 +1041,12 @@ impl Section {
         &self,
         range: Range<usize>,
         typed: Typed<'_>,
-        mode: ViewMode,
         formats: Option<Formats>,
     ) -> Replacement {
         let formats = self
             .formats_replaced(&range)
             .or(formats)
-            .unwrap_or_else(|| self.formats_at(range.start, mode));
+            .unwrap_or_else(|| self.formats_at(range.start, ViewMode::Hidden));
         Replacement {
             formats: Some(formats),
             ..plain(range, typed)
@@ -959,27 +1134,18 @@ impl Section {
         &self,
         range: &Range<usize>,
         typed: Typed<'_>,
-        mode: ViewMode,
         formats: Option<Formats>,
     ) -> Option<Replacement> {
         let formats = self
             .formats_replaced(range)
             .or(formats)
-            .unwrap_or_else(|| self.formats_at(range.start, mode));
-        let is_hidden = mode == ViewMode::Hidden;
-        let mut touched = self.blocks.get(self.blocks_in(range))?.iter();
-        if !is_hidden && !touched.all(Block::holds_formatting) {
-            return None;
-        }
-        [true, false]
-            .into_iter()
-            .filter(|is_short| is_hidden || !is_short)
-            .find_map(|is_short| {
-                let plan = |section: &Self, range: &Range<usize>| {
-                    section.plan(range, typed, formats, mode, is_short)
-                };
-                self.write_plan(plan, range, typed, mode, formats)
-            })
+            .unwrap_or_else(|| self.formats_at(range.start, ViewMode::Hidden));
+        [true, false].into_iter().find_map(|is_short| {
+            let plan = |section: &Self, range: &Range<usize>| {
+                section.plan(range, typed, formats, is_short)
+            };
+            self.write_plan(plan, range, typed, formats)
+        })
     }
 
     /// Finds the plainest markdown for a plan.
@@ -993,21 +1159,19 @@ impl Section {
         plan_for: impl Fn(&Self, &Range<usize>) -> Option<Plan>,
         range: &Range<usize>,
         typed: Typed<'_>,
-        mode: ViewMode,
         formats: Formats,
     ) -> Option<Replacement> {
-        let is_hidden = mode == ViewMode::Hidden;
         let plan = &plan_for(self, range)?;
         let way = |plan, formats| Way {
             plan,
             formats,
-            frames: self.frames(plan, is_hidden),
+            frames: self.frames(plan),
         };
-        let write = |way: &mut Way<'_>, leeway| self.write_way(way, leeway, range, typed, mode);
+        let write = |way: &mut Way<'_>, leeway| self.write_way(way, leeway, range, typed);
         let mut as_planned = way(plan, formats);
         let exact = write(&mut as_planned, Leeway::None);
-        if exact.is_some() || !is_hidden {
-            return exact.or_else(|| write(&mut as_planned, Leeway::Symbols));
+        if exact.is_some() {
+            return exact;
         }
         let nearby = plan.region.start.saturating_sub(1)
             ..(self.next_shown(plan.region.end) + 1).min(self.blocks.len());
@@ -1017,9 +1181,9 @@ impl Section {
                 let mut way = Way {
                     plan,
                     formats,
-                    frames: section.frames(plan, is_hidden),
+                    frames: section.frames(plan),
                 };
-                section.write_way(&mut way, Leeway::None, range, typed, mode)
+                section.write_way(&mut way, Leeway::None, range, typed)
             });
         if with_fences.is_some() {
             return with_fences;
@@ -1048,13 +1212,12 @@ impl Section {
         leeway: Leeway,
         range: &Range<usize>,
         typed: Typed<'_>,
-        mode: ViewMode,
     ) -> Option<Replacement> {
         let mut index = 0;
         while let Some(frame) = way.frames.get(index) {
             let needs_leeway = Cell::new(false);
             let rewrite = self.rewrite_in(way.plan, frame, leeway, &needs_leeway);
-            let found = self.write(&rewrite, range, typed, mode, way.formats);
+            let found = self.write(&rewrite, range, typed, way.formats);
             if found.is_some() {
                 return found;
             }
@@ -1123,7 +1286,7 @@ impl Section {
             let plan = |section: &Self, range: &Range<usize>| {
                 section.plan_new_line(range.start, line_ending)
             };
-            self.write_plan(plan, &(offset..offset), Typed::Nothing, mode, formats)
+            self.write_plan(plan, &(offset..offset), Typed::Nothing, formats)
         };
         start_line().unwrap_or_else(|| {
             let line_break = Typed::LineBreak(line_ending);
@@ -1149,9 +1312,15 @@ impl Section {
         } else {
             markdown::skip_line_prefix(&self.text, start, &block.containers)
         };
+        let on_line = |container: &&Container| start <= container.source.start;
+        let mut inner = block.containers.iter().rev().filter(on_line);
+        let last = inner.find(|container| has_marker(container));
+        // The new line isn't in the footnote that this one starts, unless it's an item in that.
+        let label = last.filter(|last| matches!(last.kind, ContainerKind::Footnote { .. }));
+        let end = label.map_or(end, |label| label.source.start);
         let lead = self.text.get(start..end).filter(|_| end <= offset)?;
         let item = block.containers.iter().rev().find(|container| {
-            matches!(container.kind, ContainerKind::Item { .. }) && start <= container.source.start
+            matches!(container.kind, ContainerKind::Item { .. }) && on_line(container)
         });
         let last = item.map(|item| item.source.start - start);
         let is_empty = self.text.get(end..line_end)?.trim().is_empty();
@@ -1166,12 +1335,7 @@ impl Section {
                 formats,
             });
         }
-        // More text in a footnote needs no indentation, but a list does.
-        let quotes = lead.find('[').unwrap_or(lead.len());
-        let (outer, marker) = match last {
-            Some(last) => lead.split_at_checked(last)?,
-            None => (lead.get(..quotes)?, ""),
-        };
+        let (outer, marker) = lead.split_at_checked(last.unwrap_or(lead.len()))?;
         let is_kept = |character: char| matches!(character, '>' | ' ' | '\t');
         let outer = outer.chars();
         let outer = outer.map(|character| if is_kept(character) { character } else { ' ' });
@@ -1206,10 +1370,7 @@ impl Section {
     }
 
     /// The ways to write the symbols around some text, from the plainest change on.
-    fn frames(&self, plan: &Plan, can_change: bool) -> Vec<Frame> {
-        if !can_change {
-            return vec![self.frame(plan, Symbols::Left, &[], &[])];
-        }
+    fn frames(&self, plan: &Plan) -> Vec<Frame> {
         let blanks = subsets(self.places_for_blanks(plan));
         let mut frames = Vec::new();
         for codes in &subsets(self.places_for_codes(plan)) {
@@ -1259,7 +1420,6 @@ impl Section {
         rewrite: &Rewrite<'a>,
         range: &Range<usize>,
         typed: Typed<'_>,
-        mode: ViewMode,
         formats: Formats,
     ) -> Option<Replacement> {
         let (draft, removed) = (&rewrite.plan.draft, &rewrite.plan.removed);
@@ -1271,7 +1431,6 @@ impl Section {
             link,
         };
         let places = match draft.source_of(removed.start) {
-            _ if mode == ViewMode::Faded => vec![at(range.start)],
             Some(source) if !removed.is_empty() => vec![at(source.start)],
             _ => draft.stops_before(removed.start).collect(),
         };
@@ -1328,9 +1487,7 @@ impl Section {
         };
 
         let substitution = match typed {
-            Typed::Text(key) if mode == ViewMode::Hidden => {
-                self.finish(&rewrite, &gaps, key, &literal)
-            }
+            Typed::Text(key) => self.finish(&rewrite, &gaps, key, &literal),
             _ => None,
         };
         let last = rewrite.plan.typed.end.checked_sub(1);
@@ -2310,6 +2467,20 @@ fn is_same_block(old: &Block, new: &Block) -> bool {
                 && old.kind == new.kind
                 && old.formats == new.formats
         })
+}
+
+/// The symbols that start some formatting, and the ones that end it.
+fn symbols_for(formats: Formats) -> (String, String) {
+    let symbols = [
+        (Format::Strikethrough, "~~"),
+        (Format::Bold, "**"),
+        (Format::Italic, "*"),
+        (Format::Code, "`"),
+    ];
+    let symbols = symbols.into_iter();
+    let symbols = symbols.filter(|(format, _)| formats.contains(*format));
+    let symbols = symbols.map(|(_, symbols)| symbols);
+    (symbols.clone().collect(), symbols.rev().collect())
 }
 
 /// Whether two blocks are of the same kind, in the same quotes and list items.

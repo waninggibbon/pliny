@@ -84,6 +84,7 @@ Rules that hidden mode needs:
 - Symbols that would start a list, heading or quote stay text when typed, and get a backslash. Faded mode takes them as they are.
 - Markdown doesn't allow bold to end in a space. When you type a space in bold text, the space goes after the closing symbols until the next letter arrives.
 - If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type. Moving the cursor cancels it.
+- In faded mode what you type goes in where the cursor is, and nothing else in the source changes, with two exceptions. A space at the end of bold, italic or struck text goes after its symbols, as above. A letter typed after turning bold on gets symbols around it, or the ones right before the cursor move behind it. If that would take a backslash or change any other text, the letter goes in without them.
 - What you type after deleting takes the formatting of the first letter you deleted. If you deleted only spaces, it takes the formatting of the character before the cursor.
 - Markdown doesn't show a space at the start of a list item, heading or table cell. When deleting a word leaves one there, it stays in the file and shows again once there's text before it. If the space would change the block, such as by moving a nested list out of its item, it's written as `&#32;` until there's text before it.
 - Deleting across blocks joins what's left into the first one, which stays what it is. If nothing is left on the first line, the last block stays what it is instead, and a numbered item takes the number of the first one that went. What was nested in an item that goes is then nested in the one that takes its place, or in nothing.
@@ -280,7 +281,7 @@ A script starts with a title and a blank line. Another command can follow the te
 
 The check lets the screen differ from what the writer asked for only in these cases:
 
-- **Faded mode.** The writer edits the source itself, so it only has to change as typed.
+- **Faded mode.** The writer edits the source itself, so it has to change only as typed, except for the two cases above and Enter.
 - **A tab or four spaces at the start of a paragraph.** Typing them, or the first letter after them, turns it into code, as in other markdown editors.
 - **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest of it can turn into any kind of block, but its characters have to stay. The text and blocks around it have to stay as they are.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some. So can a space, if the only better way has more formatting that ends inside a word and starts again. Spaces at the start or end of some formatting can have it or not.

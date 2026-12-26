@@ -463,7 +463,6 @@ impl Checker {
                         can_join(block) || block.kind == BlockKind::SceneBreak
                     }),
                 removed: selected.clone(),
-                is_faded: step.mode == ViewMode::Faded,
                 selected,
                 before,
             };
@@ -586,7 +585,7 @@ impl Checker {
             can_become_literal: false,
         };
         count(&mut self.tally.edits);
-        self.check_letters(edit, &intent, &[], step.mode, state)?;
+        self.check_letters(edit, &intent, &[], state)?;
         let is_different = intent.fit(state).is_some_and(|fit| fit.is_different());
         ensure!(
             is_different || has_quoted_blanks,
@@ -647,21 +646,8 @@ impl Checker {
         let (formats_around, link) = around(before, edit.removed.start, step.mode)?;
         let formats = first.map(|letter| letter.formats).or(self.next);
         let formats = formats.unwrap_or(formats_around);
-        let is_source = step.mode == ViewMode::Faded && !matches!(edit.blocks(), Touched::Text);
-        if is_source || edit.is_literal(self.next) {
-            let (range, text) = if edit.is_new_block {
-                continued_line(before, edit.removed.start, edit.typed)
-            } else {
-                (edit.removed.clone(), edit.typed.into())
-            };
-            let plain = replaced(&before.text, &range, &text);
-            ensure!(
-                after.text == plain,
-                "it should give {plain:?} but it gives {:?}",
-                after.text
-            );
-            ensure_cursor(state.cursor, range.start.saturating_add(text.len()))?;
-            return Ok(self.next.filter(|_| edit.removed.is_empty()));
+        if step.mode == ViewMode::Faded {
+            return self.check_source_edit(edit, state, formats_around, formats);
         }
         let link = match before.letters.get(removed.start) {
             Some(first) if !removed.is_empty() => first.link.clone(),
@@ -701,12 +687,12 @@ impl Checker {
         if let Some(plan) = intent.plans.first().filter(|_| edit.is_new_block) {
             Self::check_empty_line(plan, step)?;
         }
-        let Err(error) = self.check_letters(edit, &intent, &raw, step.mode, state) else {
+        let Err(error) = self.check_letters(edit, &intent, &raw, state) else {
             return Ok(Some(formats));
         };
         // Typing the last symbol of some formatting hides its symbols.
-        let Some((typed, selection)) = state_before_substitution(step.before, step.after)?
-            .filter(|_| !edit.is_blank() && step.mode == ViewMode::Hidden)
+        let Some((typed, selection)) =
+            state_before_substitution(step.before, step.after)?.filter(|_| !edit.is_blank())
         else {
             return Err(error);
         };
@@ -715,11 +701,56 @@ impl Checker {
             screen: &typed,
             cursor: Some(selection.head.offset),
         };
-        self.check_letters(edit, &intent, &raw, step.mode, &shown)
+        self.check_letters(edit, &intent, &raw, &shown)
             .context("undoing the formatting should show the symbols")?;
         check_substitution(&intent, &raw, after, step.to.head)?;
         count(&mut self.tally.substitutions);
         Ok(Some(formats))
+    }
+
+    /// Checks an edit in faded mode, where the source only changes as typed. The exceptions are
+    /// Enter, a space at the end of some formatting, and the symbols of formatting that waited.
+    ///
+    /// Returns the formatting that waits now.
+    fn check_source_edit(
+        &mut self,
+        edit: &Edit<'_>,
+        state: &State<'_>,
+        around: Formats,
+        formats: Formats,
+    ) -> Result<Option<Formats>> {
+        count(&mut self.tally.edits);
+        let before = &edit.before.text;
+        let after = state.screen;
+        let is_text = matches!(edit.blocks(), Touched::Text) && !edit.is_literal(self.next);
+        let as_typed = replaced(before, &edit.removed, edit.typed);
+        if is_text && !edit.is_blank() {
+            if after.text != as_typed {
+                edit.check_formatted(state, formats)?;
+                return Ok(Some(formats));
+            }
+            edit.check_unformatted(after, around, formats)?;
+        }
+        let places = edit.places_for_space().into_iter();
+        let mut places = places.filter(|_| is_text && edit.is_blank());
+        let place =
+            places.find(|place| after.text == replaced(before, &(*place..*place), edit.typed));
+        let (range, text) = if let Some(place) = place {
+            (place..place, edit.typed.into())
+        } else if edit.is_new_block {
+            continued_line(&edit.before, edit.removed.start, edit.typed)
+        } else {
+            (edit.removed.clone(), edit.typed.into())
+        };
+        let plain = replaced(before, &range, &text);
+        ensure!(
+            after.text == plain,
+            "it should give {plain:?} but it gives {:?}",
+            after.text
+        );
+        ensure_cursor(state.cursor, range.start.saturating_add(text.len()))?;
+        let next = self.next.filter(|_| edit.removed.is_empty());
+        Ok(next.or(place.map(|_| around)))
     }
 
     /// Checks that the letters on screen are the intended ones, with the intended formatting if
@@ -729,7 +760,6 @@ impl Checker {
         edit: &Edit<'_>,
         intent: &Intent,
         raw: &[Raw],
-        mode: ViewMode,
         state: &State<'_>,
     ) -> Result<()> {
         let after = state.screen;
@@ -746,7 +776,7 @@ impl Checker {
             )
         };
         let Some(fit) = intent.fit(state) else {
-            if is_raw && (edit.is_faded || edit.makes_indented_code(after)) {
+            if is_raw && edit.makes_indented_code(after) {
                 let mut raw = raw.iter().filter(|raw| raw.screen.text == after.text);
                 ensure!(
                     raw.any(|raw| state.cursor.is_none_or(|cursor| cursor == raw.cursor)),
@@ -772,13 +802,7 @@ impl Checker {
             intent.check_blank_lines(&fit, after, false)?;
         }
         if let Some(cursor) = state.cursor {
-            let typed = fit.near.end.checked_sub(1);
-            let typed = typed.filter(|_| !edit.typed.is_empty());
-            let typed = typed.and_then(|typed| after.letters.get(typed));
-            match typed.filter(|_| mode == ViewMode::Faded) {
-                Some(typed) => ensure_cursor(state.cursor, typed.source.end)?,
-                None => check_cursor(&fit, cursor, after)?,
-            }
+            check_cursor(&fit, cursor, after)?;
         }
         intent.check_formatting(edit, &fit, after)?;
         match fit.miss {
@@ -898,7 +922,7 @@ fn check_fences(edit: &Edit<'_>, after: &Screen) -> Result<()> {
         .iter()
         .all(|code| before.any(|other| other == *code));
     ensure!(
-        is_old || edit.is_faded || edit.makes_indented_code(after),
+        is_old || edit.makes_indented_code(after),
         "code that changes should have fences, but it gives {:?}",
         after.text
     );
@@ -1394,6 +1418,20 @@ fn continued_line(before: &Screen, offset: usize, line_ending: &str) -> (Range<u
                 ));
                 is_after_marker = true;
             }
+            ContainerKind::Footnote { .. } if start <= container.source.start => {
+                let has_item = block.containers.iter().any(|inner| {
+                    matches!(inner.kind, ContainerKind::Item { .. })
+                        && container.source.start < inner.source.start
+                });
+                if !has_item {
+                    is_after_marker = true;
+                    parts.push((spaces.clone(), spaces));
+                    break;
+                }
+                let label = take(&|next| next != ':', usize::MAX);
+                let label = [spaces, label, take(&|_| true, 1)].concat();
+                parts.push((label.clone(), label));
+            }
             _ => parts.push((spaces.clone(), spaces)),
         }
     }
@@ -1544,9 +1582,6 @@ struct Edit<'a> {
     selected: Range<usize>,
     /// The same, or what Backspace or Delete removes.
     removed: Range<usize>,
-    /// Faded mode shows the symbols, so the writer edits the source itself, and it can turn into
-    /// something else.
-    is_faded: bool,
 }
 
 impl Edit<'_> {
@@ -1554,8 +1589,7 @@ impl Edit<'_> {
         self.typed.chars().all(char::is_whitespace)
     }
 
-    /// Whether the source changes as if it were plain text. In faded mode, formatting that waits
-    /// for the next letter is the only thing that adds symbols.
+    /// Whether what's typed in faded mode is only text, without a space or formatting to place.
     fn is_literal(&self, next: Option<Formats>) -> bool {
         let offset = self.removed.start;
         let mut runs = self
@@ -1569,12 +1603,135 @@ impl Edit<'_> {
                 run.kind == RunKind::Symbol && run.source.start < offset && offset < run.source.end
             })
         };
-        self.is_faded
-            && (!self.removed.is_empty()
-                || self.typed.is_empty()
-                || self.is_line_break
-                || next.is_none() && !self.is_blank()
-                || is_inside_symbol())
+        !self.removed.is_empty()
+            || self.typed.is_empty()
+            || self.is_line_break
+            || self.is_blank() && !self.places_for_space().iter().any(|place| *place > offset)
+            || !self.is_blank() && next.is_none()
+            || is_inside_symbol()
+    }
+
+    /// Whether the draft with something typed in it has the same letters and formatting apart from
+    /// that, in the kinds of blocks that any letter typed there would give.
+    fn keeps_the_rest(&self, after: &Screen, typed: &Range<usize>) -> bool {
+        let letters = |screen: &Screen, typed: &Range<usize>| -> Vec<_> {
+            let letters = screen.letters.iter();
+            let letters = letters
+                .filter(|letter| !letter.is_space() && !typed.contains(&letter.source.start));
+            let looks =
+                letters.map(|letter| (letter.shown.clone(), letter.formats, letter.link.clone()));
+            looks.collect()
+        };
+        let with_letter = replaced(&self.before.text, &self.removed, "x");
+        let Ok(with_letter) = Screen::of_text(&with_letter) else {
+            return false;
+        };
+        let place = self.removed.start;
+        let place = place..place.saturating_add(1);
+        let after_letters = letters(after, typed);
+        with_letter.kinds().eq(after.kinds())
+            && (after_letters == letters(&self.before, &(0..0))
+                || after_letters == letters(&with_letter, &place))
+    }
+
+    fn keeps_formatting(&self, typed: &str, offset: usize) -> bool {
+        let text = replaced(&self.before.text, &(offset..offset), typed);
+        let typed = offset..offset.saturating_add(typed.len());
+        Screen::of_text(&text).is_ok_and(|after| self.keeps_the_rest(&after, &typed))
+    }
+
+    /// The places among the symbols at the end of some formatting where a space typed in faded mode
+    /// can go, which leave all other text as it was. There are none if it isn't typed at such an end.
+    fn places_for_space(&self) -> Vec<usize> {
+        let offset = self.removed.start;
+        let mut before = self.before.letters.iter().rev();
+        let last = before.find(|letter| letter.source.end <= offset);
+        let is_formatted = last.is_some_and(|last| {
+            let symbols = self.before.text.get(last.source.end..offset).unwrap_or("");
+            symbols.chars().all(|symbol| "*_~`".contains(symbol))
+                && last.formats.without(Format::Code) != Formats::default()
+        });
+        let after = self.before.text.get(offset..).filter(|_| is_formatted);
+        let symbols = after.unwrap_or("").chars();
+        let symbols = symbols.take_while(|symbol| "*_~".contains(*symbol));
+        let places = (0..=symbols.count()).map(|length| offset.saturating_add(length));
+        places
+            .filter(|place| self.keeps_formatting(self.typed, *place))
+            .collect()
+    }
+
+    /// Checks that a letter typed in faded mode without the formatting that waits for it couldn't
+    /// have it.
+    fn check_unformatted(&self, after: &Screen, around: Formats, next: Formats) -> Result<()> {
+        let symbols = |formats: Formats| {
+            let all = [
+                (Format::Strikethrough, "~~"),
+                (Format::Bold, "**"),
+                (Format::Italic, "*"),
+                (Format::Code, "`"),
+            ];
+            let open = all.map(|(format, symbols)| {
+                if formats.contains(format) {
+                    symbols
+                } else {
+                    ""
+                }
+            });
+            let mut close = open;
+            close.reverse();
+            (open.concat(), close.concat())
+        };
+        let without = |formats: Formats, others: Formats| {
+            let shared = Format::ALL
+                .into_iter()
+                .filter(|format| others.contains(*format));
+            shared.fold(formats, Formats::without)
+        };
+        let (open, close) = symbols(without(next, around));
+        let (reopen, end) = symbols(without(around, next));
+        let (lead, tail) = (format!("{end}{open}"), format!("{close}{reopen}"));
+        let offset = self.removed.start;
+        let typed = format!("{lead}{}{tail}", self.typed);
+        let formatted = Screen::of_text(&replaced(&self.before.text, &self.removed, &typed))?;
+        let place = offset.saturating_add(lead.len());
+        let mut letters = formatted.letters.iter();
+        let letter = letters.find(|letter| letter.source.start == place);
+        ensure!(
+            formatted.text == after.text
+                || letter.is_none_or(|letter| letter.shown != self.typed || letter.formats != next)
+                || !self.keeps_formatting(&typed, offset),
+            "it should have formatting, because {:?} is right",
+            formatted.text
+        );
+        Ok(())
+    }
+
+    /// Checks a letter typed in faded mode with the formatting that waited for it. Only symbols can
+    /// change along with it.
+    fn check_formatted(&self, state: &State<'_>, next: Formats) -> Result<()> {
+        let after = state.screen;
+        let without_symbols = |text: &str| text.replace(|character| "*_~`".contains(character), "");
+        let plain = replaced(&self.before.text, &self.removed, self.typed);
+        ensure!(
+            without_symbols(&plain) == without_symbols(&after.text),
+            "only the symbols of the formatting should change from {plain:?}, but it gives {:?}",
+            after.text
+        );
+        let end = state.cursor.unwrap_or(0);
+        let typed = end.saturating_sub(self.typed.len())..end;
+        let mut letters = after.letters.iter();
+        let mut letters = letters
+            .by_ref()
+            .filter(|letter| typed.contains(&letter.source.start));
+        ensure!(
+            after.text.get(typed.clone()) == Some(self.typed)
+                && letters.all(|letter| letter.formats == next)
+                && self.keeps_the_rest(after, &typed),
+            "only what was typed should get other formatting, but it gives {:?} with the cursor at \
+             {end}",
+            after.text
+        );
+        Ok(())
     }
 
     /// The same edit in a draft that has fences around the code that it's in, if that has only
@@ -1619,7 +1776,6 @@ impl Edit<'_> {
             is_new_block: self.is_new_block,
             selected: part(&self.selected)?,
             removed: part(&self.removed)?,
-            is_faded: self.is_faded,
             before: with_fences,
         }))
     }
@@ -1690,7 +1846,6 @@ impl Edit<'_> {
             is_new_block: self.is_new_block,
             selected: part(&self.selected),
             removed: part(&self.removed),
-            is_faded: self.is_faded,
             before: Screen::of_text(&replaced(&text, &own(open), &fence))?,
         }))
     }
@@ -1755,7 +1910,6 @@ impl Edit<'_> {
             is_new_block: false,
             selected: removed.clone(),
             removed,
-            is_faded: self.is_faded,
         }))
     }
 
@@ -1986,9 +2140,6 @@ impl Edit<'_> {
     fn places(&self) -> Vec<usize> {
         let before = &self.before;
         let start = self.removed.start;
-        if self.is_faded {
-            return vec![start];
-        }
         // Enter at the start of a block goes above it, whatever doesn't show there.
         let index_at = |offset: usize| {
             let index = before.index_at(offset);
@@ -3211,6 +3362,26 @@ mod tests {
                 "- one\n- ⟦⟧two\n> edit.backspace\n- one\n\n⟦⟧&#32;         two",
                 ViewMode::Hidden,
                 "it should show",
+            ),
+            (
+                "- [ ]⟦⟧\n> edit.type \" \"\n- \\[ \\] ⟦⟧",
+                ViewMode::Faded,
+                "it should give",
+            ),
+            (
+                "Shopping:\n-⟦⟧\n> edit.type \" \"\nShopping: ⟦⟧\n-",
+                ViewMode::Faded,
+                "it should give",
+            ),
+            (
+                "a **⟦⟧one**\n> edit.type \" \"\na  ⟦⟧**one**",
+                ViewMode::Faded,
+                "it should give",
+            ),
+            (
+                "**one⟦⟧** # two\n> edit.type \" \"\n**one** ⟦⟧ \\# two",
+                ViewMode::Faded,
+                "it should give",
             ),
         ] {
             let error = check(script, mode).expect_err(script).to_string();

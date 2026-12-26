@@ -244,7 +244,6 @@ impl Section {
         range: &Range<usize>,
         typed: Typed<'_>,
         formats: Formats,
-        mode: ViewMode,
         is_short: bool,
     ) -> Option<Plan> {
         let touched = self.blocks_in(range);
@@ -490,7 +489,7 @@ impl Section {
         let before = draft.index_at(range.start) - narrow.index_at(range.start);
         let mut removed = before + start..before + end;
         let link = if removed.is_empty() {
-            stop_at(&draft, range.start, mode)?.link
+            stop_at(&draft, range.start, ViewMode::Hidden)?.link
         } else {
             draft.atoms.get(removed.start)?.link
         };

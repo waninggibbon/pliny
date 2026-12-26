@@ -868,3 +868,41 @@ three⟦⟧
 > edit.type "`"
 one\` two
 three`⟦⟧
+⟨script⟩
+A symbol typed with bold turned on in faded mode goes in as it is
+
+one ⟦⟧
+> view.faded
+one ⟦⟧
+> format.bold
+one ⟦⟧
+> edit.type "*"
+one *⟦⟧
+⟨script⟩
+Bold turned on in faded mode beside loose symbols leaves them
+
+one ** ⟦⟧
+> view.faded
+one ** ⟦⟧
+> format.bold
+one ** ⟦⟧
+> edit.type "two"
+one ** **two⟦⟧**
+⟨script⟩
+Bold turned off in faded mode ends where the letter goes
+
+**one⟦⟧two**
+> view.faded
+**one⟦⟧two**
+> format.bold
+**one⟦⟧two**
+> edit.type "x"
+**one**x⟦⟧**two**
+⟨script⟩
+A space at the end of bold text in a link in faded mode stays in the link
+
+[**one⟦⟧**](a.md)
+> view.faded
+[**one⟦⟧**](a.md)
+> edit.type " "
+[**one** ⟦⟧](a.md)
