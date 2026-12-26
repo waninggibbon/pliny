@@ -315,11 +315,15 @@ impl Section {
         }
         if mode == ViewMode::Hidden {
             let range = self.on_screen(range.start)..self.on_screen(range.end);
-            let replacement = self.replace_on_screen(range.clone(), typed, formats);
-            let closed = self.after_closing(&range, &replacement, |section, range| {
-                section.replace_on_screen(range, typed, formats)
-            });
-            return closed.unwrap_or(replacement);
+            let Some((section, place)) = self.with_rest_as_text(&range) else {
+                return self.replace_on_screen(range, typed, formats);
+            };
+            let replacement = section.replace_on_screen(place, typed, formats);
+            let after = section.with_edits(&replacement.edits);
+            return Replacement {
+                edits: vec![smallest_edit(0, &self.text, &after.text)],
+                ..replacement
+            };
         }
         self.replace_formatted(&range, typed, mode, formats)
             .unwrap_or_else(|| self.replace_plainly(range, typed, mode, formats))
@@ -467,36 +471,102 @@ impl Section {
         range
     }
 
-    /// The same change with a backslash before the raw source that a selection starts in, if what's
-    /// left of that takes in the text below, as a comment does without its end.
-    fn after_closing(
-        &self,
-        range: &Range<usize>,
-        replacement: &Replacement,
-        edit: impl Fn(&Self, Range<usize>) -> Replacement,
-    ) -> Option<Replacement> {
+    /// The same draft with what a selection of several blocks leaves of raw source as text, and
+    /// where the selection is in it. The selected part of that source is gone. Lines of the source
+    /// that aren't beside the selection stay as they are.
+    fn with_rest_as_text(&self, range: &Range<usize>) -> Option<(Self, Range<usize>)> {
         let blocks = self.blocks_in(range);
-        let first = self.blocks.get(blocks.start)?;
-        let last = self.blocks.get(blocks.end.checked_sub(1)?)?;
-        let start = first.source.start + self.prefix_length(first);
-        let start = markdown::skip_spaces(&self.text, start);
-        if first.kind != BlockKind::Source || blocks.len() < 2 || range.start <= start {
-            return None;
+        let touched = self.blocks.get(blocks.clone())?;
+        let is_raw = |block: &&Block| touched.len() > 1 && block.kind == BlockKind::Source;
+        let above = touched.iter().take_while(is_raw);
+        let below = touched.iter().rev().take_while(is_raw);
+        let head = above.clone().next().map(|first| {
+            let start = first.source.start + self.prefix_length(first);
+            markdown::skip_spaces(&self.text, start)..range.start
+        });
+        let head = head.filter(|head| !head.is_empty()).zip(above.last());
+        let tail = below.clone().next().map(|last| {
+            let line = markdown::line_end(&self.text, range.end);
+            range.end..line.min(last.source.end).max(range.end)
+        });
+        let tail = tail.filter(|tail| !tail.is_empty()).zip(below.last());
+        let mut place = range.clone();
+        let mut section = None;
+        if let Some((tail, first)) = tail {
+            place.end = first.content.start.max(range.start);
+            let text = self.text.get(tail.clone())?;
+            section = Some(self.with_text(place.end..tail.end, text).0);
         }
-        let after = self.with_edits(&replacement.edits);
-        let has_rest = last.kind != BlockKind::Source && range.end < last.content.end;
-        let left = after.blocks.get(after.block_at(start))?;
-        let takes_rest =
-            left.kind == BlockKind::Source && has_rest && left.source.end > replacement.cursor;
-        if !takes_rest && self.is_rest_same(&blocks, &after, |_| true) {
-            return None;
+        if let Some((head, last)) = head {
+            let end = last.source.end.min(place.end);
+            let text = self.text.get(head.clone())?;
+            let before = section.as_ref().unwrap_or(self);
+            let (after, start) = before.with_text(head.start..end, text);
+            place = start..place.end - end + start;
+            section = Some(after);
         }
-        let escaped = self.with_edits(&vec![(start..start, "\\".into())]);
-        let replacement = edit(&escaped, range.start + 1..range.end + 1);
-        let after = escaped.with_edits(&replacement.edits);
-        Some(Replacement {
-            edits: vec![smallest_edit(0, &self.text, &after.text)],
-            ..replacement
+        let section = section?;
+        let is_apart = |section: &Self| self.is_rest_same(&blocks, section, |_| true);
+        if is_apart(&section) {
+            return Some((section, place));
+        }
+        let (first, last) = (touched.first()?, touched.last()?);
+        let start = first.source.start;
+        let end = section.text.len() - (self.text.len() - last.source.end);
+        let ending = self.line_ending_beside(blocks.start);
+        let above = format!("{}{ending}", self.blank_line(&first.containers));
+        let below = format!("{ending}{}", self.blank_line(&last.containers));
+        let (length, above) = (above.len(), (start..start, above));
+        let below = (end..end, below);
+        let ways = [
+            (length, vec![above.clone()]),
+            (0, vec![below.clone()]),
+            (length, vec![above, below]),
+        ];
+        let ways = ways.into_iter();
+        let mut ways = ways.map(|(length, edits)| (length, section.with_edits(&edits)));
+        let found = ways.find(|(_, section)| is_apart(section));
+        let (length, section) = found.unwrap_or((0, section));
+        Some((section, place.start + length..place.end + length))
+    }
+
+    /// The same draft with some text in place of a range, and where that ends. The text gets the
+    /// backslashes that it needs to show as it is.
+    fn with_text(&self, range: Range<usize>, text: &str) -> (Self, usize) {
+        let shows = |section: &Self, end: usize| {
+            let blocks = section.blocks_in(&(range.start..end));
+            let mut touched = blocks.clone().filter_map(|index| section.blocks.get(index));
+            let atoms = section.inline(&blocks).and_then(|inline| {
+                let atoms = inline.index_at(range.start)..inline.index_at(end);
+                inline.atoms.get(atoms).map(<[Atom]>::to_vec)
+            });
+            touched.all(Block::holds_formatting)
+                && atoms.is_some_and(|atoms| {
+                    let shown = atoms.iter().map(|atom| atom.shown.as_str());
+                    shown.collect::<String>() == text
+                        && atoms
+                            .iter()
+                            .all(|atom| atom.formats == Formats::default() && atom.link.is_none())
+                })
+        };
+        let with = |text: &str| {
+            let after = self.with_edits(&vec![(range.clone(), text.into())]);
+            (after, range.start + text.len())
+        };
+        let found = [text.to_string(), format!("\\{text}")]
+            .iter()
+            .map(|text| with(text))
+            .find(|(section, end)| shows(section, *end));
+        found.unwrap_or_else(|| {
+            let characters = text.chars().map(|character| {
+                let backslash = if character.is_ascii_punctuation() {
+                    "\\"
+                } else {
+                    ""
+                };
+                format!("{backslash}{character}")
+            });
+            with(&characters.collect::<String>())
         })
     }
 
@@ -574,13 +644,7 @@ impl Section {
             })
         };
         let source = blocks.clone().filter(is_source).filter_map(part_of);
-        let is_end = |part: &Range<usize>| part.end == range.end;
-        let backslash = |part: &Range<usize>| {
-            let backslash = is_end(part).then(|| self.backslash_after(part));
-            backslash.unwrap_or("").to_string()
-        };
-        let source = source.map(|part| (part.clone(), backslash(&part)));
-        let source: Edits = source.collect();
+        let source: Edits = source.map(|part| (part, String::new())).collect();
         let last = blocks.end - 1;
         let mut section;
         let mut rest = range.clone();

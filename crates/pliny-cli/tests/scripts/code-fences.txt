@@ -157,3 +157,32 @@ One
 two
 ```⟦⟧
 ````
+⟨script⟩
+Code in a list item that's indented with a tab and spaces gets fences
+
+- one
+
+⟨U+0009⟩  two
+⟦⟧
+⟨U+0009⟩  three
+> edit.type "a"
+- one
+
+  ```
+  two
+  a⟦⟧
+  three
+  ```
+⟨script⟩
+Backspace in code in a list item that's indented with a tab and spaces
+
+- one
+
+⟨U+0009⟩  two
+⟨U+0009⟩  ⟦⟧three
+> edit.backspace
+- one
+
+  ```
+  two⟦⟧three
+  ```

@@ -911,7 +911,10 @@ fn indented_lead<'a>(screen: &'a Screen, block: &ViewBlock) -> Option<&'a str> {
     let is_code = matches!(block.kind, BlockKind::Code { .. });
     let first = block.runs.first().filter(|_| is_code)?;
     let lead = screen.text.get(block.source.start..first.source.start)?;
+    // In a list item, a tab can be some of the item's indentation and some of the code's.
+    let up_to_tab = Some(lead.trim_end_matches(' ')).filter(|lead| lead.ends_with('\t'));
     let lead = lead.strip_suffix('\t').or(lead.strip_suffix("    "));
+    let lead = lead.or(up_to_tab);
     lead.filter(|lead| !lead.contains(['\n', '\r']))
 }
 
@@ -1179,13 +1182,14 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
     let split = split.and_then(|(head, letters)| {
         let middle = letters.len().checked_sub(rest.len())?;
         let (letters, tail) = letters.split_at_checked(middle)?;
-        let is_same = |letters: &[&Letter], kept: &[_]| {
-            letters
-                .iter()
-                .map(|letter| look(letter))
-                .eq(kept.iter().copied())
+        let is_same = |(letter, kept): (&&Letter, &Look<'_>)| look(letter) == *kept;
+        // Markdown can't format a space at the end of some formatting.
+        let is_space = |(letter, kept): &(&&Letter, &Look<'_>)| {
+            letter.is_space() && letter.shown == kept.0 && look(letter).2 == kept.2
         };
-        (is_same(head, &kept) && is_same(tail, &rest)).then_some((letters, tail))
+        let mut above = head.iter().zip(&kept).rev().skip_while(is_space);
+        let mut below = tail.iter().zip(&rest).skip_while(is_space);
+        (above.all(is_same) && below.all(is_same)).then_some((letters, tail))
     });
     let (letters, tail_after) = split.with_context(|| wrong("the text beside it is different"))?;
     // Text can join what's left of the source, if that's text too now.
@@ -1242,11 +1246,14 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
     Ok(())
 }
 
+/// What a letter shows, with its formatting and link.
+type Look<'a> = (&'a str, Formats, Option<&'a Link>);
+
 /// The letters in a range of the source, as they look.
 fn looks<'a>(
     screen: &'a Screen,
     source: &Range<usize>,
-) -> impl Iterator<Item = (&'a str, Formats, Option<&'a Link>)> + use<'a> {
+) -> impl Iterator<Item = Look<'a>> + use<'a> {
     let source = source.clone();
     let letters = screen.letters.iter();
     let letters = letters.filter(move |letter| {
@@ -1255,7 +1262,7 @@ fn looks<'a>(
     letters.map(look)
 }
 
-fn look(letter: &Letter) -> (&str, Formats, Option<&Link>) {
+fn look(letter: &Letter) -> Look<'_> {
     let link = letter.link.as_ref().map(|(_, link)| link);
     (&letter.shown, letter.formats, link)
 }

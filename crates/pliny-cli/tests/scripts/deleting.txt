@@ -722,3 +722,28 @@ three⟧ **four**
 three⟧ **four**
 
 # Five
+⟨script⟩
+What's left of a comment doesn't format the text after it
+
+<!-- `one⟦ two` -->
+three⟧ **four**
+> edit.backspace
+\<!-- `one⟦⟧ **four**
+⟨script⟩
+What's left of raw HTML in a quote stays apart from the block below
+
+> **one ⟦two**
+<!-- three⟧ -->
+four
+> edit.type "a"
+> **one a⟦⟧** -->
+
+four
+⟨script⟩
+What's left of raw HTML with formatted text above it
+
+one **two ⟦three**
+<div>
+four⟧ *five*
+> edit.backspace
+one **two** ⟦⟧ \*five\*

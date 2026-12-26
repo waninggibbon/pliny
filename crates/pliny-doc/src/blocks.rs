@@ -1782,7 +1782,7 @@ impl Section {
     }
 
     /// A blank line needs the symbols of the quotes it's in, but no indentation at its end.
-    fn blank_line(&self, containers: &[Container]) -> String {
+    pub fn blank_line(&self, containers: &[Container]) -> String {
         self.prefix(containers, |_| Marker::Old, Symbols::Plain)
             .trim_end()
             .into()
