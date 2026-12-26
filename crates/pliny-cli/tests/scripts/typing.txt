@@ -330,3 +330,10 @@ One.[^1]⟦⟧ two
 One.[^1](\)⟦⟧ two
 
 [^1]: Three
+⟨script⟩
+Typing over raw HTML and formatted text starts without formatting
+
+<!-- one ⟦two -->
+**three⟧ four**
+> edit.type "ab"
+\<!-- one ab⟦⟧ **four**

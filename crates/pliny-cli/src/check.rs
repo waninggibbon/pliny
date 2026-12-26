@@ -1175,7 +1175,9 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
     let kept: Vec<_> = looks(before, &head).filter(|_| !is_raw(first)).collect();
     let rest: Vec<_> = looks(before, &tail).filter(|_| !is_raw(last)).collect();
     let letters = after.letters.iter().filter(|letter| {
-        start.source.start <= letter.source.start && letter.source.end <= stop.source.end
+        let is_in =
+            start.source.start <= letter.source.start && letter.source.end <= stop.source.end;
+        is_in && !letter.is_hidden
     });
     let letters: Vec<&Letter> = letters.collect();
     let split = letters.split_at_checked(kept.len());
@@ -1249,7 +1251,7 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
 /// What a letter shows, with its formatting and link.
 type Look<'a> = (&'a str, Formats, Option<&'a Link>);
 
-/// The letters in a range of the source, as they look.
+/// The letters in a range of the source that show, as they look.
 fn looks<'a>(
     screen: &'a Screen,
     source: &Range<usize>,
@@ -1257,7 +1259,8 @@ fn looks<'a>(
     let source = source.clone();
     let letters = screen.letters.iter();
     let letters = letters.filter(move |letter| {
-        source.start <= letter.source.start && letter.source.end <= source.end
+        let is_in = source.start <= letter.source.start && letter.source.end <= source.end;
+        is_in && !letter.is_hidden
     });
     letters.map(look)
 }

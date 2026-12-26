@@ -499,10 +499,12 @@ impl Section {
         }
         if let Some((head, last)) = head {
             let end = last.source.end.min(place.end);
-            let text = self.text.get(head.clone())?;
+            // What's typed gets the formatting of the first letter that's selected. A letter in
+            // place of the source has none.
+            let text = [self.text.get(head.clone())?, "x"].concat();
             let before = section.as_ref().unwrap_or(self);
-            let (after, start) = before.with_text(head.start..end, text);
-            place = start..place.end - end + start;
+            let (after, start) = before.with_text(head.start..end, &text);
+            place = start - 1..place.end - end + start;
             section = Some(after);
         }
         let section = section?;
