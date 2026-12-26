@@ -547,6 +547,7 @@ impl Checker {
             };
             check_rest_of_source(&edit.before, &edit.selected, &after)?;
             if step.mode == ViewMode::Hidden {
+                check_line_symbols(&edit, &state)?;
                 check_fences(&edit, &after)?;
                 check_code_lines(&edit.before, &after)?;
             }
@@ -795,10 +796,11 @@ impl Checker {
             }
             edit.check_unformatted(after, around, formats)?;
         }
-        let places = edit.places_for_space().into_iter();
-        let mut places = places.filter(|_| is_text && edit.is_blank());
-        let place =
-            places.find(|place| after.text == replaced(before, &(*place..*place), edit.typed));
+        let mut places = edit.places_for_space();
+        places.retain(|_| is_text && edit.is_blank());
+        let is_there =
+            |place: &&usize| after.text == replaced(before, &(**place..**place), edit.typed);
+        let place = places.iter().find(is_there).or(places.first()).copied();
         let (range, text) = if let Some(place) = place {
             (place..place, edit.typed.into())
         } else if edit.is_new_block {
@@ -951,9 +953,17 @@ fn check_rest_of_source(before: &Screen, edited: &Range<usize>, after: &Screen) 
         let mut starts = block.containers.iter().map(|item| item.source.start);
         starts.any(|start| first < start && start < last)
     };
+    // The list right below an item can move along with it.
+    let is_inside = |block: &&&ViewBlock| !block.containers.is_empty();
+    let last_edited = others.iter().rev().nth(count);
+    let is_in_item = touched
+        .iter()
+        .chain(last_edited)
+        .any(|block| is_inside(&block));
+    let nested = below.iter().take_while(is_inside).filter(|_| is_in_item);
+    let far = count.saturating_sub(nested.count());
     let is_same = |((old, new), index): ((&&ViewBlock, &&ViewBlock), usize)| {
-        let is_moved =
-            index == count || loses_marker(old) || place(before, old) != place(after, new);
+        let is_moved = index == count || index > far || loses_marker(old);
         is_same_source(before, old, after, new, is_moved)
     };
     let marker = |screen: &Screen, block: &ViewBlock| {
@@ -1017,6 +1027,11 @@ fn is_same_source(
         let has_fence = indented_lead(screen, shown).is_none();
         Some((has_fence, shown.kind.clone(), shown.text.clone()))
     };
+    let shows_same = || {
+        let (old, new) = shown(before, old).zip(shown(after, new))?;
+        Some(old.2 == new.2)
+    };
+    let is_text = !matches!(old.kind, BlockKind::Code { .. } | BlockKind::Source);
     let gets_fences = || {
         let (old, new) = shown(before, old).zip(shown(after, new))?;
         Some(!old.0 && new.0 && (old.1, old.2) == (new.1, new.2))
@@ -1046,7 +1061,7 @@ fn is_same_source(
     source == new_source
         || is_moved
             && backslashes(source) <= backslashes(new_source)
-            && (lines == new_lines
+            && (lines == new_lines && (is_text || shows_same() == Some(true))
                 || gets_fences() == Some(true)
                 || gets_closing_fence() == Some(true))
 }
@@ -1157,6 +1172,27 @@ fn check_code_lines(before: &Screen, after: &Screen) -> Result<()> {
             .all(|code| before.any(|other| other == *code)),
         "code shouldn't go on over a line break, but it does in {:?}",
         after.text
+    );
+    Ok(())
+}
+
+/// Checks that a line break in a quote, list item or footnote gives the new line the quote marks and
+/// the indentation that keep it there.
+fn check_line_symbols(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
+    let block = edit.before.blocks_in(&edit.selected).next();
+    let block = block.filter(|block| edit.is_line_break && !edit.is_new_block && can_join(block));
+    let Some((block, cursor)) = block.zip(state.cursor) else {
+        return Ok(());
+    };
+    let line = state.screen.text.get(..cursor).unwrap_or("");
+    let line = line.rsplit(['\n', '\r']).next().unwrap_or("");
+    let containers = block.containers.iter();
+    let quotes = containers.filter(|container| container.kind == ContainerKind::Quote);
+    ensure!(
+        line.matches('>').count() >= quotes.count()
+            && screen::width(line) >= screen::indentation(&edit.before.text, block),
+        "the new line should start with the symbols of what it's in, but it gives {:?}",
+        state.screen.text
     );
     Ok(())
 }
@@ -2010,10 +2046,16 @@ impl Edit<'_> {
     /// change along with it.
     fn check_formatted(&self, state: &State<'_>, next: Formats) -> Result<()> {
         let after = state.screen;
-        let without_symbols = |text: &str| text.replace(|character| "*_~`".contains(character), "");
+        let is_symbol = |character| "*_~`".contains(character);
+        let is_beside = |character| character == ' ' || is_symbol(character);
+        let without_symbols = |text: &str| text.replace(is_symbol, "");
         let plain = replaced(&self.before.text, &self.removed, self.typed);
+        let above = self.before.text.get(..self.removed.start).unwrap_or("");
+        let below = self.before.text.get(self.removed.end..).unwrap_or("");
         ensure!(
-            without_symbols(&plain) == without_symbols(&after.text),
+            without_symbols(&plain) == without_symbols(&after.text)
+                && after.text.starts_with(above.trim_end_matches(is_beside))
+                && after.text.ends_with(below.trim_start_matches(is_beside)),
             "only the symbols of the formatting should change from {plain:?}, but it gives {:?}",
             after.text
         );
@@ -3082,22 +3124,27 @@ mod tests {
     use super::*;
     use crate::script;
 
-    /// Checks a script of one command as if the editor had given what the script says.
+    /// Checks a script as if the editor had given what the script says.
     fn check(script: &str, mode: ViewMode) -> Result<()> {
         let script = script::parse(&format!("title\n\n{script}\n"))?.remove(0);
-        let script::Action::Run(command) = &script.steps[0].action else {
-            bail!("the script has to run a command");
-        };
-        let (before, from) = script.before.open()?;
-        let (after, to) = script.steps[0].after.open()?;
-        let step = Step {
-            before: &before,
-            after: &after,
-            from: from.selection(),
-            to: to.selection(),
-            mode,
-        };
-        Checker::default().check(command, &step, Outcome::Done)
+        let mut checker = Checker::default();
+        let (mut before, mut from) = script.before.open()?;
+        for step in &script.steps {
+            let script::Action::Run(command) = &step.action else {
+                bail!("the script has to run commands");
+            };
+            let (after, to) = step.after.open()?;
+            let step = Step {
+                before: &before,
+                after: &after,
+                from: from.selection(),
+                to: to.selection(),
+                mode,
+            };
+            checker.check(command, &step, Outcome::Done)?;
+            (before, from) = (after, to);
+        }
+        Ok(())
     }
 
     #[test]
@@ -3692,6 +3739,51 @@ mod tests {
                 "**one⟦⟧** # two\n> edit.type \" \"\n**one** ⟦⟧ \\# two",
                 ViewMode::Faded,
                 "it should give",
+            ),
+            (
+                "one⟦⟧\n\n```\ndef a:\n    b\n```\n> edit.type \"x\"\nonex⟦⟧\n\n```\ndef a:\nb\n```",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "one⟦⟧\n\n<div>\n  two\n</div>\n> edit.type \"x\"\nonex⟦⟧\n\n<div>\ntwo\n</div>",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "one⟦⟧\n\ntwo\n\n- a\n- b\n> edit.type \"x\"\nonex⟦⟧\n\ntwo\n\n  - a\n  - b",
+                ViewMode::Hidden,
+                "should still end with",
+            ),
+            (
+                "a **b⟦⟧** c\n> edit.type \" \"\na **b ⟦⟧** c",
+                ViewMode::Faded,
+                "it should give",
+            ),
+            (
+                "_a_ b⟦⟧\n> format.bold\n_a_ b⟦⟧\n> edit.type \"x\"\n*a* b**x⟦⟧**",
+                ViewMode::Faded,
+                "only the symbols of the formatting should change",
+            ),
+            (
+                "> one⟦⟧\n> edit.line_break\n> one\n⟦⟧",
+                ViewMode::Hidden,
+                "should start with the symbols",
+            ),
+            (
+                "> on⟦⟧e\n> edit.line_break\n> on\n⟦⟧e",
+                ViewMode::Hidden,
+                "should start with the symbols",
+            ),
+            (
+                "- on⟦⟧e\n> edit.line_break\n- on\n⟦⟧e",
+                ViewMode::Hidden,
+                "should start with the symbols",
+            ),
+            (
+                "one⟦⟧\n\n- a\n- b\n> edit.type \"x\"\nonex⟦⟧\n\n  - a\n  - b",
+                ViewMode::Hidden,
+                "should still end with",
             ),
         ] {
             let error = check(script, mode).expect_err(script).to_string();
