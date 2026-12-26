@@ -96,7 +96,7 @@ pub enum BlockKind {
     Source,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ContainerKind {
     Quote,
     Item {
@@ -112,7 +112,7 @@ pub enum ContainerKind {
 }
 
 /// A quote, list item, footnote or table that a block is inside.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Container {
     pub kind: ContainerKind,
     /// Two blocks are in the same container only if this is the same too.

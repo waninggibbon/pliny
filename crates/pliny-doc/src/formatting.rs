@@ -9,7 +9,9 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     Change, Container, ContainerKind, ViewMode,
-    blocks::{Fence, Frame, Plan, Symbols, can_join, footnotes, has_marker, is_cell, table_in},
+    blocks::{
+        Fence, Frame, Layout, Plan, Symbols, can_join, footnotes, has_marker, is_cell, table_in,
+    },
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, NodeKind, RunKind, Shown, Span},
     symbols::{self, Loss},
@@ -1328,6 +1330,7 @@ impl Section {
         } else {
             [Symbols::Left, Symbols::Own, Symbols::Plain]
         };
+        let layout = Layout::new(plan);
         let mut frames = Vec::new();
         for codes in &subsets(self.places_for_codes(plan)) {
             for blanks in &blanks {
@@ -1335,7 +1338,7 @@ impl Section {
                     if symbols == Symbols::Left && plan.is_short {
                         continue;
                     }
-                    let frame = self.frame(plan, symbols, codes, blanks);
+                    let frame = self.frame(&layout, symbols, codes, blanks);
                     if !frames.contains(&frame) {
                         frames.push(frame);
                     }
@@ -2073,7 +2076,7 @@ impl Section {
                 continue;
             }
             let plan = self.plan_to_format(index..index + 1, wanted, atoms.clone())?;
-            let frame = self.frame(&plan, Symbols::Left, &[], &[]);
+            let frame = self.frame(&Layout::new(&plan), Symbols::Left, &[], &[]);
             let needs_leeway = Cell::new(false);
             let rewrite = self.rewrite_in(&plan, &frame, Leeway::None, &needs_leeway);
             let gaps = rewrite.gaps(&self.text, &(0..0), 0);

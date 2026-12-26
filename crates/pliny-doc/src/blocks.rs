@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, iter, ops::Range};
+use std::{
+    collections::{BTreeSet, HashMap},
+    iter,
+    ops::Range,
+};
 
 use crate::{
     Container, ContainerKind, ViewMode,
@@ -1329,13 +1333,14 @@ impl Section {
 
     /// The markdown around some pieces, with a blank line above each of the ones in `blanks`. The
     /// atoms in `codes` are written as character codes.
-    pub fn frame(&self, plan: &Plan, symbols: Symbols, codes: &[usize], blanks: &[usize]) -> Frame {
-        let breaks: Vec<usize> = (0..plan.wanted.atoms.len())
-            .filter(|index| {
-                let atom = plan.wanted.atoms.get(*index);
-                atom.is_some_and(|atom| atom.kind == AtomKind::BlockBreak)
-            })
-            .collect();
+    pub fn frame(
+        &self,
+        layout: &Layout<'_>,
+        symbols: Symbols,
+        codes: &[usize],
+        blanks: &[usize],
+    ) -> Frame {
+        let Layout { plan, breaks, .. } = layout;
         let mut frame = Frame {
             lead: String::new(),
             trail: String::new(),
@@ -1366,7 +1371,7 @@ impl Section {
                 let space = usize::from(quotes > 0);
                 let prefix = prefix.get(..quotes + space).unwrap_or("");
                 let mut is_start = false;
-                for (index, atom) in plan.atoms_of(index) {
+                for (index, atom) in layout.atoms_of(index) {
                     if atom.kind == AtomKind::LineBreak && !plan.typed.contains(&index) {
                         let line = markdown::line_start(&atom.text, atom.text.len());
                         let line_break = atom.text.get(..line).unwrap_or("");
@@ -1380,12 +1385,12 @@ impl Section {
                 }
             }
             if let Some(piece) = piece.filter(|_| symbols != Symbols::Left) {
-                let mut atoms = plan.atoms_of(index);
+                let mut atoms = layout.atoms_of(index);
                 let typed = atoms.find(|(index, atom)| {
                     atom.kind == AtomKind::LineBreak && plan.typed.contains(index)
                 });
                 let marker = |container: &Container| {
-                    let new = self.new_marker(plan, index + 1, container);
+                    let new = self.new_marker(layout, index + 1, container);
                     new.filter(|_| is_plain).unwrap_or(Marker::Old)
                 };
                 let prefix = self.prefix(&piece.containers, marker, Symbols::Plain);
@@ -1394,10 +1399,10 @@ impl Section {
                 frame.texts.extend(text);
             }
             if let Some(piece) = piece.filter(|piece| piece.is_moved && is_plain) {
-                let lines = plan.atoms_of(index);
+                let lines = layout.atoms_of(index);
                 let lines = lines.filter(|(_, atom)| atom.kind == AtomKind::Fixed);
                 let lines = lines.filter(|(_, atom)| atom.shown == "\n");
-                let text = |atom: &Atom| self.indented_like(plan, index, piece, &atom.text);
+                let text = |atom: &Atom| self.indented_like(layout, index, piece, &atom.text);
                 frame
                     .texts
                     .extend(lines.map(|(index, atom)| (index, text(atom))));
@@ -1426,10 +1431,10 @@ impl Section {
                     index.checked_sub(1).map_or(String::new(), |above| {
                         let below = self.blocks.get(plan.region.end).map(|block| &block.kind);
                         let below = piece.map(|piece| &piece.kind).or(below);
-                        self.trail(plan, above, below, is_plain)
+                        self.trail(layout, above, below, is_plain)
                     }),
                     piece.map_or(String::new(), |piece| {
-                        self.lead(plan, index, piece, symbols)
+                        self.lead(layout, index, piece, symbols)
                     }),
                 ),
                 (None, _) => (String::new(), self.symbols_before(plan.region.start).into()),
@@ -1635,7 +1640,13 @@ impl Section {
 
     /// Some lines of code that moves, with the indentation that it needs in the list items it's in
     /// now. The first line keeps what it has.
-    fn indented_like(&self, plan: &Plan, index: usize, piece: &Piece, lines: &str) -> String {
+    fn indented_like(
+        &self,
+        layout: &Layout<'_>,
+        index: usize,
+        piece: &Piece,
+        lines: &str,
+    ) -> String {
         let block = piece.before.and_then(|before| self.blocks.get(before));
         let Some(block) = block.filter(|_| piece.is_moved) else {
             return lines.into();
@@ -1653,7 +1664,7 @@ impl Section {
         let quotes = containers.filter(|container| container.kind == ContainerKind::Quote);
         let quotes = quotes.count();
         let marker = |container: &Container| {
-            let new = self.new_marker(plan, index, container);
+            let new = self.new_marker(layout, index, container);
             new.unwrap_or(Marker::Old)
         };
         let new = self.prefix(&piece.containers, marker, Symbols::Plain);
@@ -1685,12 +1696,12 @@ impl Section {
 
     fn trail(
         &self,
-        plan: &Plan,
+        layout: &Layout<'_>,
         index: usize,
         below: Option<&BlockKind>,
         is_plain: bool,
     ) -> String {
-        let Some(piece) = plan.pieces.get(index) else {
+        let Some(piece) = layout.plan.pieces.get(index) else {
             return String::new();
         };
         let is_last_cell = !matches!(below, Some(BlockKind::TableCell { column: 1.., .. }));
@@ -1705,12 +1716,13 @@ impl Section {
             BlockKind::TableCell { .. } if is_plain && !own.starts_with([' ', '\t']) => {
                 format!(" {own}")
             }
-            _ if is_plain => self.indented_like(plan, index, piece, own),
+            _ if is_plain => self.indented_like(layout, index, piece, own),
             _ => own.into(),
         }
     }
 
-    fn lead(&self, plan: &Plan, index: usize, piece: &Piece, symbols: Symbols) -> String {
+    fn lead(&self, layout: &Layout<'_>, index: usize, piece: &Piece, symbols: Symbols) -> String {
+        let plan = layout.plan;
         let is_plain = symbols != Symbols::Own;
         let is_same_kind = |before: &usize| {
             let block = self.blocks.get(*before);
@@ -1755,7 +1767,7 @@ impl Section {
                 let place = self.place_left(piece, container).filter(|_| is_plain);
                 Marker::Here(place, self.marker_spaces(piece, container))
             } else {
-                let new = self.new_marker(plan, index, container);
+                let new = self.new_marker(layout, index, container);
                 new.filter(|_| is_plain).unwrap_or(Marker::Old)
             }
         };
@@ -1773,18 +1785,24 @@ impl Section {
                 let block = block.filter(|_| piece.is_moved);
                 let spaces = block.map_or("", |block| self.fence_indentation(block));
                 let own = own.strip_prefix(spaces).unwrap_or(own);
-                prefix + &self.indented_like(plan, index, piece, own)
+                prefix + &self.indented_like(layout, index, piece, own)
             }
         }
     }
 
     /// The marker of a list item that starts in a piece above, if that's written again.
-    fn new_marker(&self, plan: &Plan, index: usize, container: &Container) -> Option<Marker> {
-        let mut above = plan.pieces.iter().enumerate().take(index);
-        let (first, piece) = above.find(|(_, piece)| piece.containers.contains(container))?;
+    fn new_marker(
+        &self,
+        layout: &Layout<'_>,
+        index: usize,
+        container: &Container,
+    ) -> Option<Marker> {
+        let plan = layout.plan;
+        let first = *layout.first_pieces.get(container)?;
+        let piece = plan.pieces.get(first).filter(|_| first < index)?;
         let is_written =
             (piece.is_changed || piece.is_moved) && self.starts_in_piece(plan, first, container);
-        let atoms = plan.atoms_of(first);
+        let atoms = layout.atoms_of(first);
         let spaces = atoms.take_while(|(_, atom)| atom.is_hidden && !piece.is_moved);
         let spaces = spaces.count() + self.marker_spaces(piece, container);
         let place = self.place_left(piece, container);
@@ -2060,6 +2078,42 @@ pub(crate) struct Fence {
     pub length: usize,
     /// Where the closing one starts, if there is one.
     pub close: Option<usize>,
+}
+
+/// Where the pieces of a plan are, so that writing each of them doesn't go over all of it.
+pub(crate) struct Layout<'a> {
+    plan: &'a Plan,
+    /// The breaks between the pieces.
+    breaks: Vec<usize>,
+    /// The first piece in each container.
+    first_pieces: HashMap<&'a Container, usize>,
+}
+
+impl<'a> Layout<'a> {
+    pub fn new(plan: &'a Plan) -> Self {
+        let atoms = plan.wanted.atoms.iter().enumerate();
+        let breaks = atoms.filter(|(_, atom)| atom.kind == AtomKind::BlockBreak);
+        let mut first_pieces = HashMap::new();
+        for (index, piece) in plan.pieces.iter().enumerate() {
+            for container in &piece.containers {
+                first_pieces.entry(container).or_insert(index);
+            }
+        }
+        Self {
+            plan,
+            breaks: breaks.map(|(index, _)| index).collect(),
+            first_pieces,
+        }
+    }
+
+    /// The wanted atoms of a piece, and where they are.
+    fn atoms_of(&self, piece: usize) -> impl Iterator<Item = (usize, &'a Atom)> + use<'a> {
+        let above = piece.checked_sub(1).map(|above| self.breaks.get(above));
+        let start = above.map_or(Some(0), |above| Some(above? + 1));
+        let atoms = self.plan.wanted.atoms.iter().enumerate();
+        let atoms = atoms.skip(start.unwrap_or(usize::MAX));
+        atoms.take_while(|(_, atom)| atom.kind != AtomKind::BlockBreak)
+    }
 }
 
 /// What's needed to split a block where an edit leaves an empty line, or adds a line break.
