@@ -306,14 +306,16 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 
 - **Words that get lost, changed or moved,** or two words away from the edit that become one, or one that becomes two. In hidden mode, everything on screen has to stay the same apart from what's selected and typed, so this also finds symbols that nobody typed. In faded mode the check looks only at letters and digits, because what's typed there can turn any symbol into something else.
 - **A cursor in the wrong place after typing, Enter or a deletion.** The text before the cursor has to be what was before the edit, plus what was typed.
-- **In hidden mode, a block that the edit doesn't touch and that changes its kind, or its place in a list, quote or footnote.** What's below the edit in the same list item can move out of that item along with it.
+- **A letter or digit that changes more than the text it's typed in.** The kind of its block, the block's place in a list or quote, and all other blocks have to stay the same. In hidden mode so do the spaces around it. In faded mode the symbols of the other blocks have to stay too, also when a letter is deleted. That leaves out letters in symbols, code, raw source and tables, which can change what's around them there.
+- **In hidden mode, any other edit that changes a block it doesn't touch:** its kind, its place in a list, quote or footnote, or where its links and images go. What's below the edit in the same list item can move out of that item along with it. Text can't become code either, unless a tab or space typed in it explains that.
+- **Typed symbols that turn into formatting and change another block.**
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**
 
-It doesn't look at which symbols, blank lines and backslashes the source has, whether formatting ended up exactly where it should, on which side of a space the cursor is, the cursor and selection after formatting, blocks that change in faded mode, or whether a command that said no could have worked. Those are up to the scripts.
+It doesn't look at which symbols, blank lines and backslashes the source has, whether formatting ended up exactly where it should, on which side of a space the cursor is, the cursor and selection after formatting, blocks that change in faded mode after Enter or after typing or deleting anything but a letter or digit, or whether a command that said no could have worked. Those are up to the scripts.
 
-In hidden mode, after an edit that touches raw source, frontmatter or a link definition, changes which footnotes there are, or makes code or raw source of a paragraph, only the words have to stay. Their symbols and blocks, and the place of the cursor, can change, because what's left of the source can mean something else.
+In hidden mode, after an edit that touches raw source, frontmatter or a link definition, changes which footnotes there are, or makes raw source of a paragraph, only the words have to stay. The same goes for a tab or space that makes code of a paragraph. Symbols, blocks and the place of the cursor can change, because what's left of the source can mean something else.
 
 **Some edits still go wrong.** The ones that the check finds are listed in `crates/pliny-cli/tests/known-bugs.txt`. Each is a short script whose title says what goes wrong and what should happen, and whose last text is what the editor gives now. The sweep and the random edits that `cargo xtask check` runs pass only if every failure comes down to a script on the list, and every script on it still fails the same way. So a new bug fails the check, and so does a fixed one that's still listed. `pliny-cli sweep --known <file>` goes over the whole sweep the same way.
 
