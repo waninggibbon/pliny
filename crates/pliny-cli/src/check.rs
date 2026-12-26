@@ -2047,7 +2047,7 @@ impl Edit<'_> {
     fn check_formatted(&self, state: &State<'_>, next: Formats) -> Result<()> {
         let after = state.screen;
         let is_symbol = |character| "*_~`".contains(character);
-        let is_beside = |character| character == ' ' || is_symbol(character);
+        let is_beside = |character: char| character.is_whitespace() || is_symbol(character);
         let without_symbols = |text: &str| text.replace(is_symbol, "");
         let plain = replaced(&self.before.text, &self.removed, self.typed);
         let above = self.before.text.get(..self.removed.start).unwrap_or("");
