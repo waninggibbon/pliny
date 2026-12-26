@@ -1416,10 +1416,15 @@ impl Section {
         let mut places = Vec::new();
         for (index, atom) in plan.wanted.atoms.iter().enumerate() {
             let is_changed = is_start && pieces.next().is_some_and(|piece| piece.is_changed);
-            // A tab typed there makes code, as in other markdown editors.
+            // A tab typed there makes code, as in other markdown editors. Below a list, it would put
+            // the text in the last item.
             let was_start = |source: &Range<usize>| {
-                let block = self.blocks.get(self.block_at(source.start));
-                block.is_some_and(|block| source.start <= inline::room(&self.text, block).start)
+                let index = self.block_at(source.start);
+                let block = self.blocks.get(index);
+                let is_start =
+                    |block: &Block| source.start <= inline::room(&self.text, block).start;
+                let is_tab = self.text.get(source.clone()) == Some("\t");
+                is_tab && block.is_some_and(is_start) && !self.is_below_item(index)
             };
             let is_typed = plan.typed.contains(&index);
             let makes_code =
@@ -1430,6 +1435,23 @@ impl Section {
             is_start = atom.kind == AtomKind::BlockBreak;
         }
         places
+    }
+
+    /// Whether a block comes after a list item or footnote that it isn't in, with only blank lines
+    /// between them.
+    fn is_below_item(&self, index: usize) -> bool {
+        let mut above = self.blocks.iter().take(index).rev();
+        let above = above.find(|above| above.kind != BlockKind::Blank);
+        let block = self.blocks.get(index);
+        above.zip(block).is_some_and(|(above, block)| {
+            let mut containers = above.containers.iter();
+            containers.any(|container| {
+                matches!(
+                    container.kind,
+                    ContainerKind::Item { .. } | ContainerKind::Footnote { .. }
+                ) && !block.containers.contains(container)
+            })
+        })
     }
 
     /// The places where a blank line can go beside what changed or below what moved, as the pieces

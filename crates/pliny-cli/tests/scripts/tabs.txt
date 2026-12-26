@@ -220,3 +220,21 @@ A space keeps its code when the code block below would move without it
 2. ⟦⟧&#32;two
 
 ⟨U+0009⟩    three
+⟨script⟩
+Text after a tab below a list stays out of the list
+
+- one
+
+⟨U+0009⟩⟦⟧
+> edit.type "two"
+- one
+
+&#9;two⟦⟧
+⟨script⟩
+Enter before a tab that's written as a code leaves the code
+
+⟦⟧&#9;- one
+> edit.new_line
+
+
+⟦⟧&#9;- one
