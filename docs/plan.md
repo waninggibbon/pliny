@@ -15,6 +15,7 @@ This page plans 0.5 in detail. Tutor work starts once 0.5 is finished and the ma
 
 - the tutor, briefs, reviews and on-device writing checks
 - sessions, snapshots, and saving or publishing with git
+- showing or sharing the record of how a piece was written. 0.5 only keeps it
 - habits, skills, practice and progress
 - import and export, beyond pasting from other apps
 - plugins
@@ -81,7 +82,7 @@ When letters reach the screen hasn't been measured, and neither has VoiceOver it
 
 ### 3. iPhone: does the core's interface suit Apple's text view?
 
-Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draft and a 50,000-word one, in faded mode with one comment. Write a few paragraphs and a list from nothing. Try autocorrect, predictive text, Japanese input, dictation, undo, and tapping right after a fast scroll. Open the draft from iCloud Drive, edit it on the Mac while the phone has it open, and see what the phone is told.
+Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draft and a 50,000-word one, in faded mode with one comment. Write a few paragraphs and a list from nothing. Try autocorrect, predictive text, Japanese input, dictation, pasting, undo, and tapping right after a fast scroll. See whether typing, dictation and pasting can be told apart. Open the draft from iCloud Drive, edit it on the Mac while the phone has it open, and see what the phone is told.
 
 **Passes if** the phone and the core always hold the same text, the comment stays on its passage, and neither device's edits disappear.
 
@@ -101,7 +102,7 @@ The basics come first, in `pliny-doc`:
 2. headings, lists and quotes, by command and by typing `# `, `- `, `1. ` or `> `
 3. Enter in faded mode that starts a real paragraph, because the phone uses that mode
 4. Tab that indents the first line of a paragraph, moves list items in and out, and never turns a paragraph into code
-5. pasting markdown and plain text
+5. pasting markdown and plain text, labelled as a paste
 
 Saving is in `pliny-core`, so it can overlap with those:
 
@@ -118,8 +119,11 @@ The maintainer starts writing in it at step 7. What gets in the way there comes 
 
 **Done when** the maintainer has written a real post in it from an empty file to the finished draft, and killing the app mid-sentence loses at most two seconds.
 
+**Then we design the writing record,** which lets a writer show how a piece was written. The design settles what it records, where that's kept, and what it can honestly claim. It can't fully prove who wrote something, because a person can retype text from anywhere. It holds every sentence the writer deleted, so it stays private unless they share it.
+
 ### Milestone 2: everything a draft needs
 
+- the writing record, kept with no screen for it yet: every edit, when it was made, and whether it was typed, pasted or came from somewhere else. This comes first, because a draft can't get a record of what was written before
 - links, images, footnotes, scene breaks, code blocks and tasks, by command or by typing
 - tables that display properly, with cells you can edit
 - the Properties strip, and source blocks for anything Pliny doesn't understand
@@ -200,6 +204,10 @@ It needs 5 to 10 real pieces, including a couple that seem weak. They stay out o
 
 Sessions, snapshots, the drafts repo, publishing to a branch, Properties as form fields, `.mdx` files, GitHub sign-in. The drafts repo also brings git projects to the iPhone.
 
+### The writing record
+
+A view of how a piece was written, and a way to share it where the writer chooses what's shown. It comes with or after sessions and snapshots, which keep earlier versions of a piece too.
+
 ### Learning over time
 
 Habits, skills, practice and progress, built from the records the tutor has kept. Practice works on the iPhone too.
@@ -220,4 +228,4 @@ Import and export with the PDF preview, idea capture and brainstorming on the iP
 | A change breaks something nobody notices | Test scripts and random edits on every change |
 | The phone forces changes to the core | The iPhone test, before the desktop app depends on it. After that, the Swift interface is tested on every change |
 | Edits on two devices collide, before sessions exist to sort them out | Pliny keeps both versions and asks. The iPhone test tries this with iCloud Drive |
-| 0.5 keeps growing and the tutor never starts | The milestones are the whole list. New ideas wait until after the tutor |
+| 0.5 keeps growing and the tutor never starts | The milestones are the whole list. New ideas wait until after the tutor. The writing record is the one exception, and 0.5 only keeps it |
