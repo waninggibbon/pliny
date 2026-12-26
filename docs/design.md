@@ -117,7 +117,6 @@ The phone uses the same greys, accent and reading faces. It has three main scree
 - **Which accent is the default.** The mock-up uses mulberry.
 - **What the tutor sees when you edit a passage it marked.** The mock-up keeps the old wording beside the note, and nothing is sent.
 - **Outline, sentence lengths and command search** came from the mock-up and aren't in the plan's milestones yet.
-- **Drawing passage highlights in GPUI.** Tints and underlines have to wrap across lines and follow edits. The layout test should include them.
 
 ## Accent formulas
 

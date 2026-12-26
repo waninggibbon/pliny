@@ -1,0 +1,866 @@
+use std::{cell::RefCell, fmt, ops::Range, rc::Rc, sync::Arc};
+
+use gpui::{
+    AccessibleAction, Action, App, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollEvent,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit::ActionData, div,
+};
+use pliny_doc::{
+    Command, Document, EditError, Format, Outcome, Position, ScreenPosition, Selection, View,
+    ViewMode, Viewpoint,
+};
+
+use crate::{
+    accessibility::TextRuns,
+    editor_element::EditorElement,
+    frame::{Anchor, Frame, Place},
+    layout::TextLayout,
+    piece::{Pictures, Unfinished, piece_around},
+    tokens::Tokens,
+};
+
+const KEY_CONTEXT: &str = "Editor";
+
+/// Runs a command on the draft.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = editor, no_json)]
+pub struct RunCommand(pub Command);
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = editor, no_json)]
+pub struct Move {
+    pub direction: Direction,
+    /// Whether the other end of the selection stays where it is.
+    pub selects: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+    RowStart,
+    RowEnd,
+}
+
+/// Something the writer needs to know.
+#[derive(Debug)]
+pub enum Problem {
+    CannotFormat,
+    CannotDelete,
+    CannotEdit(EditError),
+    CannotDraw(anyhow::Error),
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CannotFormat => formatter.write_str("Markdown can't format this selection"),
+            Self::CannotDelete => {
+                formatter.write_str("Markdown can't write what this would leave behind")
+            }
+            Self::CannotEdit(error) => write!(formatter, "Nothing changed: {error}"),
+            Self::CannotDraw(error) => write!(formatter, "Some of the page can't show: {error}"),
+        }
+    }
+}
+
+/// Text that something else points at, such as a finding or a comment. It follows edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passage {
+    pub section: usize,
+    /// Bytes in the section's source.
+    pub range: Range<usize>,
+    pub look: PassageLook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassageLook {
+    Tint,
+    Underline,
+}
+
+/// Shows a document and lets the writer edit it.
+pub struct Editor {
+    document: Document,
+    pub(crate) viewpoint: Viewpoint,
+    /// What the writer selected. The viewpoint's selection can be larger, to take in a whole code
+    /// block or table.
+    pub(crate) chosen: Selection,
+    sections: Vec<Section>,
+    pub(crate) passages: Vec<Passage>,
+    pub(crate) tokens: Rc<Tokens>,
+    pub(crate) pictures: Pictures,
+    pub(crate) layout: TextLayout,
+    pub(crate) focus: FocusHandle,
+    pub(crate) anchor: Anchor,
+    pub(crate) frame: Option<Frame>,
+    /// Whether the text is still what the frame shows.
+    pub(crate) is_frame_current: bool,
+    pub(crate) should_show_cursor: bool,
+    /// Where text wraps, one offset is both the end of a row and the start of the next. This says
+    /// the cursor is at the end.
+    pub(crate) is_at_row_end: bool,
+    /// Where up and down try to stay, from the left of the window.
+    column_x: Option<Pixels>,
+    is_dragging: bool,
+    pub(crate) composition: Option<Composition>,
+    pub(crate) text_runs: Rc<RefCell<TextRuns>>,
+}
+
+struct Section {
+    text: String,
+    view: Option<Arc<View>>,
+}
+
+/// Text from an input method, such as Japanese that isn't converted yet.
+pub(crate) struct Composition {
+    pub text: String,
+    /// The part the input method has selected, in bytes.
+    pub selected: Range<usize>,
+    pub replacing: Option<Replacing>,
+}
+
+/// The draft with the selected text that a composition is about to replace.
+///
+/// The editor shows a copy without that text until the composition ends.
+pub(crate) struct Replacing {
+    document: Document,
+    viewpoint: Viewpoint,
+    chosen: Selection,
+    passages: Vec<Passage>,
+    anchor: Anchor,
+}
+
+/// Replaces a range of the old text with a number of new bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Replaced {
+    range: Range<usize>,
+    length: usize,
+}
+
+/// Adds the editor's keys. Call it once.
+pub fn bind_keys(cx: &mut App) {
+    let run = |keys, command| KeyBinding::new(keys, RunCommand(command), Some(KEY_CONTEXT));
+    cx.bind_keys([
+        run("enter", Command::NewLine),
+        run("shift-enter", Command::LineBreak),
+        run("backspace", Command::Backspace),
+        run("delete", Command::Delete),
+        run("cmd-z", Command::Undo),
+        run("cmd-shift-z", Command::Redo),
+        run("cmd-b", Command::Format(Format::Bold)),
+        run("cmd-i", Command::Format(Format::Italic)),
+        run("cmd-shift-x", Command::Format(Format::Strikethrough)),
+        run("cmd-e", Command::Format(Format::Code)),
+    ]);
+    let step = |keys, direction, selects| {
+        KeyBinding::new(keys, Move { direction, selects }, Some(KEY_CONTEXT))
+    };
+    cx.bind_keys([
+        step("left", Direction::Left, false),
+        step("right", Direction::Right, false),
+        step("up", Direction::Up, false),
+        step("down", Direction::Down, false),
+        step("cmd-left", Direction::RowStart, false),
+        step("cmd-right", Direction::RowEnd, false),
+        step("shift-left", Direction::Left, true),
+        step("shift-right", Direction::Right, true),
+        step("shift-up", Direction::Up, true),
+        step("shift-down", Direction::Down, true),
+        step("cmd-shift-left", Direction::RowStart, true),
+        step("cmd-shift-right", Direction::RowEnd, true),
+    ]);
+}
+
+impl Editor {
+    pub fn new(
+        document: Document,
+        mode: ViewMode,
+        tokens: Tokens,
+        pictures: Pictures,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tokens = Rc::new(tokens);
+        let anchor = Anchor::start(&tokens);
+        let selection = Selection::cursor(anchor.position);
+        let mut editor = Self {
+            viewpoint: Viewpoint::new(&document, selection, mode),
+            document,
+            chosen: selection,
+            sections: Vec::new(),
+            passages: Vec::new(),
+            layout: TextLayout::new(tokens.clone()),
+            tokens,
+            pictures,
+            focus: cx.focus_handle(),
+            anchor,
+            frame: None,
+            is_frame_current: false,
+            should_show_cursor: false,
+            is_at_row_end: false,
+            column_x: None,
+            is_dragging: false,
+            composition: None,
+            text_runs: Rc::default(),
+        };
+        editor.read_sections(cx);
+        editor
+    }
+
+    /// The draft, without any text from an input method that isn't finished.
+    pub fn document(&self) -> &Document {
+        self.replacing()
+            .map_or(&self.document, |replacing| &replacing.document)
+    }
+
+    pub fn viewpoint(&self) -> &Viewpoint {
+        self.replacing()
+            .map_or(&self.viewpoint, |replacing| &replacing.viewpoint)
+    }
+
+    pub fn passages(&self) -> &[Passage] {
+        self.replacing()
+            .map_or(&self.passages, |replacing| &replacing.passages)
+    }
+
+    pub fn set_passages(&mut self, passages: Vec<Passage>, cx: &mut Context<Self>) {
+        self.passages = passages;
+        let composition = self.composition.as_mut();
+        if let Some(replacing) = composition.and_then(|it| it.replacing.as_mut()) {
+            replacing.passages = self.passages.clone();
+            let cursor = replacing.viewpoint.selection().start();
+            for (index, section) in self.sections.iter().enumerate() {
+                if let Some(text) = replacing.document.section_text(index) {
+                    let cursor = offset_in(cursor, index);
+                    let changes = changes(&text, &section.text, cursor);
+                    move_passages(&mut self.passages, index, &changes);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn replacing(&self) -> Option<&Replacing> {
+        self.composition.as_ref()?.replacing.as_ref()
+    }
+
+    pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
+        self.move_selection(selection, false, cx);
+        self.column_x = None;
+    }
+
+    /// Runs a command, and says so on screen if it can't.
+    pub fn run(&mut self, command: &Command, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
+        self.run_now(command, cx);
+    }
+
+    pub(crate) fn run_now(&mut self, command: &Command, cx: &mut Context<Self>) {
+        let before = self.viewpoint.selection();
+        match command.run(&mut self.document, &mut self.viewpoint) {
+            Ok(Outcome::Done) => {}
+            Ok(Outcome::CannotFormat) => cx.emit(Problem::CannotFormat),
+            Ok(Outcome::CannotDelete) => cx.emit(Problem::CannotDelete),
+            Err(error) => cx.emit(Problem::CannotEdit(error)),
+        }
+        match command {
+            Command::View(_) => {
+                for section in &mut self.sections {
+                    section.forget_view(cx);
+                }
+            }
+            _ => {
+                let after = self.viewpoint.selection();
+                let start = before.start().min(after.start());
+                let end = before.end().max(after.end());
+                let sections = match command {
+                    Command::Undo | Command::Redo => 0..self.sections.len(),
+                    _ => start.section..end.section + 1,
+                };
+                self.read_changes(sections, start, cx);
+            }
+        }
+        self.chosen = self.viewpoint.selection();
+        self.is_at_row_end = false;
+        self.column_x = None;
+        self.changed(cx);
+    }
+
+    fn read_sections(&mut self, cx: &mut Context<Self>) {
+        for mut section in self.sections.drain(..) {
+            section.forget_view(cx);
+        }
+        self.sections = (0..self.document.section_count())
+            .filter_map(|section| self.document.section_text(section))
+            .map(|text| Section { text, view: None })
+            .collect();
+    }
+
+    /// Finds what an edit changed in some of the sections, so that passages and the scroll
+    /// position can follow it. The cursor or selection started at `cursor`, before the edit or
+    /// after it.
+    fn read_changes(&mut self, sections: Range<usize>, cursor: Position, cx: &mut Context<Self>) {
+        if self.document.section_count() != self.sections.len() {
+            self.read_sections(cx);
+            return;
+        }
+        for index in sections {
+            let Some(text) = self.document.section_text(index) else {
+                continue;
+            };
+            let Some(section) = self.sections.get_mut(index) else {
+                continue;
+            };
+            let changes = changes(&section.text, &text, offset_in(cursor, index));
+            if changes.is_empty() {
+                continue;
+            }
+            section.text = text;
+            section.forget_view(cx);
+            if self.anchor.position.section == index {
+                let offset = self.anchor.position.offset;
+                self.anchor.position.offset = follow(&changes, offset, false);
+            }
+            move_passages(&mut self.passages, index, &changes);
+        }
+    }
+
+    pub(crate) fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+
+    pub(crate) fn section_text(&self, section: usize) -> &str {
+        self.sections
+            .get(section)
+            .map_or("", |section| section.text.as_str())
+    }
+
+    pub(crate) fn view(&mut self, section: usize) -> Option<Arc<View>> {
+        let place = self.sections.get_mut(section)?;
+        if place.view.is_none() {
+            let view = View::new(&self.document, section, self.viewpoint.mode())?;
+            place.view = Some(Arc::new(view));
+        }
+        place.view.clone()
+    }
+
+    pub(crate) fn screen_position(&mut self, position: Position) -> Option<ScreenPosition> {
+        let view = self.view(position.section)?;
+        Some(view.screen_position(position.offset))
+    }
+
+    pub(crate) fn unfinished(&mut self) -> Option<(usize, Unfinished)> {
+        let text = self.composition.as_ref()?.text.clone();
+        let head = self.viewpoint.selection().head;
+        let position = self.screen_position(head)?;
+        Some((head.section, Unfinished { position, text }))
+    }
+
+    /// Where the cursor would be in a frame.
+    pub(crate) fn cursor_place(&mut self, position: Position, frame: &Frame) -> Option<Place> {
+        let screen = self.screen_position(position)?;
+        let composition = self.composition.as_ref();
+        let into_unfinished = composition.map_or(0, |composition| composition.selected.end);
+        frame.place(
+            &self.layout,
+            position.section,
+            screen,
+            into_unfinished,
+            self.is_at_row_end,
+        )
+    }
+
+    fn move_selection(
+        &mut self,
+        selection: Selection,
+        is_at_row_end: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.chosen = selection;
+        self.viewpoint.select(&self.document, selection);
+        self.document.end_run();
+        self.is_at_row_end = is_at_row_end;
+        self.should_show_cursor = true;
+        cx.notify();
+    }
+
+    fn move_head(
+        &mut self,
+        head: Position,
+        selects: bool,
+        is_at_row_end: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = if selects { self.chosen.anchor } else { head };
+        self.move_selection(Selection { anchor, head }, is_at_row_end, cx);
+    }
+
+    /// Moves the head with a key. In a code block or table that's selected whole, a step to
+    /// another place inside it would change nothing, so the head goes to its far side instead.
+    fn step_head(
+        &mut self,
+        head: Position,
+        selects: bool,
+        is_at_row_end: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.viewpoint.selection();
+        self.move_head(head, selects, is_at_row_end, cx);
+        if selects
+            && head != before.head
+            && self.viewpoint.selection() == before
+            && let Some(edge) = self.piece_edge(before.head, head > before.head)
+        {
+            self.move_head(edge, true, false, cx);
+        }
+    }
+
+    /// The start or end of the text in the piece at a position.
+    fn piece_edge(&mut self, position: Position, is_end: bool) -> Option<Position> {
+        let view = self.view(position.section)?;
+        let block = view.screen_position(position.offset).block;
+        let blocks = piece_around(&view, block);
+        let edge = if is_end {
+            let block = blocks.end.checked_sub(1)?;
+            let offset = view.blocks().get(block)?.text.len();
+            ScreenPosition { block, offset }
+        } else {
+            ScreenPosition {
+                block: blocks.start,
+                offset: 0,
+            }
+        };
+        Some(Position {
+            offset: view.source_offset(edge)?,
+            ..position
+        })
+    }
+
+    /// The next place in reading order that looks different.
+    fn beside(&mut self, from: Position, is_forward: bool) -> Result<Position, EditError> {
+        let start = self.screen_position(from);
+        let mut position = from;
+        loop {
+            let next = if is_forward {
+                self.document.next_character(position)?
+            } else {
+                self.document.previous_character(position)?
+            };
+            if next == position {
+                return Ok(self.beside_section(from, is_forward));
+            }
+            position = next;
+            if self.screen_position(position) != start {
+                return Ok(position);
+            }
+        }
+    }
+
+    fn beside_section(&self, from: Position, is_forward: bool) -> Position {
+        let section = if is_forward {
+            from.section.checked_add(1)
+        } else {
+            from.section.checked_sub(1)
+        };
+        let Some((section, text)) =
+            section.and_then(|index| Some((index, &self.sections.get(index)?.text)))
+        else {
+            return from;
+        };
+        let offset = if is_forward { 0 } else { text.len() };
+        Position { section, offset }
+    }
+
+    fn move_beside(&mut self, is_forward: bool, selects: bool, cx: &mut Context<Self>) {
+        let selection = self.viewpoint.selection();
+        self.column_x = None;
+        if !selection.is_cursor() && !selects {
+            let end = if is_forward {
+                selection.end()
+            } else {
+                selection.start()
+            };
+            self.move_head(end, false, false, cx);
+            return;
+        }
+        match self.beside(selection.head, is_forward) {
+            Ok(head) => self.step_head(head, selects, false, cx),
+            Err(error) => cx.emit(Problem::CannotEdit(error)),
+        }
+    }
+
+    /// Moves by rows. The rows around the cursor have to be in the last frame.
+    fn move_by_row(&mut self, movement: &Move, cx: &mut Context<Self>) {
+        let Some(frame) = self.frame.take() else {
+            return;
+        };
+        let head = self.viewpoint.selection().head;
+        let target = self.cursor_place(head, &frame).and_then(|cursor| {
+            let layout = &self.layout;
+            let cursor_x = || Some(frame.cursor_bounds(layout, cursor, &self.tokens)?.left());
+            let x = self.column_x.or_else(cursor_x)?;
+            let is_vertical = matches!(movement.direction, Direction::Up | Direction::Down);
+            self.column_x = is_vertical.then_some(x);
+            match movement.direction {
+                Direction::RowStart => frame.row_end(layout, cursor, false),
+                Direction::RowEnd => frame.row_end(layout, cursor, true),
+                Direction::Up => frame.row_beside(layout, cursor, x, false),
+                _ => frame.row_beside(layout, cursor, x, true),
+            }
+        });
+        if let Some((head, is_at_row_end)) = self.position_in(target, &frame) {
+            self.step_head(head, movement.selects, is_at_row_end, cx);
+        }
+        self.frame = Some(frame);
+    }
+
+    fn click(&mut self, place: Point<Pixels>, selects: bool, cx: &mut Context<Self>) {
+        if let Some(frame) = self.frame.take() {
+            let target = frame.place_at(&self.layout, place);
+            if let Some((head, is_at_row_end)) = self.position_in(target, &frame) {
+                self.move_head(head, selects, is_at_row_end, cx);
+            }
+            self.frame = Some(frame);
+        }
+    }
+
+    /// The position in the document of a place in a frame, and whether the place is at the end of
+    /// a row that wraps.
+    fn position_in(&mut self, place: Option<Place>, frame: &Frame) -> Option<(Position, bool)> {
+        let place = place?;
+        let layout = &self.layout;
+        let is_at_row_end = frame.is_at_wrap(layout, place);
+        let (section, screen, _) = frame.screen_position(place, layout)?;
+        let offset = self.view(section)?.source_offset(screen)?;
+        Some((Position { section, offset }, is_at_row_end))
+    }
+
+    /// Does something that needs to know where text is on screen, after drawing it if it has
+    /// changed.
+    fn with_frame(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let editor = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            if needs_frame(&editor, cx) {
+                window.draw(cx).clear(cx);
+            }
+            if let Some(editor) = editor.upgrade() {
+                editor.update(cx, act);
+            }
+        });
+    }
+
+    fn on_run(&mut self, action: &RunCommand, _: &mut Window, cx: &mut Context<Self>) {
+        self.run(&action.0, cx);
+    }
+
+    fn on_move(&mut self, movement: &Move, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
+        match movement.direction {
+            Direction::Left => self.move_beside(false, movement.selects, cx),
+            Direction::Right => self.move_beside(true, movement.selects, cx),
+            _ => {
+                self.show_cursor_first(cx);
+                let movement = movement.clone();
+                self.with_frame(window, cx, move |editor, cx| {
+                    editor.move_by_row(&movement, cx);
+                });
+            }
+        }
+    }
+
+    /// Moving by rows needs the rows around the cursor, and the writer may have scrolled away.
+    fn show_cursor_first(&mut self, cx: &mut Context<Self>) {
+        let head = self.viewpoint.selection().head;
+        if let Some(frame) = self.frame.take() {
+            if self.cursor_place(head, &frame).is_none() {
+                self.changed(cx);
+            }
+            self.frame = Some(frame);
+        }
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.finish_composition(cx);
+        self.is_dragging = true;
+        self.column_x = None;
+        let (place, selects) = (event.position, event.modifiers.shift);
+        self.with_frame(window, cx, move |editor, cx| {
+            editor.click(place, selects, cx)
+        });
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_dragging && event.dragging() {
+            let place = event.position;
+            self.with_frame(window, cx, move |editor, cx| editor.click(place, true, cx));
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.is_dragging = false;
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let line_height = self.tokens.text_size * self.tokens.line_height;
+        self.anchor.top += event.delta.pixel_delta(line_height).y;
+        self.should_show_cursor = false;
+        cx.notify();
+    }
+
+    pub(crate) fn on_accessible_selection(
+        &mut self,
+        data: Option<&ActionData>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ActionData::SetTextSelection(selection)) = data else {
+            return;
+        };
+        // The screen reader's offsets count unfinished text, and so does the draft from here on.
+        self.finish_composition(cx);
+        let place = |editor: &mut Self, position| {
+            let (section, screen) = editor.text_runs.borrow().screen_position(position)?;
+            let offset = editor.view(section)?.source_offset(screen)?;
+            Some(Position { section, offset })
+        };
+        let anchor = place(self, &selection.anchor);
+        let head = place(self, &selection.focus);
+        if let Some((anchor, head)) = anchor.zip(head) {
+            self.select(Selection { anchor, head }, cx);
+        }
+    }
+
+    /// Asks for a new frame that shows the cursor.
+    pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.is_frame_current = false;
+        self.should_show_cursor = true;
+        cx.notify();
+    }
+
+    /// Types unfinished text into the draft as it is.
+    pub(crate) fn finish_composition(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.end_composition(cx)
+            && !text.is_empty()
+        {
+            self.run_now(&Command::Type(text), cx);
+        }
+    }
+
+    /// Starts showing unfinished text at the cursor, or in place of the selection. If the selection
+    /// can't be deleted, the unfinished text goes before it.
+    pub(crate) fn start_composition(&mut self, cx: &mut Context<Self>) {
+        let replacing = (!self.viewpoint.selection().is_cursor()).then(|| Replacing {
+            document: self.document.clone(),
+            viewpoint: self.viewpoint.clone(),
+            chosen: self.chosen,
+            passages: self.passages.clone(),
+            anchor: self.anchor,
+        });
+        if replacing.is_some() {
+            self.run_now(&Command::Delete, cx);
+            let start = self.viewpoint.selection().start();
+            self.move_selection(Selection::cursor(start), false, cx);
+        }
+        self.composition = Some(Composition {
+            text: String::new(),
+            selected: 0..0,
+            replacing,
+        });
+    }
+
+    /// Takes unfinished text away again, and returns it. The selection it was going to replace
+    /// comes back.
+    pub(crate) fn end_composition(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let composition = self.composition.take()?;
+        if let Some(replacing) = composition.replacing {
+            self.document = replacing.document;
+            self.viewpoint = replacing.viewpoint;
+            self.chosen = replacing.chosen;
+            self.passages = replacing.passages;
+            self.anchor = replacing.anchor;
+            self.read_sections(cx);
+        }
+        self.changed(cx);
+        Some(composition.text)
+    }
+}
+
+/// Where a place is in one section, or zero if it's in another.
+fn offset_in(position: Position, section: usize) -> usize {
+    if position.section == section {
+        position.offset
+    } else {
+        0
+    }
+}
+
+fn move_passages(passages: &mut Vec<Passage>, section: usize, changes: &[Replaced]) {
+    for passage in passages.iter_mut().filter(|it| it.section == section) {
+        let start = follow(changes, passage.range.start, true);
+        let end = follow(changes, passage.range.end, false);
+        passage.range = start..end.max(start);
+    }
+    passages.retain(|passage| !passage.range.is_empty());
+}
+
+fn needs_frame(editor: &WeakEntity<Editor>, cx: &App) -> bool {
+    editor
+        .upgrade()
+        .is_some_and(|editor| !editor.read(cx).is_frame_current)
+}
+
+impl Section {
+    /// Freeing the view of a long section takes milliseconds, so that happens on another thread.
+    fn forget_view(&mut self, cx: &App) {
+        if let Some(view) = self.view.take() {
+            cx.background_executor()
+                .spawn(async move { drop(view) })
+                .detach();
+        }
+    }
+}
+
+/// What to replace in the old text to get the new one.
+///
+/// Deleting `two ` from `two three` leaves the same text as deleting `wo t`. `cursor` tells them
+/// apart, because an edit that starts after it is one the writer didn't make.
+pub(crate) fn changes(old: &str, new: &str, cursor: usize) -> Vec<Replaced> {
+    if old == new {
+        return Vec::new();
+    }
+    let same = |(old, new): &(u8, u8)| old == new;
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take(cursor)
+        .take_while(same)
+        .count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let longest_end = old.len().min(new.len()) - start;
+    let ends = old.bytes().rev().zip(new.bytes().rev());
+    let mut end = ends.take(longest_end).take_while(same).count();
+    while !old.is_char_boundary(old.len() - end) || !new.is_char_boundary(new.len() - end) {
+        end -= 1;
+    }
+    let old_middle = old.get(start..old.len() - end).unwrap_or_default();
+    let new_middle = new.get(start..new.len() - end).unwrap_or_default();
+    // Formatting only adds or only removes symbols, and the text between them hasn't changed.
+    if let Some(added) = gaps(old_middle, new_middle) {
+        let added = added.into_iter().map(|(at, range)| Replaced {
+            range: start + at..start + at,
+            length: range.len(),
+        });
+        added.collect()
+    } else if let Some(removed) = gaps(new_middle, old_middle) {
+        let removed = removed.into_iter().map(|(_, range)| Replaced {
+            range: start + range.start..start + range.end,
+            length: 0,
+        });
+        removed.collect()
+    } else {
+        vec![Replaced {
+            range: start..old.len() - end,
+            length: new_middle.len(),
+        }]
+    }
+}
+
+/// The parts of `long` that `short` doesn't have, and where in `short` they would go. Returns
+/// `None` if there are other differences.
+fn gaps(short: &str, long: &str) -> Option<Vec<(usize, Range<usize>)>> {
+    let mut gaps: Vec<(usize, Range<usize>)> = Vec::new();
+    let mut rest = short.chars();
+    for (index, character) in long.char_indices() {
+        let matched = short.len() - rest.as_str().len();
+        let mut next = rest.clone();
+        if next.next() == Some(character) {
+            rest = next;
+            continue;
+        }
+        let end = index + character.len_utf8();
+        match gaps.last_mut() {
+            Some((at, range)) if *at == matched => range.end = end,
+            _ => gaps.push((matched, index..end)),
+        }
+    }
+    rest.as_str().is_empty().then_some(gaps)
+}
+
+/// Where an offset in the old text is in the new one. `is_after` puts it after text that was added
+/// right there, but not after text that replaced what followed it.
+pub(crate) fn follow(changes: &[Replaced], offset: usize, is_after: bool) -> usize {
+    let mut added = 0;
+    let mut removed = 0;
+    for change in changes {
+        let Range { start, end } = change.range;
+        if offset < start || (offset == start && (!is_after || start < end)) {
+            break;
+        }
+        if offset < end {
+            let end_of_new = if is_after { change.length } else { 0 };
+            return start + added - removed + end_of_new;
+        }
+        added += change.length;
+        removed += end - start;
+    }
+    offset + added - removed
+}
+
+impl EventEmitter<Problem> for Editor {}
+
+impl Focusable for Editor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let runs = self.text_runs.clone();
+        div()
+            .id("editor")
+            .role(Role::MultilineTextInput)
+            .aria_label("Draft")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(self.tokens.page)
+            .cursor(CursorStyle::IBeam)
+            .a11y_synthetic_children(move |builder| runs.borrow_mut().describe(builder))
+            .on_a11y_action(AccessibleAction::SetTextSelection, {
+                let editor = cx.entity();
+                move |data, _, cx| {
+                    editor.update(cx, |editor, cx| editor.on_accessible_selection(data, cx));
+                }
+            })
+            .on_action(cx.listener(Self::on_run))
+            .on_action(cx.listener(Self::on_move))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .child(EditorElement(cx.entity()))
+    }
+}

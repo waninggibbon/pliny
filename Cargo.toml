@@ -15,9 +15,16 @@ pliny-doc = { path = "crates/pliny-doc" }
 pliny-editor = { path = "crates/pliny-editor" }
 
 anyhow = "1"
+block2 = "0.6"
 fastrand = "2.5"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+raw-window-handle = "0.6"
+unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.12"
 
 [workspace.lints.clippy]

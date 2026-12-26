@@ -1,0 +1,521 @@
+use std::{ops::Range, rc::Rc, sync::Arc};
+
+use gpui::{
+    App, Bounds, ContentMask, Context, Corners, Element, ElementId, ElementInputHandler, Entity,
+    GlobalElementId, InspectorElementId, LayoutId, Pixels, Style, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, font, point, px, relative, size,
+};
+use pliny_doc::{Position, ScreenPosition, View};
+
+use crate::{
+    accessibility::TextRuns,
+    editor::{Editor, PassageLook, Problem},
+    frame::{Anchor, Frame, PlacedPiece},
+    piece::{Piece, Surroundings, piece_around},
+};
+
+/// How often one frame may move the page to show the cursor or to keep the page's ends in place.
+const ATTEMPTS: usize = 6;
+
+/// How far below the text a passage's line is, as a part of the space from the text's middle to
+/// the bottom of its row.
+const PASSAGE_LINE_DROP: f32 = 0.72;
+
+pub(crate) struct EditorElement(pub Entity<Editor>);
+
+/// A piece that isn't laid out yet.
+#[derive(Clone)]
+struct Piecing {
+    section: usize,
+    view: Arc<View>,
+    blocks: Range<usize>,
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            size: size(relative(1.).into(), relative(1.).into()),
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.update(cx, |editor, _| {
+            editor.lay_out(bounds, window);
+            if window.is_a11y_active() {
+                let runs = TextRuns::new(editor, window.scale_factor());
+                editor.text_runs.replace(runs);
+            }
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let handler = ElementInputHandler::new(bounds, self.0.clone());
+        let focus = self.0.read(cx).focus.clone();
+        window.handle_input(&focus, handler, cx);
+        let mask = ContentMask { bounds };
+        self.0.update(cx, |editor, cx| {
+            let painted = window.with_content_mask(Some(mask), |window| editor.paint(window, cx));
+            if let Err(error) = painted {
+                cx.emit(Problem::CannotDraw(error));
+            }
+        });
+    }
+}
+
+impl Editor {
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+        for attempt in 1..=ATTEMPTS {
+            let placed = window.transact(|window| {
+                let frame = self.try_to_lay_out(bounds, window);
+                match self.better_anchor(&frame, bounds) {
+                    Some(anchor) if attempt < ATTEMPTS => Err(anchor),
+                    _ => Ok(frame),
+                }
+            });
+            match placed {
+                Ok(frame) => {
+                    self.keep_still(&frame, bounds);
+                    self.frame = Some(frame);
+                    self.is_frame_current = true;
+                    self.should_show_cursor = false;
+                    return;
+                }
+                Err(anchor) => self.anchor = anchor,
+            }
+        }
+    }
+
+    /// Lays out what fits in the editor, and at least one piece past each edge, so that the
+    /// cursor can move there.
+    fn try_to_lay_out(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Frame {
+        self.layout.start_frame();
+        let mut pieces = Vec::new();
+        let Some(first) = self.piece_at(self.anchor.position) else {
+            return Frame::default();
+        };
+        let mut top = bounds.top() + self.anchor.top;
+        let mut next = Some(first.clone());
+        while let Some(piecing) = next {
+            let piece = self.place(&piecing, top, bounds, pieces.len(), window);
+            let is_past_edge = top > bounds.bottom();
+            top = piece.bottom();
+            pieces.push(piece);
+            next = if is_past_edge {
+                None
+            } else {
+                self.piece_beside(&piecing, true)
+            };
+        }
+        let mut above = Vec::new();
+        let mut bottom = bounds.top() + self.anchor.top;
+        let mut next = self.piece_beside(&first, false);
+        while let Some(piecing) = next {
+            let slot = pieces.len() + above.len();
+            let mut piece = self.place(&piecing, bottom, bounds, slot, window);
+            let is_past_edge = bottom < bounds.top();
+            bottom -= piece.height;
+            piece.origin.y = bottom;
+            above.push(piece);
+            next = if is_past_edge {
+                None
+            } else {
+                self.piece_beside(&piecing, false)
+            };
+        }
+        above.reverse();
+        above.append(&mut pieces);
+        for piece in &above {
+            self.layout.prepaint(piece.slot, piece.origin);
+        }
+        Frame { pieces: above }
+    }
+
+    fn place(
+        &mut self,
+        piecing: &Piecing,
+        top: Pixels,
+        bounds: Bounds<Pixels>,
+        slot: usize,
+        window: &Window,
+    ) -> PlacedPiece {
+        let mode = self.viewpoint.mode();
+        let unfinished = self
+            .unfinished()
+            .filter(|(section, unfinished)| {
+                *section == piecing.section && piecing.blocks.contains(&unfinished.position.block)
+            })
+            .map(|(_, unfinished)| unfinished);
+        let view = &piecing.view;
+        let blocks = piecing.blocks.clone();
+        let piece = Piece::new(
+            view,
+            blocks.clone(),
+            mode,
+            unfinished.as_ref(),
+            &self.pictures,
+        );
+        let piece = Rc::new(piece);
+        let surroundings = Surroundings::new(view, blocks.start, mode, &self.pictures);
+
+        let tokens = &self.tokens;
+        let column = tokens
+            .column_width
+            .min(bounds.size.width - tokens.page_margin * 2.);
+        let left = bounds.left() + (bounds.size.width - column) / 2.;
+        let indent = tokens.indent * surroundings.levels as f32;
+        let width = (column - indent).max(tokens.indent);
+        let mut height = self.layout.lay_out(&piece, width, window);
+        for picture in &surroundings.pictures {
+            height += picture.size(width).height;
+        }
+        PlacedPiece {
+            section: piecing.section,
+            blocks,
+            piece,
+            surroundings,
+            slot,
+            origin: point(left + indent, top),
+            width,
+            height,
+            unfinished,
+        }
+    }
+
+    fn piece_at(&mut self, position: Position) -> Option<Piecing> {
+        let view = self.view(position.section)?;
+        let block = view.screen_position(position.offset).block;
+        Some(Piecing {
+            section: position.section,
+            blocks: piece_around(&view, block),
+            view,
+        })
+    }
+
+    fn piece_beside(&mut self, piecing: &Piecing, is_after: bool) -> Option<Piecing> {
+        let block = if is_after {
+            Some(piecing.blocks.end).filter(|block| *block < piecing.view.blocks().len())
+        } else {
+            piecing.blocks.start.checked_sub(1)
+        };
+        if let Some(block) = block {
+            return Some(Piecing {
+                blocks: piece_around(&piecing.view, block),
+                ..piecing.clone()
+            });
+        }
+        let section = if is_after {
+            piecing.section.checked_add(1)
+        } else {
+            piecing.section.checked_sub(1)
+        }?;
+        let view = self.view(section)?;
+        let block = if is_after {
+            0
+        } else {
+            view.blocks().len().checked_sub(1)?
+        };
+        Some(Piecing {
+            section,
+            blocks: piece_around(&view, block),
+            view,
+        })
+    }
+
+    /// Returns another anchor if this frame leaves a gap at the start or end of the document, or
+    /// doesn't show a cursor that has to be seen.
+    fn better_anchor(&mut self, frame: &Frame, bounds: Bounds<Pixels>) -> Option<Anchor> {
+        let margin = self.tokens.page_margin;
+        let first = frame.pieces.first()?;
+        let last = frame.pieces.last()?;
+        let last_blocks = self.view(last.section)?.blocks().len();
+        let is_start = first.section == 0 && first.blocks.start == 0;
+        let is_end = last.section + 1 == self.section_count() && last.blocks.end == last_blocks;
+
+        let top_gap = first.origin.y - bounds.top() - margin;
+        let bottom_gap = bounds.bottom() - margin - last.bottom();
+        let start = Anchor::start(&self.tokens);
+        if is_start && top_gap > px(0.) && self.anchor != start {
+            return Some(start);
+        }
+        let mut shift = px(0.);
+        if is_end && bottom_gap > px(0.) {
+            shift = if is_start {
+                bottom_gap.min(-top_gap)
+            } else {
+                bottom_gap
+            };
+        }
+        if shift == px(0.) && self.should_show_cursor {
+            let head = self.chosen.head;
+            let Some(cursor) = self.cursor_place(head, frame) else {
+                return Some(Anchor {
+                    position: self.piece_start(head)?,
+                    top: bounds.size.height / 3.,
+                });
+            };
+            let layout = &self.layout;
+            let mut seen = frame.row_bounds(layout, cursor)?;
+            if seen.size.height + margin * 2. > bounds.size.height {
+                seen = frame.cursor_bounds(layout, cursor, &self.tokens)?;
+            }
+            let above = bounds.top() + margin - seen.top();
+            let below = seen.bottom() + margin - bounds.bottom();
+            if above > px(0.) {
+                shift = above;
+            } else if below > px(0.) {
+                shift = -below;
+            }
+        }
+        let anchor = Anchor {
+            top: self.anchor.top + shift,
+            ..self.anchor
+        };
+        // Less than this can't be seen, and rounding could move the page back and forth.
+        (shift.abs() > px(0.5)).then_some(anchor)
+    }
+
+    fn piece_start(&mut self, position: Position) -> Option<Position> {
+        let piecing = self.piece_at(position)?;
+        let block = piecing.view.blocks().get(piecing.blocks.start)?;
+        Some(Position {
+            offset: block.source.start,
+            ..position
+        })
+    }
+
+    /// Holds on to the first piece that can be seen, so that a change above it moves nothing.
+    fn keep_still(&mut self, frame: &Frame, bounds: Bounds<Pixels>) {
+        let is_visible = |piece: &&PlacedPiece| piece.bottom() > bounds.top();
+        let Some(piece) = frame.pieces.iter().find(is_visible) else {
+            return;
+        };
+        let view = self.view(piece.section);
+        let block = view.and_then(|view| {
+            let block = view.blocks().get(piece.blocks.start)?;
+            Some(block.source.start)
+        });
+        if let Some(offset) = block {
+            self.anchor = Anchor {
+                position: Position {
+                    section: piece.section,
+                    offset,
+                },
+                top: piece.origin.y - bounds.top(),
+            };
+        }
+    }
+
+    fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Result<()> {
+        let Some(frame) = self.frame.take() else {
+            return Ok(());
+        };
+        let painted = self.paint_frame(&frame, window, cx);
+        self.frame = Some(frame);
+        painted
+    }
+
+    fn paint_frame(
+        &mut self,
+        frame: &Frame,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Result<()> {
+        let tokens = self.tokens.clone();
+        let selection = self.viewpoint.selection();
+        let mut underlines = Vec::new();
+        for piece in &frame.pieces {
+            for passage in self.passages.clone() {
+                let start = Position {
+                    section: passage.section,
+                    offset: passage.range.start,
+                };
+                let end = Position {
+                    offset: passage.range.end,
+                    ..start
+                };
+                let boxes = self.boxes(piece, start, end, px(0.));
+                match passage.look {
+                    PassageLook::Tint => {
+                        for part in boxes {
+                            window.paint_quad(fill(part, tokens.passage_tint));
+                        }
+                    }
+                    PassageLook::Underline => {
+                        underlines.extend(boxes.into_iter().map(|part| (piece, part)));
+                    }
+                }
+            }
+            if !selection.is_cursor() {
+                let (start, end) = (selection.start(), selection.end());
+                for part in self.boxes(piece, start, end, tokens.line_break_width) {
+                    window.paint_quad(fill(part, tokens.selection));
+                }
+            }
+            self.paint_surroundings(piece, window, cx)?;
+            self.layout.paint(piece.slot, window)?;
+        }
+        for (piece, part) in underlines {
+            let line_height = piece.piece.kind.line_height(&tokens);
+            let middle = part.bottom() - line_height / 2.;
+            let place = point(part.left(), middle + line_height / 2. * PASSAGE_LINE_DROP);
+            let style = UnderlineStyle {
+                thickness: tokens.passage_line_width,
+                color: Some(tokens.passage_line),
+                wavy: false,
+            };
+            window.paint_underline(place, part.size.width, &style);
+        }
+        self.paint_unfinished_and_cursor(frame, window);
+        Ok(())
+    }
+
+    /// Where the part of a piece between two places in the document is.
+    fn boxes(
+        &mut self,
+        piece: &PlacedPiece,
+        start: Position,
+        end: Position,
+        line_break_width: Pixels,
+    ) -> Vec<Bounds<Pixels>> {
+        if piece.section < start.section || end.section < piece.section {
+            return Vec::new();
+        }
+        let Some(view) = self.view(piece.section) else {
+            return Vec::new();
+        };
+        let before = ScreenPosition {
+            block: 0,
+            offset: 0,
+        };
+        let after = ScreenPosition {
+            block: view.blocks().len(),
+            offset: 0,
+        };
+        let start = if start.section == piece.section {
+            view.screen_position(start.offset)
+        } else {
+            before
+        };
+        let end = if end.section == piece.section {
+            view.screen_position(end.offset)
+        } else {
+            after
+        };
+        piece.boxes(&(start..end), line_break_width, &self.layout)
+    }
+
+    fn paint_surroundings(
+        &self,
+        piece: &PlacedPiece,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Result<()> {
+        let tokens = &self.tokens;
+        let level_left = |level: usize| {
+            piece.origin.x - tokens.indent * (piece.surroundings.levels - level) as f32
+        };
+        for level in &piece.surroundings.quotes {
+            let corner = point(level_left(*level), piece.origin.y);
+            let line = Bounds::new(corner, size(tokens.quote_line_width, piece.height));
+            window.paint_quad(fill(line, tokens.line));
+        }
+        if piece.surroundings.is_scene_break {
+            let place = point(piece.origin.x, piece.origin.y + piece.height / 2.);
+            let line = Bounds::new(place, size(piece.width, tokens.line_width));
+            window.paint_quad(fill(line, tokens.line));
+        }
+        let text_size = tokens.text_size;
+        for (marker, level) in &piece.surroundings.markers {
+            let run = TextRun {
+                len: marker.len(),
+                font: font(tokens.reading_font.clone()),
+                color: tokens.faded,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let text_system = window.text_system().clone();
+            let marker = text_system.shape_line(marker.clone(), text_size, &[run], None);
+            let left = level_left(*level) - marker.width() - tokens.marker_gap;
+            let place = point(left, piece.origin.y);
+            let line_height = piece.piece.kind.line_height(tokens);
+            marker.paint(place, line_height, TextAlign::Left, None, window, cx)?;
+        }
+        let mut bottom = piece.bottom();
+        for picture in piece.surroundings.pictures.iter().rev() {
+            let picture_size = picture.size(piece.width);
+            bottom -= picture_size.height;
+            let bounds = Bounds::new(point(piece.origin.x, bottom), picture_size);
+            let image = picture.image.clone();
+            window.paint_image(bounds, bounds, Corners::default(), image, 0, false)?;
+        }
+        Ok(())
+    }
+
+    fn paint_unfinished_and_cursor(&mut self, frame: &Frame, window: &mut Window) {
+        let tokens = self.tokens.clone();
+        let layout = &self.layout;
+        for piece in &frame.pieces {
+            let Some(unfinished) = &piece.unfinished else {
+                continue;
+            };
+            for part in piece.unfinished_boxes(unfinished, layout) {
+                let place = point(part.left(), part.bottom() - tokens.passage_line_width * 2.);
+                let style = UnderlineStyle {
+                    thickness: tokens.line_width,
+                    color: Some(tokens.text),
+                    wavy: false,
+                };
+                window.paint_underline(place, part.size.width, &style);
+            }
+        }
+        let selection = self.viewpoint.selection();
+        if !selection.is_cursor() || !self.focus.is_focused(window) {
+            return;
+        }
+        let place = self.cursor_place(selection.head, frame);
+        let layout = &self.layout;
+        let cursor = place.and_then(|place| frame.cursor_bounds(layout, place, &tokens));
+        if let Some(mut cursor) = cursor {
+            cursor.origin.x -= tokens.cursor_width / 2.;
+            cursor.size.width = tokens.cursor_width;
+            window.paint_quad(fill(cursor, tokens.cursor));
+        }
+    }
+}
