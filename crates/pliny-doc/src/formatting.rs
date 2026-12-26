@@ -617,8 +617,7 @@ impl Section {
         if head.is_none() && tail.is_none() {
             return None;
         }
-        let labels = blocks.clone().flat_map(|index| self.definitions(index));
-        if let Some((section, place)) = self.without_cut_links(range, &labels.collect()) {
+        if let Some((section, place)) = self.without_cut_links(range) {
             return section.with_rest_as_text(&place);
         }
         let mut place = range.clone();
@@ -664,16 +663,14 @@ impl Section {
     }
 
     /// The same draft without the brackets of the links that a selection has only part of, if they
-    /// refer to one of some definitions. Also returns where the selection is in it.
-    fn without_cut_links(
-        &self,
-        range: &Range<usize>,
-        labels: &BTreeSet<String>,
-    ) -> Option<(Self, Range<usize>)> {
-        let inline = self.inline(&self.blocks_in(range))?;
+    /// refer to a definition that it has part of too. Also returns where the selection is in it.
+    fn without_cut_links(&self, range: &Range<usize>) -> Option<(Self, Range<usize>)> {
+        let blocks = self.blocks_in(range);
+        let inline = self.inline(&blocks)?;
         let links = inline.links.iter().filter(|link| {
-            let label = link.definition().filter(|label| labels.contains(label));
-            label.is_some() && is_cut(link, range)
+            let reference = link.reference.as_ref();
+            let index = reference.map(|reference| self.block_at(reference.definition.start));
+            index.is_some_and(|index| blocks.contains(&index)) && is_cut(link, range)
         });
         let edits = links.flat_map(|link| {
             let source = &link.source;
@@ -1749,7 +1746,7 @@ impl Section {
         Some((found, loss))
     }
 
-    fn with_edits(&self, edits: &Edits) -> Self {
+    pub fn with_edits(&self, edits: &Edits) -> Self {
         let mut text = String::new();
         let mut end = 0;
         for (range, new) in edits {
@@ -1967,24 +1964,11 @@ impl Section {
     /// Whether a block that an edit didn't touch differs only in a link whose definition is gone,
     /// which is text now.
     fn loses_link(&self, old: &Block, after: &Self, new: &Block) -> bool {
-        let has_reference = old.nodes.iter().any(|node| node.kind == NodeKind::Link);
-        has_reference
+        let mut references = old.references.iter().flatten().peekable();
+        references.peek().is_some()
             && is_same_kind(old, new)
             && self.text.get(old.source.clone()) == after.text.get(new.source.clone())
-            && {
-                let labels = |section: &Self| -> BTreeSet<String> {
-                    let blocks = 0..section.blocks.len();
-                    let labels = blocks.flat_map(|index| section.definitions(index));
-                    labels.collect()
-                };
-                let kept = labels(after);
-                let inline = Inline::new(&self.text, std::slice::from_ref(old));
-                let mut links = inline.iter().flat_map(|inline| &inline.links);
-                links.any(|link| {
-                    link.definition()
-                        .is_some_and(|label| !kept.contains(&label))
-                })
-            }
+            && references.any(|reference| !markdown::defines(&after.text, &reference.label))
     }
 
     /// The first block from some place on that isn't a blank line.

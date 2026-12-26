@@ -1108,3 +1108,85 @@ one
 one
 ⟨U+0020⟩⟦⟧
 ---
+⟨script⟩
+Backspace beside links whose definitions are in a list
+
+See⟦⟧ [the docs][1] for [more][2].
+
+- [1]: http://a.b
+- [2]: http://c.d
+> edit.backspace
+Se⟦⟧ [the docs][1] for [more][2].
+
+- [1]: http://a.b
+- [2]: http://c.d
+⟨script⟩
+Typing beside a link whose definition is in a footnote
+
+see [a]⟦⟧ b
+
+[^1]: [a]: u
+> edit.type "x"
+see [a]x⟦⟧ b
+
+[^1]: [a]: u
+⟨script⟩
+Typing beside a link with a label that wraps in a quote
+
+> As [the long
+> name] says⟦⟧
+
+[the long name]: http://a.b
+> edit.type "."
+> As [the long
+> name] says.⟦⟧
+
+[the long name]: http://a.b
+⟨script⟩
+Typing beside a link with other capitals than its definition
+
+See [ΣΑΣ]⟦⟧ and [SS] and [One].
+
+[σας]: a.md
+[ẞ]: b.md
+[oNE]: c.md
+> edit.type "x"
+See [ΣΑΣ]x⟦⟧ and [SS] and [One].
+
+[σας]: a.md
+[ẞ]: b.md
+[oNE]: c.md
+⟨script⟩
+Typing beside a link with a bracket in its label
+
+See [a\]: b]⟦⟧ now.
+
+[a\]: b]: a.md
+> edit.type "x"
+See [a\]: b]x⟦⟧ now.
+
+[a\]: b]: a.md
+⟨script⟩
+Deleting a definition in a list makes text of the link
+
+See [one] now.⟦
+
+- [one]: a.md⟧
+- two
+> edit.backspace
+See [one] now.⟦⟧
+- two
+⟨script⟩
+Deleting one of two definitions with the same label keeps the link
+
+See [one] now.
+
+⟦[one]: a.md⟧
+
+[ONE]: b.md
+> edit.backspace
+See [one] now.
+
+⟦⟧
+
+[ONE]: b.md

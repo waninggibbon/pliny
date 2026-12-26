@@ -2169,6 +2169,10 @@ impl Edit<'_> {
                 .saturating_sub(rest.len())
                 .saturating_sub(1);
             let is_defined = |label: &str, text: &str| -> Result<bool> {
+                // A label that goes on in the next line of a quote has that line's quote marks in it.
+                let is_mark = |character| matches!(character, ' ' | '\t' | '>');
+                let lines = label.lines().map(|line| line.trim_start_matches(is_mark));
+                let label = lines.collect::<Vec<_>>().join(" ");
                 let probe = Screen::of_text(&format!("[{label}]\n\n{text}"))?;
                 let first = probe.letters.first();
                 Ok(first.is_some_and(|first| first.link.is_some()))

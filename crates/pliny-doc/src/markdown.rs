@@ -125,6 +125,13 @@ pub struct Link {
     pub title: String,
 }
 
+/// Where a link like `[this]` or `[this][label]` gets its address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Reference {
+    pub label: String,
+    pub definition: Range<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunKind {
     /// Text that spelling, quotes and writing checks can read.
@@ -190,6 +197,8 @@ pub(crate) struct Block {
     pub spans: Vec<Span>,
     pub nodes: Vec<Node>,
     pub links: Vec<Link>,
+    /// One for each link, or `None` if the link has its own address.
+    pub references: Vec<Option<Reference>>,
 }
 
 impl Block {
@@ -224,6 +233,7 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
         list_numbers: Vec::new(),
         leaf: None,
         table: Table::default(),
+        reference: None,
     };
     let frontmatter = frontmatter(text);
     if let Some(range) = frontmatter.clone() {
@@ -233,13 +243,28 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
     let base = builder.base;
     // The parser would treat a scene break as the start of frontmatter anywhere in the draft.
     let options = options();
-    for (event, range) in
-        Parser::new_ext(text.get(base..).unwrap_or(""), options).into_offset_iter()
-    {
+    let mut events = Parser::new_ext(text.get(base..).unwrap_or(""), options).into_offset_iter();
+    while let Some((event, range)) = events.next() {
+        if let Event::Start(Tag::Link { link_type, id, .. }) = &event
+            && let LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut = link_type
+        {
+            let definition = events.reference_definitions().get(id);
+            builder.reference = definition.map(|definition| Reference {
+                label: id.to_string(),
+                definition: definition.span.start + base..definition.span.end + base,
+            });
+        }
         builder.event(event, range.start + base..range.end + base);
     }
     builder.finish_leaf();
     fill_lines(text, builder.blocks, &builder.every_container)
+}
+
+/// Whether some markdown has a definition for the links with a label.
+pub(crate) fn defines(text: &str, label: &str) -> bool {
+    let base = frontmatter(text).map_or(0, |frontmatter| frontmatter.end);
+    let parser = Parser::new_ext(text.get(base..).unwrap_or(""), options());
+    parser.reference_definitions().get(label).is_some()
 }
 
 fn options() -> Options {
@@ -385,6 +410,7 @@ struct Leaf {
     nodes: Vec<Node>,
     open_nodes: Vec<usize>,
     links: Vec<Link>,
+    references: Vec<Option<Reference>>,
     /// The end of the last thing the parser reported.
     read_to: usize,
     image: Option<Image>,
@@ -408,6 +434,7 @@ impl Leaf {
             nodes: Vec::new(),
             open_nodes: Vec::new(),
             links: Vec::new(),
+            references: Vec::new(),
             image: None,
         }
     }
@@ -562,6 +589,8 @@ struct Builder<'a> {
     list_numbers: Vec<Option<u64>>,
     leaf: Option<Leaf>,
     table: Table,
+    /// For the link that starts next.
+    reference: Option<Reference>,
 }
 
 impl Builder<'_> {
@@ -683,7 +712,10 @@ impl Builder<'_> {
                     address: dest_url.into_string(),
                     title: title.into_string(),
                 };
-                self.leaf(&range).open(kind, first(1), Some(link));
+                let reference = self.reference.take();
+                let leaf = self.leaf(&range);
+                leaf.references.push(reference);
+                leaf.open(kind, first(1), Some(link));
             }
             Tag::Image {
                 link_type,
@@ -796,6 +828,7 @@ impl Builder<'_> {
                     leaf.open_nodes.pop();
                     leaf.nodes.pop();
                     leaf.links.pop();
+                    leaf.references.pop();
                     leaf.literal(text, range, &containers);
                 } else {
                     let is_line_start = line_start(text, leaf.read_to) == leaf.read_to;
@@ -1047,6 +1080,7 @@ impl Builder<'_> {
             spans: filler.spans,
             nodes: leaf.nodes,
             links: leaf.links,
+            references: leaf.references,
             containers,
             source,
             content,
@@ -1258,6 +1292,7 @@ fn symbol_block(source: Range<usize>, containers: &[Container]) -> Block {
         spans,
         nodes: Vec::new(),
         links: Vec::new(),
+        references: Vec::new(),
     }
 }
 
@@ -1276,6 +1311,7 @@ fn source_block(text: &str, source: Range<usize>, containers: &[Container]) -> B
         spans: leaf.spans,
         nodes: Vec::new(),
         links: Vec::new(),
+        references: Vec::new(),
     }
 }
 

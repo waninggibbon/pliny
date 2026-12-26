@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     Container, ContainerKind, ViewMode,
-    formatting::{Section, Typed, stop_at},
+    formatting::{Edits, Section, Typed, stop_at},
     inline::{self, Atom, AtomKind, Inline, InlineLink},
     markdown::{self, Block, BlockKind, Formats},
 };
@@ -799,30 +799,23 @@ impl Section {
 
     /// The links in a plan's draft that lose their definition.
     fn links_gone(&self, plan: &Plan) -> BTreeSet<usize> {
-        let links = plan.draft.links.iter().enumerate();
-        let links = links.filter_map(|(index, link)| Some((index, link.definition()?)));
-        let links: Vec<(usize, String)> = links.collect();
-        if links.is_empty() {
+        let is_kept = |index: usize| plan.pieces.iter().any(|piece| piece.before == Some(index));
+        let gone = plan.region.clone().filter(|index| !is_kept(*index));
+        let gone = gone.filter_map(|index| self.blocks.get(index));
+        let gone = gone.filter(|block| block.kind == BlockKind::Source);
+        let edits: Edits = gone
+            .map(|block| (block.source.clone(), String::new()))
+            .collect();
+        if edits.is_empty() {
             return BTreeSet::new();
         }
-        let above = 0..plan.region.start;
-        let below = plan.region.end..self.blocks.len();
-        let pieces = plan.pieces.iter().filter_map(|piece| piece.before);
-        let kept: BTreeSet<String> = above
-            .chain(pieces)
-            .chain(below)
-            .flat_map(|index| self.definitions(index))
-            .collect();
-        let lost = links.into_iter().filter(|(_, label)| !kept.contains(label));
+        let left = self.with_edits(&edits).text;
+        let links = plan.draft.links.iter().enumerate();
+        let lost = links.filter(|(_, link)| {
+            let reference = link.reference.as_ref();
+            reference.is_some_and(|reference| !markdown::defines(&left, &reference.label))
+        });
         lost.map(|(index, _)| index).collect()
-    }
-
-    /// The labels of the link definitions in a block.
-    pub fn definitions(&self, index: usize) -> impl Iterator<Item = String> {
-        let block = self.blocks.get(index);
-        let block = block.filter(|block| block.kind == BlockKind::Source);
-        let source = block.and_then(|block| self.text.get(block.source.clone()));
-        inline::definition_labels(source.unwrap_or(""))
     }
 
     /// Works out what Enter should leave.
