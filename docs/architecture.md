@@ -300,7 +300,7 @@ The check lets the screen differ from what the writer asked for only in these ca
 - **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest of it can turn into any kind of block, but its characters and the spaces between them have to stay, and it can't get new symbols. The text and blocks around it have to stay as they are.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some. So can a space, if the only better way has more formatting that ends inside a word and starts again. Spaces at the start or end of some formatting can have it or not.
 
-**Some edits still go wrong.** On new drafts, 9 of 5,250 in prose (1 in 583), 12 of 9,950 in Japanese (1 in 829) and 76 of 5,550 in hard text (1 in 73) failed the check. The limit is 1 in 1,000, so none of the three meets it yet. In hidden mode alone, ordinary drafts failed about once in 36,000 edits. `cargo xtask check` fails on 7 of its 1,200 drafts, all of them hard text. No undo gave back the wrong text.
+**Some edits still go wrong.** On new drafts, 19 of 8,350 in prose (1 in 439), 8 of 11,200 in Japanese (1 in 1,400) and 105 of 7,600 in hard text (1 in 72) failed the check. The limit is 1 in 1,000, so only Japanese met it in that run. Measured on their own, ordinary drafts failed about once in 43,000 edits in hidden mode and once in 99,000 in faded mode. `cargo xtask check` fails on 7 of its 1,200 drafts, all of them hard text. No undo gave back the wrong text.
 
 In ordinary drafts:
 
@@ -309,10 +309,9 @@ In ordinary drafts:
 - A bold or italic command is sometimes refused, or a letter beside the edit loses its formatting, when the text has loose `*` characters next to formatted text. This is almost only in Japanese, which has no spaces between words.
 - A space between words that are bold, italic and struck through can lose some of that.
 - A code block without a closing fence in a list item or footnote ends at the first line that isn't indented, so an edit there can move text out of the code or into it.
-- Typing over a selection that starts in text and ends in code, a table or a list can put a space on the wrong side, or leave an empty line.
+- Typing over a selection that starts in text and ends in a list can put a space on the wrong side, or leave an empty line.
 - In a table whose rows have too few or too many cells, an edit can put text in another cell or row, or do nothing.
-- Shift+Enter on a line that only has spaces or symbols can add no line.
-- When a deletion takes the item around a numbered list, that list can join another one below, and the numbers there go on from it.
+- When a deletion takes what's between two numbered lists, they become one, and the numbers of the second go on from the first.
 - Now and then a blank line is added that isn't needed.
 
 In hard text, also:
