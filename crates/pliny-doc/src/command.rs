@@ -204,13 +204,16 @@ fn with_whole_blocks(document: &Document, selection: Selection) -> Selection {
         return selection;
     }
     let (mut start, mut end) = (selection.start(), selection.end());
-    let block_at = |position: Position| {
-        section(document, position)
-            .ok()?
-            .whole_block(position.offset)
+    let section_at = |position| section(document, position).ok();
+    let above = section_at(start);
+    let is_one = start.section == end.section;
+    let other = (!is_one).then(|| section_at(end)).flatten();
+    let below = if is_one { &above } else { &other };
+    let block_at = |section: &Option<Section>, position: Position| {
+        section.as_ref()?.whole_block(position.offset)
     };
-    let (first, last) = (block_at(start), block_at(end));
-    let is_same = start.section == end.section && first == last;
+    let (first, last) = (block_at(&above, start), block_at(below, end));
+    let is_same = is_one && first == last;
     let is_cut = |text: &Range<usize>, position: Position| {
         !is_same && text.start < position.offset && position.offset < text.end
     };
