@@ -825,3 +825,30 @@ Typing beside loose stars in a list item leaves the ones in the next item
 - one
 ⟨U+0009⟩- *a\*\*b*(\**f⟦⟧*e
 ⟨U+0009⟩- *a**bc*de
+⟨script⟩
+Backspace after a space on an empty line in a list item deletes the space
+
+- one
+
+  ⟦⟧
+> edit.type " "
+- one
+
+  ⟨U+0020⟩⟦⟧
+> edit.backspace
+- one
+
+ ⟨U+0020⟩⟦⟧
+> edit.backspace
+- one
+⟦⟧
+⟨script⟩
+Backspace after a space on an empty line in a footnote deletes the space
+
+[^1]: one
+
+    ⟨U+0020⟩⟦⟧
+> edit.backspace
+[^1]: one
+
+   ⟨U+0020⟩⟦⟧

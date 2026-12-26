@@ -904,8 +904,11 @@ impl Section {
         if old_item.is_none() && (is_end || first.is_some()) {
             pieces.push(empty);
         } else if is_start && !is_end {
+            // A later paragraph of an item has no marker of its own to keep.
+            let has_marker = old_item.as_ref().is_none_or(|item| is_first_line(&item));
             pieces.push(Piece {
                 containers: text.containers.clone(),
+                before: own.before.filter(|_| has_marker),
                 ..own
             });
         } else {

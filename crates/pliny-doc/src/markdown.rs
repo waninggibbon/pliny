@@ -1142,16 +1142,18 @@ fn line_block(
             }
             _ => {
                 let after = skip_spaces(text, start).min(line.end);
-                // Text typed on such a line would be in the list item or footnote.
-                let is_indented = match container.kind {
-                    ContainerKind::Footnote { .. } => after - start >= FOOTNOTE_INDENTATION,
-                    _ => {
-                        let marker = container.source.start;
-                        let needed = column(text, marker) + item_marker_width(text, marker);
-                        can_go_on(text, container) && column(text, after) >= needed
-                    }
+                let marker = container.source.start;
+                let needed = match container.kind {
+                    ContainerKind::Footnote { .. } => column(text, start) + FOOTNOTE_INDENTATION,
+                    _ => column(text, marker) + item_marker_width(text, marker),
                 };
-                (after < line.end || is_indented || goes_on(container)).then_some(after)
+                let mut places = start..=after;
+                let own = places.find(|place| column(text, *place) >= needed);
+                // Text typed on such a line would be in the list item or footnote.
+                let is_indented = can_go_on(text, container) && own.is_some();
+                let after = own.filter(|_| after == line.end).unwrap_or(after);
+                let is_open = after < line.end || is_indented || goes_on(container);
+                is_open.then_some(after)
             }
         };
         let Some(after) = after else {

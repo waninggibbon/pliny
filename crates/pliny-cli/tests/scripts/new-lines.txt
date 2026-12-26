@@ -1198,15 +1198,29 @@ one⟦⟧<!-- two -->
 one
 ⟦⟧<!-- two -->
 ⟨script⟩
-Enter on a line of spaces in a list item doesn't take them into the new item
+Enter on a line of spaces in a list item takes the ones after the cursor into the new item
 
 - one
   ⟦⟧⟨U+0020⟩
   two
 > edit.new_line
 - one
--⟨U+0020⟩⟦⟧
+- ⟦⟧⟨U+0020⟩
   two
+⟨script⟩
+Enter in a later paragraph of a list item that's indented with a tab
+
+- one
+⟨U+0009⟩- two
+
+⟨U+0009⟩  ⟦⟧three
+⟨U+0009⟩- four
+> edit.new_line
+- one
+⟨U+0009⟩- two
+
+⟨U+0009⟩- ⟦⟧three
+⟨U+0009⟩- four
 ⟨script⟩
 Enter in a footnote in a list item in faded mode starts another item
 
