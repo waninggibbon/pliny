@@ -484,11 +484,9 @@ impl Section {
             let block = self.blocks.get(index);
             block.is_some_and(|block| can_join(block) && block.kind != BlockKind::Blank)
         };
-        let is_empty_item =
-            first == last && below.kind == BlockKind::Paragraph && is_blank(&narrow.atoms);
-        let is_empty_line = below.kind == BlockKind::Blank || is_empty_item;
-        let is_joined =
-            has_text && is_empty_line && self.blocks.get(touched.clone())?.iter().all(can_join);
+        let is_joined = has_text
+            && below.kind == BlockKind::Blank
+            && self.blocks.get(touched.clone())?.iter().all(can_join);
         if empties_item {
             region.end = next_shown;
             for blank in (last + 1..next_shown).filter(|_| !is_short) {

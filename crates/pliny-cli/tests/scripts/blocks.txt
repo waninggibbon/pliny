@@ -1218,7 +1218,7 @@ Shift+Enter in a list item keeps the indentation of the rest
   x⟦⟧
   two
 ⟨script⟩
-Enter in a list item, then text before the rest of the paragraph
+Enter in a list item, then text above the rest of the paragraph
 
 - one⟦⟧
   two
@@ -1229,6 +1229,7 @@ Enter in a list item, then text before the rest of the paragraph
 > edit.type "x"
 - one
 - x⟦⟧
+
   two
 ⟨script⟩
 Shift+Enter in a list item in a quote
@@ -1341,3 +1342,98 @@ Text after a space on an empty line right below the text of a list item
 > edit.type "x"
 - one
    x⟦⟧
+⟨script⟩
+Text in the new item stays apart from the next paragraph
+
+- one⟦⟧
+
+  second
+
+- two
+> edit.new_line
+- one
+-⟨U+0020⟩⟦⟧
+  second
+
+- two
+> edit.type "x"
+- one
+- x⟦⟧
+
+  second
+
+- two
+⟨script⟩
+Text in the new numbered item stays apart from the next paragraph
+
+1. one⟦⟧
+
+   second
+
+2. two
+> edit.new_line
+1. one
+2.⟨U+0020⟩⟦⟧
+   second
+
+2. two
+> edit.type "x"
+1. one
+2. x⟦⟧
+
+   second
+
+2. two
+⟨script⟩
+Text in the new task stays apart from the next paragraph
+
+- [ ] one⟦⟧
+
+  second
+
+- [ ] two
+> edit.new_line
+- [ ] one
+- [ ]⟨U+0020⟩⟦⟧
+  second
+
+- [ ] two
+> edit.type "x"
+- [ ] one
+- [ ] x⟦⟧
+
+  second
+
+- [ ] two
+⟨script⟩
+Text in an emptied item stays apart from the next paragraph
+
+- ⟦one⟧
+
+  second
+
+- two
+> edit.backspace
+-⟨U+0020⟩⟦⟧
+  second
+
+- two
+> edit.type "x"
+- x⟦⟧
+
+  second
+
+- two
+⟨script⟩
+Text in an emptied item in a quote stays apart from the next paragraph
+
+> - ⟦one⟧
+>
+>   second
+> edit.backspace
+> -⟨U+0020⟩⟦⟧
+>   second
+> edit.type "x"
+> - x⟦⟧
+>
+>   second

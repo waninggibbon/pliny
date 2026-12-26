@@ -574,8 +574,6 @@ impl Plan {
         }
 
         let changed = first..lines.len();
-        let is_empty = above.can_join() && !above.has_text() && !above.continues;
-        let is_filled = first == last && is_empty && has_text(&typed);
         let joins = first != last && (below.can_join() || below_goes);
         let joined = joined.filter(|_| joins);
         let (source, kind) = joined.map(|line| (line.containers, line.kind)).unzip();
@@ -583,7 +581,7 @@ impl Plan {
         let mut is_under = true;
         let mut rest = old.iter().skip(last.saturating_add(1)).peekable();
         let is_next_joined = match rest.peek() {
-            _ if below.is_blank() || is_filled => None,
+            _ if below.is_blank() => None,
             Some(next) => Some(next.continues && !below_goes),
             None => Some(false),
         };

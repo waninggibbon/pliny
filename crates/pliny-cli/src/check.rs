@@ -3360,6 +3360,11 @@ mod tests {
                 "__a__\n\n⟦b⟧\n> format.bold\n**a**\n\n**⟦b⟧**",
                 ViewMode::Hidden,
             ),
+            // An empty item and the text below it are separate lines.
+            (
+                "- one\n- ⟦⟧\n  two\n> edit.type \"x\"\n- one\n- x⟦⟧\n\n  two",
+                ViewMode::Hidden,
+            ),
             // The blank line can't go, so the text on both sides joins.
             (
                 "- one⟦⟧\n\n  two\n> edit.delete\n- one⟦⟧\ntwo",
@@ -3572,6 +3577,11 @@ mod tests {
             ),
             (
                 "one\n⟦⟧\n[a]: b\n> edit.type \"x\"\none\nx⟦⟧\n[a]: b",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "- one\n- ⟦⟧\n  two\n> edit.type \"x\"\n- one\n- x⟦⟧\n  two",
                 ViewMode::Hidden,
                 "it should show",
             ),
