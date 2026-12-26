@@ -289,6 +289,14 @@ A script starts with a title and a blank line. Another command can follow the te
 - **Script brackets in a draft need character codes too.**
 - **The line break before a command, a section break or a script break belongs to the script.** A draft that ends in a line break shows an empty line there.
 
+**Every edit has to work at every place in a fixed set of drafts.** They're in `crates/pliny-cli/tests/drafts`. Each is a few lines long and has one or two features beside plain paragraphs, or something the editor itself leaves behind, such as an empty list item. A folder there is one draft of several sections. `pliny-cli sweep` goes through all of it in both view modes:
+
+- At every place where the cursor can go: a letter, a space, Enter, Shift+Enter, Backspace, Delete, and each kind of formatting followed by a letter. After each of those, each of them again.
+- After each of the first six, the cursor moves to every other place in the same block and the ones right above and below, and each of the six runs there.
+- Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete and each kind of formatting. Backwards, a letter and bold.
+
+After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. That's what `cargo xtask check` runs. Failures print as scripts, one for each group that comes down to the same one.
+
 `pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting, images, lists, tables, code, quotes, footnotes and now and then raw HTML. Those two use the different markers and indentation that other apps write. What's selected in them can run backwards, and in hidden mode it starts and ends where a click could put the cursor, which includes places inside code and tables.
 
 **Every command in a script or random edit is also checked against what the writer should see.** In hidden mode, no selection may hold only part of a code block or table and something outside it. The check works out the intended words, formatting and blocks from the screen before the command, and parses the result. It fails if a symbol shows up that wasn't there or typed, if a block the edit doesn't touch changes its kind, place, text or formatting, or if a backslash or blank line is added that isn't needed. In the blocks that the edit touches, it doesn't matter which symbols and indentation they have. The source of every other block has to stay exactly the same. Only one that's now in another list item, or right below the edit, can get other indentation, fences around its code and backslashes. A table has to keep its alignment, and a list that the edit doesn't touch or join has to keep the number it starts at. For Enter it works out the new lines from the screen too, and types a letter to see which block it lands in. When some formatting is missing, or a command says no, the check looks for markdown that would have worked by trying symbols in many places. That search doesn't share code with the editor, and finding a better answer is a failure. It gives up after 3,000 tries, so a pass isn't proof for a long stretch of mixed formatting.
@@ -327,6 +335,7 @@ A bug fix starts with a script that fails. The scripts also describe how the edi
 | Level | What it catches | When it runs |
 | --- | --- | --- |
 | Scripts on `pliny-doc` | wrong text, cursor or undo | every change |
+| Every edit at every place in the fixed drafts | the same, in ordinary drafts and without luck | one edit at each place on every change, all of it with `pliny-cli sweep` |
 | Random edits on `pliny-doc` | changed bytes, broken undo, lost comments. A failure prints a script that repeats it | every change, longer overnight |
 | `pliny-core` with pretend files and a pretend clock | lost work after a crash, a half-synced file, a file changed elsewhere | every change |
 | `pliny-editor` and `pliny-app` in GPUI's simulated windows | wrong layout, clicks, tabs and shortcuts. Screenshots compared for a few key screens | every change |

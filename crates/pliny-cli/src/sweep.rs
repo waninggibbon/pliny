@@ -1,0 +1,973 @@
+use std::{
+    collections::BTreeMap,
+    fmt, fs, iter,
+    panic::{self, AssertUnwindSafe},
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+};
+
+use anyhow::{Context as _, Error, Result, anyhow, ensure};
+use pliny_doc::{
+    BlockKind, Command, Document, Format, Outcome, Position, Selection, View, ViewBlock, ViewMode,
+    Viewpoint,
+};
+use unicode_segmentation::UnicodeSegmentation as _;
+
+use crate::{
+    check::Checker,
+    script::{Action, Script, State, Step},
+};
+
+const LETTER: &str = "x";
+
+/// How much of the sweep to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extent {
+    All,
+    /// One edit at every place, one edit over every selection that starts or ends at the start or
+    /// end of a block, and nothing after either.
+    Part,
+}
+
+pub struct Draft {
+    name: String,
+    /// The text of each section.
+    texts: Vec<String>,
+}
+
+/// Reads a file as a draft with one section, and a folder as one with a section for each file.
+pub fn read_draft(path: &Path) -> Result<Draft> {
+    let context = || format!("couldn't read {}", path.display());
+    let name = path.file_name().with_context(context)?;
+    let texts = if fs::metadata(path).with_context(context)?.is_dir() {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(path).with_context(context)? {
+            files.push(entry.with_context(context)?.path());
+        }
+        files.sort();
+        let texts = files.iter().map(fs::read_to_string);
+        texts.collect::<Result<Vec<_>, _>>()
+    } else {
+        fs::read_to_string(path).map(|text| vec![text])
+    };
+    let texts = texts.with_context(context)?;
+    ensure!(!texts.is_empty(), "{} has no sections", path.display());
+    Ok(Draft {
+        name: name.display().to_string(),
+        texts,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Count {
+    places: usize,
+    selections: usize,
+    /// Each ends with undoing and redoing everything in it.
+    sequences: usize,
+}
+
+impl Count {
+    fn add(&mut self, other: Self) {
+        self.places = self.places.saturating_add(other.places);
+        self.selections = self.selections.saturating_add(other.selections);
+        self.sequences = self.sequences.saturating_add(other.sequences);
+    }
+}
+
+pub struct Report {
+    drafts: usize,
+    count: Count,
+    groups: Vec<Group>,
+}
+
+impl Report {
+    pub fn has_failures(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    /// One script for each group of failures. They repeat when `pliny-cli scripts` runs them.
+    pub fn scripts(&self) -> String {
+        let scripts = self.groups.iter().map(|group| group.script.as_str());
+        scripts.collect::<Vec<_>>().join("⟨script⟩\n")
+    }
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let failures = self.groups.iter().map(|group| group.failures);
+        write!(
+            formatter,
+            "{} drafts, {} cursor places, {} selections, {} sequences: {} failed, in {} groups.",
+            self.drafts,
+            self.count.places,
+            self.count.selections,
+            self.count.sequences,
+            failures.sum::<usize>(),
+            self.groups.len()
+        )
+    }
+}
+
+/// Failures that come down to the same script.
+struct Group {
+    failures: usize,
+    script: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Move {
+    Run(Command),
+    Select(Selection),
+}
+
+/// A draft before any command. It's in hidden mode.
+#[derive(Clone)]
+struct Start {
+    texts: Vec<String>,
+    selection: Selection,
+}
+
+struct Failure {
+    draft: usize,
+    start: Start,
+    moves: Vec<Move>,
+    error: Error,
+}
+
+#[derive(Clone)]
+struct Walk {
+    start: Start,
+    moves: Vec<Move>,
+    document: Document,
+    viewpoint: Viewpoint,
+    checker: Checker,
+    outcome: Outcome,
+    /// What was selected before the first command that changed the text.
+    changed_from: Option<Selection>,
+}
+
+type Failed = (Vec<Move>, Error);
+
+fn texts(document: &Document) -> Vec<String> {
+    let sections = 0..document.section_count();
+    let texts = sections.filter_map(|section| document.section_text(section));
+    texts.collect()
+}
+
+impl Walk {
+    fn new(start: Start) -> Self {
+        let document = Document::new(start.texts.iter().map(String::as_str));
+        Self {
+            viewpoint: Viewpoint::new(&document, start.selection, ViewMode::Hidden),
+            start,
+            moves: Vec::new(),
+            document,
+            checker: Checker::default(),
+            outcome: Outcome::Done,
+            changed_from: None,
+        }
+    }
+
+    /// Selects something in a draft before any command. In faded mode a selection can hold what
+    /// hidden mode never lets a writer select, so it's made after changing the mode.
+    fn from_selection(draft: &Draft, mode: ViewMode, selection: Selection) -> Result<Self, Failed> {
+        let is_hidden = mode == ViewMode::Hidden;
+        let first = Selection::cursor(selection.anchor);
+        let start = Start {
+            texts: draft.texts.clone(),
+            selection: if is_hidden { selection } else { first },
+        };
+        let mut walk = Self::new(start);
+        if !is_hidden {
+            walk.run(Move::Run(Command::View(mode)))?;
+            if !selection.is_cursor() {
+                walk.run(Move::Select(selection))?;
+            }
+        }
+        Ok(walk)
+    }
+
+    fn run(&mut self, next: Move) -> Result<(), Failed> {
+        self.moves.push(next.clone());
+        let result = panic::catch_unwind(AssertUnwindSafe(|| self.follow(next)));
+        let result = result.unwrap_or_else(|_| Err(anyhow!("it panicked")));
+        result.map_err(|error| (self.moves.clone(), error))
+    }
+
+    fn follow(&mut self, next: Move) -> Result<()> {
+        let command = match next {
+            Move::Run(command) => command,
+            Move::Select(selection) => {
+                self.document.end_run();
+                self.viewpoint.select(&self.document, selection);
+                self.checker.forget_formats();
+                self.outcome = Outcome::Done;
+                return Ok(());
+            }
+        };
+        let before = self.changed_from.is_none().then(|| texts(&self.document));
+        let from = self.viewpoint.selection();
+        let after = State {
+            file_texts: Vec::new(),
+            file_selection: from,
+        };
+        let (document, viewpoint) = (&mut self.document, &mut self.viewpoint);
+        self.outcome =
+            Action::Run(command).run(document, viewpoint, &after, Some(&mut self.checker))?;
+        if before.is_some_and(|before| before != texts(&self.document)) {
+            self.changed_from = Some(from);
+        }
+        Ok(())
+    }
+
+    fn run_all(&mut self, commands: &[Command]) -> Result<(), Failed> {
+        let mut commands = commands.iter().cloned();
+        commands.try_for_each(|command| self.run(Move::Run(command)))
+    }
+
+    /// Checks that undo leads back to the draft it started from, and redo to the one it's in now.
+    fn go_back_and_forth(&self) -> Result<(), Failed> {
+        let mut walk = self.clone();
+        let last = texts(&walk.document);
+        for (command, wanted) in [(Command::Undo, &self.start.texts), (Command::Redo, &last)] {
+            loop {
+                let mut copy = walk.document.clone();
+                let changes = if command == Command::Undo {
+                    copy.undo()
+                } else {
+                    copy.redo()
+                };
+                if changes.is_ok_and(|changes| changes.is_empty()) {
+                    break;
+                }
+                walk.run(Move::Run(command.clone()))?;
+            }
+            let is_undo = command == Command::Undo;
+            let selection = self.changed_from.filter(|_| is_undo);
+            let error = if texts(&walk.document) != *wanted {
+                anyhow!("{} everything gives another text", command.name())
+            } else if selection.is_some_and(|selection| selection != walk.viewpoint.selection()) {
+                anyhow!("undoing everything gives another selection")
+            } else {
+                continue;
+            };
+            return Err((walk.moves, error));
+        }
+        Ok(())
+    }
+}
+
+fn formats() -> impl Iterator<Item = Command> {
+    Format::ALL.into_iter().map(Command::Format)
+}
+
+fn plain_edits() -> Vec<Vec<Command>> {
+    let edits = [
+        Command::Type(LETTER.into()),
+        Command::Type(" ".into()),
+        Command::NewLine,
+        Command::LineBreak,
+        Command::Backspace,
+        Command::Delete,
+    ];
+    edits.into_iter().map(|edit| vec![edit]).collect()
+}
+
+/// What to do at a cursor.
+fn edits() -> Vec<Vec<Command>> {
+    let formatted = formats().map(|format| vec![format, Command::Type(LETTER.into())]);
+    plain_edits().into_iter().chain(formatted).collect()
+}
+
+/// What to do with a selection. The direction shows in what's selected after formatting it or
+/// undoing something.
+fn edits_of_selection(is_backwards: bool) -> Vec<Command> {
+    let letter = Command::Type(LETTER.into());
+    if is_backwards {
+        return vec![letter, Command::Format(Format::Bold)];
+    }
+    let others = [
+        Command::NewLine,
+        Command::LineBreak,
+        Command::Backspace,
+        Command::Delete,
+    ];
+    iter::once(letter).chain(others).chain(formats()).collect()
+}
+
+fn is_blank(block: &ViewBlock) -> bool {
+    block.kind == BlockKind::Blank
+}
+
+fn block_at(blocks: &[ViewBlock], offset: usize) -> usize {
+    let above = blocks
+        .iter()
+        .take_while(|block| block.source.end < offset)
+        .count();
+    above.min(blocks.len().saturating_sub(1))
+}
+
+/// Every place in a section where a writer can put the cursor.
+fn places(document: &Document, section: usize, mode: ViewMode) -> Vec<Position> {
+    let texts = document.section_text(section);
+    let Some((text, view)) = texts.zip(View::new(document, section, mode)) else {
+        return Vec::new();
+    };
+    let offsets = text.grapheme_indices(true).map(|(offset, _)| offset);
+    let offsets = offsets.chain([text.len()]);
+    let offsets =
+        offsets.filter(|offset| view.source_offset(view.screen_position(*offset)) == Some(*offset));
+    offsets.map(|offset| Position { section, offset }).collect()
+}
+
+/// The other places in the block that a cursor is in, in the ones right above and below, and on the
+/// blank lines between.
+fn places_nearby(document: &Document, cursor: Position, mode: ViewMode) -> Vec<Position> {
+    let Some(view) = View::new(document, cursor.section, mode) else {
+        return Vec::new();
+    };
+    let blocks = view.blocks();
+    let index = block_at(blocks, cursor.offset);
+    let (above, below) = blocks.split_at_checked(index).unwrap_or_default();
+    let above = above.iter().rfind(|block| !is_blank(block));
+    let below = below.iter().skip(1).find(|block| !is_blank(block));
+    let start = above.map_or(0, |above| above.source.start);
+    let end = below.map_or(usize::MAX, |below| below.source.end);
+    let mut places = places(document, cursor.section, mode);
+    places.retain(|place| *place != cursor && (start..=end).contains(&place.offset));
+    places
+}
+
+/// Does some work for each job on several threads. The results are in the order of the jobs.
+fn for_each<T: Sync, R: Send>(threads: usize, jobs: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        for _ in 0..threads.max(1) {
+            scope.spawn(|| {
+                while let Some((index, job)) = {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    jobs.get(index).map(|job| (index, job))
+                } {
+                    let result = work(job);
+                    let mut results = results.lock().unwrap_or_else(|error| error.into_inner());
+                    results.push((index, result));
+                }
+            });
+        }
+    });
+    let mut results = results
+        .into_inner()
+        .unwrap_or_else(|error| error.into_inner());
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
+/// One draft in one mode, and where to edit it.
+struct Job {
+    draft: usize,
+    mode: ViewMode,
+    place: Position,
+    does_select: bool,
+}
+
+/// A draft after one edit, and where the cursor goes for the next.
+struct Return {
+    draft: usize,
+    walk: Walk,
+    places: Vec<Position>,
+}
+
+#[derive(Default)]
+struct Found {
+    count: Count,
+    failures: Vec<Failure>,
+    edited: Vec<Walk>,
+}
+
+impl Found {
+    fn keep(&mut self, draft: usize, start: &Start, result: Result<(), Failed>) -> bool {
+        self.count.sequences = self.count.sequences.saturating_add(1);
+        match result {
+            Ok(()) => true,
+            Err((moves, error)) => {
+                self.failures.push(Failure {
+                    draft,
+                    start: start.clone(),
+                    moves,
+                    error,
+                });
+                false
+            }
+        }
+    }
+}
+
+struct Sweep<'a> {
+    drafts: &'a [Draft],
+    extent: Extent,
+}
+
+impl Sweep<'_> {
+    fn run(&self, job: &Job) -> Found {
+        let Some(draft) = self.drafts.get(job.draft) else {
+            return Found::default();
+        };
+        if job.does_select {
+            self.select(draft, job)
+        } else {
+            self.edit(draft, job)
+        }
+    }
+
+    /// Does every edit at one place, and every edit again after each of those.
+    fn edit(&self, draft: &Draft, job: &Job) -> Found {
+        let mut found = Found::default();
+        found.count.places = 1;
+        let walk = Walk::from_selection(draft, job.mode, Selection::cursor(job.place));
+        let start = Start {
+            texts: draft.texts.clone(),
+            selection: Selection::cursor(job.place),
+        };
+        let walk = match walk {
+            Ok(walk) => walk,
+            Err(failed) => {
+                found.keep(job.draft, &start, Err(failed));
+                return found;
+            }
+        };
+        let plain = plain_edits();
+        for first in edits() {
+            let mut once = walk.clone();
+            let result = once.run_all(&first).and_then(|()| once.go_back_and_forth());
+            if !found.keep(job.draft, &start, result) || self.extent == Extent::Part {
+                continue;
+            }
+            for second in edits() {
+                let mut twice = once.clone();
+                let result = twice.run_all(&second);
+                let result = result.and_then(|()| twice.go_back_and_forth());
+                found.keep(job.draft, &start, result);
+            }
+            if plain.contains(&first) {
+                found.edited.push(once);
+            }
+        }
+        found
+    }
+
+    /// Does every edit over the selections from one place to every later one.
+    fn select(&self, draft: &Draft, job: &Job) -> Found {
+        let mut found = Found::default();
+        let document = Document::new(draft.texts.iter().map(String::as_str));
+        let is_edge = |place: Position| {
+            let view = View::new(&document, place.section, job.mode);
+            view.is_some_and(|view| {
+                let mut blocks = view.blocks().iter();
+                blocks.any(|block| [block.source.start, block.source.end].contains(&place.offset))
+            })
+        };
+        let sections = job.place.section..draft.texts.len();
+        let ends = sections.flat_map(|section| places(&document, section, job.mode));
+        let ends = ends.filter(|end| *end > job.place);
+        let ends =
+            ends.filter(|end| self.extent == Extent::All || is_edge(job.place) || is_edge(*end));
+        for end in ends {
+            for is_backwards in [false, true] {
+                let (anchor, head) = if is_backwards {
+                    (end, job.place)
+                } else {
+                    (job.place, end)
+                };
+                let selection = Selection { anchor, head };
+                let start = Start {
+                    texts: draft.texts.clone(),
+                    selection,
+                };
+                found.count.selections = found.count.selections.saturating_add(1);
+                let walk = match Walk::from_selection(draft, job.mode, selection) {
+                    Ok(walk) => walk,
+                    Err(failed) => {
+                        found.keep(job.draft, &start, Err(failed));
+                        continue;
+                    }
+                };
+                for command in edits_of_selection(is_backwards) {
+                    let mut walk = walk.clone();
+                    let result = walk.run_all(&[command]);
+                    let result = result.and_then(|()| walk.go_back_and_forth());
+                    found.keep(job.draft, &walk.start, result);
+                }
+            }
+        }
+        found
+    }
+
+    /// Moves the cursor to each place near the edit, and does each plain edit there.
+    fn return_to(job: &Return) -> Found {
+        let mut found = Found::default();
+        for place in &job.places {
+            for second in plain_edits() {
+                let mut walk = job.walk.clone();
+                let result = walk.run(Move::Select(Selection::cursor(*place)));
+                let result = result.and_then(|()| walk.run_all(&second));
+                let result = result.and_then(|()| walk.go_back_and_forth());
+                found.keep(job.draft, &walk.start, result);
+            }
+        }
+        found
+    }
+}
+
+/// Tries every edit at every place in some drafts, in both modes, and checks each one.
+pub fn run(drafts: &[Draft], extent: Extent, threads: usize) -> Result<Report> {
+    let mut jobs = Vec::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        let document = Document::new(draft.texts.iter().map(String::as_str));
+        for mode in [ViewMode::Hidden, ViewMode::Faded] {
+            let sections = 0..draft.texts.len();
+            for place in sections.flat_map(|section| places(&document, section, mode)) {
+                jobs.extend([false, true].map(|does_select| Job {
+                    draft: index,
+                    mode,
+                    place,
+                    does_select,
+                }));
+            }
+        }
+    }
+    let sweep = Sweep { drafts, extent };
+    let mut found = for_each(threads, &jobs, |job| sweep.run(job));
+
+    // The same edit at several places can leave the same text, and only the text and the place of
+    // the cursor matter once that moves.
+    let mut returns: BTreeMap<(usize, bool, Vec<String>), Return> = BTreeMap::new();
+    for (job, found) in jobs.iter().zip(&mut found) {
+        for walk in std::mem::take(&mut found.edited) {
+            let cursor = walk.viewpoint.selection().head;
+            let places = places_nearby(&walk.document, cursor, job.mode);
+            let key = (
+                job.draft,
+                job.mode == ViewMode::Faded,
+                texts(&walk.document),
+            );
+            let entry = returns.entry(key).or_insert_with(|| Return {
+                draft: job.draft,
+                walk,
+                places: Vec::new(),
+            });
+            entry.places.extend(places);
+            entry.places.sort_unstable();
+            entry.places.dedup();
+        }
+    }
+    let returns: Vec<Return> = returns.into_values().collect();
+    found.extend(for_each(threads, &returns, Sweep::return_to));
+
+    let mut count = Count::default();
+    let mut failures = Vec::new();
+    for found in found {
+        count.add(found.count);
+        failures.extend(found.failures);
+    }
+    Ok(Report {
+        drafts: drafts.len(),
+        count,
+        groups: group(drafts, failures, threads)?,
+    })
+}
+
+/// What went wrong, without the text it happened in.
+fn kind(error: &Error) -> String {
+    let error = error.root_cause().to_string();
+    let first = error.lines().next().unwrap_or("");
+    let is_detail = |character: char| "\"[{(0123456789".contains(character);
+    let first = first.split(is_detail).next().unwrap_or("");
+    first.trim_end().into()
+}
+
+fn names(moves: &[Move]) -> String {
+    let names = moves.iter().map(|next| match next {
+        Move::Run(command) => Action::Run(command.clone()).to_string(),
+        Move::Select(_) => Action::Select.to_string(),
+    });
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// Shortens one failure of each sort and puts the ones that end up the same together.
+fn group(drafts: &[Draft], failures: Vec<Failure>, threads: usize) -> Result<Vec<Group>> {
+    let mut sorts: BTreeMap<_, Vec<Failure>> = BTreeMap::new();
+    for failure in failures {
+        let sort = (
+            failure.draft,
+            kind(&failure.error),
+            names(&failure.moves),
+            surroundings(&failure),
+        );
+        sorts.entry(sort).or_default().push(failure);
+    }
+    let sorts: Vec<Vec<Failure>> = sorts.into_values().collect();
+    let shortened = for_each(threads, &sorts, |failures| {
+        let failure = failures.first()?;
+        let (start, moves) = shorten(failure);
+        Some(script(&start, &moves))
+    });
+    let mut groups: BTreeMap<(String, String), (usize, &Failure)> = BTreeMap::new();
+    for (failures, script) in sorts.iter().zip(shortened) {
+        let Some((failure, script)) = failures.first().zip(script) else {
+            continue;
+        };
+        let key = (kind(&failure.error), script?.to_string());
+        let (count, _) = groups.entry(key).or_insert((0, failure));
+        *count = count.saturating_add(failures.len());
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+    let groups = groups
+        .into_iter()
+        .map(|((kind, script), (failures, first))| {
+            let draft = drafts.get(first.draft).map_or("", |draft| &draft.name);
+            let title = format!("{failures} failures, such as in {draft}: {kind}");
+            Group {
+                failures,
+                script: format!("{title}\n{script}"),
+            }
+        });
+    Ok(groups.collect())
+}
+
+/// The kinds of the blocks that a failure starts in, and whether it starts at an edge of them.
+fn surroundings(failure: &Failure) -> String {
+    let document = Document::new(failure.start.texts.iter().map(String::as_str));
+    let mut selections = failure.moves.iter().filter_map(|next| match next {
+        Move::Select(selection) => Some(selection),
+        Move::Run(_) => None,
+    });
+    let selection = selections.next_back().unwrap_or(&failure.start.selection);
+    let ends = [selection.start(), selection.end()].map(|place| {
+        let view = View::new(&document, place.section, ViewMode::Hidden)?;
+        let block = view.blocks().get(block_at(view.blocks(), place.offset))?;
+        let containers = block.containers.iter().map(|container| &container.kind);
+        let edges = [block.source.start, block.source.end].map(|edge| edge == place.offset);
+        Some(format!(
+            "{:?} {:?} {edges:?}",
+            block.kind,
+            containers.collect::<Vec<_>>()
+        ))
+    });
+    format!("{ends:?}")
+}
+
+fn repeat(start: &Start, moves: &[Move]) -> (Walk, Result<(), Error>) {
+    let mut walk = Walk::new(start.clone());
+    for next in moves {
+        if let Err((_, error)) = walk.run(next.clone()) {
+            return (walk, Err(error));
+        }
+    }
+    let result = walk.go_back_and_forth().map_err(|(_, error)| error);
+    (walk, result)
+}
+
+/// Leaves out what isn't needed for a failure.
+fn shorten(failure: &Failure) -> (Start, Vec<Move>) {
+    let wanted = kind(&failure.error);
+    let fails = |start: &Start, moves: &[Move]| {
+        let holds = |position: &Position| {
+            let text = start.texts.get(position.section);
+            text.is_some_and(|text| text.is_char_boundary(position.offset))
+        };
+        [start.selection.anchor, start.selection.head]
+            .iter()
+            .all(holds)
+            && repeat(start, moves)
+                .1
+                .is_err_and(|error| kind(&error) == wanted)
+    };
+    let (mut start, mut moves) = (failure.start.clone(), failure.moves.clone());
+    if let Some(shorter) = later_starts(&start, &moves)
+        .into_iter()
+        .rfind(|(start, moves)| fails(start, moves))
+    {
+        (start, moves) = shorter;
+    }
+    for simpler in simpler_moves(&moves) {
+        if fails(&start, &simpler) {
+            moves = simpler;
+            break;
+        }
+    }
+    loop {
+        let length = start.texts.iter().map(String::len).sum::<usize>();
+        let sections = start.texts.len();
+        for section in (0..start.texts.len()).rev() {
+            let shorter = without_section(&start, &moves, section);
+            if let Some(shorter) = shorter.filter(|(start, moves)| fails(start, moves)) {
+                (start, moves) = shorter;
+            }
+        }
+        for is_line in [true, false] {
+            for (section, range) in parts(&start, is_line).into_iter().rev() {
+                let shorter = without(&start, &moves, section, &range);
+                if let Some(shorter) = shorter.filter(|(start, moves)| fails(start, moves)) {
+                    (start, moves) = shorter;
+                }
+            }
+        }
+        let new_length = start.texts.iter().map(String::len).sum::<usize>();
+        if (new_length, start.texts.len()) == (length, sections) {
+            break;
+        }
+    }
+    let is_letter = |character: char| character.is_ascii_alphabetic();
+    let plain = Start {
+        texts: start
+            .texts
+            .iter()
+            .map(|text| text.replace(is_letter, "a"))
+            .collect(),
+        ..start.clone()
+    };
+    if fails(&plain, &moves) {
+        start = plain;
+    }
+    (start, moves)
+}
+
+/// Commands that could go wrong in the same way, from the simplest up: in hidden mode, and with
+/// Backspace or bold in place of the last one.
+fn simpler_moves(moves: &[Move]) -> Vec<Vec<Move>> {
+    let is_view = |next: &&Move| !matches!(next, Move::Run(Command::View(_)));
+    let hidden: Vec<Move> = moves.iter().filter(is_view).cloned().collect();
+    let others = [hidden, moves.to_vec()].into_iter();
+    let simpler = others.flat_map(|moves| {
+        let simplest = match moves.last() {
+            Some(Move::Run(Command::Format(_))) => Command::Format(Format::Bold),
+            _ => Command::Backspace,
+        };
+        let (_, first) = moves
+            .split_last()
+            .unwrap_or((&Move::Run(Command::Undo), &[]));
+        let with_simplest = first.iter().cloned().chain([Move::Run(simplest)]).collect();
+        [with_simplest, moves]
+    });
+    simpler.collect()
+}
+
+/// The same commands without the first ones, from the draft that those lead to.
+fn later_starts(start: &Start, moves: &[Move]) -> Vec<(Start, Vec<Move>)> {
+    let mut walk = Walk::new(start.clone());
+    let mut starts = Vec::new();
+    for (index, next) in (1..).zip(moves) {
+        if walk.run(next.clone()).is_err() {
+            break;
+        }
+        let mode = walk.viewpoint.mode();
+        let selection = walk.viewpoint.selection();
+        if mode == ViewMode::Faded && !selection.is_cursor() {
+            continue;
+        }
+        let start = Start {
+            texts: texts(&walk.document),
+            selection,
+        };
+        let view = (mode == ViewMode::Faded).then_some(Move::Run(Command::View(mode)));
+        let rest = moves.iter().skip(index).cloned();
+        starts.push((start, view.into_iter().chain(rest).collect()));
+    }
+    starts
+}
+
+/// The lines or characters of a draft.
+fn parts(start: &Start, is_line: bool) -> Vec<(usize, std::ops::Range<usize>)> {
+    let mut parts = Vec::new();
+    for (section, text) in start.texts.iter().enumerate() {
+        let pieces: Vec<&str> = if is_line {
+            text.split_inclusive('\n').collect()
+        } else {
+            text.graphemes(true).collect()
+        };
+        let mut offset: usize = 0;
+        for piece in pieces {
+            let end = offset.saturating_add(piece.len());
+            parts.push((section, offset..end));
+            offset = end;
+        }
+    }
+    parts
+}
+
+fn move_places(
+    start: &Start,
+    moves: &[Move],
+    place: impl Fn(Position) -> Option<Position>,
+) -> Option<(Selection, Vec<Move>)> {
+    let selection = |selection: Selection| {
+        Some(Selection {
+            anchor: place(selection.anchor)?,
+            head: place(selection.head)?,
+        })
+    };
+    let moves = moves.iter().map(|next| match next {
+        Move::Select(selected) => Some(Move::Select(selection(*selected)?)),
+        Move::Run(command) => Some(Move::Run(command.clone())),
+    });
+    Some((selection(start.selection)?, moves.collect::<Option<_>>()?))
+}
+
+fn without_section(start: &Start, moves: &[Move], section: usize) -> Option<(Start, Vec<Move>)> {
+    let (selection, moves) = move_places(start, moves, |position| {
+        let above = usize::from(position.section > section);
+        (position.section != section).then_some(Position {
+            section: position.section.saturating_sub(above),
+            ..position
+        })
+    })?;
+    let texts = start.texts.iter().enumerate();
+    let texts = texts.filter(|(index, _)| *index != section);
+    let texts: Vec<String> = texts.map(|(_, text)| text.clone()).collect();
+    (!texts.is_empty()).then_some((Start { texts, selection }, moves))
+}
+
+fn without(
+    start: &Start,
+    moves: &[Move],
+    section: usize,
+    range: &std::ops::Range<usize>,
+) -> Option<(Start, Vec<Move>)> {
+    let (selection, moves) = move_places(start, moves, |position| {
+        let offset = if position.section != section || position.offset <= range.start {
+            position.offset
+        } else {
+            let after = position.offset.saturating_sub(range.end);
+            range.start.saturating_add(after)
+        };
+        Some(Position { offset, ..position })
+    })?;
+    let mut texts = start.texts.clone();
+    let text = texts.get_mut(section)?;
+    *text = [text.get(..range.start)?, text.get(range.end..)?].concat();
+    Some((Start { texts, selection }, moves))
+}
+
+/// A failure as a script without its title. The last command leaves what the script says, because
+/// what's wrong with that is up to the check.
+fn script(start: &Start, moves: &[Move]) -> Result<ScriptBody> {
+    let mut moves = moves.to_vec();
+    let mut walk = Walk::new(start.clone());
+    let before = State::of(&walk.document, &walk.viewpoint)?;
+    if moves.iter().all(|next| walk.run(next.clone()).is_ok())
+        && let Err((longer, _)) = walk.go_back_and_forth()
+    {
+        moves = longer;
+    }
+    let mut walk = Walk::new(start.clone());
+    let mut steps = Vec::new();
+    for next in moves {
+        let action = match &next {
+            Move::Run(command) => Action::Run(command.clone()),
+            Move::Select(_) => Action::Select,
+        };
+        let result = walk.run(next);
+        let mut step = |action| -> Result<()> {
+            steps.push(Step {
+                line: 0,
+                action,
+                after: State::of(&walk.document, &walk.viewpoint)?,
+            });
+            Ok(())
+        };
+        step(action)?;
+        if result.is_ok() && walk.outcome == Outcome::CannotFormat {
+            step(Action::Refused)?;
+        }
+    }
+    Ok(ScriptBody(Script {
+        title: String::new(),
+        before,
+        steps,
+    }))
+}
+
+struct ScriptBody(Script);
+
+impl fmt::Display for ScriptBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let script = self.0.to_string();
+        formatter.write_str(script.strip_prefix('\n').unwrap_or(&script))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drafts() -> Vec<Draft> {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/drafts");
+        let entries = fs::read_dir(folder).unwrap();
+        let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+        paths.sort();
+        paths.iter().map(|path| read_draft(path).unwrap()).collect()
+    }
+
+    fn cursor(section: usize, offset: usize) -> Selection {
+        Selection::cursor(Position { section, offset })
+    }
+
+    #[test]
+    fn every_edit_at_every_place_works() {
+        let threads = thread::available_parallelism().unwrap().get();
+        let report = run(&drafts(), Extent::Part, threads).unwrap();
+        assert!(!report.has_failures(), "{report}\n\n{}", report.scripts());
+    }
+
+    #[test]
+    fn a_folder_is_one_draft_with_a_section_for_each_file() {
+        let drafts = drafts();
+        let draft = drafts.iter().find(|draft| draft.name == "two-sections");
+
+        assert_eq!(draft.unwrap().texts.len(), 2);
+    }
+
+    #[test]
+    fn a_cursor_goes_everywhere_but_between_hidden_symbols() {
+        let document = Document::new(["a **b**\r\n"]);
+        let offsets = |mode| -> Vec<usize> {
+            let places = places(&document, 0, mode).into_iter();
+            places.map(|place| place.offset).collect()
+        };
+
+        assert_eq!(offsets(ViewMode::Faded), [0, 1, 2, 3, 4, 5, 6, 7, 9]);
+        assert_eq!(offsets(ViewMode::Hidden), [0, 1, 2, 5, 9]);
+    }
+
+    #[test]
+    fn a_failure_shortens_to_what_repeats_it() {
+        let start = Start {
+            texts: vec!["one\n\ntwo 3\n".into(), "four".into()],
+            selection: cursor(0, 10),
+        };
+        let moves = vec![Move::Select(cursor(0, 9)), Move::Run(Command::Backspace)];
+
+        let (start, moves) = without_section(&start, &moves, 1).unwrap();
+        assert!(without_section(&start, &moves, 0).is_none());
+        let (start, moves) = without(&start, &moves, 0, &(0..5)).unwrap();
+
+        assert_eq!(start.texts, ["two 3\n"]);
+        assert_eq!(start.selection, cursor(0, 5));
+        assert!(moves[0] == Move::Select(cursor(0, 4)));
+    }
+
+    #[test]
+    fn failures_of_one_sort_say_the_same_whatever_the_text() {
+        let first = anyhow!("it gives \"one\" at 3").context("typing went wrong");
+        let second = anyhow!("it gives \"two\" at 4");
+
+        assert_eq!(kind(&first), "it gives");
+        assert_eq!(kind(&first), kind(&second));
+    }
+}

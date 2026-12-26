@@ -13,6 +13,7 @@ mod random;
 mod screen;
 mod script;
 mod search;
+mod sweep;
 
 use std::{
     env,
@@ -21,12 +22,13 @@ use std::{
     io::{self, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
+    thread,
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_core as _;
 
-use crate::{check::Tally, random::Text, script::Script};
+use crate::{check::Tally, random::Text, script::Script, sweep::Extent};
 
 const USAGE: &str = "\
 Usage:
@@ -35,7 +37,12 @@ Usage:
   pliny-cli random [--text hard|prose|japanese] [--seed <number>] [--count <number>]
       Run sequences of random edits, one for each seed counting up from the first. The text is
       hard unless you say otherwise.
-      A failure prints a script that repeats it.";
+      A failure prints a script that repeats it.
+  pliny-cli sweep [--part] [--threads <number>] <file or folder>...
+      Try every edit at every place in some drafts, over every selection, and one after another.
+      In a folder, every file is a draft, and every folder is a draft with a section for each file.
+      With --part, do only the edits that `cargo xtask check` does.
+      Failures print as scripts that repeat them, one for each group that comes down to the same.";
 
 fn main() -> ExitCode {
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
@@ -52,6 +59,7 @@ fn run(arguments: &[OsString]) -> Result<()> {
     match arguments.split_first() {
         Some((command, paths)) if command == "scripts" && !paths.is_empty() => run_scripts(paths),
         Some((command, options)) if command == "random" => run_random(options, Script::run),
+        Some((command, options)) if command == "sweep" => run_sweep(options),
         _ => bail!("can't read the arguments\n\n{USAGE}"),
     }
 }
@@ -146,6 +154,50 @@ fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<Tally
         "{count} sequences of random edits passed.\n{tally}"
     )
     .context("couldn't print the result")
+}
+
+fn run_sweep(options: &[OsString]) -> Result<()> {
+    let mut extent = Extent::All;
+    let mut threads = thread::available_parallelism()?.get();
+    let mut paths = Vec::new();
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        if option == "--part" {
+            extent = Extent::Part;
+        } else if option == "--threads" {
+            let number = options.next().context("--threads needs a number")?;
+            threads = parse_number(number)?.try_into()?;
+        } else {
+            paths.extend(find_drafts(Path::new(option))?);
+        }
+    }
+    ensure!(!paths.is_empty(), "there are no drafts\n\n{USAGE}");
+    let drafts = paths.iter().map(|path| sweep::read_draft(path));
+    let drafts = drafts.collect::<Result<Vec<_>>>()?;
+    let report = sweep::run(&drafts, extent, threads)?;
+    if report.has_failures() {
+        write!(io::stdout(), "{}", report.scripts()).context("couldn't print the scripts")?;
+        bail!("{report}");
+    }
+    writeln!(io::stdout(), "{report}").context("couldn't print the result")
+}
+
+fn find_drafts(path: &Path) -> Result<Vec<PathBuf>> {
+    let context = || format!("couldn't open {}", path.display());
+    if !fs::metadata(path).with_context(context)?.is_dir() {
+        return Ok(vec![path.into()]);
+    }
+    let entries = fs::read_dir(path)
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .with_context(context)?;
+    let paths = entries.iter().map(fs::DirEntry::path);
+    let is_draft = |path: &PathBuf| {
+        path.file_name()
+            .is_some_and(|name| !name.as_encoded_bytes().starts_with(b"."))
+    };
+    let mut paths: Vec<PathBuf> = paths.filter(is_draft).collect();
+    paths.sort();
+    Ok(paths)
 }
 
 fn parse_number(value: &OsStr) -> Result<u64> {

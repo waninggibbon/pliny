@@ -89,7 +89,7 @@ fn count(tally: &mut u64) {
 /// It works out the intended result from the characters and styles on screen before the command,
 /// and reads the result by parsing the text again. When some formatting is missing, it looks for
 /// markdown that has it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Checker {
     /// What the next letter should be formatted with, if the text around it doesn't say.
     next: Option<Formats>,
