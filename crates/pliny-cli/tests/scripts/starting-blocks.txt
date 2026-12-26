@@ -1,0 +1,1747 @@
+A heading command makes a heading of the paragraph with the cursor
+
+One
+
+T⟦⟧wo
+
+Three
+> block.heading_1
+One
+
+# T⟦⟧wo
+
+Three
+> edit.undo
+One
+
+T⟦⟧wo
+
+Three
+> edit.redo
+One
+
+# T⟦⟧wo
+
+Three
+> edit.type "x"
+One
+
+# Tx⟦⟧wo
+
+Three
+⟨script⟩
+There is a heading command for each level
+
+One⟦⟧
+> block.heading_1
+# One⟦⟧
+> block.heading_2
+## One⟦⟧
+> block.heading_3
+### One⟦⟧
+> block.heading_4
+#### One⟦⟧
+> block.heading_5
+##### One⟦⟧
+> block.heading_6
+###### One⟦⟧
+⟨script⟩
+The heading command that a heading already has makes it a paragraph
+
+One
+
+## T⟦⟧wo
+
+Three
+> block.heading_2
+One
+
+T⟦⟧wo
+
+Three
+> edit.undo
+One
+
+## T⟦⟧wo
+
+Three
+⟨script⟩
+The paragraph command takes a heading off
+
+## O⟦⟧ne
+
+Two
+> block.paragraph
+O⟦⟧ne
+
+Two
+> edit.undo
+## O⟦⟧ne
+
+Two
+⟨script⟩
+The paragraph command leaves a paragraph as it is
+
+One **t⟦⟧wo**
+
+Three
+> block.paragraph
+One **t⟦⟧wo**
+
+Three
+> edit.type "x"
+One **tx⟦⟧wo**
+
+Three
+⟨script⟩
+A heading keeps its bold and links, and the same text selected
+
+Zero
+
+One **t⟦wo** [th⟧ree](a.md)
+> block.heading_2
+Zero
+
+## One **t⟦wo** [th⟧ree](a.md)
+> edit.undo
+Zero
+
+One **t⟦wo** [th⟧ree](a.md)
+⟨script⟩
+A selection made backwards stays backwards
+
+One ⟧two⟦ three
+> block.heading_2
+## One ⟧two⟦ three
+> block.bulleted_list
+- One ⟧two⟦ three
+⟨script⟩
+A heading with a line under it changes its level
+
+O⟦⟧ne
+===
+
+Two
+> block.heading_3
+### O⟦⟧ne
+
+Two
+> block.heading_3
+O⟦⟧ne
+
+Two
+⟨script⟩
+Changing the level of a heading leaves the text right below it there
+
+# O⟦⟧ne
+Two
+> block.heading_2
+## O⟦⟧ne
+Two
+⟨script⟩
+The lines of a paragraph become one heading
+
+One
+tw⟦⟧o **three
+four** five\
+six
+> block.heading_1
+# One tw⟦⟧o **three four** five six
+> edit.undo
+One
+tw⟦⟧o **three
+four** five\
+six
+⟨script⟩
+A line break written as two spaces becomes one space in a heading
+
+O⟦⟧ne⟨U+0020⟩⟨U+0020⟩
+two
+> block.heading_1
+# O⟦⟧ne two
+⟨script⟩
+Each paragraph in a selection becomes a heading
+
+One
+
+T⟦wo
+
+Three
+
+Fo⟧ur
+
+Five
+> block.heading_2
+One
+
+## T⟦wo
+
+## Three
+
+## Fo⟧ur
+
+Five
+> block.heading_2
+One
+
+T⟦wo
+
+Three
+
+Fo⟧ur
+
+Five
+⟨script⟩
+If only some of the paragraphs in a selection have the heading, all of them get it
+
+O⟦ne
+
+## Two
+
+### Thre⟧e
+> block.heading_2
+## O⟦ne
+
+## Two
+
+## Thre⟧e
+⟨script⟩
+A selection that ends before the first letter of a paragraph leaves that one alone
+
+⟦One
+
+⟧Two
+> block.heading_1
+# ⟦One
+
+⟧Two
+⟨script⟩
+A heading command on an empty paragraph makes a heading of what's typed next
+
+One
+
+⟦⟧
+
+Two
+> block.heading_2
+One
+
+## ⟦⟧
+
+Two
+> edit.type "New"
+One
+
+## New⟦⟧
+
+Two
+> edit.undo
+One
+
+## ⟦⟧
+
+Two
+> edit.undo
+One
+
+⟦⟧
+
+Two
+⟨script⟩
+A heading command in an empty draft
+
+⟦⟧
+> block.heading_1
+# ⟦⟧
+> edit.type "One"
+# One⟦⟧
+⟨script⟩
+A heading command right after Enter
+
+One⟦⟧
+> edit.new_line
+One
+
+⟦⟧
+> block.heading_2
+One
+
+## ⟦⟧
+> edit.type "Two"
+One
+
+## Two⟦⟧
+> edit.new_line
+One
+
+## Two
+
+⟦⟧
+⟨script⟩
+A block command on the only empty line between two paragraphs keeps it apart from both
+
+One
+⟦⟧
+Two
+> block.heading_2
+One
+
+## ⟦⟧
+
+Two
+> edit.undo
+One
+⟦⟧
+Two
+⟨script⟩
+A heading that's empty goes back to an empty paragraph
+
+One
+
+## ⟦⟧
+
+Two
+> block.paragraph
+One
+
+⟦⟧
+
+Two
+⟨script⟩
+A heading command in the middle of a list
+
+- One
+- T⟦⟧wo
+- Three
+> block.heading_2
+- One
+
+## T⟦⟧wo
+
+- Three
+> edit.undo
+- One
+- T⟦⟧wo
+- Three
+⟨script⟩
+What's nested in an item that becomes a heading stays a list
+
+- One
+  - T⟦⟧wo
+    - Three
+    - Four
+  - Five
+- Six
+> block.heading_2
+- One
+
+## T⟦⟧wo
+
+- Three
+- Four
+- Five
+- Six
+> edit.undo
+- One
+  - T⟦⟧wo
+    - Three
+    - Four
+  - Five
+- Six
+⟨script⟩
+A heading command on a numbered item leaves the other numbers
+
+1. One
+2. T⟦⟧wo
+3. Three
+> block.heading_2
+1. One
+
+## T⟦⟧wo
+
+3. Three
+⟨script⟩
+A bulleted list command makes an item
+
+One
+
+T⟦⟧wo
+
+Three
+> block.bulleted_list
+One
+
+- T⟦⟧wo
+
+Three
+> edit.undo
+One
+
+T⟦⟧wo
+
+Three
+> edit.redo
+One
+
+- T⟦⟧wo
+
+Three
+⟨script⟩
+A numbered list command makes an item
+
+One
+
+T⟦⟧wo
+
+Three
+> block.numbered_list
+One
+
+1. T⟦⟧wo
+
+Three
+> edit.undo
+One
+
+T⟦⟧wo
+
+Three
+⟨script⟩
+The list command that an item already has takes it out of the list
+
+- One
+- T⟦⟧wo
+- Three
+> block.bulleted_list
+- One
+
+T⟦⟧wo
+
+- Three
+> edit.undo
+- One
+- T⟦⟧wo
+- Three
+⟨script⟩
+The paragraph command takes text out of all levels of a list
+
+1. One
+   - T⟦⟧wo
+     - Three
+   - Four
+2. Five
+> block.paragraph
+1. One
+
+T⟦⟧wo
+
+- Three
+- Four
+
+2. Five
+> edit.undo
+1. One
+   - T⟦⟧wo
+     - Three
+   - Four
+2. Five
+⟨script⟩
+A task that goes back to a paragraph loses its check box
+
+- [x] One
+- [ ] T⟦⟧wo
+> block.paragraph
+- [x] One
+
+T⟦⟧wo
+⟨script⟩
+The later paragraphs of an item stay in the list that's left
+
+- One
+
+  T⟦⟧wo
+
+  Three
+- Four
+> block.paragraph
+- One
+
+T⟦⟧wo
+
+Three
+
+- Four
+⟨script⟩
+Several paragraphs become one bulleted list without blank lines
+
+Zero
+
+O⟦ne
+
+Two **three**
+
+[Four](a.md)⟧
+
+Five
+> block.bulleted_list
+Zero
+
+- O⟦ne
+- Two **three**
+- [Four](a.md)⟧
+
+Five
+> edit.undo
+Zero
+
+O⟦ne
+
+Two **three**
+
+[Four](a.md)⟧
+
+Five
+> edit.redo
+Zero
+
+- O⟦ne
+- Two **three**
+- [Four](a.md)⟧
+
+Five
+> block.bulleted_list
+Zero
+
+O⟦ne
+
+Two **three**
+
+[Four](a.md)⟧
+
+Five
+⟨script⟩
+Several paragraphs become one numbered list
+
+⟦One
+
+Two
+
+Three⟧
+> block.numbered_list
+1. ⟦One
+2. Two
+3. Three⟧
+⟨script⟩
+Empty paragraphs between selected ones don't become items
+
+⟦One
+
+
+
+Two⟧
+> block.bulleted_list
+- ⟦One
+- Two⟧
+⟨script⟩
+A new item right below a list joins it with the next number
+
+1. One
+2. Two
+
+Thr⟦⟧ee
+
+Four
+> block.numbered_list
+1. One
+2. Two
+3. Thr⟦⟧ee
+
+Four
+> edit.undo
+1. One
+2. Two
+
+Thr⟦⟧ee
+
+Four
+⟨script⟩
+A new item right below a list gets the same marker
+
+* One
+* Two
+
+Thr⟦⟧ee
+> block.bulleted_list
+* One
+* Two
+* Thr⟦⟧ee
+⟨script⟩
+A new item right below a list with a nested one joins the outer list
+
+- One
+  - Two
+
+Thr⟦⟧ee
+> block.bulleted_list
+- One
+  - Two
+- Thr⟦⟧ee
+⟨script⟩
+A new item right above a list joins it
+
+O⟦⟧ne
+
+- Two
+- Three
+> block.bulleted_list
+- O⟦⟧ne
+- Two
+- Three
+> edit.undo
+O⟦⟧ne
+
+- Two
+- Three
+⟨script⟩
+A new item right above a numbered list joins it
+
+O⟦⟧ne
+
+1. Two
+2. Three
+> block.numbered_list
+1. O⟦⟧ne
+1. Two
+2. Three
+⟨script⟩
+A new item between two parts of a list joins both
+
+1. One
+
+T⟦⟧wo
+
+3. Three
+> block.numbered_list
+1. One
+2. T⟦⟧wo
+3. Three
+⟨script⟩
+A new item beside a list of the other kind starts another list
+
+1. One
+
+T⟦⟧wo
+
+1. Three
+> block.bulleted_list
+1. One
+
+- T⟦⟧wo
+
+1. Three
+⟨script⟩
+The other list command changes the whole list
+
+One
+
+- Two
+- Th⟦⟧ree
+- Four
+
+Five
+> block.numbered_list
+One
+
+1. Two
+2. Th⟦⟧ree
+3. Four
+
+Five
+> edit.undo
+One
+
+- Two
+- Th⟦⟧ree
+- Four
+
+Five
+⟨script⟩
+Changing an outer list leaves the nested one
+
+- One
+  - Two
+    more
+  - Three
+- Fo⟦⟧ur
+
+  Five
+> block.numbered_list
+1. One
+   - Two
+     more
+   - Three
+2. Fo⟦⟧ur
+
+   Five
+> block.bulleted_list
+- One
+  - Two
+    more
+  - Three
+- Fo⟦⟧ur
+
+  Five
+⟨script⟩
+Changing a nested list leaves the outer one
+
+1. One
+   1. T⟦⟧wo
+   2. Three
+2. Four
+> block.bulleted_list
+1. One
+   - T⟦⟧wo
+   - Three
+2. Four
+⟨script⟩
+A heading becomes an item without the heading
+
+One
+
+## T⟦⟧wo
+
+Three
+> block.bulleted_list
+One
+
+- T⟦⟧wo
+
+Three
+⟨script⟩
+A list command over paragraphs, a heading and items of both kinds
+
+O⟦ne
+
+## Two
+
+- Three
+- Four
+
+1. Fi⟧ve
+> block.bulleted_list
+- O⟦ne
+- Two
+- Three
+- Four
+- Fi⟧ve
+> edit.undo
+O⟦ne
+
+## Two
+
+- Three
+- Four
+
+1. Fi⟧ve
+⟨script⟩
+A numbered list over paragraphs and a bulleted list counts all of them
+
+O⟦ne
+
+Two
+
+- Three
+- Four
+
+Fi⟧ve
+> block.numbered_list
+1. O⟦ne
+2. Two
+3. Three
+4. Four
+5. Fi⟧ve
+> edit.undo
+O⟦ne
+
+Two
+
+- Three
+- Four
+
+Fi⟧ve
+⟨script⟩
+An item with more than one line keeps them
+
+One
+t⟦⟧wo
+> block.bulleted_list
+- One
+  t⟦⟧wo
+> block.bulleted_list
+One
+t⟦⟧wo
+⟨script⟩
+A list command on an empty paragraph makes an item of what's typed next
+
+One
+
+⟦⟧
+> block.numbered_list
+One
+
+1. ⟦⟧
+> edit.type "Two"
+One
+
+1. Two⟦⟧
+> edit.new_line
+One
+
+1. Two
+2. ⟦⟧
+⟨script⟩
+A list command on an empty paragraph below a list goes on with it
+
+- One
+
+⟦⟧
+> block.bulleted_list
+- One
+- ⟦⟧
+> edit.type "Two"
+- One
+- Two⟦⟧
+⟨script⟩
+An empty item that leaves its list is an empty paragraph
+
+- One
+- ⟦⟧
+- Two
+> block.bulleted_list
+- One
+
+⟦⟧
+
+- Two
+> edit.type "x"
+- One
+
+x⟦⟧
+
+- Two
+⟨script⟩
+The quote command puts a quote around a paragraph
+
+One
+
+T⟦⟧wo
+three
+
+Four
+> block.quote
+One
+
+> T⟦⟧wo
+> three
+
+Four
+> edit.undo
+One
+
+T⟦⟧wo
+three
+
+Four
+> edit.redo
+One
+
+> T⟦⟧wo
+> three
+
+Four
+> block.quote
+One
+
+T⟦⟧wo
+three
+
+Four
+⟨script⟩
+Several paragraphs become one quote
+
+One
+
+T⟦wo
+
+## Three
+
+- Fo⟧ur
+
+Five
+> block.quote
+One
+
+> T⟦wo
+>
+> ## Three
+>
+> - Fo⟧ur
+
+Five
+> block.quote
+One
+
+T⟦wo
+
+## Three
+
+- Fo⟧ur
+
+Five
+⟨script⟩
+A quote around part of a list takes in the whole outermost items
+
+- One
+- Two
+  - Thr⟦⟧ee
+- Four
+> block.quote
+- One
+
+> - Two
+>   - Thr⟦⟧ee
+
+- Four
+> block.quote
+- One
+- Two
+  - Thr⟦⟧ee
+- Four
+⟨script⟩
+A quote around a list with a paragraph and code in its items
+
+1. O⟦ne
+
+   Two
+
+   ```
+   three
+   ```
+2. Fo⟧ur
+> block.quote
+> 1. O⟦ne
+>
+>    Two
+>
+>    ```
+>    three
+>    ```
+> 2. Fo⟧ur
+⟨script⟩
+The quote command in a nested quote takes off the inner one
+
+> One
+>
+> > T⟦⟧wo
+> block.quote
+> One
+>
+> T⟦⟧wo
+⟨script⟩
+Taking one paragraph out of the middle of a quote splits it
+
+> One
+>
+> T⟦⟧wo
+>
+> Three
+> block.quote
+> One
+
+T⟦⟧wo
+
+> Three
+⟨script⟩
+If only some of the paragraphs in a selection are quoted, all of them become one quote
+
+> O⟦ne
+
+Tw⟧o
+> block.quote
+> O⟦ne
+>
+> Tw⟧o
+⟨script⟩
+A quote command on an empty paragraph makes a quote of what's typed next
+
+One
+
+⟦⟧
+> block.quote
+One
+
+> ⟦⟧
+> edit.type "Two"
+One
+
+> Two⟦⟧
+> edit.new_line
+One
+
+> Two
+>
+> ⟦⟧
+⟨script⟩
+Headings and lists work in a quote, and the paragraph command leaves the quote
+
+> One
+>
+> T⟦⟧wo
+> block.heading_2
+> One
+>
+> ## T⟦⟧wo
+> block.numbered_list
+> One
+>
+> 1. T⟦⟧wo
+> block.paragraph
+> One
+>
+> T⟦⟧wo
+⟨script⟩
+Block commands in a draft from Windows
+
+One⟨cr⟩
+⟨cr⟩
+T⟦wo⟨cr⟩
+⟨cr⟩
+Thr⟧ee⟨cr⟩
+⟨cr⟩
+Four⟨cr⟩
+
+> block.bulleted_list
+One⟨cr⟩
+⟨cr⟩
+- T⟦wo⟨cr⟩
+- Thr⟧ee⟨cr⟩
+⟨cr⟩
+Four⟨cr⟩
+
+> block.quote
+One⟨cr⟩
+⟨cr⟩
+> - T⟦wo⟨cr⟩
+> - Thr⟧ee⟨cr⟩
+⟨cr⟩
+Four⟨cr⟩
+
+> block.heading_2
+One⟨cr⟩
+⟨cr⟩
+> ## T⟦wo⟨cr⟩
+>⟨cr⟩
+> ## Thr⟧ee⟨cr⟩
+⟨cr⟩
+Four⟨cr⟩
+
+⟨script⟩
+Block commands in faded mode
+
+One
+
+T⟦⟧wo
+> view.faded
+One
+
+T⟦⟧wo
+> block.heading_2
+One
+
+## T⟦⟧wo
+> block.bulleted_list
+One
+
+- T⟦⟧wo
+> block.quote
+One
+
+> - T⟦⟧wo
+> block.paragraph
+One
+
+> T⟦⟧wo
+> edit.undo
+One
+
+> - T⟦⟧wo
+⟨script⟩
+The cursor in the symbols of a heading in faded mode goes to the start of its text
+
+#⟦⟧# One
+> view.faded
+#⟦⟧# One
+> block.paragraph
+⟦⟧One
+⟨script⟩
+Text that would be a list keeps its backslash in a heading and gets no other
+
+\- O⟦⟧ne
+> block.heading_1
+# \- O⟦⟧ne
+> block.paragraph
+\- O⟦⟧ne
+⟨script⟩
+Block commands can't change code
+
+One
+
+```
+t⟦⟧wo
+```
+> block.heading_1
+One
+
+```
+t⟦⟧wo
+```
+> test.refused
+One
+
+```
+t⟦⟧wo
+```
+> block.quote
+One
+
+```
+t⟦⟧wo
+```
+> test.refused
+One
+
+```
+t⟦⟧wo
+```
+⟨script⟩
+Block commands can't change frontmatter
+
+---
+title: O⟦⟧ne
+---
+
+Two
+> block.bulleted_list
+---
+title: O⟦⟧ne
+---
+
+Two
+> test.refused
+---
+title: O⟦⟧ne
+---
+
+Two
+⟨script⟩
+Block commands can't change a table
+
+| O⟦⟧ne | Two |
+| - | - |
+> block.heading_1
+| O⟦⟧ne | Two |
+| - | - |
+> test.refused
+| O⟦⟧ne | Two |
+| - | - |
+⟨script⟩
+Block commands can't change a scene break
+
+One
+
+---⟦⟧
+> block.quote
+One
+
+---⟦⟧
+> test.refused
+One
+
+---⟦⟧
+⟨script⟩
+Block commands can't change a link definition or raw HTML
+
+[one]
+
+[one]: a⟦⟧.md
+> block.paragraph
+[one]
+
+[one]: a⟦⟧.md
+> test.refused
+[one]
+
+[one]: a⟦⟧.md
+> test.select
+[one]
+
+⟦[one]: a.md⟧
+> block.bulleted_list
+[one]
+
+⟦[one]: a.md⟧
+> test.refused
+[one]
+
+⟦[one]: a.md⟧
+⟨script⟩
+A quote skips code between the paragraphs of a selection
+
+O⟦ne
+
+```
+two
+```
+
+Thr⟧ee
+> block.quote
+> O⟦ne
+
+```
+two
+```
+
+> Thr⟧ee
+⟨script⟩
+A space typed after a symbol in a link leaves it text
+
+[⟦one⟧](a.md)
+> edit.type "- "
+[-](a.md)⟨U+0020⟩⟦⟧
+⟨script⟩
+A selection skips what can't change
+
+O⟦ne
+
+---
+
+```
+two
+```
+
+Thr⟧ee
+> block.heading_2
+## O⟦ne
+
+---
+
+```
+two
+```
+
+## Thr⟧ee
+⟨script⟩
+Block commands over a section break
+
+O⟦ne
+⟨section⟩
+Tw⟧o
+
+Three
+> block.bulleted_list
+- O⟦ne
+⟨section⟩
+- Tw⟧o
+
+Three
+> edit.undo
+O⟦ne
+⟨section⟩
+Tw⟧o
+
+Three
+⟨script⟩
+Formatting that waits for the next letter stays on
+
+⟦⟧
+> format.bold
+⟦⟧
+> block.bulleted_list
+- ⟦⟧
+> edit.type "a"
+- **a⟦⟧**
+⟨script⟩
+Typing the symbol of a heading and a space at the start of a paragraph
+
+One
+
+⟦⟧
+> edit.type "#"
+One
+
+\#⟦⟧
+> edit.type " "
+One
+
+# ⟦⟧
+> edit.type "Two"
+One
+
+# Two⟦⟧
+⟨script⟩
+Typing the symbols of the smallest heading
+
+⟦⟧
+> edit.type "###### One"
+###### One⟦⟧
+⟨script⟩
+One undo brings the symbols of a heading back as text, and typing goes on after them
+
+⟦⟧
+> edit.type "## "
+## ⟦⟧
+> edit.undo
+\## ⟦⟧
+> edit.type "One"
+\## One⟦⟧
+> edit.new_line
+\## One
+
+⟦⟧
+⟨script⟩
+Two undos take the symbols out, and redo brings them back
+
+One
+
+⟦⟧
+> edit.type "# "
+One
+
+# ⟦⟧
+> edit.undo
+One
+
+\# ⟦⟧
+> edit.undo
+One
+
+⟦⟧
+> edit.redo
+One
+
+\# ⟦⟧
+> edit.redo
+One
+
+# ⟦⟧
+⟨script⟩
+Seven number signs are text
+
+⟦⟧
+> edit.type "####### One"
+\####### One⟦⟧
+⟨script⟩
+A number sign without a space is text
+
+⟦⟧
+> edit.type "#writing"
+\#writing⟦⟧
+⟨script⟩
+Typing the symbols of a heading before some text
+
+One
+
+⟦⟧Two **three**
+> edit.type "## "
+One
+
+## ⟦⟧Two **three**
+> edit.undo
+One
+
+\## ⟦⟧Two **three**
+⟨script⟩
+Typing a dash, a star or a plus sign and a space starts a bulleted list
+
+⟦⟧
+> edit.type "- one"
+- one⟦⟧
+> edit.new_line
+- one
+- ⟦⟧
+> edit.type "two"
+- one
+- two⟦⟧
+⟨script⟩
+Typing a star starts the same list
+
+⟦⟧
+> edit.type "* one"
+- one⟦⟧
+⟨script⟩
+Typing a plus sign starts the same list
+
+⟦⟧
+> edit.type "+ one"
+- one⟦⟧
+⟨script⟩
+A line of dialogue can start with a dash after one undo
+
+One
+
+⟦⟧
+> edit.type "- "
+One
+
+- ⟦⟧
+> edit.undo
+One
+
+\- ⟦⟧
+> edit.type "Come in."
+One
+
+\- Come in.⟦⟧
+⟨script⟩
+Typing 1. and a space starts a numbered list
+
+One
+
+⟦⟧
+> edit.type "1. two"
+One
+
+1. two⟦⟧
+> edit.new_line
+One
+
+1. two
+2. ⟦⟧
+⟨script⟩
+Typing 1) and a space starts a numbered list
+
+⟦⟧
+> edit.type "1) one"
+1. one⟦⟧
+> test.pause
+1. one⟦⟧
+> edit.undo
+1. ⟦⟧
+> edit.undo
+1\) ⟦⟧
+> edit.type "one"
+1\) one⟦⟧
+⟨script⟩
+Only a 1 starts a numbered list
+
+⟦⟧
+> edit.type "1984. A good year"
+1984\. A good year⟦⟧
+> edit.new_line
+1984\. A good year
+
+⟦⟧
+> edit.type "2. a"
+1984\. A good year
+
+2\. a⟦⟧
+⟨script⟩
+Typing 1. below a numbered list goes on with it
+
+1. One
+2. Two
+
+⟦⟧
+> edit.type "1. "
+1. One
+2. Two
+3. ⟦⟧
+> edit.undo
+1. One
+2. Two
+
+1\. ⟦⟧
+⟨script⟩
+Typing > and a space starts a quote
+
+One
+
+⟦⟧
+> edit.type "> two"
+One
+
+> two⟦⟧
+> edit.undo
+One
+
+> ⟦⟧
+> edit.undo
+One
+
+\> ⟦⟧
+> edit.type "two"
+One
+
+\> two⟦⟧
+⟨script⟩
+Typing symbols in a quote
+
+> One
+>
+> ⟦⟧
+> edit.type "- two"
+> One
+>
+> - two⟦⟧
+> test.select
+> One⟦⟧
+>
+> - two
+> edit.new_line
+> One
+>
+> ⟦⟧
+>
+> - two
+> edit.type "> three"
+> One
+>
+> > three⟦⟧
+>
+> - two
+⟨script⟩
+Symbols in the middle of a paragraph are text
+
+one ⟦⟧
+> edit.type "# - 1. > two"
+one # - 1. > two⟦⟧
+⟨script⟩
+Symbols at the start of a later line are text
+
+one
+⟦⟧two
+> edit.type "- "
+one
+\- ⟦⟧two
+⟨script⟩
+Symbols in a heading are text
+
+## ⟦⟧
+> edit.type "- one"
+## - one⟦⟧
+⟨script⟩
+Symbols in a list item are text
+
+- ⟦⟧
+> edit.type "# one"
+- \# one⟦⟧
+> edit.new_line
+- \# one
+- ⟦⟧
+> edit.type "1. two"
+- \# one
+- 1\. two⟦⟧
+⟨script⟩
+Symbols that are already there stay text when something else is typed after them
+
+\#⟦⟧
+> edit.type "one"
+\#one⟦⟧
+⟨script⟩
+A space typed in place of a selection after a symbol leaves it text
+
+\#⟦one⟧ two
+> edit.type " "
+\# ⟦⟧ two
+⟨script⟩
+The symbols of a heading typed in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "# One"
+# One⟦⟧
+> edit.new_line
+# One
+⟦⟧
+> edit.type "- two"
+# One
+- two⟦⟧
+⟨script⟩
+Typing symbols in a draft from Windows
+
+One⟨cr⟩
+⟨cr⟩
+⟦⟧⟨cr⟩
+⟨cr⟩
+Two
+> edit.type "- a"
+One⟨cr⟩
+⟨cr⟩
+- a⟦⟧⟨cr⟩
+⟨cr⟩
+Two
+> edit.new_line
+One⟨cr⟩
+⟨cr⟩
+- a⟨cr⟩
+- ⟦⟧⟨cr⟩
+⟨cr⟩
+Two
+⟨script⟩
+Writing a short post from an empty draft
+
+⟦⟧
+> edit.type "# A garden in winter"
+# A garden in winter⟦⟧
+> edit.new_line
+# A garden in winter
+
+⟦⟧
+> edit.type "The garden is **quiet** now."
+# A garden in winter
+
+The garden is **quiet** now.⟦⟧
+> edit.new_line
+# A garden in winter
+
+The garden is **quiet** now.
+
+⟦⟧
+> edit.type "There are three jobs left:"
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:⟦⟧
+> edit.new_line
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+⟦⟧
+> edit.type "- rake the leaves"
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves⟦⟧
+> edit.new_line
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- ⟦⟧
+> edit.type "clean the tools"
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools⟦⟧
+> edit.new_line
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools
+- ⟦⟧
+> edit.type "order seeds"
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools
+- order seeds⟦⟧
+> edit.new_line
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools
+- order seeds
+- ⟦⟧
+> edit.new_line
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools
+- order seeds
+
+⟦⟧
+> edit.type "> Rest is part of the work."
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools
+- order seeds
+
+> Rest is part of the work.⟦⟧
+> edit.new_line
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools
+- order seeds
+
+> Rest is part of the work.
+>
+> ⟦⟧
+> edit.new_line
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools
+- order seeds
+
+> Rest is part of the work.
+>
+⟦⟧
+> edit.type "Then I wait for spring."
+# A garden in winter
+
+The garden is **quiet** now.
+
+There are three jobs left:
+
+- rake the leaves
+- clean the tools
+- order seeds
+
+> Rest is part of the work.
+>
+Then I wait for spring.⟦⟧

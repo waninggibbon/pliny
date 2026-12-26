@@ -372,25 +372,33 @@ one **two**⟦⟧ three
 > edit.undo
 one \*\*two\*\*⟦⟧ three
 ⟨script⟩
-symbols that start a block stay text when typed
+symbols that start a block stay text when typed at the start of a later line
 
-⟦⟧
-> edit.type "- a"
-\- a⟦⟧
+a⟦⟧
 > edit.line_break
-\- a
+a
 ⟦⟧
-> edit.type "# b"
-\- a
-\# b⟦⟧
+> edit.type "- b"
+a
+\- b⟦⟧
 > edit.line_break
-\- a
-\# b
+a
+\- b
 ⟦⟧
-> edit.type "1. c"
-\- a
-\# b
-1\. c⟦⟧
+> edit.type "# c"
+a
+\- b
+\# c⟦⟧
+> edit.line_break
+a
+\- b
+\# c
+⟦⟧
+> edit.type "1. d"
+a
+\- b
+\# c
+1\. d⟦⟧
 ⟨script⟩
 in faded mode they start the block
 
