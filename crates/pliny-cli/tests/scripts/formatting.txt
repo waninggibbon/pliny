@@ -412,3 +412,73 @@ two⟧
 > format.bold
 **⟦one
 two⟧**
+⟨script⟩
+Bold on part of a word, and off again
+
+on⟦e t⟧wo
+> format.bold
+on**⟦e t⟧**wo
+> format.bold
+on⟦e t⟧wo
+> edit.undo
+on**⟦e t⟧**wo
+> edit.undo
+on⟦e t⟧wo
+⟨script⟩
+Bold off for part of a bold word
+
+one **t⟦w⟧o** three
+> format.bold
+one **t**⟦w⟧**o** three
+> edit.undo
+one **t⟦w⟧o** three
+⟨script⟩
+Italic on several words of a list item, and off for one of them
+
+- one ⟦two three four⟧
+> format.italic
+- one *⟦two three four⟧*
+> test.select
+- one *two ⟦three⟧ four*
+> format.italic
+- one *two* ⟦three⟧ *four*
+> edit.undo
+- one *two ⟦three⟧ four*
+> edit.undo
+- one ⟦two three four⟧
+⟨script⟩
+Bold across two paragraphs, and off again
+
+one ⟦two
+
+three⟧ four
+> format.bold
+one **⟦two**
+
+**three⟧** four
+> format.bold
+one ⟦two
+
+three⟧ four
+> edit.undo
+one **⟦two**
+
+**three⟧** four
+> edit.undo
+one ⟦two
+
+three⟧ four
+⟨script⟩
+Bold across two items of a nested list
+
+1. on⟦e
+   - two⟧
+   - three
+> format.bold
+1. on**⟦e**
+   - **two⟧**
+   - three
+> edit.undo
+1. on⟦e
+   - two⟧
+   - three

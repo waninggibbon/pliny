@@ -1198,3 +1198,255 @@ Deleting a definition that only an image's description uses leaves the next link
 [c]: c.md⟧
 > edit.backspace
 ![a [b][c] d](x.png) and [e](f.md) too⟦⟧
+⟨script⟩
+Backspace twice at the start of a paragraph joins it to the one above
+
+one
+
+⟦⟧two
+> edit.backspace
+one
+⟦⟧two
+> edit.backspace
+one⟦⟧two
+> edit.undo
+one
+
+⟦⟧two
+⟨script⟩
+Delete twice at the end of a paragraph joins the one below to it
+
+one⟦⟧
+
+two
+
+three
+> edit.delete
+one⟦⟧
+two
+
+three
+> edit.delete
+one⟦⟧two
+
+three
+> edit.undo
+one⟦⟧
+
+two
+
+three
+⟨script⟩
+Deleting from the middle of a paragraph to the middle of the next
+
+one t⟦wo
+
+thr⟧ee four
+> edit.backspace
+one t⟦⟧ee four
+> edit.undo
+one t⟦wo
+
+thr⟧ee four
+⟨script⟩
+Typing over a selection across paragraphs
+
+one t⟦wo
+
+three
+
+fo⟧ur
+> edit.type "x"
+one tx⟦⟧ur
+> edit.undo
+one t⟦wo
+
+three
+
+fo⟧ur
+⟨script⟩
+Deleting a whole paragraph between two others
+
+one
+
+⟦two⟧
+
+three
+> edit.delete
+one
+
+⟦⟧
+
+three
+> edit.undo
+one
+
+⟦two⟧
+
+three
+⟨script⟩
+Deleting from the middle of a list item to the middle of the next
+
+- on⟦e
+- tw⟧o
+- three
+> edit.backspace
+- on⟦⟧o
+- three
+> edit.undo
+- on⟦e
+- tw⟧o
+- three
+⟨script⟩
+Deleting from a list item to one that's nested in it
+
+- on⟦e
+  - tw⟧o
+  - three
+- four
+> edit.backspace
+- on⟦⟧o
+  - three
+- four
+> edit.undo
+- on⟦e
+  - tw⟧o
+  - three
+- four
+⟨script⟩
+Deleting from a task to the next one
+
+- [x] on⟦e
+- [ ] tw⟧o
+- [ ] three
+> edit.backspace
+- [x] on⟦⟧o
+- [ ] three
+> edit.undo
+- [x] on⟦e
+- [ ] tw⟧o
+- [ ] three
+⟨script⟩
+Deleting from one paragraph of a quote to the next
+
+> on⟦e
+>
+> tw⟧o
+> edit.backspace
+> on⟦⟧o
+> edit.undo
+> on⟦e
+>
+> tw⟧o
+⟨script⟩
+Deleting from a heading to the paragraph below it
+
+## On⟦e
+
+tw⟧o
+> edit.backspace
+## On⟦⟧o
+> edit.undo
+## On⟦e
+
+tw⟧o
+⟨script⟩
+Delete at the end of a list item joins the next one to it
+
+- one⟦⟧
+- two
+- three
+> edit.delete
+- one⟦⟧two
+- three
+> edit.undo
+- one⟦⟧
+- two
+- three
+⟨script⟩
+Delete at the end of a nested item joins the next one to it
+
+1. one
+   - two⟦⟧
+   - three
+2. four
+> edit.delete
+1. one
+   - two⟦⟧three
+2. four
+> edit.undo
+1. one
+   - two⟦⟧
+   - three
+2. four
+⟨script⟩
+Delete twice at the end of a heading joins the paragraph below to it
+
+# One⟦⟧
+
+two
+> edit.delete
+# One⟦⟧
+two
+> edit.delete
+# One⟦⟧two
+> edit.undo
+# One⟦⟧
+
+two
+⟨script⟩
+Backspace and Delete in the text of an item, a heading and a quote
+
+# On⟦⟧e
+
+- two
+
+> three
+> edit.backspace
+# O⟦⟧e
+
+- two
+
+> three
+> test.select
+# Oe
+
+- t⟦⟧wo
+
+> three
+> edit.delete
+# Oe
+
+- t⟦⟧o
+
+> three
+> test.select
+# Oe
+
+- to
+
+> three⟦⟧
+> edit.backspace
+# Oe
+
+- to
+
+> thre⟦⟧
+> edit.undo
+# Oe
+
+- to
+
+> three⟦⟧
+> edit.undo
+# Oe
+
+- t⟦⟧wo
+
+> three
+> edit.undo
+# On⟦⟧e
+
+- two
+
+> three
