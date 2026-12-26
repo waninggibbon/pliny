@@ -238,3 +238,15 @@ Enter before a tab that's written as a code leaves the code
 
 
 ⟦⟧&#9;- one
+⟨script⟩
+Text typed in front of spaces that don't show stays in the item nested with a tab
+
+- one
+⟨U+0009⟩- two
+
+⟨U+0009⟩ ⟦⟧ three
+> edit.type "x"
+- one
+⟨U+0009⟩- two
+
+⟨U+0009⟩  x⟦⟧three

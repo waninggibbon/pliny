@@ -286,12 +286,14 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
     }
     let part = |range: Range<usize>| text.get(range).unwrap_or("");
     let lead = part(block.source.start..start);
-    let symbols = lead.trim_end_matches(' ').len();
+    let symbols = lead.trim_end_matches([' ', '\t']).len();
     // The symbols need one space, and what's inside a list item needs its indentation.
     let needed = if symbols > 0 {
         symbols.saturating_add(1)
     } else {
-        indentation(text, block)
+        let indentation = indentation(text, block);
+        let is_enough = |length: &usize| lead.get(..*length).map(width) >= Some(indentation);
+        (0..lead.len()).find(is_enough).unwrap_or(lead.len())
     };
     let symbols_end = start;
     let start = start.min(block.source.start.saturating_add(needed));
@@ -322,9 +324,21 @@ fn indentation(text: &str, block: &ViewBlock) -> usize {
         };
         let line = text.get(..start)?.rfind(['\n', '\r']);
         let line = line.map_or(0, |line_break| line_break.saturating_add(1));
-        Some(start.saturating_sub(line).saturating_add(length))
+        Some(width(text.get(line..start)?).saturating_add(length))
     });
     marker.unwrap_or(0)
+}
+
+/// How many columns the start of a line has. A tab goes to the next multiple of four.
+fn width(line: &str) -> usize {
+    line.chars().fold(0_usize, |width, character| {
+        let next = width.saturating_add(1);
+        if character == '\t' {
+            next.next_multiple_of(4)
+        } else {
+            next
+        }
+    })
 }
 
 /// Adds the spaces that don't show to the letters of a block: the ones between its symbols and its

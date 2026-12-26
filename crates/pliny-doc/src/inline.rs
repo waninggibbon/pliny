@@ -687,13 +687,18 @@ pub(crate) fn room(text: &str, block: &Block) -> Range<usize> {
     }
     let part = |range: Range<usize>| text.get(range).unwrap_or("");
     let lead = part(block.source.start..block.content.start);
-    let symbols = lead.trim_end_matches(' ').len();
+    let symbols = lead.trim_end_matches([' ', '\t']).len();
     let has_only_quotes = part(block.source.start..block.source.start + symbols)
         .chars()
-        .all(|character| matches!(character, '>' | ' '));
+        .all(|character| matches!(character, '>' | ' ' | '\t'));
     let needed = match block.containers.last() {
         Some(last) if has_only_quotes && last.kind != ContainerKind::Quote => {
-            indentation(text, block).max(symbols + usize::from(symbols > 0))
+            let width = indentation(text, block);
+            let mut places = lead.char_indices().map(|(place, _)| place);
+            let is_inside =
+                |place: &usize| markdown::column(text, block.source.start + place) >= width;
+            let place = places.find(is_inside).unwrap_or(lead.len());
+            place.max(symbols + usize::from(symbols > 0))
         }
         _ if symbols > 0 => symbols + 1,
         _ => 0,
