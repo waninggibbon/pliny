@@ -169,7 +169,7 @@ In hidden mode, a space typed after one of these does the same as the command:
 | `1.` or `1)` | A numbered list. Any other number stays text, so a paragraph can start with a year |
 | `>` | A quote |
 
-That works at the start of a paragraph that isn't a heading or in a list, with or without text after the cursor. It doesn't work at the start of a later line. The list gets the markers of the one it joins, or `-` and `1.`.
+That works at the start of a paragraph that isn't a heading or in a list, with or without text after the cursor. If the symbols are alone on the paragraph's first line, only that line becomes the heading, item or quote, and the lines below stay a paragraph. That's what happens on an empty line right above some text. At the start of a later line and in a footnote, the symbols stay text. The list gets the markers of the one it joins, or `-` and `1.`.
 
 An indented empty line below a list item is part of that item, so text typed there stays in it. Without the indentation it's below the list, and spaces typed there don't move it into the item.
 
@@ -337,7 +337,8 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **A letter or digit that changes more than the text it's typed in.** The kind of its block, the block's place in a list or quote, and all other blocks have to stay the same. In hidden mode so do the spaces around it. In faded mode the symbols of the other blocks have to stay too, also when a letter is deleted. That leaves out letters in symbols, code, raw source and tables, which can change what's around them there.
 - **In hidden mode, any other edit that changes a block it doesn't touch:** its kind, its place in a list, quote or footnote, or where its links and images go. What's below the edit in the same list item can move out of that item along with it. Text can't become code either, unless a tab or space typed in it explains that.
 - **Typed symbols that turn into formatting and change another block.**
-- **A block command, or a heading, list or quote started by typing, that changes more than blocks.** Every letter stays in order, no block joins another or splits, and links go where they went. Blocks that aren't selected keep their kind, and their place unless a selected one is in the same list. The same letters stay selected.
+- **A block command, or a heading, list or quote started by typing, that gives something else than was asked.** Every selected paragraph with text has to become what was asked.
+- **A block command or typed symbol that changes more than blocks.** Every letter stays in order with its formatting, no block joins another or splits, and links go where they went. Items keep their check boxes and whether they're done. Blocks that aren't selected keep their kind, and their place unless a selected one is in the same list. What's nested in an item that leaves its list moves out with it. The same letters stay selected.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**
