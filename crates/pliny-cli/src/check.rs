@@ -1896,16 +1896,11 @@ impl Edit<'_> {
             let without = without.filter(|(offset, _)| !backslashes.contains(offset));
             let without: String = without.map(|(_, character)| character).collect();
             let without = Screen::of_text(&without)?;
-            let looks = |screen: &Screen| -> Vec<_> {
-                let letters = screen.letters.iter();
-                let look = letters.map(|letter| (letter.shown.clone(), letter.formats));
-                look.collect()
-            };
             let is_right = intent.fits(&without).iter().any(|other| {
                 (other.added, other.missing, other.miss) == (fit.added, fit.missing, fit.miss)
             });
             ensure!(
-                !is_right || looks(&without) != looks(after),
+                !is_right || without.looks() != after.looks(),
                 "{character:?} doesn't need a backslash in {:?}",
                 after.text
             );
@@ -1924,7 +1919,11 @@ impl Edit<'_> {
             let is_right = intent.fits(&without).iter().any(|other| {
                 (other.added, other.missing, other.miss) == (fit.added, fit.missing, fit.miss)
             });
-            ensure!(!is_right, "a space doesn't need a code in {:?}", after.text);
+            ensure!(
+                !is_right || without.looks() != after.looks(),
+                "a space doesn't need a code in {:?}",
+                after.text
+            );
         }
         Ok(())
     }

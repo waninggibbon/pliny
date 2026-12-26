@@ -210,3 +210,13 @@ Backspace at the start of an item above one with two lines that's nested with a 
 ⟦⟧one
 - two
 three
+⟨script⟩
+A space keeps its code when the code block below would move without it
+
+2. ⟦one⟧ two
+
+⟨U+0009⟩    three
+> edit.backspace
+2. ⟦⟧&#32;two
+
+⟨U+0009⟩    three

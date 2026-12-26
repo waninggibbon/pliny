@@ -158,6 +158,14 @@ impl Screen {
         Self::new(&Document::new([format!("\u{feff}{text}").as_str()]), 0)
     }
 
+    /// Every letter and its formatting.
+    pub fn looks(&self) -> Vec<(String, Formats)> {
+        let letters = self.letters.iter();
+        letters
+            .map(|letter| (letter.shown.clone(), letter.formats))
+            .collect()
+    }
+
     /// How many letters come before a place in the source.
     /// How often some formatting ends between two characters and starts again.
     pub fn split_words(&self) -> usize {
