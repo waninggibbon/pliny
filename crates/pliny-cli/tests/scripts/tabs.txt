@@ -200,3 +200,13 @@ Typing below an item, on a line with only a tab
 > edit.type "two"
 - one
 ⟨U+0009⟩two⟦⟧
+⟨script⟩
+Backspace at the start of an item above one with two lines that's nested with a tab
+
+- ⟦⟧one
+⟨U+0009⟩- two
+⟨U+0009⟩  three
+> edit.backspace
+⟦⟧one
+- two
+three

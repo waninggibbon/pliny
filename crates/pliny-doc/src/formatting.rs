@@ -1611,7 +1611,9 @@ impl Section {
                         is_literal(wanted) == Some(false) && is_literal(&actual) == Some(true)
                     };
                     let is_same = is_same_atom(wanted, index, &actual, index);
-                    becomes_source |= !is_same;
+                    let is_raw = wanted.atoms.get(index);
+                    let is_raw = is_raw.is_some_and(|atom| atom.literal.is_some());
+                    becomes_source |= !is_same && !is_raw;
                     (is_same || is_source()) && (can_become_literal || !becomes_literal())
                 });
             let is_same = shows_text
@@ -1831,7 +1833,12 @@ impl Section {
                 || depth(&piece.containers) == depth(&block.containers);
             return is_joined || is_blank(block) && is_in_place;
         }
-        if !is_kind(&piece.kind, &block.kind) {
+        // A paragraph with only raw HTML is a block of that in markdown, and shows the same.
+        let mut atoms = plan.atoms_of(index);
+        let becomes_raw = piece.kind == BlockKind::Paragraph
+            && block.kind == BlockKind::Source
+            && atoms.all(|(_, atom)| atom.literal.is_some());
+        if !is_kind(&piece.kind, &block.kind) && !becomes_raw {
             return false;
         }
         let place = after

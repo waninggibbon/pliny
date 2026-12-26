@@ -1229,7 +1229,12 @@ impl Plan {
             let is_part_of_above = new.is_new
                 && is_joined
                 && above.is_some_and(|(_, above)| is_same_kind(&line.kind, &above.kind));
-            if !is_same_kind(&line.kind, &new.line.kind) && !is_part_of_above {
+            // Raw HTML that's alone in a paragraph is a block of its own in markdown.
+            let mut letters = new.line.letters.iter();
+            let becomes_raw = line.kind == BlockKind::Source
+                && new.line.kind == BlockKind::Paragraph
+                && letters.all(|letter| letter.kind == LetterKind::Literal);
+            if !is_same_kind(&line.kind, &new.line.kind) && !is_part_of_above && !becomes_raw {
                 return None;
             }
             // An item that takes the place of another has a different number.

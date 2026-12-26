@@ -168,7 +168,7 @@ fn part(atoms: &[Atom], range: Range<usize>) -> &[Atom] {
 
 impl Plan {
     /// The wanted atoms of a piece, and where they are.
-    fn atoms_of(&self, piece: usize) -> impl Iterator<Item = (usize, &Atom)> {
+    pub fn atoms_of(&self, piece: usize) -> impl Iterator<Item = (usize, &Atom)> {
         let mut pieces = 0;
         self.wanted
             .atoms
@@ -1285,7 +1285,7 @@ impl Section {
             if let Some(piece) = piece.filter(|_| is_plain && is_changed(piece)) {
                 // Indentation isn't part of the line break.
                 let prefix = self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
-                let quotes = prefix.trim_end_matches(' ').len();
+                let quotes = prefix.trim_end_matches([' ', '\t']).len();
                 let space = usize::from(quotes > 0);
                 let prefix = prefix.get(..quotes + space).unwrap_or("");
                 let mut is_start = false;

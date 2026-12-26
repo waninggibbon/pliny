@@ -3190,6 +3190,11 @@ mod tests {
                 ViewMode::Hidden,
                 "it should show",
             ),
+            (
+                "one⟦⟧<!-- two --> three\n> edit.new_line\none\n\n⟦⟧<!-- two --> three",
+                ViewMode::Hidden,
+                "it should show",
+            ),
         ] {
             let error = check(script, mode).expect_err(script).to_string();
             assert!(error.contains(reason), "{script}\n\n{error}");

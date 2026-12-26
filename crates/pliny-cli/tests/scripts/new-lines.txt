@@ -1182,3 +1182,18 @@ Enter below code in a list item that has no closing fence
 
 
 ⟦⟧three
+⟨script⟩
+Enter before raw HTML at the end of a paragraph
+
+one⟦⟧<br>
+> edit.new_line
+one
+
+⟦⟧<br>
+⟨script⟩
+Shift+Enter before a comment
+
+one⟦⟧<!-- two -->
+> edit.line_break
+one
+⟦⟧<!-- two -->

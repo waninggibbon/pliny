@@ -747,3 +747,9 @@ one **two ⟦three**
 four⟧ *five*
 > edit.backspace
 one **two** ⟦⟧ \*five\*
+⟨script⟩
+Deleting the text before raw HTML leaves only that
+
+⟦one⟧<br>
+> edit.backspace
+⟦⟧<br>

@@ -535,6 +535,8 @@ pub fn miss(
         let is_cut = intended.kind == LetterKind::Cut;
         let is_same_kind = intended.kind == actual.kind
             || is_cut && matches!(actual.kind, LetterKind::Text | LetterKind::Literal)
+            // In a block of its own, raw HTML is source.
+            || intended.kind == LetterKind::Literal && actual.kind == LetterKind::Fixed
             || can_become_literal
                 && intended.kind == LetterKind::Text
                 && actual.kind == LetterKind::Literal;
