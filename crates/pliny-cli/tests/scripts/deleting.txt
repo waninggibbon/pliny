@@ -937,3 +937,27 @@ Joining two items leaves the item below the nested ones as it was
 - one⟦⟧two
 	- three
 	- four
+⟨script⟩
+Backspace on the only bold letter of a line that's indented further than its item
+
+- one
+   **a⟦⟧**
+- two
+> edit.backspace
+- one
+  ⟨U+0020⟩⟦⟧
+- two
+⟨script⟩
+Backspace on the only struck letter of a line that's indented less than its item
+
+1. one
+
+   two
+ ~~a⟦⟧~~
+## head
+> edit.backspace
+1. one
+
+   two
+⟨U+0020⟩⟦⟧
+## head

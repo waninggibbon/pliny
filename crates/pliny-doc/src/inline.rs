@@ -303,15 +303,15 @@ impl Inline {
     /// Makes the indentation of each line the same as in some wanted text. It doesn't show, and
     /// which of it belongs to a list item depends on what's around it.
     pub fn match_indentation(&mut self, wanted: &Self) {
-        let mut atoms = std::mem::take(&mut self.atoms).into_iter().peekable();
+        let is_space = |atom: &Atom| matches!(atom.shown.as_str(), " " | "\t");
+        let spaces = |atoms: &[Atom]| atoms.iter().take_while(|atom| is_space(atom)).count();
+        let mut atoms = std::mem::take(&mut self.atoms).into_iter();
+        let mut missing = 0;
         let mut is_start = false;
-        for atom in &wanted.atoms {
-            let is_space = matches!(atom.shown.as_str(), " " | "\t");
-            let is_indented = atoms.peek().is_some_and(|next| next.is_hidden);
-            if is_start && !is_space {
-                while atoms.next_if(|atom| atom.is_hidden).is_some() {}
-            }
-            if is_start && is_space && !is_indented && (atom.is_hidden || atom.text.is_empty()) {
+        for (index, atom) in wanted.atoms.iter().enumerate() {
+            is_start &= is_space(atom);
+            if is_start && missing > 0 && (atom.is_hidden || atom.text.is_empty()) {
+                missing -= 1;
                 let before = self.atoms.last().and_then(|before| before.source.as_ref());
                 let place = before.map_or(self.source.start, |source| source.end);
                 self.atoms.push(Atom {
@@ -320,8 +320,26 @@ impl Inline {
                 });
                 continue;
             }
-            is_start = atom.is_break() || is_start && is_space;
             self.atoms.extend(atoms.next());
+            if atom.is_break() {
+                let line = wanted.atoms.get(index + 1..).unwrap_or(&[]);
+                let count = spaces(line);
+                let hidden = atoms.as_slice().iter().take_while(|atom| atom.is_hidden);
+                let hidden = hidden.count();
+                let is_empty = line.get(count).is_none_or(Atom::is_break);
+                // On an empty line, spaces show if they aren't needed for the list item it's in.
+                let actual = if is_empty {
+                    spaces(atoms.as_slice())
+                } else {
+                    hidden
+                };
+                missing = count.saturating_sub(actual);
+                is_start = true;
+                if count < line.len() {
+                    let extra = hidden.saturating_sub(count);
+                    atoms.by_ref().take(extra).for_each(drop);
+                }
+            }
         }
         self.atoms.extend(atoms);
     }
