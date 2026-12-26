@@ -354,11 +354,16 @@ impl Section {
             && is_from_start
             && !is_blank(tail_line)
             && matches!(typed, Typed::Nothing);
+        let types_text = !typed
+            .text()
+            .chars()
+            .all(|character| matches!(character, ' ' | '\t'))
+            && !is_enter;
         // Spaces that don't show go with the line break before them, if other text comes there.
         let last_removed = end.checked_sub(1).filter(|last| *last >= start);
         let ends_with_break =
             last_removed.is_some_and(|last| narrow.atoms.get(last).is_some_and(Atom::is_break));
-        if ends_with_break && !is_blank(head_line) {
+        if ends_with_break && (types_text || !is_blank(head_line)) {
             let rest = narrow.atoms.iter().skip(end);
             end += rest.take_while(|atom| atom.is_hidden).count();
         }
@@ -367,11 +372,6 @@ impl Section {
         if keeps_below && has_more_below && is_blank(tail_line) && !self.has_symbols(below) {
             end += tail_line.len() + 1;
         }
-        let types_text = !typed
-            .text()
-            .chars()
-            .all(|character| matches!(character, ' ' | '\t'))
-            && !is_enter;
         let has_text = types_text || !is_blank(head) || is_merged && !is_blank(tail);
         // Spaces that would put the line in the list item above it need a character code, which
         // makes them text.
@@ -462,9 +462,13 @@ impl Section {
             let takes_place = !is_merged || main.containers.len() == last_piece.containers.len();
             is_merged && is_in_same(&main) || takes_place && is_in_same(&last_piece)
         };
-        // Markdown ends a list item at a blank line right after an empty first one.
+        // Markdown ends a list item at a blank line right after an empty first one. A heading's symbol
+        // or a space that's written as a character code keeps that from being empty.
+        let is_line_empty =
+            head.iter().all(|atom| atom.is_hidden) && typed.text().is_empty() && tail.is_empty();
+        let is_heading = matches!(main.kind, BlockKind::Heading(_));
         let is_emptied = if is_merged {
-            !has_text && !is_enter && has_symbols
+            is_line_empty && !is_heading && has_symbols
         } else {
             can_join(below) && is_blank(tail) && self.has_symbols(below)
         };

@@ -245,7 +245,14 @@ impl Section {
             let deletion = self.replace_formatted(&range, Typed::Nothing, formats)?;
             Some(self.finished(&range, Typed::Nothing, ViewMode::Hidden, formats, deletion))
         };
-        let deletion = delete(above, below);
+        let is_text = can_join(above) && can_join(below);
+        let deletion = delete(above, below).map(|mut deletion| {
+            // If the blank line has to stay, so do the spaces on it.
+            if !is_text && self.with_edits(&deletion.edits).blocks.len() >= self.blocks.len() {
+                deletion.edits.clear();
+            }
+            deletion
+        });
         if deletion
             .as_ref()
             .is_some_and(|deletion| !deletion.edits.is_empty())

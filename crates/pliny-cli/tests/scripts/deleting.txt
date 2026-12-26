@@ -1067,3 +1067,44 @@ Deleting everything takes the marker of an item that starts with code
 two⟧
 > edit.backspace
 ⟦⟧
+⟨script⟩
+Typing over a line of an item whose next line has extra spaces
+
+- ⟦one
+⟧   two
+> edit.type "x"
+- x⟦⟧two
+⟨script⟩
+Deleting the text of a heading in an item keeps the blank line below
+
+- # ⟦one⟧
+
+  two
+> edit.backspace
+- #⟨U+0020⟩⟦⟧
+
+  two
+⟨script⟩
+Deleting the last letter before a space in an item keeps the space
+
+- a⟦⟧⟨U+0020⟩
+
+  two
+> edit.backspace
+- ⟦⟧&#32;
+
+  two
+> edit.type "x"
+- x⟦⟧⟨U+0020⟩
+
+  two
+⟨script⟩
+Delete on a line of spaces that has to stay above a scene break
+
+one
+ ⟦⟧
+---
+> edit.delete
+one
+⟨U+0020⟩⟦⟧
+---

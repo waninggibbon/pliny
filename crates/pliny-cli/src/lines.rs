@@ -988,8 +988,9 @@ impl Plan {
                     if (self.typed == 0 || has_only_hidden(line))
                         && line.letters.len() != letters.len() =>
                 {
+                    let below = letters.len().saturating_sub(plan.cursor.1);
                     letters.clone_from(&line.letters);
-                    plan.cursor.1 = letters.len();
+                    plan.cursor.1 = letters.len().saturating_sub(below);
                 }
                 _ => {}
             }
