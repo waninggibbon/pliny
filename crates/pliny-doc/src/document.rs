@@ -59,8 +59,10 @@ impl Edit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
-    /// Keys that insert or delete text. These are the only changes that join into runs.
+    /// A key that inserts text. Runs of these undo together, and so do runs of deleting.
     Typing,
+    /// A key that deletes text. The change can still add symbols, to keep other text formatted.
+    Deleting,
     Command,
     Substitution,
     InputMethod,
@@ -210,10 +212,8 @@ impl Document {
             return Ok(());
         }
         let run = match change.origin {
-            Origin::Typing if change.edits.iter().all(|edit| edit.text.is_empty()) => {
-                Some(Run::Deleting)
-            }
             Origin::Typing => Some(Run::Inserting),
+            Origin::Deleting => Some(Run::Deleting),
             _ => None,
         };
         self.sections = sections;
@@ -253,42 +253,6 @@ impl Document {
     pub fn redo(&mut self) -> Result<Vec<Change>, EditError> {
         self.end_run();
         revert(&mut self.sections, &mut self.redo, &mut self.undo)
-    }
-
-    /// The edits that put `text` in place of everything from `start` to `end`.
-    ///
-    /// The text goes in the first section. Sections in between end up empty but stay.
-    pub fn replacement(
-        &self,
-        start: Position,
-        end: Position,
-        text: &str,
-    ) -> Result<Vec<Edit>, EditError> {
-        if start > end {
-            return Err(EditError::EditsOutOfOrder);
-        }
-        (start.section..=end.section)
-            .map(|section| {
-                let from = if section == start.section {
-                    start.offset
-                } else {
-                    0
-                };
-                let to = if section == end.section {
-                    end.offset
-                } else {
-                    self.section(Position { section, offset: 0 })?
-                        .text
-                        .len_bytes()
-                };
-                let text = if section == start.section { text } else { "" };
-                Ok(Edit {
-                    section,
-                    range: from..to,
-                    text: text.into(),
-                })
-            })
-            .collect()
     }
 
     /// The start of the character before a position, or the same position at the start of a
@@ -338,6 +302,10 @@ impl Document {
         };
         let line = find().ok_or(EditError::NoSuchPosition(position))?;
         Ok(if line.ends_with("\r\n") { "\r\n" } else { "\n" })
+    }
+
+    pub(crate) fn check_selection(&self, selection: Selection) -> Result<(), EditError> {
+        check_selection(&self.sections, selection)
     }
 
     fn section(&self, position: Position) -> Result<&Section, EditError> {
@@ -442,7 +410,7 @@ fn revert(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Command;
+    use crate::{Command, Outcome, ViewMode, Viewpoint};
 
     fn position(section: usize, offset: usize) -> Position {
         Position { section, offset }
@@ -463,6 +431,18 @@ mod tests {
             selection_before: Selection::cursor(position(0, 0)),
             selection_after: Selection::cursor(position(0, 0)),
         }
+    }
+
+    /// Runs a command in faded mode, and returns the selection it leaves.
+    fn run(
+        command: &Command,
+        document: &mut Document,
+        selection: Selection,
+    ) -> Result<Selection, EditError> {
+        let mut viewpoint = Viewpoint::new(selection, ViewMode::Faded);
+        let outcome = command.run(document, &mut viewpoint)?;
+        assert_eq!(outcome, Outcome::Done);
+        Ok(viewpoint.selection())
     }
 
     fn texts(document: &Document) -> Vec<String> {
@@ -553,9 +533,8 @@ mod tests {
     fn typing_somewhere_else_starts_a_new_step() {
         let mut document = Document::new(["", ""]);
         for section in [0, 1] {
-            Command::Type("a".into())
-                .run(&mut document, Selection::cursor(position(section, 0)))
-                .unwrap();
+            let cursor = Selection::cursor(position(section, 0));
+            run(&Command::Type("a".into()), &mut document, cursor).unwrap();
         }
 
         document.undo().unwrap();
@@ -571,9 +550,9 @@ mod tests {
         };
         let mut document = Document::new(["one", "two"]);
 
-        let cursor = Command::Backspace.run(&mut document, backward).unwrap();
+        let cursor = run(&Command::Backspace, &mut document, backward).unwrap();
         assert_eq!(cursor, Selection::cursor(position(0, 1)));
-        assert_eq!(Command::Undo.run(&mut document, cursor), Ok(backward));
+        assert_eq!(run(&Command::Undo, &mut document, cursor), Ok(backward));
     }
 
     #[test]
@@ -586,13 +565,17 @@ mod tests {
                 Command::Backspace,
                 Command::Delete,
             ] {
-                let result = command.run(&mut document, Selection::cursor(position));
+                let result = run(&command, &mut document, Selection::cursor(position));
                 assert_eq!(result, Err(EditError::NoSuchPosition(position)));
             }
             assert_eq!(texts(&document), ["é"]);
         }
         let mut empty = Document::new([]);
-        let result = Command::Delete.run(&mut empty, Selection::cursor(position(0, 0)));
+        let result = run(
+            &Command::Delete,
+            &mut empty,
+            Selection::cursor(position(0, 0)),
+        );
         assert_eq!(result, Err(EditError::NoSuchPosition(position(0, 0))));
     }
 
@@ -627,7 +610,7 @@ mod tests {
                     Command::Backspace,
                     Command::Delete,
                 ] {
-                    let result = command.run(&mut document, Selection { anchor, head });
+                    let result = run(&command, &mut document, Selection { anchor, head });
                     assert_eq!(result, Err(EditError::NoSuchPosition(missing)));
                 }
                 assert_eq!(texts(&document), texts_before);

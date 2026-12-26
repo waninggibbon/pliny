@@ -10,8 +10,12 @@ publish.workspace = true
 path = "src/pliny_doc.rs"
 
 [dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 unicode-segmentation.workspace = true
+
+[dev-dependencies]
+fastrand.workspace = true
 
 [lints]
 workspace = true

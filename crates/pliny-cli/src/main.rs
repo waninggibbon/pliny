@@ -7,8 +7,11 @@
     )
 )]
 
+mod check;
 mod random;
+mod screen;
 mod script;
+mod search;
 
 use std::{
     env,
@@ -22,14 +25,15 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_core as _;
 
-use crate::script::Script;
+use crate::{check::Tally, random::Text, script::Script};
 
 const USAGE: &str = "\
 Usage:
   pliny-cli scripts <file or folder>...
       Run test scripts. In a folder, every file is a script unless its name starts with a dot.
-  pliny-cli random [--seed <number>] [--count <number>]
-      Run sequences of random edits, one for each seed counting up from the first.
+  pliny-cli random [--text hard|prose|japanese] [--seed <number>] [--count <number>]
+      Run sequences of random edits, one for each seed counting up from the first. The text is
+      hard unless you say otherwise.
       A failure prints a script that repeats it.";
 
 fn main() -> ExitCode {
@@ -70,7 +74,7 @@ fn run_scripts(paths: &[OsString]) -> Result<()> {
             };
             for script in scripts {
                 match script.run() {
-                    Ok(()) => passed = passed.saturating_add(1),
+                    Ok(_) => passed = passed.saturating_add(1),
                     Err(error) => {
                         writeln!(
                             io::stderr(),
@@ -106,11 +110,15 @@ fn find_scripts(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<()>) -> Result<()> {
+fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<Tally>) -> Result<()> {
+    let mut text = Text::Hard;
     let mut seed: u64 = 0;
     let mut count: u64 = 1000;
     for option in options.chunks(2) {
         match option {
+            [name, value] if name == "--text" && value == "hard" => text = Text::Hard,
+            [name, value] if name == "--text" && value == "prose" => text = Text::Prose,
+            [name, value] if name == "--text" && value == "japanese" => text = Text::Japanese,
             [name, value] if name == "--seed" => seed = parse_number(value)?,
             [name, value] if name == "--count" => count = parse_number(value)?,
             _ => bail!("can't read the arguments\n\n{USAGE}"),
@@ -120,16 +128,23 @@ fn run_random(options: &[OsString], run_script: impl Fn(&Script) -> Result<()>) 
     let last = seed
         .checked_add(after_first)
         .with_context(|| format!("there aren't {count} seeds from {seed} up"))?;
-    if let Err(failure) = random::run(seed..=last, run_script) {
-        let summary = format!("random edits from seed {} failed", failure.seed);
-        write!(io::stdout(), "{}", failure.script)
-            .with_context(|| format!("{summary}, and couldn't print the script that repeats it"))?;
-        return Err(failure
-            .error
-            .context(format!("{summary}, and the script above repeats it")));
-    }
-    writeln!(io::stdout(), "{count} sequences of random edits passed.")
-        .context("couldn't print the result")
+    let tally = match random::run(text, seed..=last, run_script) {
+        Ok(tally) => tally,
+        Err(failure) => {
+            let summary = format!("random edits from seed {} failed", failure.seed);
+            write!(io::stdout(), "{}", failure.script).with_context(|| {
+                format!("{summary}, and couldn't print the script that repeats it")
+            })?;
+            return Err(failure
+                .error
+                .context(format!("{summary}, and the script above repeats it")));
+        }
+    };
+    writeln!(
+        io::stdout(),
+        "{count} sequences of random edits passed.\n{tally}"
+    )
+    .context("couldn't print the result")
 }
 
 fn parse_number(value: &OsStr) -> Result<u64> {

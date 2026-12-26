@@ -1,0 +1,381 @@
+bold on a selection, and off again
+
+one ⟦two⟧ three
+> format.bold
+one **⟦two⟧** three
+> format.bold
+one ⟦two⟧ three
+> edit.undo
+one **⟦two⟧** three
+> edit.undo
+one ⟦two⟧ three
+> edit.redo
+one **⟦two⟧** three
+⟨script⟩
+bold across three paragraphs where one is already partly bold
+
+o⟦ne
+
+two **three** four
+
+fi⟧ve
+> format.bold
+o**⟦ne**
+
+**two three four**
+
+**fi⟧**ve
+> format.bold
+o⟦ne
+
+two three four
+
+fi⟧ve
+> edit.undo
+o**⟦ne**
+
+**two three four**
+
+**fi⟧**ve
+> edit.undo
+o⟦ne
+
+two **three** four
+
+fi⟧ve
+⟨script⟩
+italic, strikethrough and inline code
+
+⟦one⟧ two
+> format.italic
+*⟦one⟧* two
+> format.strikethrough
+~~*⟦one⟧*~~ two
+> format.italic
+~~⟦one⟧~~ two
+> format.strikethrough
+⟦one⟧ two
+> format.code
+`⟦one⟧` two
+> format.code
+⟦one⟧ two
+⟨script⟩
+bold off in the middle of bold text
+
+**one ⟦two⟧ three**
+> format.bold
+**one** ⟦two⟧ **three**
+⟨script⟩
+bold extends the bold text it touches
+
+**one**⟦two⟧
+> format.bold
+**one⟦two⟧**
+⟨script⟩
+spaces at the ends of a selection stay outside the symbols
+
+one⟦ two ⟧three
+> format.bold
+one⟦ **two** ⟧three
+> format.bold
+one⟦ two ⟧three
+⟨script⟩
+bold that starts inside italic text and ends outside it
+
+*one ⟦two* three⟧
+> format.bold
+*one* ***⟦two* three⟧**
+> format.bold
+*one* *⟦two* three⟧
+⟨script⟩
+bold around a link, and inside one
+
+⟦one [two](a.md)⟧
+> format.bold
+**⟦one [two⟧](a.md)**
+> test.select
+**one [t⟦wo⟧](a.md)**
+> format.bold
+**one** [**t**⟦wo⟧](a.md)
+⟨script⟩
+bold text with underscores gets stars when its bold changes, and only then
+
+__one__ and __two__⟦ three⟧
+> format.bold
+__one__ and **two⟦ three⟧**
+> format.bold
+__one__ and **two**⟦ three⟧
+⟨script⟩
+bold in a heading, a list item, a quote and a table cell
+
+# ⟦One
+
+- two
+
+> three
+
+| four | five |
+|------|------|
+| s⟧ix | seven |
+> format.bold
+# **⟦One**
+
+- **two**
+
+> **three**
+
+| **four** | **five** |
+|------|------|
+| **s⟧**ix | seven |
+⟨script⟩
+bold leaves code blocks and frontmatter alone
+
+⟦---
+title: One
+---
+
+two
+
+```
+three
+```⟧
+> format.bold
+⟦---
+title: One
+---
+
+**two**
+
+```
+three
+```⟧
+⟨script⟩
+bold across two sections
+
+one ⟦two
+⟨section⟩
+three⟧ four
+> format.bold
+one **⟦two**
+⟨section⟩
+**three⟧** four
+> edit.undo
+one ⟦two
+⟨section⟩
+three⟧ four
+⟨script⟩
+bold across a Windows line ending
+
+> o⟦ne⟨cr⟩
+> two⟧
+> format.bold
+> o**⟦ne⟨cr⟩
+> two⟧**
+⟨script⟩
+part of inline code can be bold
+
+`one⟦two⟧`
+> format.bold
+`one`**`⟦two⟧`**
+> format.bold
+`one⟦two⟧`
+⟨script⟩
+code with backticks in it
+
+a ⟦b`c⟧ d
+> format.code
+a ``⟦b`c⟧`` d
+> format.code
+a ⟦b`c⟧ d
+⟨script⟩
+code shows escaped characters as they are, and they come back when it goes
+
+⟦\*a\*⟧
+> format.code
+`⟦*a*⟧`
+> format.code
+⟦\*a\*⟧
+⟨script⟩
+code around bold text keeps it bold
+
+⟦a **b** c⟧
+> format.code
+`⟦a `**`b`**` c⟧`
+⟨script⟩
+text that would start a list when its bold goes is escaped
+
+**⟦1. a⟧**
+> format.bold
+⟦1\. a⟧
+⟨script⟩
+markdown can't say some bold, and then nothing changes
+
+a⟦"b"⟧c
+> format.bold
+a⟦"b"⟧c
+> test.refused
+a⟦"b"⟧c
+> edit.undo
+a⟦"b"⟧c
+⟨script⟩
+Japanese brackets next to a letter have the same limit
+
+これは⟦「重要」⟧です
+> format.bold
+これは⟦「重要」⟧です
+> test.refused
+これは⟦「重要」⟧です
+> test.select
+これは「⟦重要⟧」です
+> format.bold
+これは「**⟦重要⟧**」です
+⟨script⟩
+formatting nothing but spaces or a code block does nothing
+
+one⟦ ⟧two
+> format.bold
+one⟦ ⟧two
+> test.refused
+one⟦ ⟧two
+⟨script⟩
+formatting works the same in faded mode
+
+⟦one⟧ two
+> view.faded
+⟦one⟧ two
+> format.bold
+**⟦one⟧** two
+> test.select
+⟦**one**⟧ two
+> format.bold
+⟦one⟧ two
+⟨script⟩
+bold across three paragraphs in faded mode
+
+o⟦ne
+
+two **three** four
+
+fi⟧ve
+> view.faded
+o⟦ne
+
+two **three** four
+
+fi⟧ve
+> format.bold
+o**⟦ne**
+
+**two three four**
+
+**fi⟧**ve
+> edit.undo
+o⟦ne
+
+two **three** four
+
+fi⟧ve
+⟨script⟩
+bold across three sections where one is already bold
+
+o⟦ne
+⟨section⟩
+**two**
+⟨section⟩
+three *fo⟧ur*
+> format.bold
+o**⟦ne**
+⟨section⟩
+**two**
+⟨section⟩
+**three** ***fo⟧**ur*
+> format.bold
+o⟦ne
+⟨section⟩
+two
+⟨section⟩
+three *fo⟧ur*
+> edit.undo
+o**⟦ne**
+⟨section⟩
+**two**
+⟨section⟩
+**three** ***fo⟧**ur*
+⟨script⟩
+if one section can't have the bold, none of them get it
+
+o⟦ne
+⟨section⟩
+"two"⟧three
+> format.bold
+o⟦ne
+⟨section⟩
+"two"⟧three
+> test.refused
+o⟦ne
+⟨section⟩
+"two"⟧three
+⟨script⟩
+formatting one paragraph leaves the others' symbols alone
+
+__one__ *a\-b*
+
+⟦two⟧ __three__ _four_
+
+* five
+> format.bold
+__one__ *a\-b*
+
+**⟦two⟧** __three__ _four_
+
+* five
+⟨script⟩
+a link that is its own address stays a link when its text changes
+
+⟦one⟧ [two] [three][]
+
+[two]: a.md
+[three]: b.md
+> test.select
+one [t⟦w⟧o] [three][]
+
+[two]: a.md
+[three]: b.md
+> format.bold
+one [t**⟦w⟧**o][two] [three][]
+
+[two]: a.md
+[three]: b.md
+⟨script⟩
+code in a table cell keeps its pipes
+
+| ⟦a\|b⟧ | c |
+| --- | --- |
+> format.code
+| `⟦a\|b⟧` | c |
+| --- | --- |
+> format.code
+| ⟦a\|b⟧ | c |
+| --- | --- |
+⟨script⟩
+formatting Japanese text
+
+庭は⟦とても⟧静かだった。
+> format.bold
+庭は**⟦とても⟧**静かだった。
+> format.italic
+庭は***⟦とても⟧***静かだった。
+⟨script⟩
+a rewrite keeps a link's title
+
+**on⟦e** [two](a.md "Title") thr⟧ee
+> format.bold
+**on⟦e [two](a.md "Title") thr⟧**ee
+> format.bold
+**on**⟦e [two](a.md "Title") thr⟧ee
+⟨script⟩
+bold over many changes of formatting
+
+⟦*a* b *c* d *e* f *g* h *i* j *k* l *m* n *o* p⟧
+> format.bold
+***⟦a* b *c* d *e* f *g* h *i* j *k* l *m* n *o* p⟧**

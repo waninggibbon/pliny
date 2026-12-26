@@ -61,14 +61,26 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 
 A setting picks the default, and a shortcut switches the current tab. Both modes use the same code. Faded mode hides nothing. In either mode, text moves only when you change it.
 
-**An edit changes only the blocks it touches. (test)** Typing, "toggle bold" or "split this list item" may rewrite the markdown symbols in the paragraphs, lists or tables it touches, so that they say what the writer sees. It doesn't change their words beyond what the writer or an automatic substitution asked for. Every other block keeps its exact bytes, and so does frontmatter unless you edit it.
+**An edit changes only the blocks it touches. (test)** Typing, "toggle bold" or "split this list item" may rewrite the markdown symbols in the paragraphs, lists or tables it touches, so that they say what the writer sees. It doesn't change their words beyond what the writer or an automatic substitution asked for. Every other block keeps its exact bytes, and so does frontmatter unless you edit it. The blank lines beside an edit can change, as described below. Some edits beside lists and headings still break this, and they're listed under Testing.
+
+Pliny first tries the edit with no other changes. Only if that shows the wrong thing does it write the symbols again, for the formatted text around the edit, or for the whole block if that isn't enough. It writes `**`, `*`, `~~` and backticks, whatever was there before. The parser then reads the result, and characters it takes for symbols by mistake get a backslash.
+
+**Markdown can't express all formatting.** For example, `**"one"**two` isn't bold. A formatting command that hits such a limit changes nothing and says so, even if only one of several sections has the problem. Typing always goes in. If it can't have the right formatting, punctuation loses some first, then the typed text, and then as few other letters as possible.
 
 Rules that hidden mode needs:
 
-- Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at their end goes outside them.
-- Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\*\*`. A `*` that formats nothing stays as typed.
+- Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at either end goes outside them. Typing over a selection takes the formatting of its first letter.
+- Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\*\*`. A `*` that formats nothing stays as typed. The same goes for italic, strikethrough, inline code, links, images and character codes such as `&amp;`.
+- Symbols that would start a list, heading or quote stay text when typed, and get a backslash. Faded mode takes them as they are.
 - Markdown doesn't allow bold to end in a space. When you type a space in bold text, the space goes after the closing symbols until the next letter arrives.
-- If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type.
+- If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type. Moving the cursor cancels it.
+- What you type after deleting takes the formatting of the first letter you deleted. If you deleted only spaces, it takes the formatting of the character before the cursor.
+- Markdown doesn't show a space at the start of a list item, heading or table cell. When deleting a word leaves one there, it stays in the file and shows again once there's text before it.
+- Enter at the start of a heading, list item, quote or table adds a line above it, and Enter at the end of a heading or table adds one below. The symbols stay with their text. Enter inside bold text ends the bold there and starts it again on the new line. Enter inside a table cell does nothing except delete what's selected.
+- Text never joins code, frontmatter, a table, a scene break, raw HTML or a link definition. Backspace and Delete beside one remove blank lines for as long as both blocks stay what they are, and then do nothing.
+- Deleting a selection that crosses such a block removes the selected text on both sides and keeps the block's symbols. A block that's selected whole goes away. Code selected with its fences keeps them, because they aren't on screen.
+- Typing next to a scene break or a link definition adds a blank line if that's what keeps it from changing. So does deleting all the text of the first list item right under a paragraph. Text typed at a scene break goes on a new line below it.
+- A link needs text other than spaces. Without any, the link goes away.
 
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
@@ -206,13 +218,45 @@ A script starts with a title and a blank line. Another command can follow the te
 | `> edit.type "hello"` | five separate key presses |
 | `> test.select` | the same text follows, with the selection moved |
 | `> test.pause` | the writer pauses |
+| `> test.refused` | nothing changes. The command before it said that markdown can't do it |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
 
 - **Only a dotted name after `> ` is a command,** with or without quoted text after it. Any other `>` line is a markdown quote in the draft. A quote that looks exactly like a command is written with a character code, such as `⟨U+003E⟩ edit.undo`. An unknown command is an error.
 - **Script brackets in a draft need character codes too.**
 - **The line break before a command, a section break or a script break belongs to the script.** A draft that ends in a line break shows an empty line there.
 
-`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does.
+`pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting.
+
+**Every command in a script or random edit is also checked against what the writer should see.** The check works out the intended words, formatting and blocks from the screen before the command, and parses the result. It fails if a symbol shows up that wasn't there or typed, if a block the edit doesn't touch changes or disappears, or if a backslash or blank line is added that isn't needed. When some formatting is missing, or a command says no, the check looks for markdown that would have worked by trying symbols in many places. That search doesn't share code with the editor, and finding a better answer is a failure. It gives up after 3,000 tries, so a pass isn't proof for a long stretch of mixed formatting.
+
+The check lets the screen differ from what the writer asked for only in these cases:
+
+- **Faded mode.** The writer edits the source itself, so it only has to change as typed.
+- **Backspace at the start of a list item, heading or quote.** It deletes one symbol, and the rest can show. In a numbered list, the items after it can turn into text too.
+- **A tab or four spaces at the start of a paragraph.** They turn it into code, as in other markdown editors.
+- **Code, frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest can turn into anything.
+- **A table row without pipes.** It goes away with its text.
+- **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some.
+
+Random edits of hard text still fail in about 1 in 25 drafts. The usual causes are a carriage return alone beside a line feed, a paragraph that starts with a backslash and a line break, a tab at the start of a list item, a table row without pipes, a deleted link definition, and a selection that ends inside hidden symbols. The seeds among the ones every change runs are listed in the test, which skips them.
+
+**The check misses some mistakes.** It accepts these, all where one block meets another:
+
+- a paragraph, list item, heading or quote right under a heading that joins the text above it
+- a heading marked by a line under it that turns into ordinary text
+- Backspace or Delete doing nothing between two blocks of text
+- line breaks lost inside a selection that crosses code, a table or a scene break
+- two blank lines added where one is enough
+- a broken closing fence when typing in an empty code block
+- an added line break that doesn't match the draft's others
+
+**Some ordinary edits still go wrong,** mostly around lists:
+
+- Deleting the formatted first word of a list item with a nested list or second paragraph leaves its symbols on screen.
+- Deleting the text of a list item can move what's nested in it out of the list.
+- Deleting the first item of a numbered list turns the others into text.
+- Delete on the empty line above a numbered list does nothing.
+- A second space typed at the start of a paragraph below a list makes it part of the list item.
 
 A bug fix starts with a script that fails. The scripts also describe how the editor behaves, and anyone can read them without knowing Rust.
 

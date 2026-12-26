@@ -15,6 +15,7 @@ pliny-doc = { path = "crates/pliny-doc" }
 pliny-editor = { path = "crates/pliny-editor" }
 
 anyhow = "1"
+fastrand = "2.5"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 unicode-segmentation = "1.12"
@@ -30,3 +31,11 @@ todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
 unwrap_used = "deny"
+
+# The random edits parse the same text many times.
+[profile.dev.package]
+pliny-cli = { opt-level = 2 }
+pliny-doc = { opt-level = 2 }
+pulldown-cmark = { opt-level = 2 }
+ropey = { opt-level = 2 }
+unicode-segmentation = { opt-level = 2 }

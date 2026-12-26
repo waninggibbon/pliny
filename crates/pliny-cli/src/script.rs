@@ -1,8 +1,12 @@
 use std::fmt::{self, Write as _};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use pliny_doc::{Change, Command, Document, Edit, Origin, Position, Selection};
+use pliny_doc::{
+    Change, Command, Document, Edit, Origin, Outcome, Position, Selection, ViewMode, Viewpoint,
+};
 use unicode_segmentation::UnicodeSegmentation as _;
+
+use crate::check::{Checker, Tally};
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 const SCRIPT_BREAK: &str = "⟨script⟩";
@@ -37,6 +41,8 @@ pub enum Action {
     Run(Command),
     Select,
     Pause,
+    /// Checks that the command before it said it couldn't format the selection.
+    Refused,
     /// Turns the text into the one that follows. When a section keeps its number of lines, each
     /// line that differs is a separate edit. Otherwise the section gets one edit.
     Change(Origin),
@@ -241,6 +247,7 @@ impl Action {
         let action = match name {
             "test.select" => Self::Select,
             "test.pause" => Self::Pause,
+            "test.refused" => Self::Refused,
             "test.change" => {
                 return Ok(Self::Change(match text.as_deref() {
                     Some("command") => Origin::Command,
@@ -258,17 +265,28 @@ impl Action {
         Ok(action)
     }
 
-    fn run(
+    /// Without a checker, it only does what the action says.
+    pub fn run(
         &self,
         document: &mut Document,
-        selection: Selection,
+        viewpoint: &mut Viewpoint,
         after: &State,
-    ) -> Result<Selection> {
+        mut checker: Option<&mut Checker>,
+    ) -> Result<Outcome> {
+        let mut run =
+            |command: &Command, document: &mut Document, viewpoint: &mut Viewpoint| match checker
+                .as_deref_mut()
+            {
+                Some(checker) => checker.run(command, document, viewpoint),
+                None => Ok(command.run(document, viewpoint)?),
+            };
         match self {
             Self::Run(Command::Type(text)) => {
-                text.graphemes(true).try_fold(selection, |selection, key| {
-                    Ok(Command::Type(key.into()).run(document, selection)?)
-                })
+                for key in text.graphemes(true) {
+                    let outcome = run(&Command::Type(key.into()), document, viewpoint)
+                        .with_context(|| format!("typing {key:?} went wrong"))?;
+                    ensure!(outcome == Outcome::Done, "typing can't be refused");
+                }
             }
             Self::Run(command @ (Command::Undo | Command::Redo)) => {
                 let mut copy = document.clone();
@@ -277,7 +295,7 @@ impl Action {
                 } else {
                     copy.clone().redo()?
                 };
-                let selection = command.run(document, selection)?;
+                let outcome = run(command, document, viewpoint)?;
                 changes
                     .into_iter()
                     .try_for_each(|change| copy.apply(change))
@@ -286,60 +304,82 @@ impl Action {
                     file_texts(&copy) == file_texts(document),
                     "the changes it returns don't lead to the text it leaves"
                 );
-                Ok(selection)
+                return Ok(outcome);
             }
-            Self::Run(command) => Ok(command.run(document, selection)?),
+            Self::Run(command) => return run(command, document, viewpoint),
             Self::Select => {
                 ensure!(
                     after.file_texts == file_texts(document),
                     "test.select only moves the selection, but the text after it is different"
                 );
                 document.end_run();
-                document_selection(document, after.file_selection)
+                viewpoint.select(document_selection(document, after.file_selection)?);
+                if let Some(checker) = checker {
+                    checker.forget_formats();
+                }
             }
-            Self::Pause => {
-                document.end_run();
-                Ok(selection)
-            }
+            Self::Pause => document.end_run(),
+            Self::Refused => {}
             Self::Change(origin) => {
                 let selection_after = document_selection(document, after.file_selection)?;
                 document.apply(Change {
                     edits: edits_between(document, &after.file_texts)?,
                     origin: *origin,
-                    selection_before: selection,
+                    selection_before: viewpoint.selection(),
                     selection_after,
                 })?;
-                Ok(selection_after)
+                viewpoint.select(selection_after);
+                if let Some(checker) = checker {
+                    checker.forget_formats();
+                }
             }
         }
+        Ok(Outcome::Done)
+    }
+}
+
+impl State {
+    pub fn open(&self) -> Result<(Document, Viewpoint)> {
+        let document = Document::new(self.file_texts.iter().map(String::as_str));
+        let selection = document_selection(&document, self.file_selection)?;
+        Ok((document, Viewpoint::new(selection, ViewMode::Hidden)))
+    }
+
+    pub fn of(document: &Document, viewpoint: &Viewpoint) -> Result<Self> {
+        Ok(Self {
+            file_texts: file_texts(document),
+            file_selection: file_selection(document, viewpoint.selection())?,
+        })
     }
 }
 
 impl Script {
     /// Returns an error if a command fails, or leaves anything but the text and selection that
     /// follow it.
-    pub fn run(&self) -> Result<()> {
-        let mut document = Document::new(self.before.file_texts.iter().map(String::as_str));
-        let mut selection = document_selection(&document, self.before.file_selection)?;
+    pub fn run(&self) -> Result<Tally> {
+        let (mut document, mut viewpoint) = self.before.open()?;
+        let mut checker = Checker::default();
+        let mut outcome = Outcome::Done;
         for Step {
             line,
             action,
             after,
         } in &self.steps
         {
-            selection = action
-                .run(&mut document, selection, after)
+            ensure!(
+                *action != Action::Refused || outcome == Outcome::CannotFormat,
+                "line {line}: the command before {action} worked"
+            );
+            outcome = action
+                .run(&mut document, &mut viewpoint, after, Some(&mut checker))
                 .with_context(|| format!("line {line}: {action} failed"))?;
-            let actual = State {
-                file_texts: file_texts(&document),
-                file_selection: file_selection(&document, selection)?,
-            };
+            let actual = State::of(&document, &viewpoint)?;
             ensure!(
                 actual == *after,
                 "line {line}: {action} should give\n\n{after}\nbut it gave\n\n{actual}"
             );
         }
-        Ok(())
+        Ok(checker.tally)
     }
 }
 
@@ -488,12 +528,13 @@ impl fmt::Display for Action {
             }
             Self::Select => formatter.write_str("test.select"),
             Self::Pause => formatter.write_str("test.pause"),
+            Self::Refused => formatter.write_str("test.refused"),
             Self::Change(origin) => {
                 let origin = match origin {
                     Origin::Substitution => "substitution",
                     Origin::InputMethod => "input method",
                     Origin::Outside => "outside",
-                    Origin::Typing | Origin::Command | Origin::Undo => "command",
+                    Origin::Typing | Origin::Deleting | Origin::Command | Origin::Undo => "command",
                 };
                 write!(formatter, "test.change \"{origin}\"")
             }
@@ -579,7 +620,8 @@ mod tests {
     use super::*;
 
     fn error(file: &str) -> String {
-        let result = parse(file).and_then(|scripts| scripts.iter().try_for_each(Script::run));
+        let result = parse(file)
+            .and_then(|scripts| scripts.iter().try_for_each(|script| script.run().map(drop)));
         format!("{:#}", result.expect_err(file))
     }
 

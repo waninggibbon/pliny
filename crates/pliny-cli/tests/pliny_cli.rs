@@ -14,7 +14,7 @@ use std::{
     process::{Command, Output},
 };
 
-use pliny_doc::{Command as Edit, Document, Position, Selection};
+use pliny_doc::{Command as Edit, Document, Outcome, Position, Selection, ViewMode, Viewpoint};
 
 const PASSING: &str = "typing
 
@@ -133,6 +133,7 @@ fn arguments_that_run_nothing_fail() {
         &["random", "--count", "0"],
         &["random", "--count"],
         &["random", "--seeds", "1"],
+        &["random", "--text", "poetry"],
         &["random", "--seed", "18446744073709551615", "--count", "2"],
     ] {
         assert!(
@@ -140,14 +141,17 @@ fn arguments_that_run_nothing_fail() {
             "{arguments:?}"
         );
     }
-    for (seed, count) in [("7", "2"), ("18446744073709551615", "1")] {
-        let output = pliny_cli(&["random", "--seed", seed, "--count", count]).unwrap();
+    for (text, seed, count) in [
+        ("hard", "7", "2"),
+        ("prose", "7", "2"),
+        ("japanese", "18446744073709551615", "1"),
+    ] {
+        let arguments = ["random", "--text", text, "--seed", seed, "--count", count];
+        let output = pliny_cli(&arguments).unwrap();
         assert!(output.status.success(), "{}", error_text(&output));
         let printed = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(
-            printed,
-            format!("{count} sequences of random edits passed.\n")
-        );
+        let passed = format!("{count} sequences of random edits passed.\n");
+        assert!(printed.starts_with(&passed), "{printed}");
     }
 }
 
@@ -264,9 +268,13 @@ fn markdown_files_come_back_the_same() {
             offset: text.floor_char_boundary(end.offset / 2),
         });
         for position in [start, middle.unwrap(), end] {
-            Edit::Type("typed".into())
-                .run(&mut document, Selection::cursor(position))
+            let outcome = Edit::Type("typed".into())
+                .run(
+                    &mut document,
+                    &mut Viewpoint::new(Selection::cursor(position), ViewMode::Faded),
+                )
                 .unwrap();
+            assert_eq!(outcome, Outcome::Done);
             let edited = document.file_text(section).unwrap();
             assert_eq!(edited.replacen("typed", "", 1), *text, "{name}");
             document.undo().unwrap();
@@ -284,7 +292,13 @@ fn markdown_files_come_back_the_same() {
             offset: document.section_text(files.len() - 1).unwrap().len(),
         },
     };
-    Edit::Backspace.run(&mut document, everything).unwrap();
+    let outcome = Edit::Backspace
+        .run(
+            &mut document,
+            &mut Viewpoint::new(everything, ViewMode::Hidden),
+        )
+        .unwrap();
+    assert_eq!(outcome, Outcome::Done);
     assert!((0..files.len()).all(|section| document.section_text(section).unwrap().is_empty()));
     document.undo().unwrap();
     assert!(texts().eq(saved(&document)));
