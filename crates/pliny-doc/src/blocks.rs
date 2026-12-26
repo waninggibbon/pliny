@@ -68,6 +68,9 @@ pub(crate) enum Symbols {
     Plain,
     /// Their own, and a new list item has as many spaces after its marker as the one before it.
     Spaced,
+    /// The plainest ones, and the outermost list that moves gets another marker, which keeps it
+    /// apart from a list beside it.
+    Apart,
 }
 
 impl Symbols {
@@ -1360,7 +1363,7 @@ impl Section {
             has_blank_before: false,
             has_blank_after: false,
         };
-        let is_plain = symbols == Symbols::Plain;
+        let is_plain = matches!(symbols, Symbols::Plain | Symbols::Apart);
         let last_block = plan.region.end.saturating_sub(1);
         let ending = plan.ending.as_str();
         for index in 0..=plan.pieces.len() {
@@ -1847,6 +1850,46 @@ impl Section {
         (is_item && old.get(depth + 1) == Some(container)).then_some(last.source.start)
     }
 
+    /// Whether a list that a plan moves outwards takes in the numbered list below it, which then goes on from
+    /// its numbers.
+    pub fn joins_moved_list(&self, plan: &Plan, after: &Self) -> bool {
+        let number = |section: &Self, index: usize| {
+            let mut containers = section.blocks.get(index)?.containers.iter();
+            let item = containers.find(|container| has_marker(container))?;
+            let ContainerKind::Item { number, .. } = item.kind else {
+                return None;
+            };
+            let source = section.text.get(item.source.clone())?;
+            let digits = source.split(|character: char| !character.is_ascii_digit());
+            Some((number?, digits.into_iter().next()?.parse::<u64>().ok()?))
+        };
+        let below = self.next_shown(plan.region.end);
+        let place = (after.blocks.len() + below).checked_sub(self.blocks.len());
+        let numbers = number(self, below).zip(place.and_then(|place| number(after, place)));
+        let is_outwards = |piece: &Piece| {
+            let old = piece.before.and_then(|before| self.blocks.get(before));
+            let depth = old.map_or(0, |old| old.containers.len());
+            piece.is_moved && piece.containers.len() < depth
+        };
+        // The item that goes can be in the list below.
+        let marker = |index: usize| {
+            let mut containers = self.blocks.get(index)?.containers.iter();
+            let start = containers
+                .find(|container| has_marker(container))?
+                .source
+                .start;
+            let marker = self
+                .text
+                .get(start..)?
+                .split([' ', '\t', '\r', '\n'])
+                .next()?;
+            Some(marker.trim_start_matches(|character: char| character.is_ascii_digit()))
+        };
+        marker(plan.region.start) != marker(below)
+            && plan.pieces.iter().any(is_outwards)
+            && numbers.is_some_and(|((shown, own), (new, _))| shown == own && new != own)
+    }
+
     /// Whether one of a plan's pieces is the first in a container, not counting blank lines.
     pub fn starts_in_piece(&self, plan: &Plan, index: usize, container: &Container) -> bool {
         let mut before = plan.pieces.iter().take(index).rev();
@@ -2010,7 +2053,8 @@ impl Section {
         symbols: Symbols,
     ) -> String {
         let mut prefix = String::new();
-        for container in containers {
+        let outer = containers.iter().position(has_marker);
+        for (index, container) in containers.iter().enumerate() {
             let source = self.text.get(container.source.clone()).unwrap_or("");
             let marker = marker(container);
             match &container.kind {
@@ -2038,7 +2082,12 @@ impl Section {
                     let spaces = match marker {
                         Marker::Here(_, spaces) => {
                             prefix.push_str(&digits);
-                            prefix.push(symbol);
+                            let is_apart = symbols == Symbols::Apart && outer == Some(index);
+                            prefix.push(if is_apart {
+                                other_marker(symbol)
+                            } else {
+                                symbol
+                            });
                             prefix.push_str(&" ".repeat(spaces + 1));
                             prefix.push_str(match done {
                                 Some(true) => "[x] ",
@@ -2090,6 +2139,15 @@ pub(crate) struct Fence {
     pub length: usize,
     /// Where the closing one starts, if there is one.
     pub close: Option<usize>,
+}
+
+fn other_marker(symbol: char) -> char {
+    match symbol {
+        '.' => ')',
+        ')' => '.',
+        '-' => '*',
+        _ => '-',
+    }
 }
 
 /// Where the pieces of a plan are, so that writing each of them doesn't go over all of it.

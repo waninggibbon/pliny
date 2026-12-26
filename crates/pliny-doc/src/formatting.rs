@@ -1337,16 +1337,17 @@ impl Section {
     fn frames(&self, plan: &Plan, typed: Typed<'_>) -> Vec<Frame> {
         let blanks = subsets(self.places_for_blanks(plan));
         // The line that a line break starts needs the symbols of the quotes and list items it's in.
-        let all = if matches!(typed, Typed::LineBreak(_)) {
-            [Symbols::Own, Symbols::Plain, Symbols::Left, Symbols::Spaced]
+        let first = if matches!(typed, Typed::LineBreak(_)) {
+            [Symbols::Own, Symbols::Plain, Symbols::Left]
         } else {
-            [Symbols::Left, Symbols::Own, Symbols::Plain, Symbols::Spaced]
+            [Symbols::Left, Symbols::Own, Symbols::Plain]
         };
+        let all = [&first[..], &[Symbols::Spaced, Symbols::Apart]].concat();
         let layout = Layout::new(plan);
         let mut frames = Vec::new();
         for codes in &subsets(self.places_for_codes(plan)) {
             for blanks in &blanks {
-                for symbols in all {
+                for &symbols in &all {
                     if symbols == Symbols::Left && plan.is_short {
                         continue;
                     }
@@ -1754,6 +1755,7 @@ impl Section {
                     (is_same || is_source()) && (can_become_literal || !becomes_literal())
                 });
             let is_same = shows_text
+                && (rewrite.leeway > Leeway::None || !self.joins_moved_list(rewrite.plan, &after))
                 && (rewrite.leeway == Leeway::Blocks
                     && !turns_into_code(rewrite.plan, &actual, &blocks)
                     || !becomes_source && self.has_pieces(rewrite, &actual, &after, &blocks));

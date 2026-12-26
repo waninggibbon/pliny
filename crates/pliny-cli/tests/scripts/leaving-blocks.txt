@@ -473,3 +473,20 @@ Backspace at the start of a paragraph that is indented further than its item
 - one
 
 ⟦⟧two
+⟨script⟩
+A numbered list that moves out of an item stays apart from the one below
+
+- one
+- ⟦⟧two
+  1. three
+  2. four
+
+1. five
+> edit.backspace
+- one
+
+⟦⟧two
+1) three
+2) four
+
+1. five

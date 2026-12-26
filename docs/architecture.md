@@ -92,7 +92,7 @@ Rules that hidden mode needs:
 - If a blank line has to stay, such as one above a list that starts at 2 or a heading of several lines, Backspace and Delete beside it join the text above and below instead. If those can't be joined, only the cursor moves.
 - **Backspace at the start of a block takes its whole marker off in one press.** The next press joins it to the text above.
   - A heading becomes a paragraph.
-  - The text of a list item, task or footnote becomes a paragraph one level out, where the item was. Everything below it in the item moves out one level too. The numbers of other items stay as they are in the source.
+  - The text of a list item, task or footnote becomes a paragraph one level out, where the item was. Everything below it in the item moves out one level too. The numbers of other items stay as they are in the source. A numbered list that would join another one below it gets `)` after its numbers instead of `.`, or the other way around.
   - The first paragraph of a quote leaves that quote, one level, and the rest stays in it. A later one has no marker of its own, so it joins the paragraph above.
   - A later paragraph of a list item or footnote leaves it, along with what's below it there.
   - An empty item becomes an empty line. At the end of a list that's outside all the items that end there, because markdown can't have an empty line at the end of an item.

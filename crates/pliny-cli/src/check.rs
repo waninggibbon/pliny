@@ -637,10 +637,31 @@ impl Checker {
         );
         let old = item_markers(&edit.before);
         let new = item_markers(state.screen);
-        let mut rest = old.iter();
+        // Any one of them can be the item that's gone.
+        let ways = (0..=old.len()).filter_map(|gone| {
+            let kept = old.iter().enumerate();
+            let kept = kept.filter(|(index, _)| *index != gone);
+            let kept: Vec<&str> = kept.map(|(_, (_, marker))| *marker).collect();
+            let pairs = new.iter().zip(&kept);
+            let pairs: Vec<_> = pairs
+                .map(|((start, marker), old)| (*start, *marker, *old))
+                .collect();
+            let mut numbers = pairs
+                .iter()
+                .map(|(_, marker, old)| (marker_number(marker), marker_number(old)));
+            let is_right = kept.len() == new.len() && numbers.all(|(new, old)| new == old);
+            is_right.then_some(pairs)
+        });
+        let changes = |pairs: &Vec<(usize, &str, &str)>| {
+            let changed = pairs.iter().filter(|(_, marker, old)| marker != old);
+            changed.count()
+        };
+        let is_right = match ways.min_by_key(changes) {
+            Some(pairs) => keeps_lists_apart(state.screen, &pairs)?,
+            None => false,
+        };
         ensure!(
-            new.iter().all(|marker| rest.any(|other| other == marker))
-                && old.len() <= new.len().saturating_add(1),
+            is_right,
             "the markers of the other items should stay {old:?}, but they are {new:?}"
         );
         let plan = intent.plans.first().context("there should be a plan")?;
@@ -932,6 +953,27 @@ fn check_rest_of_source(before: &Screen, edited: &Range<usize>, after: &Screen) 
             index == count || loses_marker(old) || place(before, old) != place(after, new);
         is_same_source(before, old, after, new, is_moved)
     };
+    let marker = |screen: &Screen, block: &ViewBlock| {
+        let markers = item_markers(screen).into_iter();
+        let mut markers = markers.map(|(start, marker)| (start, marker.to_string()));
+        markers.find(|(start, _)| block.source.contains(start))
+    };
+    let markers = pairs.clone().filter_map(|((old, new), _)| {
+        let is_outwards = new.containers.len() < old.containers.len();
+        let markers = marker(before, old).zip(marker(after, new));
+        let ((_, old), (start, new)) = markers.filter(|_| is_outwards)?;
+        Some((start, new, old))
+    });
+    let markers: Vec<_> = markers.collect();
+    let markers = markers.iter();
+    let markers: Vec<_> = markers
+        .map(|(start, new, old)| (*start, new.as_str(), old.as_str()))
+        .collect();
+    ensure!(
+        keeps_lists_apart(after, &markers)?,
+        "the markers of the lists below should stay, but it gives {:?}",
+        after.text
+    );
     let is_moved = |((old, new), index): ((&&ViewBlock, &&ViewBlock), usize)| {
         index == count && !is_same_source(before, old, after, new, false)
             || place(before, old) != place(after, new)
@@ -979,7 +1021,18 @@ fn is_same_source(
         let (old, new) = shown(before, old).zip(shown(after, new))?;
         Some(!old.0 && new.0 && (old.1, old.2) == (new.1, new.2))
     };
-    let (lines, new_lines) = (without_symbols(source), without_symbols(new_source));
+    let (lines, mut new_lines) = (without_symbols(source), without_symbols(new_source));
+    // A list that moves out can need another marker.
+    let is_outwards = new.containers.len() < old.containers.len();
+    if let Some((line, new_line)) = lines.first().zip(new_lines.first_mut())
+        && is_outwards
+    {
+        let marker = |line: &str| line.split(' ').next().unwrap_or("").to_string();
+        let (marker, new_marker) = (marker(line), marker(new_line));
+        if marker_number(&marker) == marker_number(&new_marker) && marker != new_marker {
+            *new_line = new_line.replacen(&new_marker, &marker, 1);
+        }
+    }
     // Code in a list item or footnote can end with that instead of a fence.
     let gets_closing_fence = || {
         let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
@@ -1030,16 +1083,31 @@ enum Touched {
 }
 
 /// The number and symbol of each list item, as they are in the source.
-fn item_markers(screen: &Screen) -> Vec<&str> {
+fn item_markers(screen: &Screen) -> Vec<(usize, &str)> {
     let blocks = screen.view.blocks().iter();
     let containers = blocks.flat_map(|block| &block.containers);
     let items = containers.filter(|container| matches!(container.kind, ContainerKind::Item { .. }));
     let starts: BTreeSet<usize> = items.map(|item| item.source.start).collect();
     let markers = starts.into_iter().filter_map(|start| {
         let marker = screen.text.get(start..)?.split([' ', '\t', '\r', '\n']);
-        marker.into_iter().next()
+        Some((start, marker.into_iter().next()?))
     });
     markers.collect()
+}
+
+fn marker_number(marker: &str) -> &str {
+    marker.trim_end_matches(['.', ')', '-', '*', '+'])
+}
+
+/// Whether each marker that's another one now has to be, because a list would join the one below it
+/// with the old markers. `markers` has the place of each, what it is and what it was.
+fn keeps_lists_apart(after: &Screen, markers: &[(usize, &str, &str)]) -> Result<bool> {
+    let changed = markers.iter().filter(|(_, marker, old)| marker != old);
+    let with_old = changed.fold(after.text.clone(), |text, (start, marker, old)| {
+        replaced(&text, &(*start..start.saturating_add(marker.len())), old)
+    });
+    let numbers = |screen: &Screen| -> Vec<_> { screen.view.blocks().iter().map(kinds).collect() };
+    Ok(with_old == after.text || numbers(&Screen::of_text(&with_old)?) != numbers(after))
 }
 
 /// Checks that a blank line goes, or that it stays if the blocks beside it need it.
