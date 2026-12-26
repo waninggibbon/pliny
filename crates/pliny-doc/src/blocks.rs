@@ -280,13 +280,14 @@ impl Section {
         let next = self.blocks.get(touched.end);
         // The line under the headings of a table without rows goes with them.
         let takes_rule = next.is_some_and(|next| next.kind == BlockKind::TableRule)
-            && touched.len() > 1
+            && (touched.len() > 1 || self.is_selected_beyond)
             && self.is_whole(touched.end, range);
         touched.end += usize::from(takes_rule);
         let (first, last) = (touched.start, touched.end.checked_sub(1)?);
         let (above, below) = (self.blocks.get(first)?, self.blocks.get(last)?);
         let is_everything = self.is_everything(range);
-        let goes = |index: usize, block: &Block| self.goes_away(index, block, range, first == last);
+        let is_alone = first == last && !self.is_selected_beyond;
+        let goes = |index: usize, block: &Block| self.goes_away(index, block, range, is_alone);
         let (above_goes, below_goes) = (goes(first, above), goes(last, below));
         let is_line = matches!(above.kind, BlockKind::SceneBreak | BlockKind::TableRule);
         let is_enter = matches!(typed, Typed::LineBreak(_));
@@ -1292,7 +1293,7 @@ impl Section {
     }
 
     /// Whether a selection covers a block, or all of the table that it's in.
-    fn is_whole(&self, index: usize, range: &Range<usize>) -> bool {
+    pub fn is_whole(&self, index: usize, range: &Range<usize>) -> bool {
         self.room_of_whole(index)
             .is_some_and(|room| range.start <= room.start && room.end <= range.end)
     }
@@ -2027,7 +2028,9 @@ impl Section {
             (new + offset.saturating_sub(old)).min(most)
         };
         text.push_str(self.text.get(end..).filter(|_| end > 0)?);
-        Some((Self::new(text), place))
+        let mut section = Self::new(text);
+        section.is_selected_beyond = self.is_selected_beyond;
+        Some((section, place))
     }
 
     fn is_indented_code(&self, block: &Block) -> bool {

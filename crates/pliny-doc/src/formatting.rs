@@ -56,6 +56,8 @@ pub(crate) struct Replacement {
 pub(crate) struct Section {
     pub text: String,
     pub blocks: Vec<Block>,
+    /// Whether the selection goes on in another section.
+    pub is_selected_beyond: bool,
     /// What an edit has tried so far. Many ways to write one come to the same markdown.
     tried: RefCell<HashMap<String, Rc<Self>>>,
     placed: RefCell<symbols::Found>,
@@ -121,6 +123,7 @@ impl Section {
         Self {
             text,
             blocks,
+            is_selected_beyond: false,
             tried: RefCell::default(),
             placed: RefCell::default(),
         }
@@ -508,7 +511,8 @@ impl Section {
             |block: &Block| !block.holds_formatting() && block.kind != BlockKind::SceneBreak;
         let is_row = |block: &Block| table_in(&block.containers).is_some();
         let is_enter = matches!(typed, Typed::LineBreak(_));
-        if blocks.len() == 1 && first.is_some_and(is_source) {
+        let goes = self.is_selected_beyond && self.is_whole(blocks.start, &range);
+        if blocks.len() == 1 && first.is_some_and(is_source) && !goes {
             // What's left of a row after its last cell can't have a line break either.
             let typed = if is_enter && first.is_some_and(is_row) {
                 Typed::Nothing

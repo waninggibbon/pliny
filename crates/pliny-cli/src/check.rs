@@ -505,6 +505,7 @@ impl Checker {
                     && before.blocks_in(&selected).next().is_some_and(|block| {
                         can_join(block) || block.kind == BlockKind::SceneBreak
                     }),
+                is_alone: step.from.start().section == step.from.end().section,
                 removed: selected.clone(),
                 selected,
                 before,
@@ -1914,6 +1915,8 @@ struct Edit<'a> {
     typed: &'a str,
     is_line_break: bool,
     is_new_block: bool,
+    /// Whether all of the selection is in this section.
+    is_alone: bool,
     /// Where the selection is exactly.
     selected: Range<usize>,
     /// The same, or what Backspace or Delete removes.
@@ -2113,6 +2116,7 @@ impl Edit<'_> {
         };
         let part = |range: &Range<usize>| anyhow::Ok(place(range.start)?..place(range.end)?);
         Ok(Some(Self {
+            is_alone: self.is_alone,
             typed: self.typed,
             is_line_break: self.is_line_break,
             is_new_block: self.is_new_block,
@@ -2183,6 +2187,7 @@ impl Edit<'_> {
             range.start.saturating_add(added)..range.end.saturating_add(added)
         };
         Ok(Some(Self {
+            is_alone: self.is_alone,
             typed: self.typed,
             is_line_break: self.is_line_break,
             is_new_block: self.is_new_block,
@@ -2246,6 +2251,7 @@ impl Edit<'_> {
         };
         let removed = above.source.end..before.content_at(below.source.end).start;
         Ok(Some(Self {
+            is_alone: self.is_alone,
             before: Screen::of_text(&before.text)?,
             typed: self.typed,
             is_line_break: false,
@@ -2267,9 +2273,9 @@ impl Edit<'_> {
         // In a block without text, every place looks the same.
         if has_own_text(block) && all.is_empty() {
             let touched: Vec<&ViewBlock> = before.blocks_in(&self.removed).collect();
-            return touched.len() > 1 && touched.contains(&block);
+            return (touched.len() > 1 || !self.is_alone) && touched.contains(&block);
         }
-        let is_inside = all == self.removed && has_own_text(block);
+        let is_inside = self.is_alone && all == self.removed && has_own_text(block);
         self.removed.start <= all.start && all.end <= self.removed.end && !is_inside
     }
 
@@ -2279,6 +2285,9 @@ impl Edit<'_> {
             self.removed == (0..self.before.text.len()) && self.before.faded.blocks().len() > 1;
         match blocks.as_slice() {
             _ if is_everything => Touched::Several,
+            [block] if !self.is_alone && has_own_text(block) && self.is_whole(block) => {
+                Touched::Several
+            }
             [block] if has_own_text(block) || self.is_in_open_code() => Touched::Source,
             [block] if screen::holds_formatting(&block.kind) => Touched::Text,
             blocks if blocks.iter().all(|block| can_join(block)) => Touched::Text,

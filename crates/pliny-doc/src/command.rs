@@ -362,7 +362,8 @@ fn replace(
             section: index,
             offset: range.start,
         };
-        let section = section(document, position)?;
+        let mut section = section(document, position)?;
+        section.is_selected_beyond = start.section != end.section;
         let replacement = section.replace(range.clone(), typed, mode, formats);
         is_stuck &= replacement.edits.is_empty();
         shows_text |= section.shows_text(&range, mode);

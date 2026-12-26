@@ -351,9 +351,7 @@ three
 > edit.delete
 one
 
-```
 ⟦⟧
-```
 ⟨section⟩
 
 
@@ -621,3 +619,49 @@ Backspace over the code that starts a list item and a blank line below it
 - ab
 -⟨U+0020⟩⟦⟧
   ff
+⟨script⟩
+A selection that goes on in another section takes away a table with one cell
+
+on⟦e
+⟨section⟩
+| tw⟧o |
+| --- |
+
+three
+> test.pause
+on⟦e
+⟨section⟩
+| two⟧ |
+| --- |
+
+three
+> edit.delete
+on⟦⟧
+⟨section⟩
+
+
+three
+⟨script⟩
+Typing over code and text in the next section takes the code's place
+
+one
+
+```
+a⟦a
+```
+⟨section⟩
+tw⟧o
+> test.pause
+one
+
+```
+⟦aa
+```
+⟨section⟩
+tw⟧o
+> edit.type "x"
+one
+
+x⟦⟧
+⟨section⟩
+o
