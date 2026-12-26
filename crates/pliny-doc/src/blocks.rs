@@ -226,6 +226,12 @@ impl Plan {
         }
     }
 
+    /// Whether a list item has to get the number that it has in the plan. After a block command, an
+    /// item that was there keeps the number in its source, which can differ from the one that shows.
+    pub fn sets_number(&self, section: &Section, item: &Container) -> bool {
+        !self.is_tidy || item.source.end > section.text.len()
+    }
+
     /// The wanted atoms of a piece, and where they are.
     pub fn atoms_of(&self, piece: usize) -> impl Iterator<Item = (usize, &Atom)> {
         let mut pieces = 0;
@@ -1830,7 +1836,8 @@ impl Section {
             new.unwrap_or(Marker::Old)
         };
         let new = self.prefix(&piece.containers, marker, Symbols::Plain);
-        let lines = lines.split_inclusive('\n').enumerate();
+        let last = lines.ends_with('\n').then_some("");
+        let lines = lines.split_inclusive('\n').chain(last).enumerate();
         let lines = lines.map(|(index, line)| {
             if index == 0 {
                 return line.into();

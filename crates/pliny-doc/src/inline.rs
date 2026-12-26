@@ -407,7 +407,6 @@ impl Inline {
         self.atoms.get(atom)?.source.as_ref()
     }
 
-    /// Whether nothing, not even a symbol, is between two atoms of the same code.
     /// Where the symbols before each atom are in the draft, and the ones after the last.
     pub fn gaps(&self) -> Vec<Range<usize>> {
         let end = self.source.end..self.source.end;
@@ -421,6 +420,7 @@ impl Inline {
         gaps.collect()
     }
 
+    /// Whether nothing, not even a symbol, is between two atoms of the same code.
     fn is_inside_code(&self, atom: usize) -> bool {
         let pair = atom
             .checked_sub(1)

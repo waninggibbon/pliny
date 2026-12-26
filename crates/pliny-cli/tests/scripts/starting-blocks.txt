@@ -192,6 +192,88 @@ Fo⟧ur
 
 Five
 ⟨script⟩
+A selection that ends right before the bold, code, link or backslash that starts a paragraph leaves that one alone
+
+⟦One
+
+**⟧Two** words
+
+`three` words
+
+[four](a.md) words
+
+\# five
+> block.heading_1
+# ⟦One
+
+**⟧Two** words
+
+`three` words
+
+[four](a.md) words
+
+\# five
+> test.select
+# One
+
+⟦**Two** words
+
+`⟧three` words
+
+[four](a.md) words
+
+\# five
+> block.heading_1
+# One
+
+# ⟦**Two** words
+
+`⟧three` words
+
+[four](a.md) words
+
+\# five
+> test.select
+# One
+
+# **Two** words
+
+⟦`three` words
+
+[⟧four](a.md) words
+
+\# five
+> block.heading_1
+# One
+
+# **Two** words
+
+# ⟦`three` words
+
+[⟧four](a.md) words
+
+\# five
+> test.select
+# One
+
+# **Two** words
+
+# `three` words
+
+⟦[four](a.md) words
+
+\⟧# five
+> block.heading_1
+# One
+
+# **Two** words
+
+# `three` words
+
+# ⟦[four](a.md) words
+
+\⟧# five
+⟨script⟩
 If only some of the paragraphs in a selection have the heading, all of them get it
 
 O⟦ne
@@ -666,6 +748,28 @@ One
 
 Five
 ⟨script⟩
+The other list command keeps check boxes and what's done
+
+- [x] One
+- [ ] T⟦⟧wo
+  - [x] Three
+- Four
+> block.numbered_list
+1. [x] One
+2. [ ] T⟦⟧wo
+   - [x] Three
+3. Four
+> block.bulleted_list
+- [x] One
+- [ ] T⟦⟧wo
+  - [x] Three
+- Four
+> edit.undo
+1. [x] One
+2. [ ] T⟦⟧wo
+   - [x] Three
+3. Four
+⟨script⟩
 Changing an outer list leaves the nested one
 
 - One
@@ -769,6 +873,41 @@ Two
 - Four
 
 Fi⟧ve
+⟨script⟩
+A numbered list over a paragraph and the numbered list below it, with nested bullets, makes one list
+
+Intro⟦
+
+1. One
+2. Two
+3. Three
+   - Nested⟧
+> block.numbered_list
+1. Intro⟦
+1. One
+2. Two
+3. Three
+   1. Nested⟧
+> edit.undo
+Intro⟦
+
+1. One
+2. Two
+3. Three
+   - Nested⟧
+⟨script⟩
+A numbered list over a paragraph and a list with a nested one in the middle makes one list
+
+Intro⟦
+
+1. One
+   - Nested
+2. Two⟧
+> block.numbered_list
+1. Intro⟦
+1. One
+   1. Nested
+2. Two⟧
 ⟨script⟩
 An item with more than one line keeps them
 
@@ -918,6 +1057,22 @@ A quote around part of a list takes in the whole outermost items
   - Thr⟦⟧ee
 - Four
 ⟨script⟩
+A quote around an item keeps the number in its source, also if another one shows
+
+1. One
+1. T⟦⟧wo
+1. Three
+> block.quote
+1. One
+
+> 1. T⟦⟧wo
+
+1. Three
+> edit.undo
+1. One
+1. T⟦⟧wo
+1. Three
+⟨script⟩
 A quote around a list with a paragraph and code in its items
 
 1. O⟦ne
@@ -937,6 +1092,75 @@ A quote around a list with a paragraph and code in its items
 >    three
 >    ```
 > 2. Fo⟧ur
+⟨script⟩
+A quote around an item that has code with an empty line in it
+
+- O⟦⟧ne
+
+  ```
+  two
+
+  three
+  ```
+- Four
+> block.quote
+> - O⟦⟧ne
+>
+>   ```
+>   two
+>
+>   three
+>   ```
+
+- Four
+> block.quote
+- O⟦⟧ne
+
+  ```
+  two
+
+  three
+  ```
+- Four
+> edit.undo
+> - O⟦⟧ne
+>
+>   ```
+>   two
+>
+>   three
+>   ```
+
+- Four
+> edit.undo
+- O⟦⟧ne
+
+  ```
+  two
+
+  three
+  ```
+- Four
+⟨script⟩
+A quote around an item that has code with empty lines in it, in a draft from Windows
+
+- O⟦⟧ne⟨cr⟩
+⟨cr⟩
+  ```⟨cr⟩
+  two⟨cr⟩
+⟨cr⟩
+⟨cr⟩
+  three⟨cr⟩
+  ```
+> block.quote
+> - O⟦⟧ne⟨cr⟩
+>⟨cr⟩
+>   ```⟨cr⟩
+>   two⟨cr⟩
+>⟨cr⟩
+>⟨cr⟩
+>   three⟨cr⟩
+>   ```
 ⟨script⟩
 The quote command in a nested quote takes off the inner one
 
@@ -1261,6 +1485,20 @@ Tw⟧o
 
 Three
 ⟨script⟩
+The quote command over a section break leaves a paragraph that's in a quote already as it is
+
+> O⟦ne
+⟨section⟩
+Tw⟧o
+> block.quote
+> O⟦ne
+⟨section⟩
+> Tw⟧o
+> block.quote
+O⟦ne
+⟨section⟩
+Tw⟧o
+⟨script⟩
 Formatting that waits for the next letter stays on
 
 ⟦⟧
@@ -1360,6 +1598,165 @@ One
 One
 
 \## ⟦⟧Two **three**
+⟨script⟩
+Typing the symbols of a heading on the only empty line above a paragraph
+
+# Garden
+⟦⟧
+The garden is quiet.
+> edit.type "## Winter"
+# Garden
+
+## Winter⟦⟧
+
+The garden is quiet.
+> edit.undo
+# Garden
+
+## ⟦⟧
+
+The garden is quiet.
+> edit.undo
+# Garden
+\## ⟦⟧
+The garden is quiet.
+> edit.undo
+# Garden
+⟦⟧
+The garden is quiet.
+⟨script⟩
+Typing other symbols on the only empty line above a paragraph
+
+⟦⟧
+One
+**two**
+> edit.type "- "
+- ⟦⟧
+
+One
+**two**
+> edit.undo
+\- ⟦⟧
+One
+**two**
+> edit.type "a"
+\- a⟦⟧
+One
+**two**
+⟨script⟩
+Typing 1. between code and the text right below it
+
+```
+one
+```
+⟦⟧
+Two
+> edit.type "1. a"
+```
+one
+```
+
+1. a⟦⟧
+
+Two
+⟨script⟩
+Typing > on the empty first line of a draft
+
+⟦⟧
+One
+> edit.type "> a"
+> a⟦⟧
+
+One
+⟨script⟩
+Typing a dash on the only empty line above a paragraph in a quote
+
+> # One
+> ⟦⟧
+> Two
+> edit.type "- a"
+> # One
+>
+> - a⟦⟧
+>
+> Two
+⟨script⟩
+Typing the symbols of a heading on the only empty line above a paragraph from Windows
+
+# One⟨cr⟩
+⟦⟧⟨cr⟩
+Two
+> edit.type "## a"
+# One⟨cr⟩
+⟨cr⟩
+## a⟦⟧⟨cr⟩
+⟨cr⟩
+Two
+⟨script⟩
+Typing > after Enter at the end of some bold text, right above a paragraph
+
+One **two⟦⟧**
+Three
+> edit.new_line
+One **two**
+
+⟦⟧
+Three
+> edit.type "> "
+One **two**
+
+> ⟦⟧
+
+Three
+> edit.undo
+One **two**
+
+**>** ⟦⟧
+Three
+⟨script⟩
+Typing a dash before some bold text
+
+⟦⟧**Tip:** go early
+> edit.type "- "
+- ⟦⟧**Tip:** go early
+> edit.undo
+**- ⟦⟧Tip:** go early
+> edit.undo
+⟦⟧**Tip:** go early
+⟨script⟩
+Typing the symbols of a heading before some italic text
+
+⟦⟧*Two* three
+> edit.type "## "
+## ⟦⟧*Two* three
+⟨script⟩
+Typing 1. before some struck text
+
+⟦⟧~~Two~~ three
+> edit.type "1. "
+1. ⟦⟧~~Two~~ three
+⟨script⟩
+Typing > before some text that's bold and italic
+
+⟦⟧***Two***
+> edit.type "> "
+> ⟦⟧***Two***
+⟨script⟩
+Typing a dash with bold turned on
+
+⟦⟧
+> format.bold
+⟦⟧
+> edit.type "- one"
+- **one⟦⟧**
+⟨script⟩
+Typing the symbols of a heading over the first word keeps the space after it
+
+⟦One⟧ two
+> edit.type "# "
+# ⟦⟧ two
+> edit.type "New"
+# New⟦⟧ two
 ⟨script⟩
 Typing a dash, a star or a plus sign and a space starts a bulleted list
 
@@ -1510,6 +1907,12 @@ Typing symbols in a quote
 >
 > - two
 ⟨script⟩
+Typing a dash over the first word keeps the space after it
+
+⟦One⟧ two
+> edit.type "- New"
+- New⟦⟧ two
+⟨script⟩
 Symbols in the middle of a paragraph are text
 
 one ⟦⟧
@@ -1523,6 +1926,16 @@ one
 > edit.type "- "
 one
 \- ⟦⟧two
+⟨script⟩
+Symbols in a footnote are text
+
+One[^a]
+
+[^a]: ⟦⟧
+> edit.type "- two"
+One[^a]
+
+[^a]: \- two⟦⟧
 ⟨script⟩
 Symbols in a heading are text
 

@@ -2101,7 +2101,9 @@ impl Section {
             let mut pairs = containers.iter().zip(&block.containers).enumerate();
             containers.len() >= block.containers.len()
                 && pairs.all(|(depth, (first, second))| {
-                    let has_same_number = has_same_number && !is_counted(depth, second);
+                    let has_same_number = has_same_number
+                        && !is_counted(depth, second)
+                        && plan.sets_number(self, first);
                     is_container(&first.kind, &second.kind, has_same_number)
                 })
         };
@@ -2393,7 +2395,7 @@ fn edits(old: &Written, new: &Written, start: usize) -> Edits {
     edits
 }
 
-fn smallest_edit(start: usize, before: &str, after: &str) -> (Range<usize>, String) {
+pub(crate) fn smallest_edit(start: usize, before: &str, after: &str) -> (Range<usize>, String) {
     let prefix = shared_length(before.chars(), after.chars());
     let before = before.get(prefix..).unwrap_or("");
     let after = after.get(prefix..).unwrap_or("");

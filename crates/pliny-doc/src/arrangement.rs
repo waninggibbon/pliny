@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, ops::Range};
 use crate::{
     BlockFormat, Container, ContainerKind,
     blocks::{Piece, Plan, can_join, has_marker},
-    formatting::{Edits, Replacement, Section},
-    inline::{self, Atom, AtomKind, Inline},
+    formatting::{Edits, Replacement, Section, smallest_edit},
+    inline::{Atom, AtomKind, Inline},
     markdown::{BlockKind, Formats},
 };
 
@@ -404,21 +404,14 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         }
     }
 
-    /// Puts one quote around the paragraphs that aren't in one, or around all of them if they all
-    /// are. In a list it goes around the outermost items.
-    fn add_quote(&mut self) {
+    /// Puts one quote around the paragraphs that aren't in one, or around all of them if `is_nested`
+    /// is set. In a list it goes around the outermost items.
+    fn add_quote(&mut self, is_nested: bool) {
         let is_quoted = |index: &usize| self.containers(*index).iter().any(is_quote);
-        let bare: Vec<usize> = self
-            .chosen
-            .iter()
-            .filter(|it| !is_quoted(it))
-            .copied()
+        let chosen = self.chosen.iter().copied();
+        let bare: Vec<usize> = chosen
+            .filter(|index| is_nested || !is_quoted(index))
             .collect();
-        let bare = if bare.is_empty() {
-            self.chosen.to_vec()
-        } else {
-            bare
-        };
         let length = self.section.text.len();
         let new = Container {
             kind: ContainerKind::Quote,
@@ -538,18 +531,19 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         }
         let containers = self.containers(index).to_vec();
         let is_chosen = self.is_chosen(index);
-        let skipped = if is_chosen { skipped } else { 0 };
         // The space that starts a link can be all of its text.
         let is_space = |(_, atom): &Placed| {
             let is_space = matches!(atom.shown.as_str(), " " | "\t");
             atom.is_hidden || is_space && atom.text == atom.shown && atom.link.is_none()
         };
-        let atoms = atoms.into_iter().skip(skipped);
-        let mut atoms: Vec<Placed> = if can_join(block) {
-            atoms.skip_while(is_space).collect()
-        } else {
-            atoms.collect()
-        };
+        let had_symbol = is_chosen && skipped > 0;
+        let skipped = if had_symbol { skipped } else { 0 };
+        let mut atoms: Vec<Placed> = atoms.into_iter().skip(skipped).collect();
+        // A space after a typed symbol and its space was there before those.
+        let keeps_spaces = had_symbol && atoms.iter().any(|atom| !is_space(atom));
+        if can_join(block) && !keeps_spaces {
+            atoms = atoms.into_iter().skip_while(is_space).collect();
+        }
         if !is_chosen {
             let moved = Piece {
                 containers,
@@ -724,16 +718,25 @@ impl Section {
     }
 
     /// The paragraphs in a selection that a block command can change. One that the selection only
-    /// ends right before isn't in it. `is_start` is whether the selection starts in this section.
+    /// ends right before isn't in it, also if the selection has symbols that its text starts with.
+    /// `is_start` is whether the selection starts in this section.
     pub fn paragraphs_in(&self, range: &Range<usize>, is_start: bool) -> Vec<usize> {
         let blocks = self.blocks_in(range);
         let first = blocks.start;
+        let is_reached = |index: usize| {
+            let inline = self.inline(&(index..index + 1))?;
+            let start = inline.atoms.iter().find(|atom| !atom.is_hidden);
+            let start = start.map_or(inline.source.start, |atom| atom.screen_start);
+            Some(start < range.end)
+        };
         let is_chosen = |index: &usize| {
             self.blocks.get(*index).is_some_and(|block| {
                 let is_first = is_start && *index == first;
                 can_join(block)
                     && block.kind != BlockKind::Blank
-                    && (is_first || inline::room(&self.text, block).start < range.end)
+                    && (is_first
+                        || block.source.end < range.end
+                        || is_reached(*index).unwrap_or(false))
             })
         };
         blocks.filter(is_chosen).collect()
@@ -759,8 +762,8 @@ impl Section {
         })
     }
 
-    /// Gives some paragraphs a block format, or takes it off them if `is_on` isn't set. `skipped` is
-    /// how many characters go from the start of each.
+    /// Gives some paragraphs a block format, or takes it off them if `is_on` isn't set. After a
+    /// typed symbol, `symbol` is how many characters go from the start of each.
     ///
     /// Returns `None` if markdown can't say it.
     pub fn change_blocks(
@@ -768,13 +771,13 @@ impl Section {
         paragraphs: &[usize],
         format: BlockFormat,
         is_on: bool,
-        skipped: usize,
+        symbol: Option<usize>,
     ) -> Option<BlockChange<'_>> {
         let mut arrangement = Arrangement::new(self, paragraphs);
         match format {
             BlockFormat::BulletedList if is_on => arrangement.make_list(false),
             BlockFormat::NumberedList if is_on => arrangement.make_list(true),
-            BlockFormat::Quote if is_on => arrangement.add_quote(),
+            BlockFormat::Quote if is_on => arrangement.add_quote(symbol.is_some()),
             BlockFormat::Quote => arrangement.leave_quotes(),
             _ => {
                 let kind = match format {
@@ -784,7 +787,7 @@ impl Section {
                 arrangement.make_text(&kind);
             }
         }
-        arrangement.write(skipped)
+        arrangement.write(symbol.unwrap_or(0))
     }
 
     /// The block format that a space typed at a place gives the paragraph there, because the only
@@ -797,8 +800,8 @@ impl Section {
         }
         let inline = self.inline(&(index..index + 1))?;
         let before = inline.atoms.get(..inline.index_at(offset))?;
-        let is_plain = |atom: &Atom| atom.formats == Formats::default() && atom.link.is_none();
-        if before.len() > 6 || !before.iter().all(is_plain) {
+        let is_text = |atom: &Atom| !atom.is_code() && atom.link.is_none();
+        if before.len() > 6 || !before.iter().all(is_text) {
             return None;
         }
         let symbol: String = before.iter().map(|atom| atom.shown.as_str()).collect();
@@ -819,12 +822,51 @@ impl Section {
 
     /// What a space typed at a place turns the symbol before it into, once it's there as text. Also
     /// returns the cursor.
+    ///
+    /// If there's only a symbol on the paragraph's first line, the other lines stay a paragraph.
     pub fn start_block(&self, offset: usize, typed: &Replacement) -> Option<(Edits, usize)> {
         let (format, length) = self.typed_symbol(offset)?;
         let after = self.with_edits(&typed.edits);
-        let paragraph = after.paragraph_at(typed.cursor)?;
-        let change = after.change_blocks(&[paragraph], format, true, length + 1)?;
-        let cursor = change.place(typed.cursor);
-        (!change.edits.is_empty()).then_some((change.edits, cursor))
+        let index = after.paragraph_at(typed.cursor)?;
+        let start = |section: &Self, symbol: usize| {
+            let change = section.change_blocks(&[index], format, true, Some(symbol))?;
+            let cursor = change.place(section.blocks.get(index)?.source.start);
+            (!change.edits.is_empty()).then_some((change.edits, cursor))
+        };
+        let inline = after.inline(&(index..index + 1))?;
+        let rest = inline.atoms.get(length..)?;
+        let is_space = |atom: &&Atom| atom.is_space() && !atom.is_break();
+        let line_break = length + rest.iter().take_while(is_space).count();
+        if !inline.atoms.get(line_break).is_some_and(Atom::is_break) {
+            return start(&after, length + 1);
+        }
+        let without_symbol = after.with_empty_line(index, &inline, line_break)?;
+        let (edits, cursor) = start(&without_symbol, 0)?;
+        let text = without_symbol.with_edits(&edits).text;
+        Some((vec![smallest_edit(0, &after.text, &text)], cursor))
+    }
+
+    /// The same draft with an empty line in place of the first line of a paragraph. Returns `None`
+    /// if the rest wouldn't be a paragraph by itself.
+    fn with_empty_line(&self, index: usize, inline: &Inline, line_break: usize) -> Option<Self> {
+        let block = self.blocks.get(index)?;
+        let below = inline.atoms.get(line_break + 1..)?;
+        let indentation = below.iter().take_while(|atom| atom.is_hidden).count();
+        let rest = below.get(indentation..)?;
+        let quotes = self.blank_line(&block.containers);
+        let space = if quotes.is_empty() { "" } else { " " };
+        let empty_line = [self.line_ending_beside(index), &quotes, space].concat();
+        let end = inline.source_of(line_break + indentation)?.end;
+        let after = self.with_edits(&vec![(block.content.start..end, empty_line)]);
+
+        let below = after.blocks.get(index + 1)?;
+        let own = after.inline(&(index + 1..index + 2))?;
+        let shown =
+            |atoms: &[Atom]| -> String { atoms.iter().map(|atom| atom.shown.as_str()).collect() };
+        let is_same = after.blocks.len() == self.blocks.len() + 1
+            && below.kind == BlockKind::Paragraph
+            && below.containers.len() == block.containers.len()
+            && shown(&own.atoms) == shown(rest);
+        is_same.then_some(after)
     }
 }

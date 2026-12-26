@@ -607,7 +607,7 @@ fn change_blocks(
     });
     let mut edits = Vec::new();
     for (index, section, range, paragraphs) in &sections {
-        let Some(change) = section.change_blocks(paragraphs, format, is_on, 0) else {
+        let Some(change) = section.change_blocks(paragraphs, format, is_on, None) else {
             return Ok(Outcome::CannotFormat);
         };
         if *index == start.section {
