@@ -385,3 +385,30 @@ Pressing a key that can't change indented code leaves it as it is
     ⟦one⟧
 > format.bold
     ⟦one⟧
+⟨script⟩
+Bold that starts in struck text and ends after it on another line
+
+~~o⟦ne
+two~~ thre⟧e
+> format.bold
+~~o**⟦ne**~~
+**~~two~~ thre⟧**e
+> edit.undo
+~~o⟦ne
+two~~ thre⟧e
+⟨script⟩
+Italic that starts before bold and ends in it on another line
+
+⟦one **two
+thr⟧ee**
+> format.italic
+*⟦one **two***
+***thr⟧*ee**
+⟨script⟩
+Bold over a line break stays in one piece when nothing needs it apart
+
+⟦one
+two⟧
+> format.bold
+**⟦one
+two⟧**

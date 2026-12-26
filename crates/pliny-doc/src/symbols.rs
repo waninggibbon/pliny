@@ -565,7 +565,8 @@ fn steps(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Vec<Ste
 }
 
 /// Whether symbols may go before each atom, and after the last. Formatting that can't start or end
-/// where it should can do so on the other side of the spaces, the punctuation or the letter there.
+/// where it should can do so on the other side of the spaces, the punctuation or the letter there,
+/// or at a line break inside it.
 /// Long text would take too long if every place could have symbols.
 fn can_change(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Vec<bool> {
     let formats = |index: usize| {
@@ -602,6 +603,12 @@ fn can_change(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Ve
     };
     mark(&mut (atoms.start..=atoms.end).map(|place| (place, place.saturating_sub(1))));
     mark(&mut (atoms.start..=atoms.end).rev().map(|place| (place, place)));
+    for (place, atom) in inline.atoms.iter().enumerate().skip(atoms.start) {
+        if atom.is_break() && atom.formats != Formats::default() {
+            let beside = can_change.iter_mut().skip(place - atoms.start).take(2);
+            beside.for_each(|can_change| *can_change = true);
+        }
+    }
     can_change
 }
 
