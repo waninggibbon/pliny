@@ -183,6 +183,15 @@ A deletion that takes the start of some raw HTML makes text of the rest of its b
 *庭⟦⟧*div
 *強*
 ⟨script⟩
+A deletion that takes the start of some raw HTML makes text of the rest of its block, so formatting in there shows. Only what's selected should change.
+
+⟦*l*
+<div⟧
+&copy;
+> edit.type "."
+*.⟦⟧*
+&copy;
+⟨script⟩
 Enter in an HTML comment without an end leaves the list item that it's in. The new line should stay in the item.
 
 1. <!--⟦⟧
@@ -1421,3 +1430,9 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 ~~雨~⟦⟧~~夜~~
 > edit.type " "
 ~~雨~ ⟦⟧~~夜~~
+⟨script⟩
+Typing over struck text at the end of a link inside other formatting can take that formatting off a space nearby. What's beside the typed text should look the same.
+
+*字 [リ~~⟦ク⟧~~]()太*
+> edit.type "。、"
+*字* [*リ~~。~~*]()~~*、⟦⟧*~~*太*
