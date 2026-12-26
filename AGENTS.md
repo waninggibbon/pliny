@@ -66,7 +66,7 @@ These rules cover every file with comments, including tests, scripts, Swift and 
 
 ## Pliny's own rules
 
-- **Edit the way a word processor would.** An edit may rewrite the markdown symbols in the paragraphs, lists and tables it touches. Everything else keeps its exact bytes, and so does a file nobody edited, so never write a whole draft back out from a parsed tree. Every change goes through the one edit path in `pliny-doc`.
+- **Edit the way a word processor or markdown editor would.** An edit may change anything those would change by themselves, such as list numbers, spacing, or the markdown symbols in the blocks around it. Opening a file never changes it. Every change goes through the one edit path in `pliny-doc`.
 - **Keep GPUI types inside `pliny-editor` and `pliny-app`.** `pliny-doc` also stays free of files and async work.
 - **Don't open project files directly from `pliny-core`.** Use the file access interface the app supplies, because iOS controls access to folders. The same goes for the clock, network and keychain.
 - **Don't put literal colors, fonts or sizes in views.** Use a named token.

@@ -61,7 +61,7 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 
 A setting picks the default, and a shortcut switches the current tab. Both modes use the same code. Faded mode hides nothing. In either mode, text moves only when you change it.
 
-**An edit changes only the blocks it touches. (test)** Typing, "toggle bold" or "split this list item" may rewrite the markdown symbols in the paragraphs, lists or tables it touches, so that they say what the writer sees. It doesn't change their words beyond what the writer or an automatic substitution asked for. Every other block keeps its exact bytes, and so does frontmatter unless you edit it. The blank lines beside an edit can change, as described below. Some edits beside lists and headings still break this, and they're listed under Testing.
+**An edit does what a word processor or markdown editor would do. (test)** It can change anything those would change by themselves, in the block you edit or the ones around it: list numbers, blank lines, indentation, or which symbols mark a list or bold text. It's a bug if words get lost or changed when neither the writer nor an automatic substitution asked for it, or if a block turns into something the writer wouldn't expect, such as a nested item that leaves its list. Some edits beside lists and headings still go wrong, and they're listed under Testing.
 
 Pliny first tries the edit with no other changes. Only if that shows the wrong thing does it write the symbols again, for the formatted text around the edit, or for the whole block if that isn't enough. It writes `**`, `*`, `~~` and backticks, whatever was there before. The parser then reads the result, and characters it takes for symbols by mistake get a backslash.
 
