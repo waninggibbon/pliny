@@ -337,3 +337,12 @@ Typing over raw HTML and formatted text starts without formatting
 **three⟧ four**
 > edit.type "ab"
 \<!-- one ab⟦⟧ **four**
+⟨script⟩
+A wide space below raw HTML isn't part of it
+
+<div>
+⟦⟧
+> edit.type "⟨U+3000⟩"
+<div>
+
+⟨U+3000⟩⟦⟧

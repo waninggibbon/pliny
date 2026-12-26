@@ -2888,6 +2888,11 @@ mod tests {
                 "it should show",
             ),
             (
+                "<div>\n⟦⟧\n> edit.type \"⟨U+3000⟩\"\n<div>\n⟨U+3000⟩⟦⟧",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
                 "one\n⟦⟧\n---\n> edit.type \"x\"\none\nx⟦⟧\n---",
                 ViewMode::Hidden,
                 "it should show",

@@ -544,7 +544,8 @@ pub fn miss(
             return None;
         }
         if intended.is_space() {
-            if joins_links(all, every_actual, index) {
+            let is_source = intended.kind == LetterKind::Text && actual.kind == LetterKind::Fixed;
+            if is_source || joins_links(all, every_actual, index) {
                 return None;
             }
             let is_inside = is_lost_inside(all, index, actual);
