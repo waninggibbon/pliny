@@ -76,3 +76,12 @@ Typing after a tab above a lone carriage return makes code of the line below too
 ⟨U+0009⟩⟦⟧⟨U+000D⟩👨⟨U+200D⟩👩⟨U+200D⟩👧
 > edit.type "> - ```⟨U+000A⟩"
 ⟨U+0009⟩>⟦⟧⟨U+000D⟩👨⟨U+200D⟩👩⟨U+200D⟩👧
+⟨script⟩
+Deleting up to the first item of a list in a quote moves what's in that item one level out. That should stay where it is.
+
+⟦⟧
+>2.
+>    a
+> edit.delete
+⟦⟧
+> a

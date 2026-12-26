@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context as _, Error, Result, anyhow, ensure};
 use pliny_doc::{
-    BlockKind, Command, Document, Format, Outcome, Position, Selection, View, ViewBlock, ViewMode,
-    Viewpoint,
+    BlockFormat, BlockKind, Command, Document, Format, Outcome, Position, Selection, View,
+    ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -334,10 +334,33 @@ fn plain_edits() -> Vec<Vec<Command>> {
     edits.into_iter().map(|edit| vec![edit]).collect()
 }
 
+fn block_commands() -> impl Iterator<Item = Command> {
+    let formats = [
+        BlockFormat::Heading(2),
+        BlockFormat::BulletedList,
+        BlockFormat::NumberedList,
+        BlockFormat::Quote,
+        BlockFormat::Paragraph,
+    ];
+    formats.into_iter().map(Command::Block)
+}
+
 /// What to do at a cursor.
 fn edits() -> Vec<Vec<Command>> {
     let formatted = formats().map(|format| vec![format, Command::Type(LETTER.into())]);
-    plain_edits().into_iter().chain(formatted).collect()
+    let blocks = block_commands().map(|command| vec![command]);
+    let edits = plain_edits().into_iter().chain(formatted);
+    edits.chain(blocks).collect()
+}
+
+/// The symbols that start a heading, list or quote, typed with their space.
+fn typed_symbols() -> Vec<Vec<Command>> {
+    let keys = [&["#", " "][..], &["-", " "], &["1", ".", " "], &[">", " "]];
+    let typed = keys.map(|keys| {
+        let keys = keys.iter().map(|key| Command::Type((*key).into()));
+        keys.collect()
+    });
+    typed.into()
 }
 
 /// What to do with a selection. The direction shows in what's selected after formatting it or
@@ -345,7 +368,8 @@ fn edits() -> Vec<Vec<Command>> {
 fn edits_of_selection(is_backwards: bool) -> Vec<Command> {
     let letter = Command::Type(LETTER.into());
     if is_backwards {
-        return vec![letter, Command::Format(Format::Bold)];
+        let list = Command::Block(BlockFormat::BulletedList);
+        return vec![letter, Command::Format(Format::Bold), list];
     }
     let others = [
         Command::NewLine,
@@ -353,7 +377,8 @@ fn edits_of_selection(is_backwards: bool) -> Vec<Command> {
         Command::Backspace,
         Command::Delete,
     ];
-    iter::once(letter).chain(others).chain(formats()).collect()
+    let edits = iter::once(letter).chain(others);
+    edits.chain(formats()).chain(block_commands()).collect()
 }
 
 fn is_blank(block: &ViewBlock) -> bool {
@@ -498,7 +523,20 @@ impl Sweep<'_> {
             }
         };
         let plain = plain_edits();
-        for first in edits() {
+        let view = View::new(&walk.document, job.place.section, job.mode);
+        let starts_text = view.is_some_and(|view| {
+            let place = view.screen_position(job.place.offset);
+            let block = view.blocks().get(place.block);
+            let is_text =
+                |block: &ViewBlock| matches!(block.kind, BlockKind::Paragraph | BlockKind::Blank);
+            place.offset == 0 && block.is_some_and(is_text)
+        });
+        let symbols = if starts_text {
+            typed_symbols()
+        } else {
+            Vec::new()
+        };
+        for first in edits().into_iter().chain(symbols) {
             let mut once = walk.clone();
             let result = once.run_all(&first).and_then(|()| once.go_back_and_forth());
             if !found.keep(job.draft, &start, result) || self.extent == Extent::Part {
