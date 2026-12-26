@@ -242,7 +242,7 @@ impl Screen {
         // An empty line at the end of some code ends after its indentation.
         let rest = self.text.get(text.end..end).unwrap_or("");
         let line = rest.trim_start_matches([' ', '\t', '>']);
-        let has_line = line.starts_with(['\n', '\r']);
+        let has_line = line.is_empty() || line.starts_with(['\n', '\r']);
         let indentation = if has_line { rest.len() - line.len() } else { 0 };
         Some((start..end, text.start..text.end + indentation))
     }

@@ -798,7 +798,13 @@ impl Builder<'_> {
                     leaf.links.pop();
                     leaf.literal(text, range, &containers);
                 } else {
-                    let end = skip_spaces(text, leaf.read_to).min(range.end.saturating_sub(1));
+                    let is_line_start = line_start(text, leaf.read_to) == leaf.read_to;
+                    let end = if is_line_start {
+                        skip_line_prefix(text, leaf.read_to, &containers)
+                    } else {
+                        leaf.read_to
+                    };
+                    let end = skip_spaces(text, end).min(range.end.saturating_sub(1));
                     let is_short = text.get(end..range.end) == Some("]");
                     leaf.close(
                         end..if is_short {

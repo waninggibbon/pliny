@@ -980,7 +980,7 @@ impl Plan {
             let shown = spaces(letters);
             // Spaces on an empty line show, and with text after them they're indentation.
             let is_indentation = is_changed
-                && line.continues
+                && !line.has_marker()
                 && shown > hidden(letters)
                 && own_indentation(line).is_some_and(|own| own >= shown);
             // More text than a list item shows its indentation.

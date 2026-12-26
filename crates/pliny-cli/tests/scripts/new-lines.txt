@@ -1364,3 +1364,15 @@ Enter in an item with two spaces after its marker, right above one that would be
 -  one
 -  ⟦⟧two
   - three
+⟨script⟩
+Enter on an empty line at the end of a link in a quote keeps the link
+
+> [one
+> ⟦⟧](a.md)
+> **two**
+> edit.new_line
+> [one](a.md)
+>
+>
+>⟨U+0020⟩⟦⟧
+> **two**
