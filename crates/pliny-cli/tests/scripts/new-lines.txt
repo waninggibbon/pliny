@@ -1355,3 +1355,12 @@ Shift+Enter after a scene break in a list item starts a line in the item
 > edit.type "x"
 1. ---
    x⟦⟧
+⟨script⟩
+Enter in an item with two spaces after its marker, right above one that would be nested with one
+
+-  one⟦⟧two
+  - three
+> edit.new_line
+-  one
+-  ⟦⟧two
+  - three

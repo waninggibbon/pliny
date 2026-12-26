@@ -66,6 +66,14 @@ pub(crate) enum Symbols {
     Own,
     /// The plainest ones for each kind of block.
     Plain,
+    /// Their own, and a new list item has as many spaces after its marker as the one before it.
+    Spaced,
+}
+
+impl Symbols {
+    fn are_own(self) -> bool {
+        matches!(self, Self::Own | Self::Spaced)
+    }
 }
 
 /// The markdown around the text of some pieces.
@@ -1726,7 +1734,7 @@ impl Section {
 
     fn lead(&self, layout: &Layout<'_>, index: usize, piece: &Piece, symbols: Symbols) -> String {
         let plan = layout.plan;
-        let is_plain = symbols != Symbols::Own;
+        let is_plain = !symbols.are_own();
         let is_same_kind = |before: &usize| {
             let block = self.blocks.get(*before);
             block.is_some_and(|block| (block.kind == BlockKind::Blank) == piece.is_blank())
@@ -1768,7 +1776,8 @@ impl Section {
         let marker = |container: &Container| {
             if self.starts_in_piece(plan, index, container) {
                 let place = self.place_left(piece, container).filter(|_| is_plain);
-                Marker::Here(place, self.marker_spaces(piece, container))
+                let is_like_old = piece.is_moved || symbols == Symbols::Spaced;
+                Marker::Here(place, self.marker_spaces(container, is_like_old))
             } else {
                 let new = self.new_marker(layout, index, container);
                 new.filter(|_| is_plain).unwrap_or(Marker::Old)
@@ -1807,18 +1816,18 @@ impl Section {
             (piece.is_changed || piece.is_moved) && self.starts_in_piece(plan, first, container);
         let atoms = layout.atoms_of(first);
         let spaces = atoms.take_while(|(_, atom)| atom.is_hidden && !piece.is_moved);
-        let spaces = spaces.count() + self.marker_spaces(piece, container);
+        let spaces = spaces.count() + self.marker_spaces(container, piece.is_moved);
         let place = self.place_left(piece, container);
         is_written.then_some(Marker::New(place, spaces))
     }
 
-    /// How many more spaces than one are after the marker of a list item that moves.
-    fn marker_spaces(&self, piece: &Piece, container: &Container) -> usize {
+    /// How many more spaces than one go after the marker of a list item that's written again.
+    fn marker_spaces(&self, container: &Container, is_like_old: bool) -> usize {
         let start = container.source.start;
         let marker = self.text.get(container.source.clone()).unwrap_or("");
         let symbol = marker.find(['-', '*', '+', '.', ')']).unwrap_or(0);
         let width = markdown::item_marker_width(&self.text, start);
-        if piece.is_moved {
+        if is_like_old {
             width.saturating_sub(symbol + 2)
         } else {
             0
@@ -2019,7 +2028,7 @@ impl Section {
                         own.map_or_else(|| number.to_string(), String::from)
                     });
                     let place = match marker {
-                        Marker::Here(None, _) if symbols == Symbols::Own => Some(start),
+                        Marker::Here(None, _) if symbols.are_own() => Some(start),
                         Marker::Here(place, _) | Marker::New(place, _) => place,
                         Marker::Old => Some(start),
                     };

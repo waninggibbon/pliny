@@ -820,7 +820,7 @@ impl Section {
             text = [indentation, text].concat();
         } else if text.starts_with([' ', '\t']) && self.is_after_quote_marker(range.start) {
             // The first space after the marker is part of it.
-            text.insert(0, ' ');
+            text = [" ", &text].concat();
         }
         let cursor = range.start + text.len();
         let is_fenced = |block: &&Block| {
@@ -1338,9 +1338,9 @@ impl Section {
         let blanks = subsets(self.places_for_blanks(plan));
         // The line that a line break starts needs the symbols of the quotes and list items it's in.
         let all = if matches!(typed, Typed::LineBreak(_)) {
-            [Symbols::Own, Symbols::Plain, Symbols::Left]
+            [Symbols::Own, Symbols::Plain, Symbols::Left, Symbols::Spaced]
         } else {
-            [Symbols::Left, Symbols::Own, Symbols::Plain]
+            [Symbols::Left, Symbols::Own, Symbols::Plain, Symbols::Spaced]
         };
         let layout = Layout::new(plan);
         let mut frames = Vec::new();
@@ -1462,7 +1462,16 @@ impl Section {
             _ => None,
         };
         let last = rewrite.plan.typed.end.checked_sub(1);
-        let cursor = last.and_then(|last| literal.atoms.get(last).cloned());
+        let is_break = |last: &usize| {
+            let atom = rewrite.wanted.atoms.get(*last);
+            atom.is_some_and(|atom| atom.kind == AtomKind::BlockBreak)
+        };
+        // A list item can have more than one space after its marker, and the text is after those.
+        let written = last.filter(is_break).and_then(|last| {
+            let written = literal.written.atoms.get(last)?;
+            rewrite.in_section(written.as_ref()?)
+        });
+        let cursor = written.or_else(|| literal.atoms.get(last?).cloned());
         let substitution = substitution.map(|(finished, cursor)| {
             let edits = edits(&literal.written, &finished, rewrite.source.start);
             (edits, cursor)

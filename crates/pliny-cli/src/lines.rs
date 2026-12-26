@@ -970,7 +970,8 @@ impl Plan {
         let lines = plan.lines.iter_mut().enumerate();
         let lines = lines.filter(|(_, planned)| !planned.line.is_blank());
         let actual = actual.iter().filter(|line| !line.is_blank());
-        for ((index, planned), line) in lines.zip(actual) {
+        let above = [None].into_iter().chain(actual.clone().map(Some));
+        for (((index, planned), line), above) in lines.zip(actual).zip(above) {
             let letters = &mut planned.line.letters;
             let is_space = |letter: &&Letter| matches!(letter.shown.as_str(), " " | "\t");
             let spaces = |letters: &[Letter]| letters.iter().take_while(is_space).count();
@@ -992,8 +993,12 @@ impl Plan {
             let is_same = shown == spaces(&line.letters) || shown > old;
             // After a marker, the spaces can be what the writer typed.
             let is_left_out = new < old && is_changed;
+            // A list item can have as many after its marker as the one above.
+            let is_like_above = is_changed
+                && line.has_marker()
+                && above.is_some_and(|above| above.has_marker() && hidden(&above.letters) == new);
             let is_first = line.has_marker() || index == 0;
-            if is_same || is_first && !is_left_out {
+            if is_same || is_first && !is_left_out && !is_like_above {
                 continue;
             }
             letters.splice(..old, line.letters.iter().take(new).cloned());
