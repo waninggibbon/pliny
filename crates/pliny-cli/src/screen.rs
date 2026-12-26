@@ -337,7 +337,7 @@ fn with_hidden_spaces(
     });
     let hidden = |spaces: Range<usize>, formats, link: Option<(usize, Link)>| {
         spaces.map(move |start| Letter {
-            shown: " ".into(),
+            shown: part(start..start.saturating_add(1)).into(),
             formats,
             kind: LetterKind::Text,
             link: link.clone(),
@@ -354,9 +354,9 @@ fn with_hidden_spaces(
         let last = letters.last();
         if last.is_none_or(|last| last.shown == "\n" && is_indented) {
             let gap = part(end..letter.source.start);
-            let rest = gap.trim_start_matches(['>', ' ']);
+            let rest = gap.trim_start_matches(['>', ' ', '\t']);
             let prefix = gap.strip_suffix(rest).unwrap_or(gap);
-            let symbols = prefix.trim_end_matches(' ').len();
+            let symbols = prefix.trim_end_matches([' ', '\t']).len();
             let needed = if symbols > 0 {
                 symbols.saturating_add(1)
             } else {
@@ -372,7 +372,7 @@ fn with_hidden_spaces(
     }
     let gap = part(end.min(content.end)..content.end);
     let start = content.end.saturating_sub(gap.len());
-    let symbols = gap.trim_end_matches(' ').len();
+    let symbols = gap.trim_end_matches([' ', '\t']).len();
     letters.extend(hidden(
         start.saturating_add(symbols)..content.end,
         Formats::default(),

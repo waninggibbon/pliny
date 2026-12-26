@@ -182,3 +182,21 @@ What moves out of an item stays in line with the items below it
   ⟦⟧two
     - three
     - four
+⟨script⟩
+Delete joins text that goes on in a line with a tab onto a list item
+
+- one⟦⟧
+
+two
+⟨U+0009⟩- three
+> edit.delete
+- one⟦⟧two
+⟨U+0009⟩\- three
+⟨script⟩
+Typing below an item, on a line with only a tab
+
+- one
+⟨U+0009⟩⟦⟧
+> edit.type "two"
+- one
+⟨U+0009⟩two⟦⟧

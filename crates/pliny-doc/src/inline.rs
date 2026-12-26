@@ -179,7 +179,8 @@ impl Inline {
             formats: Formats::default(),
             link: None,
         });
-        self.push_hidden_spaces(room.start..block.content.start, Formats::default(), None);
+        let lead = room.start..block.content.start;
+        self.push_hidden_spaces(text, lead, Formats::default(), None);
         // Symbols that belong to the next atom, such as a backslash.
         let mut symbols_start = None;
         let mut follows_line_break = false;
@@ -201,7 +202,7 @@ impl Inline {
                     let symbols = if is_fixed {
                         prefix
                     } else {
-                        prefix.trim_end_matches(' ')
+                        prefix.trim_end_matches([' ', '\t'])
                     };
                     let needed = usize::from(!symbols.is_empty() && symbols.len() < prefix.len());
                     let symbols = prefix.get(..symbols.len() + needed)?;
@@ -209,7 +210,7 @@ impl Inline {
                     line_break.text.push_str(symbols);
                     let start = span.source.start + symbols.len();
                     line_break.source.as_mut()?.end = start;
-                    self.push_hidden_spaces(start..end, span.formats, link);
+                    self.push_hidden_spaces(text, start..end, span.formats, link);
                     if end < span.source.end {
                         symbols_start = Some(end);
                         follows_line_break = false;
@@ -294,7 +295,8 @@ impl Inline {
                 link,
             });
         }
-        self.push_hidden_spaces(block.content.end..room.end, Formats::default(), None);
+        let trail = block.content.end..room.end;
+        self.push_hidden_spaces(text, trail, Formats::default(), None);
         symbols_start.is_none().then_some(())
     }
 
@@ -324,12 +326,22 @@ impl Inline {
         self.atoms.extend(atoms);
     }
 
-    fn push_hidden_spaces(&mut self, source: Range<usize>, formats: Formats, link: Option<usize>) {
-        self.atoms.extend(source.map(|start| Atom {
-            source: Some(start..start + 1),
-            screen_start: start,
-            is_hidden: true,
-            ..Atom::new(AtomKind::Text, " ".into(), formats, link)
+    fn push_hidden_spaces(
+        &mut self,
+        text: &str,
+        source: Range<usize>,
+        formats: Formats,
+        link: Option<usize>,
+    ) {
+        let spaces = text.get(source.clone()).unwrap_or("").char_indices();
+        self.atoms.extend(spaces.map(|(index, space)| {
+            let start = source.start + index;
+            Atom {
+                source: Some(start..start + space.len_utf8()),
+                screen_start: start,
+                is_hidden: true,
+                ..Atom::new(AtomKind::Text, space.into(), formats, link)
+            }
         }));
     }
 
