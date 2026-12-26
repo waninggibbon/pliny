@@ -166,7 +166,6 @@ impl Screen {
             .collect()
     }
 
-    /// How many letters come before a place in the source.
     /// How often some formatting ends between two characters and starts again.
     pub fn split_words(&self) -> usize {
         let pairs = self.letters.iter().zip(self.letters.iter().skip(1));
@@ -193,6 +192,7 @@ impl Screen {
         splits.sum()
     }
 
+    /// How many letters come before a place in the source.
     pub fn index_at(&self, offset: usize) -> usize {
         self.index_of(self.view.screen_position(offset), offset)
     }
@@ -307,7 +307,7 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
 }
 
 /// How far the lines of a list item or footnote have to be from the start of its first one.
-fn indentation(text: &str, block: &ViewBlock) -> usize {
+pub fn indentation(text: &str, block: &ViewBlock) -> usize {
     let marker = block.containers.iter().rev().find_map(|container| {
         let start = container.source.start;
         let marker = text.get(start..)?;
