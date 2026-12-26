@@ -1,6 +1,6 @@
 # Pliny build plan
 
-Status: written 2026-12-23 from agreed decisions, updated 2026-12-24 to make the editor its own release and to focus v1 on the Mac and iPhone. The design is in [architecture.md](architecture.md).
+Status: written 2026-12-23 from agreed decisions, updated 2026-12-24 to make the editor its own release and to focus v1 on the Mac and iPhone, and 2026-12-26 to build everyday writing before fixing rare cases. The design is in [architecture.md](architecture.md).
 
 | Version | What it is |
 | --- | --- |
@@ -38,9 +38,11 @@ Unfinished features don't appear in the app, not even as disabled buttons.
 
 ## How the work runs
 
+- **Everyday writing comes first.** We build what a writer does in most sessions before we fix rare cases. A [known bug](../crates/pliny-cli/tests/known-bugs.txt) waits until someone hits it while writing, unless it loses words, breaks undo or crashes.
+- **Scripts say what an edit should do.** The checks that run over many drafts don't work out the right answer a second time. They look for lost words, broken undo, crashes and clearly wrong structure.
 - **Checks grow with the code.** Every pull request adds the tests for what it changes, and nothing merges until every check passes. No milestone has a "write the tests" step.
 - **This page says what we're building and when it's done.** GitHub issues track progress, with one GitHub milestone for the setup and tests and one for each milestone below. An issue covers one pull request and names the checks it adds.
-- **We write issues only for the current step,** because the three tests may change what follows.
+- **We write issues only for the current milestone,** because writing in Pliny may change what follows.
 - **One change to `pliny-doc` at a time.** Nearly everything there goes through the same edit path. Work in separate crates can overlap.
 
 ## First, the project and its checks
@@ -57,26 +59,17 @@ Before any feature code:
 
 ## Then, three tests
 
-Each answers one question before we build on the answer. The layout test needs the view modes from the editing test, then runs alongside the rest of it. The iPhone test uses the result of the editing test.
+Each answers one question before we build on the answer. The layout has to be chosen before milestone 1's window. The iPhone test starts once Enter and pasting from milestone 1 work, and runs alongside the window.
 
 ### 1. Editing: can hidden markdown work?
 
-Build the text, edits, undo, view modes and commands in `pliny-doc`, with no window. Build `pliny-cli` and the [test scripts](architecture.md#testing) alongside it, and write each hard case as a script before the code that handles it:
+**Yes, well enough to build on.** Text, edits, undo, view modes and commands work in `pliny-doc` with no window. That covers typing, Enter, Backspace, Delete, selections and inline formatting in lists, quotes, headings, tables, code and footnotes. In ordinary drafts we know of no edit that loses words or breaks undo. The bugs that are left are on the list of known bugs.
 
-- Enter, Backspace and Tab in nested lists, quotes and headings
-- bold across three paragraphs where one is already partly bold
-- typing at both ends of bold text, a link and inline code
-- spaces at the end of bold text
-- finishing `**word**`, then undoing it
-- editing one table cell, and adding a column
-- pasting formatted text into the middle of a list
-- a selection that crosses two sections
+The test never covered starting a heading, list or quote with symbols hidden, and all of it ran from the command line. Milestone 1 adds both the commands and a window, and the maintainer's own writing gives the final answer.
 
-**Passes if** every script passes, and so does every command at every place in a fixed set of ordinary drafts, over every selection, and one after another. No failure loses or changes words, and undo always gives back the exact text. Each failure is a bug, so it's fixed or goes on a [list of known bugs](../crates/pliny-cli/tests/known-bugs.txt) that the maintainer accepts. Random commands help find more bugs, but there's no failure rate to meet. Changes that a word processor or markdown editor would make by itself aren't failures, and neither is a misspelled word that autocorrect fixes while it's on.
+**If it fails** because special cases keep getting in the writer's way, we stop and decide whether faded mode becomes the default.
 
-**If it fails** because special cases keep multiplying, we stop and decide whether faded mode becomes the default, with typing saved exactly as typed.
-
-**Also measure** parsing, commands and undo on 150,000 words, both as one file and as 40 sections. These measurements stay on as the first speed checks.
+What the test left out moves to the milestones. Tab in lists and pasting are in milestone 1. Table columns, formatting across sections, and speed on 150,000 words are in milestone 5.
 
 ### 2. Layout: our own, or GPUI Kit's `editor_host`?
 
@@ -90,7 +83,7 @@ The typing and input method measurements become the self-test that runs on a rea
 
 ### 3. iPhone: does the core's interface suit Apple's text view?
 
-Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draft and a 50,000-word one, in faded mode with one comment. Try autocorrect, predictive text, Japanese input, dictation, undo, and tapping right after a fast scroll. Open the draft from iCloud Drive, edit it on the Mac while the phone has it open, and see what the phone is told.
+Put Apple's text view over `pliny-doc` on a real iPhone, with a 10,000-word draft and a 50,000-word one, in faded mode with one comment. Write a few paragraphs and a list from nothing. Try autocorrect, predictive text, Japanese input, dictation, undo, and tapping right after a fast scroll. Open the draft from iCloud Drive, edit it on the Mac while the phone has it open, and see what the phone is told.
 
 **Passes if** the phone and the core always hold the same text, the comment stays on its passage, and neither device's edits disappear.
 
@@ -104,21 +97,35 @@ Milestones 1 to 3 are on the Mac, milestone 4 is the iPhone app, milestone 5 ret
 
 ### Milestone 1: a window you can write in
 
-- tabs, opening files, and restoring tabs after a restart
-- hidden and faded modes with the shortcut to switch
-- headings, bold, italic, strikethrough, inline code
-- autosave, recovery after a crash, and changes made by other apps
-- light and dark themes and the accent color, all from tokens
-- the self-test and speed checks, moved from the layout test's window to the real app
+The basics come first, in `pliny-doc`:
 
-**Done when** a real post can be opened, edited and saved, only the edited words change in the file, and killing the app mid-sentence loses at most two seconds.
+1. a simpler check, so that new editing behavior is written once
+2. headings, lists and quotes, by command and by typing `# `, `- `, `1. ` or `> `
+3. Enter in faded mode that starts a real paragraph, because the phone uses that mode
+4. Tab that indents the first line of a paragraph, moves list items in and out, and never turns a paragraph into code
+5. pasting markdown and plain text
+
+Saving is in `pliny-core`, so it can overlap with those:
+
+6. opening files, autosave, recovery after a crash, and changes made by other apps
+
+Then the window, in the layout that the layout test chose:
+
+7. one draft that opens, saves and recovers, with the commands above, cut, copy and paste, and the shortcut to switch modes
+8. tabs, and restoring them after a restart
+9. light and dark themes and the accent color, all from tokens
+10. the self-test and speed checks, moved from the layout test's window to the real app
+
+The maintainer starts writing in it at step 7. What gets in the way there comes before steps 8 to 10.
+
+**Done when** the maintainer has written a real post in it from an empty file to the finished draft, and killing the app mid-sentence loses at most two seconds.
 
 ### Milestone 2: everything a draft needs
 
-- lists, quotes, links, images, footnotes, scene breaks, code blocks
-- tables that display properly, edited as source for now
+- links, images, footnotes, scene breaks, code blocks and tasks, by command or by typing
+- tables that display properly, with cells you can edit
 - the Properties strip, and source blocks for anything Pliny doesn't understand
-- the selection bar, right-click menu and shortcuts like `# ` and `- `
+- the selection bar and right-click menu
 - spellcheck, smart quotes and text replacement
 - pasting from Word, Google Docs and web pages
 - find and replace
@@ -155,6 +162,8 @@ There's no Pliny sync. The cloud folder carries drafts between devices. If both 
 
 - pieces made of sections: reorder, split, merge
 - table editing: move between cells, add and remove rows and columns
+- bold, italic, strikethrough and inline code over a selection that crosses sections
+- speed on 150,000 words. One file that long takes about 20 ms a letter in `pliny-doc` alone, over the 16 ms limit
 - focus mode
 - word targets
 
@@ -205,11 +214,12 @@ Import and export with the PDF preview, idea capture and brainstorming on the iP
 
 | Risk | What we do about it |
 | --- | --- |
-| Hidden markdown needs endless special cases | The editing test, with a fallback if it fails |
+| Hidden markdown needs endless special cases | The maintainer writes in it from milestone 1, with faded mode as the fallback |
+| Rare cases take the time that everyday writing needs | Known bugs wait until someone hits them while writing |
 | GPUI changes break us, or GPUI Kit holds back an upgrade | Pinned versions, both kept out of the core |
 | GPUI is poor on Linux | v1 doesn't need Linux. We try a real Linux machine before any Linux work starts |
 | We rebuild a lot that system text views give for free | Milestone 2 covers only what daily writing needs |
-| A change breaks something nobody notices | Test scripts and random edits on every change, from the editing test onward |
+| A change breaks something nobody notices | Test scripts and random edits on every change |
 | The phone forces changes to the core | The iPhone test, before the desktop app depends on it. After that, the Swift interface is tested on every change |
 | Edits on two devices collide, before sessions exist to sort them out | Pliny keeps both versions and asks. The iPhone test tries this with iCloud Drive |
 | 0.5 keeps growing and the tutor never starts | The milestones are the whole list. New ideas wait until after the tutor |
