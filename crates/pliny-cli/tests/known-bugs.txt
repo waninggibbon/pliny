@@ -520,7 +520,7 @@ In faded mode, italic turned on at the start of a line inside other italic isn't
 [^1]:*a
 x⟦⟧*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *a ~a~⟦⟧~*
 > view.faded
@@ -528,7 +528,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 > edit.type " "
 *a ~a~ ⟦⟧~*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 ||a
 -|-
@@ -542,7 +542,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 -|-
 *a ⟦⟧*|
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *や⟦⟧**。*
 > view.faded
@@ -550,7 +550,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 > edit.type " "
 *や ⟦⟧**。*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *a
 ~a~⟦⟧~*
@@ -561,7 +561,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 *a
 ~a~ ⟦⟧~*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *a⟦⟧*|a
 -|-
@@ -572,7 +572,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 *a ⟦⟧*|a
 -|-
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 |a
 |-
@@ -586,7 +586,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 |-
 *a ⟦⟧*|
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 ||a
 -|-
@@ -600,7 +600,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 -|-
 ~~a ⟦⟧~~|
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *a *⟦⟧*a*a
 > view.faded
@@ -608,7 +608,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 > edit.type " "
 *a * ⟦⟧*a*a
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *a⟦⟧**👍🏽*
 > view.faded
@@ -616,7 +616,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 > edit.type " "
 *a ⟦⟧**👍🏽*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *や*⟦⟧*。*
 > view.faded
@@ -624,7 +624,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 > edit.type " "
 *や* ⟦⟧*。*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 |a
 |-
@@ -638,7 +638,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 |-
 ~~a ⟦⟧~~|
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 ~~a⟦⟧~~|a
 -|-
@@ -649,7 +649,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 ~~a ⟦⟧~~|a
 -|-
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *~⟦⟧~a~*
 > view.faded
@@ -657,7 +657,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 > edit.type " "
 *~ ⟦⟧~a~*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *~⟦⟧~a~
 ~*
@@ -668,7 +668,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 *~ ⟦⟧~a~
 ~*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *~⟦⟧~a~ ~*
 > view.faded
@@ -676,7 +676,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 > edit.type " "
 *~ ⟦⟧~a~ ~*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 ⟦⟧*,*
 > view.faded
@@ -684,7 +684,7 @@ In faded mode, a space typed before closing symbols stays inside them if other s
 > edit.type "**word** …"
 **word** ⟦⟧*,*
 ⟨script⟩
-In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge follow, and the formatting ends. The space should go outside.
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
 
 *」⟦⟧*
 > view.faded
@@ -746,3 +746,678 @@ In faded mode, Enter in a quote or footnote inside or beside a list gives the ne
 -
   > ⟨U+0020⟩
   > ⟦⟧a
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+- [1]:⟦a
+⟧
+> edit.backspace
+- \[1]:⟦⟧
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+- [1]:a⟦
+⟧
+> edit.backspace
+- \[1]:a⟦⟧
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+[^1]:[a]:⟦a
+⟧
+> edit.backspace
+[^1]:\[a]:⟦⟧
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+[^1]:[a]:a⟦
+⟧
+> edit.backspace
+[^1]:\[a]:a⟦⟧
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+- [1]⟦:
+⟧:a
+> edit.backspace
+- [1]⟦⟧\:a
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+- [⟦:
+⟧]:a
+> edit.backspace
+- \[⟦⟧]:a
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+-⟦ [1]:a
+[2]:⟧ .
+> edit.backspace
+- ⟦⟧\.
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+- ⟦[1]:
+⟧[2]:a
+> edit.backspace
+- ⟦⟧\[2]:a
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+- [2]:⟦a
+⟧
+> edit.backspace
+- \[2]:⟦⟧
+⟨script⟩
+A deletion that leaves part of a definition in a list item or footnote puts a backslash in it. Nothing that's left should get symbols.
+
+- [2]:a⟦
+⟧
+> edit.backspace
+- \[2]:a⟦⟧
+⟨script⟩
+A deletion from one list item to the start of a definition in the next one makes text of that definition, and of the links that use it. It should stay a definition.
+
+-⟦ [1]:a
+-⟧ [2]:a
+> edit.backspace
+- ⟦⟧\[2\]\:a
+⟨script⟩
+A deletion from one list item to the start of a definition in the next one makes text of that definition, and of the links that use it. It should stay a definition.
+
+- ⟦[1]:a
+-⟧ [2]:a
+> edit.backspace
+- ⟦⟧ \[2\]\:a
+⟨script⟩
+A deletion from one list item to the start of a definition in the next one makes text of that definition, and of the links that use it. It should stay a definition.
+
+- ⟦[1]:a
+⟧- [2]:a
+> edit.backspace
+- ⟦⟧\- [2]:a
+⟨script⟩
+Backspace at the start of a quote makes text of a link whose label or address goes on in the quote's next line. It should stay a link.
+
+>⟦⟧[a][aaa aaa
+>aaaaaa]
+
+[aaa aaa aaaaaa]:a
+> edit.backspace
+⟦⟧a
+
+[aaa aaa aaaaaa]:a
+⟨script⟩
+Backspace at the start of a quote makes text of a link whose label or address goes on in the quote's next line. It should stay a link.
+
+> ⟦⟧Ask [this](a.md
+> "title") now.
+> edit.backspace
+⟦⟧Ask this now.
+⟨script⟩
+Typing over a definition and the space after its item's marker leaves the text in the item. The check should accept that.
+
+[1]
+
+-⟦ [1]:a
+⟧
+> edit.type "x"
+[1]
+
+- x⟦⟧
+⟨script⟩
+Typing over a definition and the space after its item's marker leaves the text in the item. The check should accept that.
+
+[2]
+
+-⟦ [2]:a
+⟧
+> edit.type "x"
+[2]
+
+- x⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [⟦⟧^1]:[a]:a
+> edit.line_break
+ [
+ ⟦⟧^1]:[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [⟦⟧^1]:[a]:a
+> edit.new_line
+ [
+ ⟦⟧^1]:[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ -⟦⟧ [1]:a
+> edit.line_break
+ -
+ ⟦⟧ [1]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ -⟦⟧ [1]:a
+> edit.new_line
+ -
+ ⟦⟧ [1]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+⟦⟧ a
+> edit.line_break
+- [1]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+⟦⟧ a
+> edit.new_line
+- [1]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+ ⟦⟧[
+> edit.line_break
+- [1]:
+⟨U+0020⟩
+ ⟦⟧[
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+ ⟦⟧[
+> edit.new_line
+- [1]:
+⟨U+0020⟩
+ ⟦⟧[
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+⟦⟧ [
+> edit.line_break
+- [1]:
+⟨U+0020⟩
+ ⟦⟧[
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+⟦⟧ [
+> edit.new_line
+- [1]:
+⟨U+0020⟩
+ ⟦⟧[
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+ ⟦⟧a
+> edit.line_break
+- [1]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+ ⟦⟧a
+> edit.new_line
+- [1]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+[^1]:[a]:
+⟦⟧ a
+> edit.line_break
+[^1]:[a]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+[^1]:[a]:
+⟦⟧ a
+> edit.new_line
+[^1]:[a]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - [1]:a⟦⟧
+> edit.line_break
+ - [1]:a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - [1]:a⟦⟧
+> edit.new_line
+ - [1]:a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - [2]:a⟦⟧
+> edit.line_break
+ - [2]:a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - [2]:a⟦⟧
+> edit.new_line
+ - [2]:a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1]:[a]:a⟦⟧
+> edit.line_break
+ [^1]:[a]:a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1]:[a]:a⟦⟧
+> edit.new_line
+ [^1]:[a]:a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+ a⟦⟧
+> edit.line_break
+- [1]:
+ a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+ a⟦⟧
+> edit.new_line
+- [1]:
+ a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [2]:
+ a⟦⟧
+> edit.line_break
+- [2]:
+ a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [2]:
+ a⟦⟧
+> edit.new_line
+- [2]:
+ a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+[^1]:[a]:
+ a⟦⟧
+> edit.line_break
+[^1]:[a]:
+ a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+[^1]:[a]:
+ a⟦⟧
+> edit.new_line
+[^1]:[a]:
+ a
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+[^1]:[a]:
+ ⟦⟧a
+> edit.line_break
+[^1]:[a]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+[^1]:[a]:
+ ⟦⟧a
+> edit.new_line
+[^1]:[a]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^⟦⟧1]:[a]:a
+> edit.line_break
+ [^
+ ⟦⟧1]:[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^⟦⟧1]:[a]:a
+> edit.new_line
+ [^
+ ⟦⟧1]:[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - ⟦⟧[1]:a
+> edit.line_break
+ -⟨U+0020⟩
+ ⟦⟧[1]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - ⟦⟧[1]:a
+> edit.new_line
+ -⟨U+0020⟩
+ ⟦⟧[1]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:a
+ [2]⟦⟧:a
+> edit.line_break
+- [1]:a
+ [2]
+ ⟦⟧:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:a
+ [2]⟦⟧:a
+> edit.new_line
+- [1]:a
+ [2]
+ ⟦⟧:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [2]:
+⟦⟧ a
+> edit.line_break
+- [2]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [2]:
+⟦⟧ a
+> edit.new_line
+- [2]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [2]:
+ ⟦⟧a
+> edit.line_break
+- [2]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [2]:
+ ⟦⟧a
+> edit.new_line
+- [2]:
+⟨U+0020⟩
+ ⟦⟧a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1⟦⟧]:[a]:a
+> edit.line_break
+ [^1
+ ⟦⟧]:[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1⟦⟧]:[a]:a
+> edit.new_line
+ [^1
+ ⟦⟧]:[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - [1]⟦⟧:a
+> edit.line_break
+ - [1]
+ ⟦⟧:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - [1]⟦⟧:a
+> edit.new_line
+ - [1]
+ ⟦⟧:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+ [⟦⟧
+> edit.line_break
+- [1]:
+ [
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+- [1]:
+ [⟦⟧
+> edit.new_line
+- [1]:
+ [
+⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1]⟦⟧:[a]:a
+> edit.line_break
+ [^1]
+ ⟦⟧:[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1]⟦⟧:[a]:a
+> edit.new_line
+ [^1]
+ ⟦⟧:[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ -⟦⟧ [2]:a
+> edit.line_break
+ -
+ ⟦⟧ [2]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ -⟦⟧ [2]:a
+> edit.new_line
+ -
+ ⟦⟧ [2]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1]:⟦⟧[a]:a
+> edit.line_break
+ [^1]:
+ ⟦⟧[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1]:⟦⟧[a]:a
+> edit.new_line
+ [^1]:
+ ⟦⟧[a]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - ⟦⟧[2]:a
+> edit.line_break
+ -⟨U+0020⟩
+ ⟦⟧[2]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - ⟦⟧[2]:a
+> edit.new_line
+ -⟨U+0020⟩
+ ⟦⟧[2]:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - [2]⟦⟧:a
+> edit.line_break
+ - [2]
+ ⟦⟧:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ - [2]⟦⟧:a
+> edit.new_line
+ - [2]
+ ⟦⟧:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1]:[a]⟦⟧:a
+> edit.line_break
+ [^1]:[a]
+ ⟦⟧:a
+⟨script⟩
+Enter or Shift+Enter in a definition in a list item or footnote also adds or moves spaces. It should only add a line break.
+
+ [^1]:[a]⟦⟧:a
+> edit.new_line
+ [^1]:[a]
+ ⟦⟧:a
+⟨script⟩
+The first letter typed in bold right below a definition in a list item gets a blank line above it. It doesn't need one.
+
+- [1]:a
+⟨U+0020⟩⟦⟧
+> format.bold
+- [1]:a
+⟨U+0020⟩⟦⟧
+> edit.type "x"
+- [1]:a
+
+ **x⟦⟧**
+⟨script⟩
+An edit in the marker of a footnote that starts with a definition makes code without fences of the paragraphs below it. They should stay text.
+
+a[^1]
+
+[^⟦⟧1]: [one]: a.md
+
+    More.
+> edit.backspace
+a[^1]
+
+[⟦⟧1]: [one]: a.md
+
+    More.
+⟨script⟩
+A deletion that takes one of two definitions with the same label gives its links the other one's address. The check should accept that.
+
+Have [it][TEA].
+
+[one]⟦: b.md
+
+[⟧Tea]: c.md
+[TEA]: d.md
+> edit.backspace
+Have [it][TEA].
+
+[one]⟦⟧Tea]: c.md
+
+[TEA]: d.md
+⟨script⟩
+Deleting a definition that an image uses makes text of the image. The check should accept that.
+
+see ![this] now.⟦
+
+[this]: a.png⟧
+> edit.backspace
+see ![this] now.⟦⟧
+⟨script⟩
+Enter above a line of only an HTML tag puts the cursor right above it, and what's typed there joins it. It should start a paragraph of its own.
+
+text⟦⟧
+<br>
+more
+> edit.new_line
+text
+⟦⟧
+<br>
+more
+⟨script⟩
+Backspace on a letter typed right before raw HTML leaves a blank line in the HTML. It should give back what was there.
+
+⟦⟧<div>
+tea
+</div>
+> edit.type "x"
+x⟦⟧<div>
+tea
+</div>
+> edit.backspace
+⟦⟧<div>
+tea
+
+</div>
+⟨script⟩
+Delete at the end of an empty code block in a quote takes the block away if it has no closing fence and a blank line follows. Only the line break should go.
+
+> ~~~⟦⟧
+
+b
+> edit.delete
+>⟦⟧
+b
+⟨script⟩
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
+
+***b**, *c*⟦⟧*a
+> view.faded
+***b**, *c*⟦⟧*a
+> edit.type " "
+***b**, *c* ⟦⟧*a
+⟨script⟩
+In faded mode, a space typed before closing symbols stays inside them if other symbols or a table edge are beside them, and the formatting ends. The space should go outside.
+
+~~雨~⟦⟧~~夜~~
+> view.faded
+~~雨~⟦⟧~~夜~~
+> edit.type " "
+~~雨~ ⟦⟧~~夜~~

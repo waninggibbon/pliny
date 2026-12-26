@@ -1050,7 +1050,7 @@ mod tests {
         let known_bugs = KnownBugs::read(Path::new(KNOWN_BUGS)).unwrap();
         let report = run(&drafts(), Extent::Part, &known_bugs, threads).unwrap();
         assert!(!report.has_failures(), "{report}\n\n{}", report.scripts());
-        assert_eq!(report.known, 59, "known bugs hit more or fewer places");
+        assert_eq!(report.known, 241, "known bugs hit more or fewer places");
     }
 
     #[test]

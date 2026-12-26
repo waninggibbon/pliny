@@ -320,10 +320,17 @@ None of them loses words or breaks undo. In ordinary drafts:
 - Enter in front of raw HTML, such as `one⟦⟧<b>`, only gives a line break if there's more text after the tag. After a selection that takes part of some raw HTML, the rest of it can turn into formatted text.
 - Beside a space written as `&#32;`, Enter can give one blank line too many or too few.
 - Text typed under a nested item that's indented with a tab can end up in the nested item.
+- In a list item or footnote, deleting part of a link definition, or up to the start of another one, can put backslashes in what's left, so links that use it break. Enter in a definition there can add spaces.
+- Editing the marker of a footnote that starts with a definition can turn the paragraphs below it into code.
 - In a table row with more cells than the header, an edit can move text to another cell.
 - Next to loose `*` characters, a deletion can change the formatting of a space or letter beside it.
 - Spaces typed at the start of text in a quote can turn it into code without fences.
 - In faded mode, a space typed right before closing symbols can end the formatting, a format turned on inside a raw HTML tag is lost, and Enter in a quote inside a list can give the new line the wrong symbols.
+
+The check accepts two more, so they aren't in the file:
+
+- Deleting all of a definition's address makes text of the definition as soon as you type a new one, and its links break. In `[this]: ab⟦⟧`, that's Backspace twice and then a letter.
+- Enter on the last line of raw HTML before its closing tag, such as after `hi` in `<div>`, `hi` and `</div>`, gives a line that's outside the HTML once you type in it.
 
 A few entries are places where the check asks for too much, and say so. Drafts of random symbols can still go wrong in ways that aren't listed.
 
