@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, ops::Range};
+use std::{collections::BTreeSet, iter, ops::Range};
 
 use crate::{
     Container, ContainerKind, ViewMode,
@@ -1282,7 +1282,7 @@ impl Section {
                 .checked_sub(1)
                 .and_then(|line_break| breaks.get(line_break));
             let atom = line_break.and_then(|line_break| plan.wanted.atoms.get(*line_break));
-            if let Some(piece) = piece.filter(|piece| piece.is_changed && is_plain) {
+            if let Some(piece) = piece.filter(|_| is_plain && is_changed(piece)) {
                 // Indentation isn't part of the line break.
                 let prefix = self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
                 let quotes = prefix.trim_end_matches(' ').len();
@@ -1718,14 +1718,50 @@ impl Section {
         end.saturating_sub(line)
     }
 
+    /// The fence of some code, if it has one.
+    pub fn fence(&self, block: &Block) -> Option<Fence> {
+        let start = block.source.start + self.prefix_length(block);
+        let start = markdown::skip_spaces(&self.text, start);
+        let mut lead = self.text.get(start..block.content.start)?.chars();
+        let mark = lead.next().filter(|mark| matches!(mark, '`' | '~'))?;
+        let line = self.text.get(start..)?;
+        let close = self.text.get(block.content.end..block.source.end)?;
+        let close = close.find(mark).map(|close| block.content.end + close);
+        matches!(block.kind, BlockKind::Code { .. }).then(|| Fence {
+            start,
+            mark,
+            length: line.len() - line.trim_start_matches(mark).len(),
+            close,
+        })
+    }
+
     /// The same markdown with fences around the code in some blocks that has only indentation, and
-    /// where each place is in it. Returns `None` if there is no such code.
-    pub fn with_fences(&self, blocks: Range<usize>) -> Option<(Self, impl Fn(usize) -> usize)> {
+    /// where each place is in it. If `closes_open` is set, code without a closing fence gets that
+    /// too. Returns `None` if there is no such code.
+    pub fn with_fences(
+        &self,
+        blocks: Range<usize>,
+        closes_open: bool,
+    ) -> Option<(Self, impl Fn(usize) -> usize)> {
         let mut text = String::new();
         let mut end = 0;
         let mut places = vec![(0, 0)];
         for index in blocks {
             let block = self.blocks.get(index)?;
+            let open = self
+                .fence(block)
+                .filter(|fence| closes_open && fence.close.is_none());
+            if let Some(open) = open {
+                text.push_str(self.text.get(end..block.source.end)?);
+                end = block.source.end;
+                places.push((end, text.len()));
+                text.push_str(self.line_ending_beside(index));
+                text.push_str(&self.prefix(&block.containers, |_| Marker::Old, Symbols::Plain));
+                text.push_str(self.fence_indentation(block));
+                text.extend(iter::repeat_n(open.mark, open.length));
+                places.push((end + 1, text.len() + 1));
+                continue;
+            }
             if !self.is_indented_code(block) {
                 continue;
             }
@@ -1867,6 +1903,15 @@ impl Section {
             None => prefix.push_str(&" ".repeat(column.saturating_sub(width))),
         }
     }
+}
+
+/// Where the fences of some code are, and what they're made of.
+pub(crate) struct Fence {
+    pub start: usize,
+    pub mark: char,
+    pub length: usize,
+    /// Where the closing one starts, if there is one.
+    pub close: Option<usize>,
 }
 
 /// What's needed to split a block where an edit leaves an empty line, or adds a line break.

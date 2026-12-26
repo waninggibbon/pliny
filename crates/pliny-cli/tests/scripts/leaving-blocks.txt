@@ -388,3 +388,30 @@ Backspace at the start of an item nested in a quote
 >
 >     three
 >   - four
+⟨script⟩
+Backspace at the start of an item with a paragraph of two lines below
+
+- ⟦⟧one
+
+  two
+  three
+> edit.backspace
+⟦⟧one
+
+two
+three
+⟨script⟩
+Backspace at the start of an item with code below that has no closing fence
+
+- ⟦⟧one
+  ```
+  two
+
+three
+> edit.backspace
+⟦⟧one
+  ```
+  two
+
+  ```
+three

@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     Change, Container, ContainerKind, ViewMode,
-    blocks::{Frame, Plan, Symbols, can_join, footnotes, has_marker, is_cell, table_in},
+    blocks::{Fence, Frame, Plan, Symbols, can_join, footnotes, has_marker, is_cell, table_in},
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, RunKind, Shown, Span},
     symbols::{self, Loss},
@@ -336,7 +336,8 @@ impl Section {
         formats: Option<Formats>,
     ) -> Replacement {
         let mode = ViewMode::Hidden;
-        let with_fences = self.after_fencing(self.blocks_in(&range), &range, |section, range| {
+        let fenced = self.with_fences(self.blocks_in(&range), false);
+        let with_fences = self.after_fencing(fenced, &range, |section, range| {
             Some(section.replace(range.clone(), typed, mode, formats))
         });
         if let Some(replacement) = with_fences {
@@ -404,15 +405,14 @@ impl Section {
         }
     }
 
-    /// Puts fences around the code in some blocks that has only indentation, and then edits that.
-    /// Returns `None` if there is no such code.
+    /// Edits the same markdown with more fences, from [`Section::with_fences`].
     fn after_fencing(
         &self,
-        blocks: Range<usize>,
+        fenced: Option<(Self, impl Fn(usize) -> usize)>,
         range: &Range<usize>,
         edit: impl Fn(&Self, &Range<usize>) -> Option<Replacement>,
     ) -> Option<Replacement> {
-        let (fenced, place) = self.with_fences(blocks)?;
+        let (fenced, place) = fenced?;
         let replacement = edit(&fenced, &(place(range.start)..place(range.end)))?;
         if replacement.edits.is_empty() {
             let is_before = replacement.cursor <= place(range.start);
@@ -733,23 +733,17 @@ impl Section {
     /// The same change with a longer fence around some code, if a line that it leaves in the code
     /// would close that.
     fn with_longer_fence(&self, index: usize, mut replacement: Replacement) -> Replacement {
-        let fences = self.blocks.get(index).and_then(|block| {
-            let start = block.source.start + self.prefix_length(block);
-            let start = markdown::skip_spaces(&self.text, start);
-            let lead = self.text.get(start..block.content.start)?;
-            let mark = lead
-                .chars()
-                .next()
-                .filter(|mark| matches!(mark, '`' | '~'))?;
-            let close = self.text.get(block.content.end..block.source.end)?;
-            let close = close.find(mark).map(|close| block.content.end + close);
-            matches!(block.kind, BlockKind::Code { .. }).then_some((block, mark, start, close))
-        });
-        let Some((block, mark, start, close)) = fences else {
+        let block = self.blocks.get(index);
+        let Some((block, fence)) = block.and_then(|block| Some((block, self.fence(block)?))) else {
             return replacement;
         };
+        let Fence {
+            start,
+            mark,
+            length,
+            close,
+        } = fence;
         let run_length = |text: &str| text.len() - text.trim_start_matches(mark).len();
-        let length = run_length(self.text.get(start..).unwrap_or(""));
         let after = self.with_edits(&replacement.edits);
         let below = self.text.len() - block.content.end;
         let end = after.text.len().saturating_sub(below);
@@ -1013,17 +1007,18 @@ impl Section {
         if exact.is_some() || !is_hidden {
             return exact.or_else(|| write(&mut as_planned, Leeway::Symbols));
         }
-        let nearby =
-            plan.region.start..(self.next_shown(plan.region.end) + 1).min(self.blocks.len());
-        let with_fences = self.after_fencing(nearby, range, |section, range| {
-            let plan = &plan_for(section, range)?;
-            let mut way = Way {
-                plan,
-                formats,
-                frames: section.frames(plan, is_hidden),
-            };
-            section.write_way(&mut way, Leeway::None, range, typed, mode)
-        });
+        let nearby = plan.region.start.saturating_sub(1)
+            ..(self.next_shown(plan.region.end) + 1).min(self.blocks.len());
+        let with_fences =
+            self.after_fencing(self.with_fences(nearby, true), range, |section, range| {
+                let plan = &plan_for(section, range)?;
+                let mut way = Way {
+                    plan,
+                    formats,
+                    frames: section.frames(plan, is_hidden),
+                };
+                section.write_way(&mut way, Leeway::None, range, typed, mode)
+            });
         if with_fences.is_some() {
             return with_fences;
         }

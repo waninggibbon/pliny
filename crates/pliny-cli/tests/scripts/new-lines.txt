@@ -1166,3 +1166,19 @@ Enter at the start of the second paragraph of a list item, with spaces on the li
 - one
  ⟨U+0020⟩
 - ⟦⟧two
+⟨script⟩
+Enter below code in a list item that has no closing fence
+
+- one
+  ```
+  two
+⟦⟧three
+> edit.new_line
+- one
+  ```
+  two
+  ```
+
+
+
+⟦⟧three
