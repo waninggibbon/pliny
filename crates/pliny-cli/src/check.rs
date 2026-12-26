@@ -444,10 +444,14 @@ impl Edit<'_> {
             let edited = above.len()..=below_start;
             let is_typed = |index: usize| edited.contains(&index) && index != below_start;
             let wanted = [above, typed.clone(), below].concat();
-            result = match_letters(&wanted, &after, &edited, compared).map(|pairs| {
+            let letters_above = after.iter().filter(|letter| letter.source < self.cursor);
+            let is_cursor_right =
+                compared == Compared::WordsAndMore || letters_above.count() == below_start;
+            result = match_letters(&wanted, &after, &edited, compared).and_then(|pairs| {
+                ensure!(is_cursor_right, "the cursor isn't right after the edit");
                 let pairs = pairs.into_iter().enumerate();
                 let kept = pairs.filter(|(index, _)| !is_typed(*index));
-                kept.map(|(_, pair)| pair).collect()
+                Ok(kept.map(|(_, pair)| pair).collect())
             });
             if result.is_ok() {
                 break;
@@ -718,6 +722,17 @@ mod tests {
 
         assert!(result.is_err());
         Ok(())
+    }
+
+    #[test]
+    fn it_notices_a_cursor_in_the_wrong_place() {
+        let scripts = [
+            "one ⟦⟧two\n> edit.type \"x\"\none ⟦⟧xtwo",
+            "one ⟦⟧two\n> edit.type \"x\"\none xt⟦⟧wo",
+            "one ⟦two⟧ three\n> edit.type \"x\"\none ⟦⟧x three",
+        ];
+        check_all(ViewMode::Hidden, &scripts, Some("the cursor isn't"));
+        check_all(ViewMode::Faded, &scripts, Some("the cursor isn't"));
     }
 
     #[test]
