@@ -357,7 +357,7 @@ pub fn indentation(text: &str, block: &ViewBlock) -> usize {
 }
 
 /// How many columns the start of a line has. A tab goes to the next multiple of four.
-fn width(line: &str) -> usize {
+pub fn width(line: &str) -> usize {
     line.chars().fold(0_usize, |width, character| {
         let next = width.saturating_add(1);
         if character == '\t' {

@@ -1297,3 +1297,47 @@ Enter at the end of a line of code, above the line that closes it
 
 ⟦⟧
 
+⟨script⟩
+A space at the start of a line of code in a quote
+
+> ```
+> one
+>⟦⟧
+> ```
+> edit.type " "
+> ```
+> one
+> ⟨U+0020⟩⟦⟧
+> ```
+⟨script⟩
+A space before some code in a quote that has no space after its marker
+
+>```
+>⟦⟧one
+>```
+> edit.type " "
+>```
+> ⟨U+0020⟩⟦⟧one
+>```
+⟨script⟩
+A space on an empty line of code in a list item that isn't indented
+
+- ```
+  one
+⟦⟧
+  two
+  ```
+> edit.type " "
+- ```
+  one
+  ⟨U+0020⟩⟦⟧
+  two
+  ```
+⟨script⟩
+Text after a space on an empty line right below the text of a list item
+
+- one
+  ⟨U+0020⟩⟦⟧
+> edit.type "x"
+- one
+   x⟦⟧

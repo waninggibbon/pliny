@@ -818,6 +818,9 @@ impl Section {
         {
             range = line_end..range.end.max(line_end);
             text = [indentation, text].concat();
+        } else if text.starts_with([' ', '\t']) && self.is_after_quote_marker(range.start) {
+            // The first space after the marker is part of it.
+            text.insert(0, ' ');
         }
         let cursor = range.start + text.len();
         let is_fenced = |block: &&Block| {
@@ -874,6 +877,15 @@ impl Section {
                 .extend(close.map(|close| (close..close, more)));
         }
         replacement
+    }
+
+    fn is_after_quote_marker(&self, offset: usize) -> bool {
+        let marker = offset.checked_sub(1).filter(|marker| {
+            let character = self.text.get(*marker..offset);
+            character == Some(">")
+        });
+        let span = marker.and_then(|marker| self.span_at(marker));
+        span.is_some_and(|span| span.shown == Shown::Symbol)
     }
 
     /// Where an empty line of code ends, and what it needs there before any text, if it doesn't have

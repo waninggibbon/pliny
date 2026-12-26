@@ -1229,7 +1229,13 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
     let is_right = if removed.is_empty() {
         let places = edit.places();
         let best: Vec<usize> = places.iter().copied().filter(keeps_block).collect();
-        if best.is_empty() && !edit.typed.is_empty() {
+        // A space on an empty line that isn't indented enough for the code doesn't show.
+        let shows_typed = |place: &usize| {
+            let typed = Screen::of_text(&replaced(&before.text, &(*place..*place), edit.typed));
+            typed.is_ok_and(|typed| has_typed(&typed, edit.typed))
+        };
+        let is_lost = edit.typed.trim().is_empty() && !best.iter().any(shows_typed);
+        if (best.is_empty() || is_lost) && !edit.typed.is_empty() {
             // Code with no line for the text to go on gets one, and an empty line in the middle can
             // have less indentation than code needs.
             let is_lead = |text: &str| {
@@ -1242,10 +1248,15 @@ fn check_source(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
                 let (above, below) = before.text.split_at_checked(*place).unwrap_or_default();
                 let new = after.text.strip_prefix(above);
                 let new = new.and_then(|new| new.strip_suffix(below));
-                let typed = new.and_then(|new| new.split_once(edit.typed));
+                let end = state
+                    .cursor
+                    .and_then(|cursor| cursor.checked_sub(place.to_owned()));
+                let typed = new
+                    .zip(end)
+                    .and_then(|(new, end)| new.split_at_checked(end));
                 typed.is_some_and(|(lead, tail)| {
-                    let cursor = [above, lead, edit.typed].concat().len();
-                    is_lead(lead) && is_lead(tail) && state.cursor == Some(cursor)
+                    let lead = lead.strip_suffix(edit.typed);
+                    lead.is_some_and(is_lead) && is_lead(tail)
                 }) && has_typed(after, edit.typed)
                     && before.kinds().eq(after.kinds())
             };

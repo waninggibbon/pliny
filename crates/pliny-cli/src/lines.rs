@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, ops::Range};
 
 use pliny_doc::{BlockKind, Container, ContainerKind};
 
-use crate::screen::{Letter, LetterKind, Miss, Screen, holds_formatting, miss};
+use crate::screen::{self, Letter, LetterKind, Miss, Screen, holds_formatting, miss};
 
 /// One line on screen in hidden mode, and what the block it's in is.
 #[derive(Clone, Debug)]
@@ -927,10 +927,18 @@ impl Plan {
 
     /// The same with the indentation that each line has on screen now. It doesn't show, and how
     /// much a line needs depends on the list item it's in.
-    fn with_indentation(&self, actual: &[Line]) -> Self {
+    fn with_indentation(&self, after: &Screen, actual: &[Line]) -> Self {
         let mut plan = self.clone();
         let cursor = plan.cursor.0;
-        // Spaces on a blank line show only if that isn't in a list item.
+        // How far a line is indented without showing it, past what its list item needs.
+        let own_indentation = |line: &Line| {
+            let first = line.letters.iter().find(|letter| !letter.is_hidden)?;
+            let mut blocks = after.faded.blocks().iter();
+            let block = blocks.find(|block| block.source == line.block)?;
+            let above = after.text.get(..first.source.start)?;
+            let lead = above.rsplit(['\n', '\r']).next()?;
+            screen::width(lead).checked_sub(screen::indentation(&after.text, block))
+        };
         let old_blanks = groups(&self.lines, |planned| planned.line.is_blank());
         let new_blanks = groups(actual, Line::is_blank);
         let pairs = old_blanks.iter().zip(&new_blanks);
@@ -968,14 +976,20 @@ impl Plan {
             let spaces = |letters: &[Letter]| letters.iter().take_while(is_space).count();
             let hidden = |letters: &[Letter]| letters.iter().take_while(|it| it.is_hidden).count();
             let is_changed = self.changed.contains(&index);
+            let shown = spaces(letters);
+            // Spaces on an empty line show, and with text after them they're indentation.
+            let is_indentation = is_changed
+                && line.continues
+                && shown > hidden(letters)
+                && own_indentation(line).is_some_and(|own| own >= shown);
             // More text than a list item shows its indentation.
-            let old = if is_changed {
+            let old = if is_changed && !is_indentation {
                 hidden(letters)
             } else {
                 spaces(letters)
             };
             let new = hidden(&line.letters);
-            let is_same = spaces(letters) == spaces(&line.letters) || spaces(letters) > old;
+            let is_same = shown == spaces(&line.letters) || shown > old;
             // After a marker, the spaces can be what the writer typed.
             let is_left_out = new < old && is_changed;
             let is_first = line.has_marker() || index == 0;
@@ -1124,7 +1138,7 @@ impl Plan {
                     .for_each(|(_, less)| less.extend(all.clone()));
             }
         }
-        let indented = self.with_indentation(&lines);
+        let indented = self.with_indentation(after, &lines);
         let fits = ways.iter().filter_map(|(more, less)| {
             let (letters, near) = indented.letters(more, less)?;
             if letters.len() != after.letters.len() {
