@@ -71,7 +71,7 @@ Pliny first works out what the touched blocks should be after the edit: their ki
 
 Each is tried without blank lines first, then with one above or below what changed. Within the text, only the formatting around the edit is written again, or that of the whole block if that isn't enough. It gets `**`, `*`, `~~` and backticks, whatever was there before. Characters that the parser takes for symbols by mistake get a backslash.
 
-**If nothing gives the plan, formatting goes before words do.** Pliny first puts fences around any indented code beside the edit, because that moves without changing the list items near it. Then it tries again without the formatting and links in the blocks that change, and then lets those blocks become other kinds. In all of these no word is lost, no symbol shows and no other block changes. A deletion across blocks that still doesn't work is done in steps, first what's selected of code and raw source, then the rest without joining the first and last block. If that fails too, a deletion does nothing and says so, so the app can tell the writer. What you type always goes in.
+**If nothing gives the plan, formatting goes before words do.** Pliny first puts fences around any indented code beside the edit, because that moves without changing the list items near it, and closes any fence there that's still open. Then it tries again without the formatting and links in the blocks that change, and then lets those blocks become other kinds. In all of these no word is lost, no symbol shows and no other block changes. A deletion across blocks that still doesn't work is done in steps, first what's selected of code and raw source, then the rest without joining the first and last block. If that fails too, a deletion does nothing and says so, so the app can tell the writer. What you type always goes in.
 
 **Markdown can't express all formatting.** For example, `**"one"**two` isn't bold. A formatting command that hits such a limit changes nothing and says so, even if only one of several sections has the problem. Typing always goes in. If it can't have the right formatting, punctuation loses some first, then the typed text, and then as few other letters as possible. A space between two words keeps the formatting that both have, unless that would take symbols inside a word that are only there for the space. For example, bold on the last two words of `*one two* three` gives `*one* ***two* three**`.
 
@@ -97,7 +97,7 @@ Rules that hidden mode needs:
   - An empty item becomes an empty line. At the end of a list that's outside all the items that end there, because markdown can't have an empty line at the end of an item.
 - Backspace on an empty line in the middle of a quote or list item removes the line.
 - Text never joins code, frontmatter, a table, a scene break, raw HTML or a link definition. Backspace and Delete beside one remove blank lines for as long as both blocks stay what they are, and then do nothing.
-- Deleting a selection that crosses such a block removes the selected text on both sides and keeps the block's symbols. A block that's selected whole goes away. Code selected with its fences keeps them, because they aren't on screen.
+- Deleting a selection that crosses such a block removes the selected text on both sides and keeps the block's symbols. A block that's selected whole goes away. Code selected with its fences keeps them, because they aren't on screen. What a selection leaves of a line of raw HTML becomes text, with backslashes where it needs them.
 - Typing next to a scene break or a link definition adds a blank line if that's what keeps it from changing. So does deleting all the text of the first list item right under a paragraph, and that blank line stays when you type in the item again. Text typed at a scene break goes on a new line below it.
 - A link needs text other than spaces. Without any, the link goes away.
 - A heading with a line under it needs text in a list item with a check box. Without any, it becomes an empty item.
@@ -285,18 +285,20 @@ The check lets the screen differ from what the writer asked for only in these ca
 - **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest of it can turn into any kind of block, but its characters have to stay. The text and blocks around it have to stay as they are.
 - **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some. So can a space, if the only better way has more formatting that ends inside a word and starts again. Spaces at the start or end of some formatting can have it or not.
 
-**Some edits still go wrong.** On new drafts, 20 of 18,150 in prose (1 in 908), 17 of 28,350 in Japanese (1 in 1,668) and 306 of 17,100 in hard text (1 in 56) failed the check. The limit is 1 in 1,000, so Japanese meets it, prose is just short of it and hard text is far from it. `cargo xtask check` fails on 11 of its 1,200 drafts: one in prose and 10 in hard text. Every undo was exact.
+**Some edits still go wrong.** On new drafts, 9 of 5,250 in prose (1 in 583), 12 of 9,950 in Japanese (1 in 829) and 76 of 5,550 in hard text (1 in 73) failed the check. The limit is 1 in 1,000, so none of the three meets it yet. In hidden mode alone, ordinary drafts failed about once in 36,000 edits. `cargo xtask check` fails on 7 of its 1,200 drafts, all of them hard text. No undo gave back the wrong text.
 
 In ordinary drafts:
 
-- When a task without text has a quote below, Shift+Enter in the quote can take the text out of it.
-- A code block in a list item that has no closing fence ends at the first line that isn't indented, so an edit there can move text out of the code or into it.
+- After a selection that takes part of some raw HTML, what's typed next can end up in the HTML that's left, or change a block beside it.
+- Enter in front of raw HTML, such as `one⟦⟧<b>`, only gives a line break if there's more text on the next line. Markdown would make all of that raw HTML.
 - A bold or italic command is sometimes refused, or a letter beside the edit loses its formatting, when the text has loose `*` characters next to formatted text. This is almost only in Japanese, which has no spaces between words.
-- In a table whose rows have too few pipes, deleting a selection can put what's left in another cell or row.
+- A space between words that are bold, italic and struck through can lose some of that.
+- A code block without a closing fence in a list item or footnote ends at the first line that isn't indented, so an edit there can move text out of the code or into it.
+- Typing over a selection that starts in text and ends in code, a table or a list can put a space on the wrong side, or leave an empty line.
+- In a table whose rows have too few or too many cells, an edit can put text in another cell or row, or do nothing.
+- Shift+Enter on a line that only has spaces or symbols can add no line.
 - When a deletion takes the item around a numbered list, that list can join another one below, and the numbers there go on from it.
-- Typing a space over a selection that starts in text and ends in code or a table can put the space in the code or table.
-- On a line that only has spaces, the cursor can end up one space off after Enter or Backspace.
-- Now and then a blank line or a character code for a space is added that isn't needed.
+- Now and then a blank line is added that isn't needed.
 
 In hard text, also:
 
