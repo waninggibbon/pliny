@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context as _, Error, Result, anyhow, ensure};
 use pliny_doc::{
-    BlockKind, Command, Container, ContainerKind, Document, Outcome, Position, RunKind, Selection,
-    View, ViewBlock, ViewMode, Viewpoint,
+    BlockFormat, BlockKind, Command, Container, ContainerKind, Document, Formats, Outcome,
+    Position, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -75,7 +75,7 @@ pub fn check(
             }
             return Ok(());
         }
-        Command::Block(_) => return check_block_command(before, after),
+        Command::Block(format) => return check_block_command(*format, before, after),
         Command::Type(_)
         | Command::NewLine
         | Command::LineBreak
@@ -161,130 +161,333 @@ fn check_substitution(mode: ViewMode, typed: &Draft<'_>, after: &Draft<'_>) -> R
     Ok(())
 }
 
+/// What a block command or a typed symbol should do.
+struct Asked<'a> {
+    format: BlockFormat,
+    change: BlockChange,
+    /// The section with a typed symbol, and where it is there. It goes away.
+    symbol: Option<(usize, Range<usize>)>,
+    before: &'a Draft<'a>,
+    after: &'a Draft<'a>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockChange {
+    On,
+    Off,
+    /// All of the paragraphs with text have the format, but the selection has an empty one too.
+    OnOrOff,
+    /// Nothing but the symbol is on the first line of the paragraph, so the rest stays as it is.
+    OnlySymbol,
+}
+
 /// Turning a typed symbol into a heading, list or quote takes only that out of the text.
 fn check_started_block(typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
     let cursor = typed.selection.head;
     let old = view(typed, cursor.section, ViewMode::Hidden)?;
-    let (_, block) = block_at(&old, cursor.offset)?;
-    let symbol = block.source.start..cursor.offset;
-    for section in 0..typed.document.section_count() {
-        let is_here = section == cursor.section;
-        let gone = if is_here { symbol.clone() } else { 0..0 };
-        check_block_change(section, &gone, typed, after)?;
-    }
-    Ok(())
-}
-
-fn check_block_command(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
-    for section in 0..before.document.section_count() {
-        check_block_change(section, &(0..0), before, after)?;
-    }
-    Ok(())
-}
-
-/// Every letter stays in order, apart from the ones in `gone`. Blocks that aren't selected stay
-/// what they are, and in the same place unless a selected one is in the same list. The same letters
-/// are selected.
-fn check_block_change(
-    section: usize,
-    gone: &Range<usize>,
-    before: &Draft<'_>,
-    after: &Draft<'_>,
-) -> Result<()> {
-    let view = |draft| view(draft, section, ViewMode::Hidden);
-    let (old, new) = (view(before)?, view(after)?);
-    let mut letters = screen_letters(&old);
-    letters.retain(|letter| !gone.contains(&letter.source));
-    let letters_after = screen_letters(&new);
-    let last = letters.len();
-    let pairs = match_letters(
-        &letters,
-        &letters_after,
-        &(last..=last),
-        Compared::Characters,
-    )?;
-
-    let selection = [before.selection.start(), before.selection.end()];
-    let selection_after = [after.selection.start(), after.selection.end()];
-    for (place, place_after) in iter::zip(selection, selection_after) {
-        ensure!(
-            place.section == place_after.section,
-            "the selection moved to another section"
-        );
-        let count = |letters: &[Letter], place: Position| {
-            let before = letters.iter().filter(|letter| letter.source < place.offset);
-            before.count()
-        };
-        ensure!(
-            place.section != section
-                || count(&letters, place) == count(&letters_after, place_after),
-            "the selection isn't at the same letters"
-        );
-    }
-
-    let [start, end] = selection;
-    let selected = |index: usize| -> Result<bool> {
-        let is_after_start = start.section < section
-            || start.section == section && block_at(&old, start.offset)?.0 <= index;
-        let is_before_end = section < end.section
-            || section == end.section && index <= block_at(&old, end.offset)?.0;
-        Ok(is_after_start && is_before_end)
+    let (block, (symbol, rest)) = text_beside(&old, cursor.offset)?;
+    let line = rest.split('\n').next().unwrap_or_default();
+    let is_alone = line.trim().is_empty() && !rest.trim().is_empty();
+    let asked = Asked {
+        format: match symbol.trim() {
+            "-" | "*" | "+" => BlockFormat::BulletedList,
+            "1." | "1)" => BlockFormat::NumberedList,
+            ">" => BlockFormat::Quote,
+            symbol => {
+                let is_heading = symbol.chars().all(|character| character == '#');
+                ensure!(is_heading, "{symbol:?} isn't the symbol of a block");
+                BlockFormat::Heading(symbol.len().try_into()?)
+            }
+        },
+        change: if is_alone {
+            BlockChange::OnlySymbol
+        } else {
+            BlockChange::On
+        },
+        symbol: Some((cursor.section, block.source.start..cursor.offset)),
+        before: typed,
+        after,
     };
-    let mut edited = Vec::new();
-    for (index, block) in old.blocks().iter().enumerate() {
-        edited.extend(selected(index)?.then_some(block));
+    let new = view(after, cursor.section, ViewMode::Hidden)?;
+    let (_, started) = block_at(&new, after.selection.head.offset)?;
+    ensure!(
+        asked.is_met(BlockChange::On, block, started),
+        "the paragraph with the cursor isn't what was typed"
+    );
+    asked.check()
+}
+
+fn check_block_command(format: BlockFormat, before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let mut has_all = true;
+    let mut has_empty = false;
+    for section in 0..before.document.section_count() {
+        let view = view(before, section, ViewMode::Hidden)?;
+        for (index, block) in view.blocks().iter().enumerate() {
+            if is_selected(before, &view, section, index)? && is_paragraph(block) {
+                let is_empty = block.text.trim().is_empty();
+                has_empty |= is_empty;
+                has_all &= is_empty || has_block_format(block, format);
+            }
+        }
     }
-    let is_in_same_list = |block: &ViewBlock| {
-        edited.iter().any(|edited| {
-            let mut both = iter::zip(&block.containers, &edited.containers);
-            let other = both.find(|(own, other)| own != other || is_item(own));
-            other.is_some_and(|(own, other)| is_item(own) && is_item(other))
+    let change = match (has_all, has_empty) {
+        (false, _) => BlockChange::On,
+        (true, false) => BlockChange::Off,
+        (true, true) => BlockChange::OnOrOff,
+    };
+    let asked = Asked {
+        format,
+        change,
+        symbol: None,
+        before,
+        after,
+    };
+    asked.check()
+}
+
+fn is_paragraph(block: &ViewBlock) -> bool {
+    matches!(
+        block.kind,
+        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Blank
+    )
+}
+
+/// Whether a selection starts in a block, or has any of its text.
+fn is_selected(draft: &Draft<'_>, view: &View, section: usize, index: usize) -> Result<bool> {
+    let (start, end) = (draft.selection.start(), draft.selection.end());
+    let first = block_at(view, start.offset)?.0;
+    let last = block_at(view, end.offset)?.0;
+    if start.section == section && index == first {
+        return Ok(true);
+    }
+    let is_after_start = start.section < section || start.section == section && first < index;
+    let is_text_before_end = || {
+        let place = view.screen_position(end.offset);
+        index < last || index == last && place.offset > 0
+    };
+    let is_before_end = section < end.section || section == end.section && is_text_before_end();
+    Ok(is_after_start && is_before_end)
+}
+
+fn items(block: &ViewBlock) -> Vec<&ContainerKind> {
+    let containers = block.containers.iter().filter(|own| is_item(own));
+    containers.map(|container| &container.kind).collect()
+}
+
+fn quote_count(block: &ViewBlock) -> usize {
+    let kinds = block.containers.iter().map(|container| &container.kind);
+    kinds.filter(|kind| **kind == ContainerKind::Quote).count()
+}
+
+/// The check boxes of the items that a block is in, and whether they're done.
+fn check_boxes(block: &ViewBlock) -> Vec<Option<bool>> {
+    let boxes = items(block).into_iter().map(|item| match item {
+        ContainerKind::Item { done, .. } => *done,
+        _ => None,
+    });
+    boxes.collect()
+}
+
+fn has_block_format(block: &ViewBlock, format: BlockFormat) -> bool {
+    let items = items(block);
+    let is_in_list = |is_wanted: bool| {
+        items.last().is_some_and(|item| {
+            let is_numbered = matches!(
+                item,
+                ContainerKind::Item {
+                    number: Some(_),
+                    ..
+                }
+            );
+            is_numbered == is_wanted
         })
     };
-    let can_change = |block: &ViewBlock| {
-        matches!(
-            block.kind,
-            BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Blank
-        )
-    };
-    let mut last = None;
-    for (letter, letter_after) in &pairs {
-        let (index, block) = block_at(&old, letter.source)?;
-        let (index_after, block_after) = block_at(&new, letter_after.source)?;
-        let is_new = last.is_none_or(|(last, _)| last != index);
-        let is_new_after = last.is_none_or(|(_, last)| last != index_after);
-        ensure!(
-            is_new == is_new_after,
-            "a block joined another or was split"
-        );
-        last = Some((index, index_after));
-        let is_selected = selected(index)?;
-        ensure!(
-            block.kind == block_after.kind || is_selected && can_change(block),
-            "a block that can't change became another: {:?} became {:?}",
-            block.kind,
-            block_after.kind
-        );
-        ensure!(
-            is_selected || is_in_same_list(block) || nesting(block) == nesting(block_after),
-            "a block that isn't selected moved: from {:?} to {:?}",
-            nesting(block),
-            nesting(block_after)
-        );
-        ensure!(
-            addresses(block) == addresses(block_after),
-            "a link goes somewhere else"
-        );
+    match format {
+        BlockFormat::Heading(level) => block.kind == BlockKind::Heading(level) && items.is_empty(),
+        BlockFormat::BulletedList => is_in_list(false),
+        BlockFormat::NumberedList => is_in_list(true),
+        BlockFormat::Quote => quote_count(block) > 0,
+        BlockFormat::Paragraph => false,
     }
-    let scene_breaks = |view: &View| {
-        let kinds = view.blocks().iter().map(|block| &block.kind);
-        kinds.filter(|kind| **kind == BlockKind::SceneBreak).count()
-    };
-    ensure!(
-        scene_breaks(&old) == scene_breaks(&new),
-        "a scene break came or went"
-    );
-    Ok(())
+}
+
+impl Asked<'_> {
+    /// Whether a paragraph is now what it should be.
+    fn is_met(&self, change: BlockChange, old: &ViewBlock, new: &ViewBlock) -> bool {
+        let is_plain =
+            || matches!(new.kind, BlockKind::Paragraph | BlockKind::Blank) && items(new).is_empty();
+        let quotes = (quote_count(old), quote_count(new));
+        match (change, self.format) {
+            (BlockChange::OnOrOff, _) => {
+                let either = [BlockChange::On, BlockChange::Off];
+                either.iter().any(|change| self.is_met(*change, old, new))
+            }
+            (BlockChange::OnlySymbol, _) => is_same_place(old, new),
+            (BlockChange::On, BlockFormat::Quote) if self.symbol.is_some() => quotes.0 < quotes.1,
+            (BlockChange::On, BlockFormat::Quote) => quotes.0.max(1) <= quotes.1,
+            (BlockChange::Off, BlockFormat::Quote) => quotes.0 > quotes.1,
+            (_, BlockFormat::Paragraph) | (BlockChange::Off, _) => {
+                is_plain() && quotes.0 == quotes.1
+            }
+            (BlockChange::On, format) => has_block_format(new, format) && quotes.0 == quotes.1,
+        }
+    }
+
+    /// Whether a selected paragraph has to leave its lists.
+    fn leaves_lists(&self) -> bool {
+        match self.format {
+            BlockFormat::Heading(_) | BlockFormat::Paragraph => true,
+            BlockFormat::BulletedList | BlockFormat::NumberedList => {
+                self.change == BlockChange::Off
+            }
+            BlockFormat::Quote => false,
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        for section in 0..self.before.document.section_count() {
+            self.check_section(section)?;
+        }
+        Ok(())
+    }
+
+    /// Every letter stays in order with its formatting, apart from the ones of a typed symbol. The
+    /// selected paragraphs become what was asked. Other blocks stay what they are, and in the same
+    /// place unless a selected one is in the same list. The same letters are selected.
+    fn check_section(&self, section: usize) -> Result<()> {
+        let (before, after) = (self.before, self.after);
+        let view = |draft| view(draft, section, ViewMode::Hidden);
+        let (old, new) = (view(before)?, view(after)?);
+        let mut letters = screen_letters(&old);
+        if let Some((_, symbol)) = self.symbol.as_ref().filter(|(place, _)| *place == section) {
+            letters.retain(|letter| !symbol.contains(&letter.source));
+        }
+        let letters_after = screen_letters(&new);
+        let last = letters.len();
+        let pairs = match_letters(
+            &letters,
+            &letters_after,
+            &(last..=last),
+            Compared::Characters,
+        )?;
+        self.check_selection(section, &letters, &letters_after)?;
+
+        let mut edited = Vec::new();
+        for (index, block) in old.blocks().iter().enumerate() {
+            edited.extend(is_selected(before, &old, section, index)?.then_some(block));
+        }
+        let is_in_same_list = |block: &ViewBlock| {
+            edited.iter().any(|edited| {
+                let mut both = iter::zip(&block.containers, &edited.containers);
+                let other = both.find(|(own, other)| own != other || is_item(own));
+                other.is_some_and(|(own, other)| is_item(own) && is_item(other))
+            })
+        };
+        let mut last = None;
+        let mut left: Vec<&Container> = Vec::new();
+        for (letter, letter_after) in &pairs {
+            let (index, block) = block_at(&old, letter.source)?;
+            let (index_after, block_after) = block_at(&new, letter_after.source)?;
+            let is_new = last.is_none_or(|(last, _)| last != index);
+            let is_new_after = last.is_none_or(|(_, last)| last != index_after);
+            ensure!(
+                is_new == is_new_after,
+                "a block joined another or was split"
+            );
+            last = Some((index, index_after));
+            ensure!(
+                formats_at(block, letter.source) == formats_at(block_after, letter_after.source),
+                "the formatting of {:?} changed",
+                letter.character
+            );
+            if !is_new {
+                continue;
+            }
+            let is_selected = is_selected(before, &old, section, index)?;
+            if is_selected && is_paragraph(block) {
+                ensure!(
+                    self.is_met(self.change, block, block_after),
+                    "a selected paragraph isn't what was asked: {:?} in {:?} became {:?} in {:?}",
+                    block.kind,
+                    nesting(block),
+                    block_after.kind,
+                    nesting(block_after)
+                );
+            } else {
+                ensure!(
+                    block.kind == block_after.kind,
+                    "a block that can't change became another: {:?} became {:?}",
+                    block.kind,
+                    block_after.kind
+                );
+            }
+            ensure!(
+                is_selected || is_in_same_list(block) || nesting(block) == nesting(block_after),
+                "a block that isn't selected moved: from {:?} to {:?}",
+                nesting(block),
+                nesting(block_after)
+            );
+            if self.leaves_lists() && is_selected && is_paragraph(block) {
+                left.extend(block.containers.iter().filter(|own| is_item(own)));
+            }
+            let gone = block.containers.iter().filter(|own| left.contains(own));
+            let gone_count = gone.count();
+            let most = items(block).len().saturating_sub(gone_count);
+            ensure!(
+                gone_count == 0 || items(block_after).len() <= most,
+                "what's nested in an item that left its list didn't move out with it"
+            );
+            let (boxes, boxes_after) = (check_boxes(block), check_boxes(block_after));
+            ensure!(
+                boxes.ends_with(&boxes_after) || boxes.len() < boxes_after.len(),
+                "a check box changed"
+            );
+            ensure!(
+                addresses(block) == addresses(block_after),
+                "a link goes somewhere else"
+            );
+        }
+        let scene_breaks = |view: &View| {
+            let kinds = view.blocks().iter().map(|block| &block.kind);
+            kinds.filter(|kind| **kind == BlockKind::SceneBreak).count()
+        };
+        ensure!(
+            scene_breaks(&old) == scene_breaks(&new),
+            "a scene break came or went"
+        );
+        Ok(())
+    }
+
+    fn check_selection(
+        &self,
+        section: usize,
+        letters: &[Letter],
+        letters_after: &[Letter],
+    ) -> Result<()> {
+        let ends = |draft: &Draft<'_>| [draft.selection.start(), draft.selection.end()];
+        for (place, place_after) in iter::zip(ends(self.before), ends(self.after)) {
+            ensure!(
+                place.section == place_after.section,
+                "the selection moved to another section"
+            );
+            let count = |letters: &[Letter], place: Position| {
+                let before = letters.iter().filter(|letter| letter.source < place.offset);
+                before.count()
+            };
+            ensure!(
+                place.section != section
+                    || count(letters, place) == count(letters_after, place_after),
+                "the selection isn't at the same letters"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn formats_at(block: &ViewBlock, offset: usize) -> Option<Formats> {
+    let mut runs = block.runs.iter();
+    let run = runs.find(|run| run.source.contains(&offset));
+    run.map(|run| run.formats)
 }
 
 fn is_item(container: &Container) -> bool {
@@ -1113,6 +1316,10 @@ mod tests {
             "one\ntw⟦⟧o\n\nthree\n> block.heading_1\n# one tw⟦⟧o\n\nthree",
             "- one\n- t⟦⟧wo\n  - three\n> block.paragraph\n- one\n\nt⟦⟧wo\n\n- three",
             "- one\n- t⟦⟧wo\n> block.numbered_list\n1. one\n2. t⟦⟧wo",
+            "- [x] o⟦⟧ne\n- [ ] two\n> block.numbered_list\n1. [x] o⟦⟧ne\n2. [ ] two",
+            "- [x] o⟦⟧ne\n  - [ ] two\n> block.bulleted_list\no⟦⟧ne\n\n- [ ] two",
+            "⟦one\n\n**⟧two**\n> block.heading_1\n# ⟦one\n\n**⟧two**",
+            "# o⟦ne\n\n#\n\n# tw⟧o\n> block.heading_1\no⟦ne\n\n\n\ntw⟧o",
             "o⟦ne\n\ntw⟧o\n> block.quote\n> o⟦ne\n>\n> tw⟧o",
         ];
         check_all(ViewMode::Hidden, &scripts, None);
@@ -1141,6 +1348,10 @@ mod tests {
                 "isn't selected moved",
             ),
             (
+                "- o⟦⟧ne\n  - two\n> block.paragraph\no⟦⟧ne\n\n- - two",
+                "didn't move out with it",
+            ),
+            (
                 "⟦⟧one\n\n- two\n> block.quote\n> ⟦⟧one\n\ntwo",
                 "isn't selected moved",
             ),
@@ -1149,6 +1360,38 @@ mod tests {
                 "a link goes",
             ),
             ("⟦⟧one\n\n---\n> block.quote\n> ⟦⟧one", "a scene break"),
+            (
+                "⟦⟧one **two**\n> block.quote\n> ⟦⟧one two",
+                "the formatting of 't' changed",
+            ),
+            (
+                "⟦⟧one\n> block.bulleted_list\n1. ⟦⟧one",
+                "isn't what was asked",
+            ),
+            (
+                "⟦one\n\ntwo⟧\n> block.heading_1\n# ⟦one\n\ntwo⟧",
+                "isn't what was asked",
+            ),
+            (
+                "# ⟦⟧one\n> block.heading_1\n# ⟦⟧one",
+                "isn't what was asked",
+            ),
+            (
+                "> o⟦ne\n\ntw⟧o\n> block.quote\no⟦ne\n\ntw⟧o",
+                "isn't what was asked",
+            ),
+            (
+                "⟦one\n\n**⟧two**\n> block.heading_1\n# ⟦one\n\n# **⟧two**",
+                "that can't change",
+            ),
+            (
+                "- [x] o⟦⟧ne\n> block.numbered_list\n1. [ ] o⟦⟧ne",
+                "a check box changed",
+            ),
+            (
+                "- o⟦⟧ne\n- [ ] two\n> block.numbered_list\n1. o⟦⟧ne\n2. two",
+                "a check box changed",
+            ),
         ];
         for (script, error) in scripts {
             check_all(ViewMode::Hidden, &[script], Some(error));
@@ -1170,6 +1413,12 @@ mod tests {
         assert!(!is_right(&format!("{typed}1. ⟦⟧ne\n\n- two")));
         assert!(!is_right(&format!("{typed}1. 1⟦⟧one\n\n- two")));
         assert!(!is_right(&format!("{typed}1. ⟦⟧one\n\ntwo")));
+        assert!(!is_right(&format!("{typed}- ⟦⟧one\n\n- two")));
+
+        let alone = "\\# ⟦⟧\none\n> edit.type \" \"\n";
+        assert!(is_right(&format!("{alone}# ⟦⟧\n\none")));
+        assert!(!is_right(&format!("{alone}# ⟦⟧one")));
+        assert!(!is_right(&format!("{alone}⟦⟧\n\none")));
     }
 
     #[test]
