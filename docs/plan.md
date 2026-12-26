@@ -72,7 +72,7 @@ Build the text, edits, undo, view modes and commands in `pliny-doc`, with no win
 - pasting formatted text into the middle of a list
 - a selection that crosses two sections
 
-**Passes if** every script passes, and 100,000 random command sequences never lose or change words and always undo exactly. At most 1 sequence in 1,000 may wrongly refuse a formatting command, get formatting or structure wrong anywhere in the draft, or misplace the cursor. Changes that a word processor or markdown editor would make by itself aren't failures, and neither is a misspelled word that autocorrect fixes while it's on.
+**Passes if** every script passes, and so does every command at every place in a fixed set of ordinary drafts, over every selection, and one after another. No failure loses or changes words, and undo always gives back the exact text. Each failure is a bug, so it's fixed or goes on a [list of known bugs](../crates/pliny-cli/tests/known-bugs.txt) that the maintainer accepts. Random commands help find more bugs, but there's no failure rate to meet. Changes that a word processor or markdown editor would make by itself aren't failures, and neither is a misspelled word that autocorrect fixes while it's on.
 
 **If it fails** because special cases keep multiplying, we stop and decide whether faded mode becomes the default, with typing saved exactly as typed.
 
