@@ -415,3 +415,39 @@ Text typed on a line of spaces below an empty list item stays out of it
 -⟨U+0020⟩
 
    x⟦⟧
+⟨script⟩
+Shift+Enter before a tab at the end of an empty heading
+
+# ⟦⟧⟨U+0009⟩
+> edit.line_break
+#⟨U+0020⟩
+⟦⟧⟨U+0009⟩
+⟨script⟩
+Shift+Enter before one letter after extra spaces in an item
+
+-   ⟦⟧a
+> edit.line_break
+
+-   ⟦⟧a
+⟨script⟩
+Typing empty brackets after a link that has a definition
+
+[one]⟦⟧
+
+[one]: a.md
+> edit.type "[]"
+[one][\]⟦⟧
+
+[one]: a.md
+> edit.undo
+[one]⟦⟧
+
+[one]: a.md
+⟨script⟩
+Typing a space at the start of an item with inline code turned on
+
+- ⟦⟧one
+> format.code
+- ⟦⟧one
+> edit.type " a"
+-  `a⟦⟧`one

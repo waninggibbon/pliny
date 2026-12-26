@@ -2168,20 +2168,25 @@ impl Edit<'_> {
                 .len()
                 .saturating_sub(rest.len())
                 .saturating_sub(1);
+            let is_defined = |label: &str, text: &str| -> Result<bool> {
+                let probe = Screen::of_text(&format!("[{label}]\n\n{text}"))?;
+                let first = probe.letters.first();
+                Ok(first.is_some_and(|first| first.link.is_some()))
+            };
             let label = rest
                 .strip_prefix('[')
-                .and_then(|rest| rest.split(']').next());
+                .and_then(|rest| rest.split_once(']'))
+                .map(|(label, _)| label);
+            let label = match label {
+                Some(label) if !label.is_empty() && !is_defined(label, &before.text)? => None,
+                label => label,
+            };
             let end = label.map_or(0, |label| label.len().saturating_add(2));
             let end = close.saturating_add(end).saturating_add(1);
             let open = open.len();
             let own = before.text.get(open.saturating_add(1)..close).unwrap_or("");
             let label = label.filter(|label| !label.is_empty()).unwrap_or(own);
-            let probe = Screen::of_text(&format!("[{label}]\n\n{}", after.text))?;
-            if probe
-                .letters
-                .first()
-                .is_some_and(|first| first.link.is_some())
-            {
+            if is_defined(label, &after.text)? {
                 continue;
             }
             let is_cut = self.removed.start < end && open < self.removed.end;

@@ -1003,9 +1003,11 @@ impl Plan {
         for (((index, planned), line), above) in lines.zip(actual).zip(above) {
             let letters = &mut planned.line.letters;
             // A space that starts some code has the backtick before it, so it isn't indentation.
+            let first = line.letters.iter().find(|letter| !letter.is_hidden);
+            let starts_with_code = first.is_some_and(Letter::is_code);
             let is_space = |letter: &&Letter| {
                 matches!(letter.shown.as_str(), " " | "\t")
-                    && (letter.is_hidden || !letter.is_code())
+                    && (letter.is_hidden || !letter.is_code() || !starts_with_code)
             };
             let spaces = |letters: &[Letter]| letters.iter().take_while(is_space).count();
             let hidden = |letters: &[Letter]| letters.iter().take_while(|it| it.is_hidden).count();

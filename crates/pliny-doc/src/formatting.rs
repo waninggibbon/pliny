@@ -1529,9 +1529,9 @@ impl Section {
         };
         // A list item can have more than one space after its marker, and the text is after those.
         let written = last.filter(is_break).and_then(|last| {
-            let below = rewrite.wanted.atoms.iter().skip(last + 1);
-            let spaces = below.take_while(|atom| atom.is_hidden).count();
-            let written = literal.written.atoms.get(last + spaces)?;
+            let below = rewrite.wanted.atoms.get(last + 1..)?;
+            let text = below.iter().position(|atom| !atom.is_hidden);
+            let written = literal.written.atoms.get(last + text.unwrap_or(0))?;
             rewrite.in_section(written.as_ref()?)
         });
         let cursor = written.or_else(|| literal.atoms.get(last?).cloned());
