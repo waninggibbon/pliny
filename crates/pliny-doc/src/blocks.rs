@@ -929,7 +929,7 @@ impl Section {
         let mut breaks_below = (narrow.atoms.len()..draft.atoms.len())
             .filter(|index| draft.atoms.get(*index).is_some_and(is_block_break));
         let end = breaks_below.nth(gone).unwrap_or(draft.atoms.len());
-        let removed = match (leaves, is_end) {
+        let removed = match (leaves || old_item.is_some() && is_blank_line, is_end) {
             (true, _) => 0..end,
             (_, true) => place..end,
             _ => place..place,

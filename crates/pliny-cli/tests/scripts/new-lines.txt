@@ -1197,3 +1197,13 @@ one⟦⟧<!-- two -->
 > edit.line_break
 one
 ⟦⟧<!-- two -->
+⟨script⟩
+Enter on a line of spaces in a list item doesn't take them into the new item
+
+- one
+  ⟦⟧⟨U+0020⟩
+  two
+> edit.new_line
+- one
+-⟨U+0020⟩⟦⟧
+  two
