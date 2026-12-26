@@ -302,45 +302,35 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 
 `pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting, images, lists, tables, code, quotes, footnotes and now and then raw HTML. Those two use the different markers and indentation that other apps write. What's selected in them can run backwards, and in hidden mode it starts and ends where a click could put the cursor, which includes places inside code and tables.
 
-**Every command in a script or random edit is also checked against what the writer should see.** In hidden mode, no selection may hold only part of a code block or table and something outside it. The check works out the intended words, formatting and blocks from the screen before the command, and parses the result. It fails if a symbol shows up that wasn't there or typed, if a block the edit doesn't touch changes its kind, place, text or formatting, or if a backslash or blank line is added that isn't needed. In the blocks that the edit touches, it doesn't matter which symbols and indentation they have. The source of every other block has to stay exactly the same. Only one that's now in another list item, or right below the edit, can get other indentation, fences around its code and backslashes. A table has to keep its alignment, and a list that the edit doesn't touch or join has to keep the number it starts at. For Enter it works out the new lines from the screen too, and types a letter to see which block it lands in. When some formatting is missing, or a command says no, the check looks for markdown that would have worked by trying symbols in many places. That search doesn't share code with the editor, and finding a better answer is a failure. It gives up after 3,000 tries, so a pass isn't proof for a long stretch of mixed formatting.
+**Every command in a script, a random edit or the sweep is also checked for plain mistakes.** The check compares the text before and after, and fails for these and nothing else:
 
-The check lets the screen differ from what the writer asked for only in these cases:
+- **Words that get lost, changed or moved,** or two words away from the edit that become one, or one that becomes two. In hidden mode, everything on screen has to stay the same apart from what's selected and typed, so this also finds symbols that nobody typed. In faded mode only the letters and digits have to stay, because what's typed there can turn any symbol into something else.
+- **A block that the edit doesn't touch and that changes its kind, or its place in a list, quote or footnote.** What's below the edit in the same list item can move out of that item along with it.
+- **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
+- **An undo or redo that doesn't give back the exact text and selection.**
+- **A crash or an error.**
 
-- **Faded mode.** The writer edits the source itself, so it has to change only as typed, except for the two cases above and Enter.
-- **A tab or four spaces at the start of a paragraph.** Typing them, or the first letter after them, turns it into code, as in other markdown editors.
-- **Frontmatter and raw source.** What's typed there is source, and can end the block. If only part of some raw source is deleted, the rest of it can turn into any kind of block, but its characters and the spaces between them have to stay, and it can't get new symbols. The text and blocks around it have to stay as they are.
-- **Formatting markdown can't express,** if the search finds nothing better. Punctuation, then the typed text, then other letters can lose some. So can a space, if the only better way has more formatting that ends inside a word and starts again. Spaces at the start or end of some formatting can have it or not.
+It doesn't look at which symbols, blank lines and backslashes the source has, whether formatting ended up exactly where it should, where the cursor goes, or whether a command that said no could have worked. Those are up to the scripts.
 
-**Some edits still go wrong.** The ones found in ordinary drafts are listed in `crates/pliny-cli/tests/known-bugs.txt`. Each is a short script whose title gives the cause and what should happen, and whose last text is what the editor gives now. The sweep and the random edits pass only if every failure comes down to a script on the list, and every script on it still fails the same way. So a new bug fails the check, and so does a fixed one that's still listed. The check also fails if the known bugs hit more or fewer places, or other seeds. `pliny-cli sweep --known <file>` goes over the whole sweep. It fails for a new bug too, but only prints how many places the known ones hit.
+After an edit that touches raw source, frontmatter or a link definition, changes which footnotes there are, or makes code or raw source of a paragraph, only the words have to stay. Their symbols and blocks can change, because what's left of the source can mean something else.
 
-None of them loses words or breaks undo. In ordinary drafts:
+**Some edits still go wrong.** The ones that the check finds are listed in `crates/pliny-cli/tests/known-bugs.txt`. Each is a short script whose title says what goes wrong and what should happen, and whose last text is what the editor gives now. The sweep and the random edits that `cargo xtask check` runs pass only if every failure comes down to a script on the list, and every script on it still fails the same way. So a new bug fails the check, and so does a fixed one that's still listed. `pliny-cli sweep --known <file>` goes over the whole sweep the same way.
 
-- Spaces typed on a blank line right below a list item bring the line into the item.
-- In a footnote that starts with a list, Enter can leave the footnote, or start a paragraph where it should start an item. Backspace sometimes does nothing there.
-- Enter in front of raw HTML, such as `one⟦⟧<b>`, only gives a line break if there's more text after the tag. After a selection that takes part of some raw HTML, the rest of it can turn into formatted text.
-- Beside a space written as `&#32;`, Enter can give one blank line too many or too few.
-- Text typed under a nested item that's indented with a tab can end up in the nested item.
-- In a list item or footnote, deleting part of a link definition, or up to the start of another one, can put backslashes in what's left, so links that use it break. Enter in a definition there can add spaces.
-- Editing the marker of a footnote that starts with a definition can turn the paragraphs below it into code.
-- In a table row with more cells than the header, an edit can move text to another cell.
-- Next to loose `*` characters, a deletion can change the formatting of a space or letter beside it.
-- Spaces typed at the start of text in a quote can turn it into code without fences.
-- In faded mode, a space typed right before closing symbols can end the formatting, a format turned on inside a raw HTML tag is lost, and Enter in a quote inside a list can give the new line the wrong symbols.
+- In code in a list item, Backspace at a blank line, or right below one, can take the lines below it out of the item. Delete does the same.
+- A tab typed at the start of a formatted paragraph shows the symbols of the formatting.
+- Editing the line that closes a code block can open the block again when that line has spaces before its symbols.
+- Undoing formatting right after it's finished, beside a link with only a space for its text, leaves the link out until the next undo.
+- Beside a space written as `&#32;` below a list item, Backspace can bring the next paragraph into the item.
 
-The check accepts two more, so they aren't in the file:
-
-- Deleting all of a definition's address makes text of the definition as soon as you type a new one, and its links break. In `[this]: ab⟦⟧`, that's Backspace twice and then a letter.
-- Enter on the last line of raw HTML before its closing tag, such as after `hi` in `<div>`, `hi` and `</div>`, gives a line that's outside the HTML once you type in it.
-
-A few entries are places where the check asks for too much, and say so. Drafts of random symbols can still go wrong in ways that aren't listed.
+Long runs of random edits still find rare ones that aren't listed.
 
 A bug fix starts with a script that fails. The scripts also describe how the editor behaves, and anyone can read them without knowing Rust.
 
 | Level | What it catches | When it runs |
 | --- | --- | --- |
 | Scripts on `pliny-doc` | wrong text, cursor or undo | every change |
-| Every edit at every place in the fixed drafts | the same, in ordinary drafts and without luck | one edit at each place on every change, all of it with `pliny-cli sweep` |
-| Random edits on `pliny-doc` | changed bytes, broken undo, lost comments. A failure prints a script that repeats it | every change, longer overnight |
+| Every edit at every place in the fixed drafts | lost words, stray symbols, blocks that change and broken undo, in ordinary drafts and without luck | one edit at each place on every change, all of it with `pliny-cli sweep` |
+| Random edits on `pliny-doc` | lost words, stray symbols, blocks that change, broken undo, lost comments. A failure prints a script that repeats it | every change, longer overnight |
 | `pliny-core` with pretend files and a pretend clock | lost work after a crash, a half-synced file, a file changed elsewhere | every change |
 | `pliny-editor` and `pliny-app` in GPUI's simulated windows | wrong layout, clicks, tabs and shortcuts. Screenshots compared for a few key screens | every change |
 | The iPhone app in the simulator | the phone and the core holding different text, an unreachable folder, a file that hasn't downloaded | every change |
