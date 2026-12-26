@@ -1425,3 +1425,42 @@ Shift+Enter in a list item in faded mode only adds the line ending
 > edit.line_break
 - on
 ⟦⟧e
+⟨script⟩
+Shift+Enter at the start of an item with extra spaces after its marker
+
+- one
+-  ⟦⟧two
+> edit.line_break
+- one
+
+-  ⟦⟧two
+> edit.type "x"
+- one
+
+-  x⟦⟧two
+⟨script⟩
+Shift+Enter in a list item before a space in inline code
+
+- `one⟦⟧ two`
+> edit.line_break
+- `one`
+  ⟦⟧` two`
+⟨script⟩
+Shift+Enter above the first text of an item that starts below its marker
+
+-
+  ⟦⟧one
+> edit.line_break
+-
+- ⟦⟧one
+> edit.undo
+-
+  ⟦⟧one
+⟨script⟩
+Shift+Enter before italic text that starts below the marker of its item
+
+-
+  *⟦⟧one*
+> edit.line_break
+-
+- ⟦⟧*one*

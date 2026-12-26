@@ -987,7 +987,11 @@ impl Plan {
         let above = [None].into_iter().chain(actual.clone().map(Some));
         for (((index, planned), line), above) in lines.zip(actual).zip(above) {
             let letters = &mut planned.line.letters;
-            let is_space = |letter: &&Letter| matches!(letter.shown.as_str(), " " | "\t");
+            // A space that starts some code has the backtick before it, so it isn't indentation.
+            let is_space = |letter: &&Letter| {
+                matches!(letter.shown.as_str(), " " | "\t")
+                    && (letter.is_hidden || !letter.is_code())
+            };
             let spaces = |letters: &[Letter]| letters.iter().take_while(is_space).count();
             let hidden = |letters: &[Letter]| letters.iter().take_while(|it| it.is_hidden).count();
             let is_changed = self.changed.contains(&index);

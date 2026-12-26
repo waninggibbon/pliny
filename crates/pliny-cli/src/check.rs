@@ -1840,10 +1840,12 @@ fn described(block: &ViewBlock) -> (BlockKind, Vec<ContainerKind>, String) {
     (kind, containers, block.text.clone())
 }
 
-/// Whether a place is in a list item without text on its first line, which can't have a line break.
+/// Whether a place is in a list item without text on its first line, or at the start of the line
+/// right below that. Such an item can't have a line break there, because markdown would end it.
 fn is_empty_item(screen: &Screen, offset: usize) -> bool {
     let place = screen.view.screen_position(offset);
-    screen.view.blocks().get(place.block).is_some_and(|block| {
+    let blocks = screen.view.blocks();
+    let is_empty = |block: &ViewBlock| {
         let starts = |container: &Container| {
             !matches!(container.kind, ContainerKind::Quote | ContainerKind::Table)
                 && block.source.start <= container.source.start
@@ -1851,7 +1853,27 @@ fn is_empty_item(screen: &Screen, offset: usize) -> bool {
         let text = screen.text.get(screen.content_at(block.source.end));
         let is_empty = text.is_some_and(|text| text.trim().is_empty());
         can_join(block) && is_empty && block.containers.iter().any(starts)
-    })
+    };
+    let is_below_marker = |block: &ViewBlock| {
+        let above = place
+            .block
+            .checked_sub(1)
+            .and_then(|above| blocks.get(above));
+        let above = above.filter(|above| is_empty(above));
+        let item = above.and_then(|above| {
+            let mut items = above.containers.iter().rev();
+            items.find(|item| !matches!(item.kind, ContainerKind::Quote | ContainerKind::Table))
+        });
+        item.is_some_and(|item| {
+            matches!(item.kind, ContainerKind::Item { .. }) && block.containers.contains(item)
+        }) && {
+            let start = screen.index_at(block.source.start);
+            let letters = screen.letters.get(start..screen.index_at(offset));
+            letters.is_some_and(|letters| letters.iter().all(|letter| letter.shown == " "))
+        }
+    };
+    let block = blocks.get(place.block);
+    block.is_some_and(|block| is_empty(block) || is_below_marker(block))
 }
 
 /// The labels of the footnotes that a screen has. Capitals make no difference.

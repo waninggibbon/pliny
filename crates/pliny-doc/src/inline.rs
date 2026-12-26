@@ -338,7 +338,9 @@ impl Inline {
     /// Makes the indentation of each line the same as in some wanted text. It doesn't show, and
     /// which of it belongs to a list item depends on what's around it.
     pub fn match_indentation(&mut self, wanted: &Self) {
-        let is_space = |atom: &Atom| matches!(atom.shown.as_str(), " " | "\t");
+        // A space that starts some code has the backtick before it.
+        let is_in_code = |atom: &Atom| atom.is_code() && !atom.is_hidden;
+        let is_space = |atom: &Atom| matches!(atom.shown.as_str(), " " | "\t") && !is_in_code(atom);
         let spaces = |atoms: &[Atom]| atoms.iter().take_while(|atom| is_space(atom)).count();
         let mut atoms = std::mem::take(&mut self.atoms).into_iter();
         let mut missing = 0;

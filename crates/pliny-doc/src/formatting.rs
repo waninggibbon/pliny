@@ -1235,13 +1235,30 @@ impl Section {
         None
     }
 
+    /// Whether a place is in a list item or footnote that has no text yet, or right below the
+    /// marker of a list item, before the item's first text.
     fn is_empty_item(&self, offset: usize) -> bool {
         let index = self.block_at(offset);
-        let block = self.blocks.get(index);
-        let text = block.and_then(|block| self.text.get(block.content.clone()));
-        text.is_some_and(|text| text.trim().is_empty())
-            && block.is_some_and(can_join)
-            && self.has_marker_at(index)
+        let is_empty = |index: usize| {
+            let block = self.blocks.get(index);
+            let text = block.and_then(|block| self.text.get(block.content.clone()));
+            text.is_some_and(|text| text.trim().is_empty())
+                && block.is_some_and(can_join)
+                && self.has_marker_at(index)
+        };
+        let is_below_marker = || {
+            let (above, block) = (
+                self.blocks.get(index.checked_sub(1)?)?,
+                self.blocks.get(index)?,
+            );
+            let item = above.containers.iter().rfind(|own| has_marker(own))?;
+            let inline = self.inline(&(index..index + 1))?;
+            let head = inline.atoms.get(..inline.index_at(offset))?;
+            let is_in_item =
+                matches!(item.kind, ContainerKind::Item { .. }) && block.containers.contains(item);
+            Some(is_in_item && head.iter().all(Atom::is_space) && is_empty(index - 1))
+        };
+        is_empty(index) || is_below_marker().unwrap_or(false)
     }
 
     /// Whether there is any text in a range, not counting the line breaks between blocks.
@@ -1512,7 +1529,9 @@ impl Section {
         };
         // A list item can have more than one space after its marker, and the text is after those.
         let written = last.filter(is_break).and_then(|last| {
-            let written = literal.written.atoms.get(last)?;
+            let below = rewrite.wanted.atoms.iter().skip(last + 1);
+            let spaces = below.take_while(|atom| atom.is_hidden).count();
+            let written = literal.written.atoms.get(last + spaces)?;
             rewrite.in_section(written.as_ref()?)
         });
         let cursor = written.or_else(|| literal.atoms.get(last?).cloned());
