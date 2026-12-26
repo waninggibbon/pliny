@@ -411,7 +411,7 @@ impl Section {
             };
             let gone = first + usize::from(previous.is_some());
             let start = self.blocks.get(gone)?.source.start;
-            main.containers = without_emptied(&main.containers, start);
+            main.containers = without_emptied(&main.containers, start..below.source.start);
             main.containers = self.renumbered(&main.containers, gone..last);
             has_symbols = self.has_symbols(below);
         }
@@ -431,7 +431,7 @@ impl Section {
             main.containers.clone()
         } else {
             let start = self.blocks.get(first + 1)?.source.start;
-            let containers = without_emptied(&below.containers, start);
+            let containers = without_emptied(&below.containers, start..below.source.start);
             let mut containers = self.renumbered(&containers, first + 1..last);
             let item = containers.last_mut().filter(|item| {
                 !can_join(below) && item.source.start >= start && !self.starts_at(last, item)
@@ -1335,10 +1335,8 @@ impl Section {
         self.room_of_whole(index).filter(|_| is_whole)
     }
 
-    fn is_everything(&self, range: &Range<usize>) -> bool {
-        let everything = self.on_screen(0)..self.on_screen(self.text.len());
-        let text = self.text.get(range.clone()).unwrap_or("");
-        *range == everything && self.blocks.len() > 1 && !text.trim().is_empty()
+    pub fn is_everything(&self, range: &Range<usize>) -> bool {
+        *range == (0..self.text.len()) && self.blocks.len() > 1 && !self.text.trim().is_empty()
     }
 
     /// Whether a block that text can't join goes away with a selection. `is_alone` is whether the
@@ -2456,12 +2454,12 @@ pub(crate) fn table_in(containers: &[Container]) -> Option<&Container> {
     containers.find(|container| container.kind == ContainerKind::Table)
 }
 
-/// The containers of a block once everything above it from `start` on is gone. The list items around
-/// it that lose their first line go too.
-fn without_emptied(containers: &[Container], start: usize) -> Vec<Container> {
+/// The containers of a block once everything in a range above it is gone. The list items around it
+/// that lose their first line go too.
+fn without_emptied(containers: &[Container], gone: Range<usize>) -> Vec<Container> {
     let own = containers.iter().rposition(has_marker);
     let containers = containers.iter().enumerate().filter(|(depth, container)| {
-        Some(*depth) == own || !has_marker(container) || container.source.start < start
+        Some(*depth) == own || !has_marker(container) || !gone.contains(&container.source.start)
     });
     containers.map(|(_, container)| container.clone()).collect()
 }

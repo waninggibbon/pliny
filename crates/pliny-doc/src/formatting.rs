@@ -316,7 +316,12 @@ impl Section {
         if mode == ViewMode::Faded {
             return self.replace_in_source(range, typed, formats);
         }
-        let range = self.on_screen(range.start)..self.on_screen(range.end);
+        // The marker of a list item that starts with code goes only if the selection has that too.
+        let range = if self.is_everything(&range) {
+            range
+        } else {
+            self.on_screen(range.start)..self.on_screen(range.end)
+        };
         let Some((section, place)) = self.with_rest_as_text(&range) else {
             return self.replace_on_screen(range, typed, formats);
         };
