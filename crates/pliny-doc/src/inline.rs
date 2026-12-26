@@ -583,11 +583,18 @@ impl Inline {
     }
 
     /// The atoms given and the formatted ones that touch them, up to plain text on either side.
+    /// Where something was deleted, the spaces that are left don't count as text.
     pub fn formatted_stretch(&self, near: &Range<usize>) -> Range<usize> {
-        let is_plain = |atom: &Atom| atom.is_plain();
-        let start = self.atoms.iter().take(near.start).rposition(is_plain);
-        let end = self.atoms.iter().skip(near.end).position(is_plain);
-        start.map_or(0, |start| start + 1)..end.map_or(self.atoms.len(), |end| near.end + end)
+        let is_space = |atom: &&Atom| near.is_empty() && atom.is_space() && !atom.is_break();
+        let is_formatted = |atom: &&Atom| !atom.is_plain();
+        let above = self.atoms.iter().take(near.start).rev();
+        let spaces = above.clone().take_while(is_space).count();
+        let formatted = above.skip(spaces).take_while(is_formatted).count();
+        let start = near.start.saturating_sub(spaces + formatted);
+        let below = self.atoms.iter().skip(near.end);
+        let spaces = below.clone().take_while(is_space).count();
+        let formatted = below.skip(spaces).take_while(is_formatted).count();
+        start..near.end + spaces + formatted
     }
 
     /// The formats of a space that the characters on both sides of it have too. There are none at

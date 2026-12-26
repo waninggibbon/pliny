@@ -766,3 +766,9 @@ Delete before an item with code when the item above is indented
   ```
   three
   ```
+⟨script⟩
+Deleting from one link to another keeps them apart when a word in them was bold
+
+[**one** ⟧two](a.md) [**three⟦** four](a.md)
+> edit.backspace
+**[one](a.md)** ⟦⟧ [four](a.md)
