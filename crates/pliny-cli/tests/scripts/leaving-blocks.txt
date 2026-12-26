@@ -415,3 +415,61 @@ three
 
   ```
 three
+⟨script⟩
+Backspace at the start of an item with wide markers
+
+-   one
+-   ⟦⟧two
+> edit.backspace
+-   one
+
+⟦⟧two
+⟨script⟩
+Backspace at the start of a numbered item with two spaces after the number
+
+1.  ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a heading with three spaces after its symbols
+
+##   ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a heading with five spaces after its symbols
+
+##     ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a task with three spaces after its box
+
+- [ ]   ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a footnote with three spaces after its label
+
+[^1]:   ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a nested item with a wide marker
+
+-   one
+    -   ⟦⟧two
+> edit.backspace
+-   one
+
+    ⟦⟧two
+⟨script⟩
+Backspace at the start of a paragraph that is indented further than its item
+
+- one
+
+    ⟦⟧two
+> edit.backspace
+- one
+
+⟦⟧two

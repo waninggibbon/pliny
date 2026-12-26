@@ -875,9 +875,10 @@ impl Plan {
         };
         let mut lines = Vec::new();
         for (index, mut line) in old.into_iter().enumerate() {
-            let shown = without_edge_spaces(&line.letters);
-            let shown = shown.iter().filter_map(|index| line.letters.get(*index));
-            line.letters = shown.cloned().collect();
+            if index == first {
+                let hidden = line.letters.iter().take_while(|letter| letter.is_hidden);
+                line.letters.drain(..hidden.count());
+            }
             let is_above = has_above && index == first;
             let is_below = has_below && index.checked_add(1) == Some(end);
             lines.extend(is_above.then(|| blank.clone()));
@@ -896,7 +897,7 @@ impl Plan {
             lines: lines.collect(),
             cursor: (first.saturating_add(usize::from(has_above)), 0),
             typed: 0,
-            ignores_spaces: true,
+            ignores_spaces: false,
             changed: first..end.saturating_add(added),
             joins_lines: false,
         };

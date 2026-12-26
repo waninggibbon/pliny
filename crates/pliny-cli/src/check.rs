@@ -3202,6 +3202,16 @@ mod tests {
                 ViewMode::Hidden,
                 "it should show",
             ),
+            (
+                "-   one\n-   ⟦⟧two\n> edit.backspace\n-   one\n\n⟦⟧  two",
+                ViewMode::Hidden,
+                "it should show",
+            ),
+            (
+                "- one\n- ⟦⟧two\n> edit.backspace\n- one\n\n⟦⟧&#32;         two",
+                ViewMode::Hidden,
+                "it should show",
+            ),
         ] {
             let error = check(script, mode).expect_err(script).to_string();
             assert!(error.contains(reason), "{script}\n\n{error}");

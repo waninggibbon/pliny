@@ -1076,6 +1076,8 @@ impl Section {
             wanted.replace(removed.clone(), vec![line_break; added.end]);
             pieces.extend(above.into_iter().chain([empty]).chain(below));
         } else {
+            removed.end = line.iter().take_while(|atom| atom.is_hidden).count();
+            wanted.replace(removed.clone(), Vec::new());
             pieces.push(own);
         }
         for index in index + 1..end {
