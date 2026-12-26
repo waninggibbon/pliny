@@ -272,6 +272,15 @@ impl Document {
         self.end_run();
     }
 
+    /// Sets what redoing the last change selects. The place can depend on the text after the change.
+    pub(crate) fn finish_selection(&mut self, selection: Selection) {
+        // The history holds the reverse of each change.
+        let last = self.undo.last_mut().and_then(|step| step.last_mut());
+        if let Some(last) = last {
+            last.selection_before = selection;
+        }
+    }
+
     /// The change that takes back a line break or a new paragraph and where the cursor was before
     /// it, if nothing has changed since and the cursor is still after it.
     pub(crate) fn line_before(&self, cursor: Position) -> Option<(&Change, Position)> {

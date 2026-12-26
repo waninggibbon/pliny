@@ -528,3 +528,35 @@ A selection into code that ends in an empty line, in a list item
   ```
 > edit.delete
 - on⟦⟧
+⟨script⟩
+Redo in faded mode gives back the selection that formatting a whole table left
+
+on⟦e
+
+| a | b |
+| --- | --- |
+| c | d⟧ |
+> format.bold
+on**⟦e**
+
+| **a** | **b** |
+| --- | --- |
+| **c** | **d**⟧ |
+> view.faded
+on**⟦e**
+
+| **a** | **b** |
+| --- | --- |
+| **c** | **d**⟧ |
+> edit.undo
+on⟦e
+
+| a | b |
+| --- | --- |
+| c | d⟧ |
+> edit.redo
+on**⟦e**
+
+| **a** | **b** |
+| --- | --- |
+| **c** | **d**⟧ |

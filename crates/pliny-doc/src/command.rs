@@ -527,5 +527,6 @@ fn toggle_format(
         selection_after,
     })?;
     viewpoint.select(document, selection_after);
+    document.finish_selection(viewpoint.selection);
     Ok(Outcome::Done)
 }
