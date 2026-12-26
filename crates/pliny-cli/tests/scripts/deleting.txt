@@ -913,3 +913,27 @@ one
 
 1.⟨U+0020⟩⟦⟧
   ⟨U+0020⟩
+⟨script⟩
+Joining two items leaves a paragraph below the nested ones as it was
+
+- one⟦⟧
+	- two
+		- three
+
+	four
+> edit.delete
+- one⟦⟧two
+	- three
+
+	four
+⟨script⟩
+Joining two items leaves the item below the nested ones as it was
+
+- one⟦⟧
+	- two
+		- three
+	- four
+> edit.delete
+- one⟦⟧two
+	- three
+	- four

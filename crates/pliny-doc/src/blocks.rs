@@ -494,13 +494,15 @@ impl Section {
                     })
             };
             // The indentation of other text would put it in the item above it.
-            let is_pulled_in = |block: &Block, above: &[Container]| {
+            let is_pulled_in = |block: &Block, piece: Option<&Piece>| {
+                let above = piece.map_or(&new_containers, |piece| &piece.containers);
                 let pairs = above.iter().zip(&block.containers);
                 let depth = pairs.take_while(|(above, own)| above == own).count();
                 let shared = above.get(..=depth).unwrap_or(above);
                 let marker = |container: &Container| {
                     if above.get(depth) == Some(container) {
-                        Marker::New(None, 0)
+                        let place = piece.and_then(|piece| self.place_left(piece, container));
+                        Marker::New(place, 0)
                     } else {
                         Marker::Old
                     }
@@ -523,12 +525,11 @@ impl Section {
             };
             let moves = |index: usize, around: &[Piece]| {
                 let above = around.iter().rfind(|above| !above.is_blank());
-                let containers = above.map_or(&new_containers, |above| &above.containers);
                 let block = self.blocks.get(self.next_shown(index));
                 block.is_some_and(|block| {
                     block.containers.iter().any(is_gone)
                         || is_indented_item(&block.containers)
-                        || is_pulled_in(block, containers)
+                        || is_pulled_in(block, above)
                         || follows(block, above)
                 })
             };
