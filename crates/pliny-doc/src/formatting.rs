@@ -224,8 +224,8 @@ impl Section {
         })
     }
 
-    /// Deletes the line break after a block. If the blank line there has to stay, that joins the text
-    /// on both sides of it.
+    /// Deletes the line break after a block. If the cursor has only a blank line between it and some
+    /// text, that joins them.
     fn delete_line_break(
         &self,
         index: usize,
@@ -245,6 +245,18 @@ impl Section {
             let deletion = self.replace_formatted(&range, Typed::Nothing, formats)?;
             Some(self.finished(&range, Typed::Nothing, ViewMode::Hidden, formats, deletion))
         };
+        let joined = self
+            .text_past_blank_line(index, is_before)
+            .and_then(|other| {
+                if is_before {
+                    delete(other, below)
+                } else {
+                    delete(above, other)
+                }
+            });
+        if let Some(joined) = joined.filter(|joined| !joined.edits.is_empty()) {
+            return Some(joined);
+        }
         let is_text = can_join(above) && can_join(below);
         let deletion = delete(above, below).map(|mut deletion| {
             // If the blank line has to stay, so do the spaces on it.
@@ -252,30 +264,32 @@ impl Section {
                 deletion.edits.clear();
             }
             deletion
-        });
-        if deletion
-            .as_ref()
-            .is_some_and(|deletion| !deletion.edits.is_empty())
-        {
-            return deletion;
+        })?;
+        if !deletion.edits.is_empty() {
+            return Some(deletion);
         }
-        let other = if is_before {
-            index.checked_sub(1)
-        } else {
-            Some(index + 2)
-        };
-        let other = other.and_then(|other| self.blocks.get(other));
-        match other.filter(|other| can_join(other) && !is_blank(other)) {
-            Some(other) if is_before && is_blank(above) && can_join(below) => delete(other, below),
-            Some(other) if !is_before && is_blank(below) && !is_blank(above) => {
-                delete(above, other).filter(|_| can_join(above))
-            }
-            _ if !is_before && !can_join(below) => deletion.map(|deletion| Replacement {
+        if !is_before && !can_join(below) {
+            return Some(Replacement {
                 cursor: above.source.end,
                 ..deletion
-            }),
-            _ => deletion.filter(|_| !is_before || can_join(above) && !is_blank(above)),
+            });
         }
+        (!is_before || can_join(above) && !is_blank(above)).then_some(deletion)
+    }
+
+    /// The text on the other side of the only blank line beside the cursor, for a cursor in text or on
+    /// an empty paragraph. `index` is the block above the line break to delete.
+    fn text_past_blank_line(&self, index: usize, is_before: bool) -> Option<&Block> {
+        let (line, cursor, other, behind) = if is_before {
+            (index, index + 1, index.checked_sub(1), Some(index + 2))
+        } else {
+            (index + 1, index, Some(index + 2), index.checked_sub(1))
+        };
+        let block = |index: Option<usize>| self.blocks.get(index?);
+        let is_line = block(Some(line)).is_some_and(is_blank);
+        let at_cursor = block(Some(cursor)).filter(|block| can_join(block))?;
+        let is_paragraph = !is_blank(at_cursor) || block(behind).is_none_or(is_blank);
+        block(other).filter(|other| is_line && is_paragraph && can_join(other) && !is_blank(other))
     }
 
     /// Puts what was typed in place of a range, and keeps the formatting of everything else.

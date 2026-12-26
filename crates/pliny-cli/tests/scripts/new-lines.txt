@@ -1294,8 +1294,7 @@ Shift+Enter twice in the last list item, then typing
 >   ⟨U+0020⟩
 >   ⟨U+0020⟩⟦⟧
 > edit.backspace
-> 1. one
->   ⟨U+0020⟩⟦⟧
+> 1. one⟦⟧
 ⟨script⟩
 Shift+Enter over all the text of a heading keeps an empty heading above the new line
 

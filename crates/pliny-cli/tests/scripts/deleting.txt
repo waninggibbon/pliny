@@ -840,8 +840,7 @@ Backspace after a space on an empty line in a list item deletes the space
 
  ⟨U+0020⟩⟦⟧
 > edit.backspace
-- one
-⟦⟧
+- one⟦⟧
 ⟨script⟩
 Backspace after a space on an empty line in a footnote deletes the space
 
@@ -853,7 +852,7 @@ Backspace after a space on an empty line in a footnote deletes the space
 
    ⟨U+0020⟩⟦⟧
 ⟨script⟩
-Backspace before a space on an empty line in a quote takes one line away
+Backspace before a space on an empty paragraph in a quote takes the paragraph out
 
 > one
 >
@@ -861,8 +860,7 @@ Backspace before a space on an empty line in a quote takes one line away
 >
 > two
 > edit.backspace
-> one
-> ⟦⟧⟨U+0020⟩
+> one⟦⟧⟨U+0020⟩
 >
 > two
 ⟨script⟩
@@ -1199,13 +1197,10 @@ Deleting a definition that only an image's description uses leaves the next link
 > edit.backspace
 ![a [b][c] d](x.png) and [e](f.md) too⟦⟧
 ⟨script⟩
-Backspace twice at the start of a paragraph joins it to the one above
+Backspace at the start of a paragraph joins it to the one above
 
 one
 
-⟦⟧two
-> edit.backspace
-one
 ⟦⟧two
 > edit.backspace
 one⟦⟧two
@@ -1214,15 +1209,10 @@ one
 
 ⟦⟧two
 ⟨script⟩
-Delete twice at the end of a paragraph joins the one below to it
+Delete at the end of a paragraph joins the one below to it
 
 one⟦⟧
 
-two
-
-three
-> edit.delete
-one⟦⟧
 two
 
 three
@@ -1236,6 +1226,359 @@ one⟦⟧
 two
 
 three
+⟨script⟩
+Backspace below two blank lines takes one out, then joins
+
+one
+
+
+⟦⟧two
+> edit.backspace
+one
+
+⟦⟧two
+> edit.backspace
+one⟦⟧two
+> edit.undo
+one
+
+
+⟦⟧two
+⟨script⟩
+Delete above three blank lines takes out one at a time, then joins
+
+one⟦⟧
+
+
+
+two
+> edit.delete
+one⟦⟧
+
+
+two
+> edit.delete
+one⟦⟧
+
+two
+> edit.delete
+one⟦⟧two
+> edit.undo
+one⟦⟧
+
+
+
+two
+⟨script⟩
+Backspace on an empty paragraph takes it out
+
+one
+
+⟦⟧
+
+two
+> edit.backspace
+one⟦⟧
+
+two
+> edit.undo
+one
+
+⟦⟧
+
+two
+⟨script⟩
+Delete on an empty paragraph takes it out
+
+one
+
+⟦⟧
+
+two
+> edit.delete
+one
+
+⟦⟧two
+> edit.undo
+one
+
+⟦⟧
+
+two
+⟨script⟩
+Backspace on an empty paragraph at the end of the draft takes it out
+
+one
+
+⟦⟧
+> edit.backspace
+one⟦⟧
+> edit.undo
+one
+
+⟦⟧
+⟨script⟩
+Delete on an empty paragraph at the start of the draft takes it out
+
+⟦⟧
+
+one
+> edit.delete
+⟦⟧one
+> edit.undo
+⟦⟧
+
+one
+⟨script⟩
+Backspace on an empty paragraph at the start of the draft does nothing
+
+⟦⟧
+
+one
+> edit.backspace
+⟦⟧
+
+one
+⟨script⟩
+Delete on an empty paragraph at the end of the draft does nothing
+
+one
+
+⟦⟧
+> edit.delete
+one
+
+⟦⟧
+⟨script⟩
+Delete on an empty paragraph above a list keeps the list
+
+one
+
+⟦⟧
+
+- two
+- three
+> edit.delete
+one
+
+- ⟦⟧two
+- three
+> edit.undo
+one
+
+⟦⟧
+
+- two
+- three
+⟨script⟩
+Backspace on the lower of two blank lines leaves the other
+
+one
+
+⟦⟧
+two
+> edit.backspace
+one
+⟦⟧
+two
+> edit.undo
+one
+
+⟦⟧
+two
+⟨script⟩
+Delete on the upper of two blank lines leaves the other
+
+one
+⟦⟧
+
+two
+> edit.delete
+one
+⟦⟧
+two
+> edit.undo
+one
+⟦⟧
+
+two
+⟨script⟩
+Backspace at the start of a paragraph joins it to the heading above
+
+# One
+
+⟦⟧two
+> edit.backspace
+# One⟦⟧two
+> edit.undo
+# One
+
+⟦⟧two
+⟨script⟩
+Delete before the second paragraph of a list item joins it to the first
+
+- one⟦⟧
+
+  two
+- three
+> edit.delete
+- one⟦⟧two
+- three
+> edit.undo
+- one⟦⟧
+
+  two
+- three
+⟨script⟩
+Delete before the second paragraph of a footnote joins it to the first
+
+one[^1]
+
+[^1]: two⟦⟧
+
+    three
+> edit.delete
+one[^1]
+
+[^1]: two⟦⟧three
+> edit.undo
+one[^1]
+
+[^1]: two⟦⟧
+
+    three
+⟨script⟩
+Delete at the end of a paragraph above a list joins the first item to it
+
+one⟦⟧
+
+- two
+- three
+> edit.delete
+one⟦⟧two
+- three
+> edit.undo
+one⟦⟧
+
+- two
+- three
+⟨script⟩
+Delete at the end of a paragraph above a heading joins the heading to it
+
+one⟦⟧
+
+## Two
+
+three
+> edit.delete
+one⟦⟧Two
+
+three
+> edit.undo
+one⟦⟧
+
+## Two
+
+three
+⟨script⟩
+Delete at the end of a paragraph above a quote joins the quote to it
+
+one⟦⟧
+
+> two
+> edit.delete
+one⟦⟧two
+> edit.undo
+one⟦⟧
+
+> two
+⟨script⟩
+Joining two paragraphs with bold text on both sides
+
+**one**
+
+**⟦⟧two** three
+> edit.backspace
+**one⟦⟧two** three
+> edit.undo
+**one**
+
+**⟦⟧two** three
+⟨script⟩
+Backspace doesn't join a paragraph to code
+
+```
+one
+```
+
+⟦⟧two
+> edit.backspace
+```
+one
+```
+⟦⟧two
+⟨script⟩
+Joining paragraphs in a file with Windows line endings
+
+one⟨cr⟩
+⟨cr⟩
+⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+> edit.backspace
+one⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+> edit.undo
+one⟨cr⟩
+⟨cr⟩
+⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+> test.select
+one⟨cr⟩
+⟨cr⟩
+two⟦⟧⟨cr⟩
+⟨cr⟩
+three
+> edit.delete
+one⟨cr⟩
+⟨cr⟩
+two⟦⟧three
+> edit.undo
+one⟨cr⟩
+⟨cr⟩
+two⟦⟧⟨cr⟩
+⟨cr⟩
+three
+⟨script⟩
+Backspace twice in a new paragraph with one letter takes out the letter, then the paragraph
+
+one⟦⟧
+
+two
+> edit.new_line
+one
+
+⟦⟧
+
+two
+> edit.type "x"
+one
+
+x⟦⟧
+
+two
+> edit.backspace
+one
+
+⟦⟧
+
+two
+> edit.backspace
+one⟦⟧
+
+two
 ⟨script⟩
 Deleting from the middle of a paragraph to the middle of the next
 
@@ -1380,13 +1723,10 @@ Delete at the end of a nested item joins the next one to it
    - three
 2. four
 ⟨script⟩
-Delete twice at the end of a heading joins the paragraph below to it
+Delete at the end of a heading joins the paragraph below to it
 
 # One⟦⟧
 
-two
-> edit.delete
-# One⟦⟧
 two
 > edit.delete
 # One⟦⟧two
