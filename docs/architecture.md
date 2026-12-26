@@ -201,7 +201,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 **GPUI Kit for the window,** wrapped in our own controls: sidebar tree, menus, dialogs, settings, text fields. It requires one exact GPUI version, so it decides when we can upgrade.
 
-**Text layout sits behind one interface. (test)** It takes blocks and a width, and returns where to draw each letter, cursor and selection. There are two candidates, our own and GPUI Kit's `editor_host`. The interface never assumes that later text is further right, so Arabic and Hebrew can come after v1. The long column lays out only what's on screen or near it.
+**Text layout is our own, behind one interface.** It takes blocks and a width, and returns where to draw each letter, cursor and selection. We compared it with GPUI Kit's `editor_host`, which typed as fast and saved about 240 lines, but left us working out where its rows are and unable to fix what it draws. The interface never assumes that later text is further right, so Arabic and Hebrew can come after v1. The long column lays out only what's on screen or near it.
 
 **Tabs from the start.** A window has one or two panes side by side, and each pane has tabs. A tab is a view of something: a draft now, a PDF preview or a session comparison later. Two tabs on the same draft share one document, so an edit shows in both. Each tab keeps its own cursor, scroll position and view mode. Open tabs come back after a restart.
 

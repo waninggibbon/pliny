@@ -59,7 +59,7 @@ Before any feature code:
 
 ## Then, three tests
 
-Each answers one question before we build on the answer. The layout has to be chosen before milestone 1's window. The iPhone test starts once Enter and pasting from milestone 1 work, and runs alongside the window.
+Each answers one question before we build on the answer. The iPhone test starts once Enter and pasting from milestone 1 work, and runs alongside the window.
 
 ### 1. Editing: can hidden markdown work?
 
@@ -73,13 +73,11 @@ What the test left out moves to the milestones. Tab in lists and pasting are in 
 
 ### 2. Layout: our own, or GPUI Kit's `editor_host`?
 
-Build the same small window twice over the same document. Show headings, a list, a table, an image and a footnote, in both view modes.
+**Our own.** We built the same small window twice over the same document, in both view modes. Both typed equally fast in ordinary drafts, and the cursor, selection and Japanese input worked in both with the same code. `editor_host` would have saved about 240 lines, but it doesn't say where its rows are, and what it draws wrong isn't ours to fix. The comparison is in [pull request 17](https://github.com/waninggibbon/pliny/pull/17).
 
-**Compare** typing speed, cursor movement up and down across mixed sizes, selection across blocks, Japanese input, what VoiceOver reads, what right-to-left text would need, and how much code we'd own. `editor_host` says it isn't a complete way to move the cursor, so we count what we'd have to add.
+Two faults in our own are left. A table that's too wide splits words, and a very long paragraph is slow to draw. Milestone 5 fixes both, or sooner if someone hits them.
 
-**Use `editor_host` if** it meets the speed limits and works in both modes without changing its code. Otherwise we write our own, starting from what the prototype taught us.
-
-The typing and input method measurements become the self-test that runs on a real Mac before each merge.
+When letters reach the screen hasn't been measured, and neither has VoiceOver itself. The self-test from this comparison measures the first, on a real Mac before each merge.
 
 ### 3. iPhone: does the core's interface suit Apple's text view?
 
@@ -109,7 +107,7 @@ Saving is in `pliny-core`, so it can overlap with those:
 
 6. opening files, autosave, recovery after a crash, and changes made by other apps
 
-Then the window, in the layout that the layout test chose:
+Then the window, in our own layout:
 
 7. one draft that opens, saves and recovers, with the commands above, cut, copy and paste, and the shortcut to switch modes
 8. tabs, and restoring them after a restart
@@ -161,9 +159,9 @@ There's no Pliny sync. The cloud folder carries drafts between devices. If both 
 ### Milestone 5: longer work
 
 - pieces made of sections: reorder, split, merge
-- table editing: move between cells, add and remove rows and columns
+- table editing: move between cells, add and remove rows and columns, and scroll a table that's too wide
 - bold, italic, strikethrough and inline code over a selection that crosses sections
-- speed on 150,000 words. One file that long takes about 20 ms a letter in `pliny-doc` alone, over the 16 ms limit
+- speed on 150,000 words. One file that long takes about 20 ms a letter in `pliny-doc` alone, over the 16 ms limit. Draw only the rows on screen, so that long paragraphs are fast too
 - focus mode
 - word targets
 
