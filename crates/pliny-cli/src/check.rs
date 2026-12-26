@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context as _, Error, Result, anyhow, ensure};
 use pliny_doc::{
-    BlockKind, Command, ContainerKind, Document, Outcome, Position, Selection, View, ViewBlock,
-    ViewMode, Viewpoint,
+    BlockKind, Command, ContainerKind, Document, Outcome, Position, RunKind, Selection, View,
+    ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -16,6 +16,16 @@ use unicode_segmentation::UnicodeSegmentation as _;
 pub struct Draft<'a> {
     pub document: &'a Document,
     pub selection: Selection,
+}
+
+impl<'a> Draft<'a> {
+    fn new(document: &'a Document, viewpoint: &Viewpoint) -> Self {
+        let selection = viewpoint.selection();
+        Self {
+            document,
+            selection,
+        }
+    }
 }
 
 /// Runs a command, and checks what it did.
@@ -26,21 +36,14 @@ pub fn run(
 ) -> Result<Outcome> {
     let (before, from) = (document.clone(), viewpoint.clone());
     let outcome = command.run(document, viewpoint)?;
-    let before = Draft {
-        document: &before,
-        selection: from.selection(),
-    };
-    let after = Draft {
-        document,
-        selection: viewpoint.selection(),
-    };
+    let (before, after) = (Draft::new(&before, &from), Draft::new(document, viewpoint));
     check(command, from.mode(), outcome, &before, &after)?;
     Ok(outcome)
 }
 
-/// Looks for lost words, symbols that nobody typed, and blocks away from the edit that change their
-/// kind or leave their list. What an edit should do exactly is up to the scripts, and so is what
-/// undo and redo give back.
+/// Looks for lost words, symbols that nobody typed, a misplaced cursor, and blocks and links away
+/// from the edit that change. What an edit should do exactly is up to the scripts. The sweep and the
+/// random edits check what undo and redo give back.
 pub fn check(
     command: &Command,
     mode: ViewMode,
@@ -66,7 +69,9 @@ pub fn check(
         }
         Command::Format(_) => {
             for section in 0..before.document.section_count() {
-                check_same_screen(&view(before, section)?, &view(after, section)?)?;
+                let view = |draft| view(draft, section, ViewMode::Hidden);
+                check_same(view(before)?.blocks(), view(after)?.blocks())
+                    .context("formatting changed more than the formatting")?;
             }
             return Ok(());
         }
@@ -86,7 +91,7 @@ pub fn check(
             selection,
         };
         check_edit(command, mode, before, &typed)?;
-        return check_substitution(&typed, after);
+        return check_substitution(mode, &typed, after);
     }
     if *command == Command::Backspace && takes_back_line(mode, before, after)? {
         return Ok(());
@@ -106,19 +111,15 @@ fn takes_back_line(mode: ViewMode, before: &Draft<'_>, after: &Draft<'_>) -> Res
         document: &document,
         selection: change.selection_after,
     };
-    if !earlier.selection.is_cursor() {
-        return Ok(check_edit(&Command::Backspace, mode, &earlier, after).is_ok());
-    }
-    let count = |document: &Document, is_counted: fn(char) -> bool| {
-        let texts = (0..document.section_count()).filter_map(|index| document.section_text(index));
-        texts
-            .map(|text| text.matches(is_counted).count())
-            .sum::<usize>()
+    let is_taken_back = if earlier.selection.is_cursor() {
+        has_same_text(&document, after.document)
+    } else {
+        check_edit(&Command::Backspace, mode, &earlier, after).is_ok()
     };
-    let is_line_break = |character| matches!(character, '\n' | '\r');
-    Ok(has_same_text(&document, after.document)
-        && count(before.document, is_line_break) > count(&document, is_line_break)
-        && count(before.document, char::is_alphabetic) <= count(&document, char::is_alphabetic))
+    // The step can be from the other mode.
+    let mut modes = [ViewMode::Hidden, ViewMode::Faded].into_iter();
+    let is_line = |mode| check_edit(&Command::NewLine, mode, &earlier, before).is_ok();
+    Ok(is_taken_back && modes.any(is_line))
 }
 
 /// The document as undo leaves it, if the last key press also turned typed symbols into
@@ -136,8 +137,14 @@ pub fn state_before_substitution(
 }
 
 /// Finishing some formatting hides symbols, or what's between them, but the source keeps it all.
-fn check_substitution(typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+/// It changes only the block with the cursor.
+fn check_substitution(mode: ViewMode, typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let (cursor, cursor_after) = (typed.selection.head, after.selection.head);
     for section in 0..typed.document.section_count() {
+        if section == cursor.section {
+            let (old, new) = (view(typed, section, mode)?, view(after, section, mode)?);
+            check_elsewhere((&old, cursor.offset), (&new, cursor_after.offset))?;
+        }
         let words = |draft| Ok::<_, Error>(words(source_letters(&text(draft, section)?)));
         let (typed, after) = (words(typed)?, words(after)?);
         ensure!(
@@ -159,24 +166,51 @@ fn text(draft: &Draft<'_>, section: usize) -> Result<String> {
     text.context("the section is gone")
 }
 
-/// What the writer sees in hidden mode.
-fn view(draft: &Draft<'_>, section: usize) -> Result<View> {
-    View::new(draft.document, section, ViewMode::Hidden).context("the section has no view")
+fn view(draft: &Draft<'_>, section: usize, mode: ViewMode) -> Result<View> {
+    View::new(draft.document, section, mode).context("the section has no view")
 }
 
-fn check_same_screen(before: &View, after: &View) -> Result<()> {
-    let looks = |view: &View| -> Vec<_> {
-        let blocks = view.blocks().iter();
-        let words = |block: &ViewBlock| block.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let looks = blocks.map(|block| (words(block), block.kind.clone(), nesting(block)));
+/// Compares what the blocks hold apart from their spaces, and what they're in.
+fn check_same(before: &[ViewBlock], after: &[ViewBlock]) -> Result<()> {
+    let looks = |blocks: &[ViewBlock]| -> Vec<_> {
+        let looks = blocks.iter().map(|block| {
+            let words = block.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            (words, block.kind.clone(), nesting(block), addresses(block))
+        });
         looks.collect()
     };
     let (before, after) = (looks(before), looks(after));
     ensure!(
         before == after,
-        "formatting changed more than the formatting: {before:?} became {after:?}"
+        "the blocks changed: {before:?} became {after:?}"
     );
     Ok(())
+}
+
+/// Compares all blocks but the ones at two places.
+fn check_elsewhere((before, place): (&View, usize), (after, end): (&View, usize)) -> Result<()> {
+    let others = iter::zip(around(before, place)?, around(after, end)?);
+    for (before, after) in others {
+        check_same(before, after).context("a block away from the edit changed")?;
+    }
+    Ok(())
+}
+
+/// The blocks above and below the one at a place in the source.
+fn around(view: &View, offset: usize) -> Result<[&[ViewBlock]; 2]> {
+    let (index, _) = block_at(view, offset)?;
+    let (above, rest) = view.blocks().split_at_checked(index).unwrap_or_default();
+    Ok([above, rest.get(1..).unwrap_or_default()])
+}
+
+/// Where the links and images in a block go.
+fn addresses(block: &ViewBlock) -> Vec<String> {
+    let images = block.runs.iter().filter_map(|run| match &run.kind {
+        RunKind::Image { address, .. } => Some(address),
+        _ => None,
+    });
+    let links = block.links.iter().map(|link| &link.address);
+    links.chain(images).cloned().collect()
 }
 
 /// A character that isn't a space.
@@ -285,9 +319,10 @@ fn check_edit(
             before: old,
             after: new,
         };
+        let (before, after) = (view(before, section, mode)?, view(after, section, mode)?);
         match mode {
-            ViewMode::Hidden => edit.check_hidden(&view(before, section)?, &view(after, section)?),
-            ViewMode::Faded => edit.check_faded(),
+            ViewMode::Hidden => edit.check_hidden(&before, &after),
+            ViewMode::Faded => edit.check_faded(&before, &after),
         }?;
     }
     Ok(())
@@ -305,8 +340,9 @@ enum Compared {
 
 impl Edit<'_> {
     /// The source is what's on screen, and what's typed there can turn any of it into something
-    /// else, so only the words have to stay. Enter can add a list marker or take one away.
-    fn check_faded(&self) -> Result<()> {
+    /// else, so only the words have to stay. A letter in some text has to leave the other blocks as
+    /// they are too. Enter can add a list marker or take one away.
+    fn check_faded(&self, view: &View, view_after: &View) -> Result<()> {
         let start = self.selected.start;
         let mut selected = self.selected.clone();
         let mut after = source_letters(&self.after);
@@ -328,33 +364,80 @@ impl Edit<'_> {
         let before = source_letters(&self.before);
         let kept = self.kept(&before, &selected, beside);
         self.pairs(kept, after, Compared::Words)?;
+        let gone = match self.command {
+            Command::Backspace => beside.0.chars().next_back(),
+            Command::Delete => beside.1.chars().next(),
+            _ => None,
+        };
+        let is_deleted = self.selected.is_empty() && gone.is_some_and(char::is_alphanumeric);
+        let (_, block) = block_at(view, start)?;
+        let (_, block_after) = block_at(view_after, self.cursor)?;
+        // A letter in the block's own symbols can change what's around it.
+        let is_in_text = is_beside_text(block, start) && is_beside_text(block_after, self.cursor);
+        if is_in_text && (self.is_letter() || is_deleted) {
+            let is_same = is_same_place(block, block_after);
+            ensure!(is_same || is_deleted, "typing a letter changed its block");
+            if is_same {
+                check_elsewhere((view, start), (view_after, self.cursor))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the edit is a letter or digit typed at a cursor.
+    fn is_letter(&self) -> bool {
+        let is_letter = !self.typed.is_empty() && self.typed.chars().all(char::is_alphanumeric);
+        is_letter && self.selected.is_empty()
+    }
+
+    /// A letter typed in some text changes nothing but that text.
+    fn check_letter(&self, before: &View, after: &View) -> Result<()> {
+        check_elsewhere((before, self.selected.start), (after, self.cursor))?;
+        let (block, (above, below)) = text_beside(before, self.selected.start)?;
+        let (block_after, (above_after, below_after)) = text_beside(after, self.cursor)?;
+        let is_same_block = is_same_place(block, block_after);
+        ensure!(is_same_block, "typing a letter changed its block");
+        // A space at the start of a line, or of one in a quote, shows once a letter is before it.
+        let source = self.before.get(self.selected.start..).unwrap_or("");
+        let is_space = |text: &str| text.starts_with(char::is_whitespace);
+        let is_same_below = match (is_space(below), is_space(below_after)) {
+            (false, true) => is_space(source.trim_start_matches('>')),
+            (was_space, is_space) => was_space == is_space,
+        };
+        // Markdown leaves out a space at the start of a block.
+        let is_space = |it: &str| !it.trim().is_empty() && it.ends_with(char::is_whitespace);
+        let above_after = above_after.strip_suffix(self.typed);
+        let is_same_above = above_after.is_some_and(|it| is_space(it) == is_space(above));
+        ensure!(
+            is_same_above && is_same_below,
+            "a typed letter isn't where it was typed"
+        );
         Ok(())
     }
 
     fn check_hidden(&self, before: &View, after: &View) -> Result<()> {
         let start = before.screen_position(self.selected.start);
         let mut end = before.screen_position(self.selected.end).block;
-        let (_, first) = block_at(before, self.selected.start)?;
+        let (first, beside) = text_beside(before, self.selected.start)?;
         let (_, cursor) = block_at(after, self.cursor)?;
-        let beside = first.text.split_at_checked(start.offset);
-        let beside = beside.context("the cursor is inside a character")?;
         let kept = self.kept(&screen_letters(before), &self.selected, beside);
 
-        // What's left of raw source can turn into text, and so can whatever refers to a footnote or
-        // a definition that goes. A tab before some text makes code of it.
         let is_raw =
             |block: &ViewBlock| matches!(block.kind, BlockKind::Source | BlockKind::Properties);
         let is_code = |block: &ViewBlock| matches!(block.kind, BlockKind::Code { .. });
-        let is_text =
-            |block: &ViewBlock| matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_));
-        let mut touched = before
-            .blocks()
-            .iter()
-            .take(end.saturating_add(1))
-            .skip(start.block);
-        if touched.any(is_raw)
-            || is_text(first) && (is_raw(cursor) || is_code(cursor))
-            || footnotes(before) != footnotes(after)
+        let was_text = matches!(first.kind, BlockKind::Paragraph | BlockKind::Heading(_));
+        let has_words = !first.text.trim().is_empty();
+        let is_plain = self.is_letter() && !is_raw(first) && has_words;
+
+        // What's left of raw source can turn into text, and so can whatever refers to a footnote or
+        // a definition that goes. A tab before some text makes code of it.
+        let touched = before.blocks().get(start.block..=end).unwrap_or_default();
+        let is_indented = is_code(cursor) && self.typed.starts_with([' ', '\t']);
+        let becomes_source = is_raw(cursor) || is_indented;
+        if !is_plain
+            && (touched.iter().any(is_raw)
+                || was_text && becomes_source
+                || footnotes(before) != footnotes(after))
         {
             let after = source_letters(&self.after);
             return self.pairs(kept, after, Compared::WordsAndMore).map(drop);
@@ -383,7 +466,14 @@ impl Edit<'_> {
             cursor: nesting(cursor),
         };
         let pairs = self.pairs(kept, screen_letters(after), Compared::Characters)?;
-        self.check_blocks(&pairs, &place, before, after)
+        self.check_blocks(&pairs, &place, before, after)?;
+        let touched = before.blocks().get(place.touched).unwrap_or_default();
+        let becomes_code = was_text && has_words && is_code(cursor) && !touched.iter().any(is_code);
+        ensure!(!becomes_code, "some text became code");
+        if is_plain {
+            self.check_letter(before, after)?;
+        }
+        Ok(())
     }
 
     fn is_deletion(&self) -> bool {
@@ -503,6 +593,9 @@ impl Edit<'_> {
                 is_new == is_new_after || is_beside_edit && is_blank,
                 "a block away from the edit joined another or was split"
             );
+            let (links, links_after) = (addresses(block), addresses(block_after));
+            let is_same = links.iter().all(|link| links_after.contains(link));
+            ensure!(is_same, "a link away from the edit goes somewhere else");
         }
         Ok(())
     }
@@ -545,6 +638,30 @@ impl Place<'_> {
             || (self.is_joined || levels == shared.min(self.cursor.len()))
                 && is_within(&self.cursor)
     }
+}
+
+/// The block at a place in the source, and its text on both sides of that.
+fn text_beside(view: &View, offset: usize) -> Result<(&ViewBlock, (&str, &str))> {
+    let (_, block) = block_at(view, offset)?;
+    let place = view.screen_position(offset).offset;
+    let beside = block.text.split_at_checked(place);
+    Ok((block, beside.context("a place is inside a character")?))
+}
+
+/// Whether a place in the source touches some words that aren't symbols, code or raw source, or in
+/// a table. A letter beside an edge of a table can add a cell.
+fn is_beside_text(block: &ViewBlock, offset: usize) -> bool {
+    let is_in_table = nesting(block).contains(&ContainerKind::Table);
+    !is_in_table
+        && block.runs.iter().any(|run| {
+            let text = block.text.get(run.screen.clone()).unwrap_or("");
+            let is_beside = (run.source.start..=run.source.end).contains(&offset);
+            run.kind == RunKind::Prose && is_beside && !text.trim().is_empty()
+        })
+}
+
+fn is_same_place(block: &ViewBlock, after: &ViewBlock) -> bool {
+    block.kind == after.kind && nesting(block) == nesting(after)
 }
 
 /// The block at a place in the source.
@@ -623,6 +740,15 @@ mod tests {
 
     /// Checks a script of one command as if the editor had given what the script says.
     fn check_script(script: &str, mode: ViewMode, outcome: Outcome) -> Result<()> {
+        with_script(script, |command, before, after| {
+            check(command, mode, outcome, before, after)
+        })
+    }
+
+    fn with_script<T>(
+        script: &str,
+        run: impl FnOnce(&Command, &Draft<'_>, &Draft<'_>) -> Result<T>,
+    ) -> Result<T> {
         let script = script::parse(&format!("title\n\n{script}\n"))?.remove(0);
         let step = &script.steps[0];
         let Action::Run(command) = &step.action else {
@@ -630,12 +756,11 @@ mod tests {
         };
         let (before, from) = script.before.open()?;
         let (after, to) = step.after.open()?;
-        let draft = |document, viewpoint: &Viewpoint| Draft {
-            document,
-            selection: viewpoint.selection(),
-        };
-        let (before, after) = (draft(&before, &from), draft(&after, &to));
-        check(command, mode, outcome, &before, &after)
+        run(
+            command,
+            &Draft::new(&before, &from),
+            &Draft::new(&after, &to),
+        )
     }
 
     fn check_all(mode: ViewMode, scripts: &[&str], error: Option<&str>) {
@@ -691,37 +816,97 @@ mod tests {
 
     #[test]
     fn it_notices_backspace_that_takes_a_whole_typed_word() -> Result<()> {
-        let mut document = Document::new(["one "]);
-        let end = Position {
-            section: 0,
-            offset: 4,
-        };
-        let selection = Selection::cursor(end);
-        let mut viewpoint = Viewpoint::new(&document, selection, ViewMode::Hidden);
-        let after = document.clone();
-        for key in ["t", "w", "o"] {
-            let outcome = Command::Type(key.into()).run(&mut document, &mut viewpoint)?;
-            assert_eq!(outcome, Outcome::Done);
+        for script in [
+            "one ⟦⟧\n> edit.backspace\none ⟦⟧",
+            "one ⟦two⟧ three\n> edit.backspace\none ⟦⟧ three",
+        ] {
+            let result = with_script(script, |backspace, start, after| {
+                let mut document = start.document.clone();
+                let mut viewpoint = Viewpoint::new(&document, start.selection, ViewMode::Hidden);
+                for key in ["f", "o", "u", "r"] {
+                    let command = Command::Type(key.into());
+                    let outcome = run(&command, &mut document, &mut viewpoint)?;
+                    assert_eq!(outcome, Outcome::Done);
+                }
+                let typed = Draft::new(&document, &viewpoint);
+                Ok(check(
+                    backspace,
+                    ViewMode::Hidden,
+                    Outcome::Done,
+                    &typed,
+                    after,
+                ))
+            });
+            assert!(result?.is_err(), "{script}");
         }
-        let before = Draft {
-            document: &document,
-            selection: viewpoint.selection(),
-        };
-        let after = Draft {
-            document: &after,
-            selection,
-        };
-
-        let result = check(
-            &Command::Backspace,
-            ViewMode::Hidden,
-            Outcome::Done,
-            &before,
-            &after,
-        );
-
-        assert!(result.is_err());
         Ok(())
+    }
+
+    #[test]
+    fn it_notices_a_letter_that_changes_more_than_its_text() {
+        let own = [
+            "- one\n  - two⟦⟧\n> edit.type \"x\"\n- one\n- twox⟦⟧",
+            "> one⟦⟧\n> edit.type \"x\"\nonex⟦⟧",
+            "# one⟦⟧\n> edit.type \"x\"\nonex⟦⟧",
+        ];
+        check_all(
+            ViewMode::Hidden,
+            &own,
+            Some("typing a letter changed its block"),
+        );
+        let split = "one⟦⟧\n\ntwo\n> edit.type \"x\"\none\n\nx⟦⟧two";
+        check_all(
+            ViewMode::Hidden,
+            &[split],
+            Some("away from the edit changed"),
+        );
+        let spaces = [
+            "one ⟦⟧two\n> edit.type \"x\"\nonex⟦⟧two",
+            "one ⟦⟧two\n> edit.type \"x\"\none x⟦⟧ two",
+            "one⟦⟧ two\n> edit.type \"x\"\nonex⟦⟧two",
+        ];
+        check_all(ViewMode::Hidden, &spaces, Some("isn't where it was typed"));
+        let scripts = [
+            "one⟦⟧\n\n- two\n  - three\n> edit.type \"x\"\nonex⟦⟧\n\n- two\n- three",
+            "one⟦⟧\n\n# two\n> edit.type \"x\"\nonex⟦⟧\n\ntwo",
+            "one⟦⟧\n\n**two**\n> edit.type \"x\"\nonex⟦⟧\n\ntwo",
+            "> two\n\none⟦⟧\n> edit.backspace\ntwo\n\non⟦⟧",
+        ];
+        check_all(
+            ViewMode::Faded,
+            &scripts,
+            Some("away from the edit changed"),
+        );
+    }
+
+    #[test]
+    fn it_notices_text_that_becomes_code_and_links_that_change() {
+        let code = [
+            "one ⟦⟧two\n> edit.type \"x\"\n    one x⟦⟧two",
+            "- one⟦⟧two\n> edit.new_line\n- one\n\n      ⟦⟧two",
+        ];
+        check_all(ViewMode::Hidden, &code, Some("some text became code"));
+        let links = [
+            "one⟦⟧\n\n[two](a.md)\n> edit.new_line\none\n\n⟦⟧\n\n[two](b.md)",
+            "one⟦⟧\n\n![two](a.png)\n> edit.type \" \"\none ⟦⟧\n\n![two](b.png)",
+        ];
+        check_all(ViewMode::Hidden, &links, Some("a link away from the edit"));
+    }
+
+    #[test]
+    fn it_notices_finished_formatting_that_changes_other_blocks() {
+        let is_right = |script: &str, mode| {
+            let check = |_: &Command, typed: &Draft<'_>, after: &Draft<'_>| {
+                check_substitution(mode, typed, after)
+            };
+            with_script(script, check).is_ok()
+        };
+        for mode in [ViewMode::Hidden, ViewMode::Faded] {
+            let typed = "\\*one\\*⟦⟧\n\n- two\n> edit.type \"*\"\n";
+            assert!(is_right(&format!("{typed}*one*⟦⟧\n\n- two"), mode));
+            assert!(!is_right(&format!("{typed}*one*⟦⟧\n\ntwo"), mode));
+            assert!(!is_right(&format!("{typed}*one*⟦⟧\n\n- # two"), mode));
+        }
     }
 
     #[test]
@@ -769,14 +954,10 @@ mod tests {
         check_all(
             ViewMode::Hidden,
             &scripts,
-            Some("a block away from the edit changed"),
+            Some("away from the edit changed"),
         );
         let split = "one⟦⟧\n\ntwo\nthree\n> edit.type \"x\"\nonex⟦⟧\n\ntwo\n\nthree";
-        check_all(
-            ViewMode::Hidden,
-            &[split],
-            Some("joined another or was split"),
-        );
+        check_all(ViewMode::Hidden, &[split], Some("joined another or was"));
         let scene_break = "one⟦⟧\n\n---\n> edit.type \"x\"\nonex⟦⟧\n";
         check_all(ViewMode::Hidden, &[scene_break], Some("a scene break"));
     }
