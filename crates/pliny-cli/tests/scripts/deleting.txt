@@ -1190,3 +1190,11 @@ See [one] now.
 ⟦⟧
 
 [ONE]: b.md
+⟨script⟩
+Deleting a definition that only an image's description uses leaves the next link alone
+
+![a [b][c] d](x.png) and [e](f.md) too⟦.
+
+[c]: c.md⟧
+> edit.backspace
+![a [b][c] d](x.png) and [e](f.md) too⟦⟧

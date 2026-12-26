@@ -245,10 +245,13 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
     let options = options();
     let mut events = Parser::new_ext(text.get(base..).unwrap_or(""), options).into_offset_iter();
     while let Some((event, range)) = events.next() {
-        if let Event::Start(Tag::Link { link_type, id, .. }) = &event
-            && let LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut = link_type
-        {
+        if let Event::Start(Tag::Link { link_type, id, .. }) = &event {
+            let is_reference = matches!(
+                link_type,
+                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+            );
             let definition = events.reference_definitions().get(id);
+            let definition = definition.filter(|_| is_reference);
             builder.reference = definition.map(|definition| Reference {
                 label: id.to_string(),
                 definition: definition.span.start + base..definition.span.end + base,
