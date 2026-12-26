@@ -852,3 +852,16 @@ Backspace after a space on an empty line in a footnote deletes the space
 [^1]: one
 
    ⟨U+0020⟩⟦⟧
+⟨script⟩
+Backspace before a space on an empty line in a quote takes one line away
+
+> one
+>
+> ⟦⟧⟨U+0020⟩
+>
+> two
+> edit.backspace
+> one
+> ⟦⟧⟨U+0020⟩
+>
+> two

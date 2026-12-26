@@ -1760,7 +1760,8 @@ impl Section {
             let space = if needs_space { " " } else { "" };
             return format!("{own}{space}{pipe}");
         }
-        if piece.is_blank() && piece.is_new {
+        let has_spaces = piece.is_blank() && layout.atoms_of(index).next().is_some();
+        if piece.is_blank() && (piece.is_new || has_spaces && is_plain) {
             return self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
         }
         if let Some(own) = own.filter(|_| !is_plain) {
@@ -1850,44 +1851,39 @@ impl Section {
         (is_item && old.get(depth + 1) == Some(container)).then_some(last.source.start)
     }
 
-    /// Whether a list that a plan moves outwards takes in the numbered list below it, which then goes on from
-    /// its numbers.
+    /// Whether a numbered list that a plan moves outwards becomes one with the list below it.
     pub fn joins_moved_list(&self, plan: &Plan, after: &Self) -> bool {
-        let number = |section: &Self, index: usize| {
-            let mut containers = section.blocks.get(index)?.containers.iter();
-            let item = containers.find(|container| has_marker(container))?;
-            let ContainerKind::Item { number, .. } = item.kind else {
-                return None;
-            };
+        // How many quotes the first list item is in, and its marker without the number.
+        let marker = |section: &'_ Self, index: usize| -> Option<(usize, char)> {
+            let containers = &section.blocks.get(index)?.containers;
+            let depth = containers.iter().position(has_marker)?;
+            let item = containers.get(depth)?;
             let source = section.text.get(item.source.clone())?;
-            let digits = source.split(|character: char| !character.is_ascii_digit());
-            Some((number?, digits.into_iter().next()?.parse::<u64>().ok()?))
+            let digits = source.trim_start_matches(|character: char| character.is_ascii_digit());
+            let is_numbered = digits.len() < source.len();
+            let symbol = digits.chars().next().filter(|_| is_numbered)?;
+            Some((depth, symbol))
         };
-        let below = self.next_shown(plan.region.end);
-        let place = (after.blocks.len() + below).checked_sub(self.blocks.len());
-        let numbers = number(self, below).zip(place.and_then(|place| number(after, place)));
         let is_outwards = |piece: &Piece| {
             let old = piece.before.and_then(|before| self.blocks.get(before));
             let depth = old.map_or(0, |old| old.containers.len());
             piece.is_moved && piece.containers.len() < depth
         };
-        // The item that goes can be in the list below.
-        let marker = |index: usize| {
-            let mut containers = self.blocks.get(index)?.containers.iter();
-            let start = containers
-                .find(|container| has_marker(container))?
-                .source
-                .start;
-            let marker = self
-                .text
-                .get(start..)?
-                .split([' ', '\t', '\r', '\n'])
-                .next()?;
-            Some(marker.trim_start_matches(|character: char| character.is_ascii_digit()))
-        };
-        marker(plan.region.start) != marker(below)
-            && plan.pieces.iter().any(is_outwards)
-            && numbers.is_some_and(|((shown, own), (new, _))| shown == own && new != own)
+        let below = self.next_shown(plan.region.end);
+        let place = (after.blocks.len() + below).checked_sub(self.blocks.len());
+        let blocks = place.and_then(|place| after.blocks.get(..place));
+        let above = blocks.and_then(|blocks| {
+            let mut shown = blocks.iter();
+            shown.rposition(|block| block.kind != BlockKind::Blank)
+        });
+        let new = place.and_then(|place| marker(after, place));
+        // An item that goes can be in the list below.
+        let old = marker(self, below);
+        let is_in_list_below = |index: usize| marker(self, index) == old;
+        !plan.region.clone().any(is_in_list_below)
+            && plan.pieces.last().is_some_and(is_outwards)
+            && new.is_some()
+            && above.and_then(|above| marker(after, above)) == new
     }
 
     /// Whether one of a plan's pieces is the first in a container, not counting blank lines.

@@ -939,6 +939,9 @@ fn check_rest_of_source(before: &Screen, edited: &Range<usize>, after: &Screen) 
         .first()
         .map_or(before.text.len(), |below| below.source.start);
     let source = before.text.get(start..).unwrap_or("");
+    if after.text.ends_with(source) {
+        return Ok(());
+    }
     let others = after.faded.blocks().iter().filter(|block| is_shown(block));
     let others: Vec<&ViewBlock> = others.collect();
     let count = below.len();
@@ -979,10 +982,7 @@ fn check_rest_of_source(before: &Screen, edited: &Range<usize>, after: &Screen) 
             || place(before, old) != place(after, new)
     };
     ensure!(
-        after.text.ends_with(source)
-            || others.len() >= count
-                && pairs.clone().any(is_moved)
-                && pairs.into_iter().all(is_same),
+        others.len() >= count && pairs.clone().any(is_moved) && pairs.into_iter().all(is_same),
         "the source should still end with {source:?}, but it gives {:?}",
         after.text
     );
@@ -1106,8 +1106,8 @@ fn keeps_lists_apart(after: &Screen, markers: &[(usize, &str, &str)]) -> Result<
     let with_old = changed.fold(after.text.clone(), |text, (start, marker, old)| {
         replaced(&text, &(*start..start.saturating_add(marker.len())), old)
     });
-    let numbers = |screen: &Screen| -> Vec<_> { screen.view.blocks().iter().map(kinds).collect() };
-    Ok(with_old == after.text || numbers(&Screen::of_text(&with_old)?) != numbers(after))
+    let numbers = lines::first_numbers(&Screen::of_text(&with_old)?);
+    Ok(with_old == after.text || numbers != lines::first_numbers(after))
 }
 
 /// Checks that a blank line goes, or that it stays if the blocks beside it need it.

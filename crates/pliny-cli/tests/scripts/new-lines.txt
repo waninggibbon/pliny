@@ -1376,3 +1376,12 @@ Enter on an empty line at the end of a link in a quote keeps the link
 >
 >⟨U+0020⟩⟦⟧
 > **two**
+⟨script⟩
+Enter after a space that starts a list item leaves the space in the item above
+
+- one
+- &#32;⟦⟧two
+> edit.new_line
+- one
+-⟨U+0020⟩⟨U+0020⟩
+- ⟦⟧two

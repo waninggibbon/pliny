@@ -122,7 +122,7 @@ fn split_lines(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
     let mut above: Option<&Line> = None;
     let mut first_numbers = Vec::new();
     for line in &lines {
-        let numbers = first_numbers_on(line, above);
+        let numbers = first_numbers_on(line, above, Some(&screen.text));
         first_numbers.push(numbers);
         above = Some(line).filter(|line| !line.is_blank()).or(above);
     }
@@ -132,12 +132,22 @@ fn split_lines(screen: &Screen, letters: &[Letter]) -> Vec<Line> {
     lines
 }
 
+/// The number of each list that starts on each line of a screen.
+pub fn first_numbers(screen: &Screen) -> Vec<Vec<u64>> {
+    let lines = lines_of(screen, &screen.letters).into_iter();
+    lines.map(|line| line.first_numbers).collect()
+}
+
 /// The number of each list that starts on a line. `above` is the last line before it that isn't
-/// blank.
-fn first_numbers_on(line: &Line, above: Option<&Line>) -> Vec<u64> {
+/// blank. Items with different markers in `text` are in different lists.
+fn first_numbers_on(line: &Line, above: Option<&Line>, text: Option<&str>) -> Vec<u64> {
     let number_of = |container: &Container| match container.kind {
         ContainerKind::Item { number, .. } => number,
         _ => None,
+    };
+    let symbol_of = |container: &Container| {
+        let marker = text?.get(container.source.start..)?;
+        marker.chars().find(|character| !character.is_ascii_digit())
     };
     let numbers = line.containers.iter().enumerate();
     let numbers = numbers.filter_map(|(depth, container)| {
@@ -147,7 +157,8 @@ fn first_numbers_on(line: &Line, above: Option<&Line>) -> Vec<u64> {
             .map(|above| above.containers.as_slice())
             .unwrap_or(&[]);
         let is_next = above.get(..depth) == line.containers.get(..depth)
-            && above.get(depth).and_then(number_of) == number.checked_sub(1);
+            && above.get(depth).and_then(number_of) == number.checked_sub(1)
+            && above.get(depth).and_then(symbol_of) == symbol_of(container);
         (is_on_line && !is_next).then_some(number)
     });
     numbers.collect()
@@ -730,12 +741,14 @@ impl Plan {
             {
                 *done = done.map(|done| done && !is_above);
             }
-            let empty = new(&BlockKind::Paragraph, containers, &[]);
+            // The spaces before the cursor stay behind it.
+            let empty = new(&BlockKind::Paragraph, containers, head);
             lines.extend(starts(item).then_some(empty));
         } else {
             let is_apart = line.is_blank() || line.has_marker();
             lines.extend((is_under_text && !is_apart).then(blank));
-            lines.push(blank());
+            let letters = if line.has_marker() { head } else { &[] };
+            lines.push(new(&BlockKind::Blank, containers.clone(), letters));
         }
         let has_blank = if leaves {
             is_under_text
@@ -1186,7 +1199,8 @@ impl Plan {
                 let is_right = if numbers.is_empty() {
                     // The list can have lost the items above.
                     let above = above.map(|(above, _)| &above.line);
-                    line.first_numbers.is_empty() || !first_numbers_on(&new.line, above).is_empty()
+                    line.first_numbers.is_empty()
+                        || !first_numbers_on(&new.line, above, None).is_empty()
                 } else {
                     let is_beside = is_block_changed || old_blanks.iter().copied().any(is_changed);
                     let can_join = line.first_numbers.is_empty() && is_beside;

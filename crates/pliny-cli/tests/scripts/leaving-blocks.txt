@@ -490,3 +490,16 @@ A numbered list that moves out of an item stays apart from the one below
 2) four
 
 1. five
+⟨script⟩
+A numbered list that moves out of an item stays apart from one below that starts at the next number
+
+- one
+- ⟦⟧two
+  1. three
+2. four
+> edit.backspace
+- one
+
+⟦⟧two
+1) three
+2. four
