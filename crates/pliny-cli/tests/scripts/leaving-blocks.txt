@@ -228,8 +228,11 @@ Backspace at the start of a later paragraph of a quote does the same as between 
 >
 > ⟦⟧two
 > edit.backspace
+> one⟦⟧two
+> edit.undo
 > one
->⟦⟧two
+>
+> ⟦⟧two
 ⟨script⟩
 Backspace in an empty item leaves an empty line
 
@@ -346,8 +349,7 @@ Backspace on an empty line at the end of a footnote takes the line out
 
     ⟦⟧
 > edit.backspace
-[^1]: one
-⟦⟧
+[^1]: one⟦⟧
 ⟨script⟩
 The empty quote below some text leaves an empty line
 

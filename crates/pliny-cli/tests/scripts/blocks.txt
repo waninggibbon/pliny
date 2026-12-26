@@ -995,8 +995,7 @@ one
 ⟦⟧two
 three
 > edit.backspace
-one
-⟦⟧two
+one⟦⟧two
 three
 ⟨script⟩
 Delete joins text with a heading of several lines if the blank line can't go
