@@ -114,6 +114,38 @@ pub(crate) struct InlineLink {
     pub label: String,
     /// Set for an address between `<` and `>`, which is its own label.
     pub is_address: bool,
+    /// Where it is in the draft, with its symbols, and the formatting around it.
+    pub source: Range<usize>,
+    formats: Formats,
+}
+
+impl InlineLink {
+    /// What to look for among the draft's link definitions, if the address is in one of those.
+    pub fn definition(&self) -> Option<String> {
+        let label = self.close.strip_prefix(']')?;
+        let label = label
+            .strip_prefix('[')
+            .map(|label| label.strip_suffix(']').unwrap_or(label));
+        let label = label.filter(|label| !label.is_empty());
+        let is_reference = !self.is_address && !self.close.starts_with("](");
+        is_reference.then(|| definition_label(label.unwrap_or(&self.label)))
+    }
+}
+
+/// Capitals and the length of spaces make no difference in the label of a link definition.
+fn definition_label(label: &str) -> String {
+    let words: Vec<&str> = label.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
+/// The labels of the link definitions in some raw source.
+pub(crate) fn definition_labels(source: &str) -> impl Iterator<Item = String> {
+    let lines = source.split(['\n', '\r']);
+    lines.filter_map(|line| {
+        let line = line.trim_start_matches([' ', '\t', '>']);
+        let (label, _) = line.strip_prefix('[')?.split_once("]:")?;
+        Some(definition_label(label))
+    })
 }
 
 /// A place between two spans, and what is open there.
@@ -231,6 +263,8 @@ impl Inline {
                             close: String::new(),
                             label: String::new(),
                             is_address: is_literal,
+                            source: span.source.clone(),
+                            formats: span.formats,
                         });
                     }
                     follows_line_break = false;
@@ -241,6 +275,7 @@ impl Inline {
                         let link = self.links.get_mut(first_link + link)?;
                         link.label = text.get(label_start..span.source.start)?.into();
                         link.close = source.into();
+                        link.source.end = span.source.end;
                     }
                     follows_line_break = false;
                 }
@@ -509,6 +544,52 @@ impl Inline {
                 None => atoms.push(atom.clone()),
             }
         }
+        places.push(atoms.len());
+        self.atoms = atoms;
+        places
+    }
+
+    /// Makes text of some links. The ones in `cut` lose their brackets, and the others show them.
+    /// Returns the new index of each atom, and of the end.
+    pub fn spell_links(&mut self, links: &BTreeSet<usize>, cut: &BTreeSet<usize>) -> Vec<usize> {
+        let mut atoms: Vec<Atom> = Vec::with_capacity(self.atoms.len());
+        let mut places = Vec::with_capacity(self.atoms.len() + 1);
+        let is_spelled = |link: &usize| links.contains(link) && !cut.contains(link);
+        let symbols = |link: usize, is_open: bool| {
+            let link = self.links.get(link);
+            let text = link.map_or("", |link| if is_open { &link.open } else { &link.close });
+            text.char_indices().filter_map(move |(offset, symbol)| {
+                let link = link?;
+                let start = if is_open {
+                    link.source.start
+                } else {
+                    link.source.end - text.len()
+                };
+                let start = start + offset;
+                Some(Atom {
+                    source: Some(start..start + symbol.len_utf8()),
+                    screen_start: start,
+                    ..Atom::new(AtomKind::Text, symbol.into(), link.formats, None)
+                })
+            })
+        };
+        let mut open = None;
+        for atom in &self.atoms {
+            let link = atom.link.filter(is_spelled);
+            if open != link {
+                atoms.extend(open.into_iter().flat_map(|open| symbols(open, false)));
+            }
+            places.push(atoms.len());
+            if open != link {
+                atoms.extend(link.into_iter().flat_map(|link| symbols(link, true)));
+            }
+            open = link;
+            atoms.push(Atom {
+                link: atom.link.filter(|link| !links.contains(link)),
+                ..atom.clone()
+            });
+        }
+        atoms.extend(open.into_iter().flat_map(|open| symbols(open, false)));
         places.push(atoms.len());
         self.atoms = atoms;
         places

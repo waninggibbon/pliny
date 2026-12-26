@@ -675,7 +675,7 @@ fn write(
     let mut gap = String::from(fence(atoms.start, false));
     let mut label = String::new();
     let mut index = atoms.start;
-    for (step, visit) in steps.iter().zip(path) {
+    for (place, (step, visit)) in steps.iter().zip(path).enumerate() {
         match step {
             Step::Symbols(_) => {
                 let symbols: String = visit.runs.iter().map(|run| run.text()).collect();
@@ -690,8 +690,14 @@ fn write(
                 let Some(link) = inline.links.get(*link) else {
                     continue;
                 };
-                // The text of a link such as `[this]` is what finds its address.
-                if matches!(link.close.as_str(), "]" | "][]") && label != link.label {
+                let mut rest = steps.iter().skip(place + 1);
+                let next = rest.find(|step| !matches!(step, Step::Symbols(_)));
+                let is_beside_link = matches!(next, Some(Step::OpenLink(_)));
+                // The text of a link such as `[this]` is what finds its address, unless another
+                // link follows right after.
+                if link.close == "]" && is_beside_link
+                    || matches!(link.close.as_str(), "]" | "][]") && label != link.label
+                {
                     gap.push_str(&format!("][{}]", link.label));
                 } else {
                     gap.push_str(&link.close);

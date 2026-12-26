@@ -10,7 +10,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use crate::{
     Change, Container, ContainerKind, ViewMode,
     blocks::{
-        Fence, Frame, Layout, Plan, Symbols, can_join, footnotes, has_marker, is_cell, table_in,
+        Fence, Frame, Layout, Plan, Symbols, can_join, footnotes, has_marker, is_cell, is_cut,
+        table_in,
     },
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, NodeKind, RunKind, Shown, Span},
@@ -601,6 +602,13 @@ impl Section {
             range.end..line.min(last.source.end).max(range.end)
         });
         let tail = tail.filter(|tail| !tail.is_empty()).zip(below.last());
+        if head.is_none() && tail.is_none() {
+            return None;
+        }
+        let labels = blocks.clone().flat_map(|index| self.definitions(index));
+        if let Some((section, place)) = self.without_cut_links(range, &labels.collect()) {
+            return section.with_rest_as_text(&place);
+        }
         let mut place = range.clone();
         let mut section = None;
         if let Some((tail, first)) = tail {
@@ -641,6 +649,37 @@ impl Section {
         let found = ways.find(|(_, section)| is_apart(section));
         let (length, section) = found.unwrap_or((0, section));
         Some((section, place.start + length..place.end + length))
+    }
+
+    /// The same draft without the brackets of the links that a selection has only part of, if they
+    /// refer to one of some definitions. Also returns where the selection is in it.
+    fn without_cut_links(
+        &self,
+        range: &Range<usize>,
+        labels: &BTreeSet<String>,
+    ) -> Option<(Self, Range<usize>)> {
+        let inline = self.inline(&self.blocks_in(range))?;
+        let links = inline.links.iter().filter(|link| {
+            let label = link.definition().filter(|label| labels.contains(label));
+            label.is_some() && is_cut(link, range)
+        });
+        let edits = links.flat_map(|link| {
+            let source = &link.source;
+            [
+                (source.start..source.start + link.open.len(), String::new()),
+                (source.end - link.close.len()..source.end, String::new()),
+            ]
+        });
+        let edits: Edits = edits.collect();
+        let place = |offset: usize| {
+            let gone = edits.iter().map(|(gone, _)| {
+                let end = offset.clamp(gone.start, gone.end);
+                end - gone.start
+            });
+            offset - gone.sum::<usize>()
+        };
+        let place = place(range.start)..place(range.end);
+        (!edits.is_empty()).then(|| (self.with_edits(&edits), place))
     }
 
     /// The same draft with some text in place of a range, and where that ends. The text gets the
@@ -1877,6 +1916,7 @@ impl Section {
             let is_same = |(old, new)| {
                 is_same_block(old, new)
                     || self.loses_note(old, after, new)
+                    || self.loses_link(old, after, new)
                     || is_same_line(old, new) && is_same_kind(old, new)
             };
             Some(
@@ -1903,6 +1943,29 @@ impl Section {
             let kept = footnotes(after.blocks.iter().map(|block| &block.containers));
             labels.any(|label| !kept.contains(&label))
         }
+    }
+
+    /// Whether a block that an edit didn't touch differs only in a link whose definition is gone,
+    /// which is text now.
+    fn loses_link(&self, old: &Block, after: &Self, new: &Block) -> bool {
+        let has_reference = old.nodes.iter().any(|node| node.kind == NodeKind::Link);
+        has_reference
+            && is_same_kind(old, new)
+            && self.text.get(old.source.clone()) == after.text.get(new.source.clone())
+            && {
+                let labels = |section: &Self| -> BTreeSet<String> {
+                    let blocks = 0..section.blocks.len();
+                    let labels = blocks.flat_map(|index| section.definitions(index));
+                    labels.collect()
+                };
+                let kept = labels(after);
+                let inline = Inline::new(&self.text, std::slice::from_ref(old));
+                let mut links = inline.iter().flat_map(|inline| &inline.links);
+                links.any(|link| {
+                    link.definition()
+                        .is_some_and(|label| !kept.contains(&label))
+                })
+            }
     }
 
     /// The first block from some place on that isn't a blank line.

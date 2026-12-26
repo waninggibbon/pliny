@@ -106,6 +106,8 @@ Rules that hidden mode needs:
 - Only text can follow a check box. The text of a quote that Delete brings up to one leaves the quote, and a task that only has code left loses its check box.
 - A footnote reference can't be right before a link, because markdown reads `[^1][link](a.md)` as one link. Deleting what's between them does nothing and says so.
 - Deleting a footnote leaves the references to it as text, such as `[^1]`.
+- Deleting a link definition that's still used makes text of the links that use it, such as `[this]`. A link that the same selection cuts through leaves only its letters, without brackets.
+- A link such as `[this]` gets its label written out, as in `[this][this]`, when an edit puts another link right after it.
 - An emptied table cell stays a cell. In a row without pipes, it gets them.
 
 **Enter starts a paragraph or a list item, and Shift+Enter a line in the same one.** They are `edit.new_line` and `edit.line_break`. In hidden mode, Enter does this:

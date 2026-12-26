@@ -7,7 +7,7 @@ use std::{
 use crate::{
     Container, ContainerKind, ViewMode,
     formatting::{Section, Typed, stop_at},
-    inline::{self, Atom, AtomKind, Inline},
+    inline::{self, Atom, AtomKind, Inline, InlineLink},
     markdown::{self, Block, BlockKind, Formats},
 };
 
@@ -218,13 +218,29 @@ impl Plan {
         }
         let draft = self.draft.spell_references(labels);
         let wanted = self.wanted.spell_references(labels);
+        self.move_ranges(&draft, &wanted);
+    }
+
+    /// Writes some links as text.
+    fn spell_links(&mut self, links: &BTreeSet<usize>, cut: &BTreeSet<usize>) {
+        if links.is_empty() {
+            return;
+        }
+        let draft = self.draft.spell_links(links, cut);
+        let wanted = self.wanted.spell_links(links, cut);
+        self.move_ranges(&draft, &wanted);
+        self.link = self.link.filter(|link| !links.contains(link));
+    }
+
+    /// Keeps the ranges on the same atoms, given the new index of each atom.
+    fn move_ranges(&mut self, draft: &[usize], wanted: &[usize]) {
         let move_to = |range: &mut Range<usize>, places: &[usize]| {
             let place = |index: usize| places.get(index).copied().unwrap_or(index);
             *range = place(range.start)..place(range.end);
         };
-        move_to(&mut self.removed, &draft);
+        move_to(&mut self.removed, draft);
         for range in [&mut self.added, &mut self.typed, &mut self.spaces] {
-            move_to(range, &wanted);
+            move_to(range, wanted);
         }
     }
 
@@ -733,6 +749,11 @@ impl Section {
             ending,
         };
         plan.spell_references(&self.footnotes_gone(&plan));
+        let links = self.links_gone(&plan);
+        let cut = plan.draft.links.iter().enumerate();
+        let cut = cut.filter(|(_, link)| is_cut(link, range));
+        let cut = cut.map(|(index, _)| index).collect();
+        plan.spell_links(&links, &cut);
         self.settle_tasks(&mut plan);
         Some(plan)
     }
@@ -781,6 +802,34 @@ impl Section {
             labels.retain(|label| !kept.contains(label));
         }
         labels
+    }
+
+    /// The links in a plan's draft that lose their definition.
+    fn links_gone(&self, plan: &Plan) -> BTreeSet<usize> {
+        let links = plan.draft.links.iter().enumerate();
+        let links = links.filter_map(|(index, link)| Some((index, link.definition()?)));
+        let links: Vec<(usize, String)> = links.collect();
+        if links.is_empty() {
+            return BTreeSet::new();
+        }
+        let above = 0..plan.region.start;
+        let below = plan.region.end..self.blocks.len();
+        let pieces = plan.pieces.iter().filter_map(|piece| piece.before);
+        let kept: BTreeSet<String> = above
+            .chain(pieces)
+            .chain(below)
+            .flat_map(|index| self.definitions(index))
+            .collect();
+        let lost = links.into_iter().filter(|(_, label)| !kept.contains(label));
+        lost.map(|(index, _)| index).collect()
+    }
+
+    /// The labels of the link definitions in a block.
+    pub fn definitions(&self, index: usize) -> impl Iterator<Item = String> {
+        let block = self.blocks.get(index);
+        let block = block.filter(|block| block.kind == BlockKind::Source);
+        let source = block.and_then(|block| self.text.get(block.source.clone()));
+        inline::definition_labels(source.unwrap_or(""))
     }
 
     /// Works out what Enter should leave.
@@ -2141,6 +2190,11 @@ pub(crate) struct Fence {
     pub length: usize,
     /// Where the closing one starts, if there is one.
     pub close: Option<usize>,
+}
+
+/// Whether a selection has part of a link in it.
+pub(crate) fn is_cut(link: &InlineLink, range: &Range<usize>) -> bool {
+    range.start < link.source.end && link.source.start < range.end
 }
 
 fn other_marker(symbol: char) -> char {

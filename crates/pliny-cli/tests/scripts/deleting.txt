@@ -961,3 +961,75 @@ Backspace on the only struck letter of a line that's indented less than its item
    two
 ⟨U+0020⟩⟦⟧
 ## head
+⟨script⟩
+Deleting a link definition makes text of the links that use it
+
+[one] and *[two][One]* or [three](b.md)
+
+four⟦
+
+[one]: a.md⟧
+> edit.backspace
+[one] and *[two][One]* or [three](b.md)
+
+four⟦⟧
+> edit.undo
+[one] and *[two][One]* or [three](b.md)
+
+four⟦
+
+[one]: a.md⟧
+⟨script⟩
+Deleting a link definition and the text right after a link that uses it
+
+[one] and *[two][one]* or ⟦three
+
+[one]: a.md⟧
+> edit.backspace
+[one] and *[two][one]* or⟨U+0020⟩⟦⟧
+⟨script⟩
+Deleting a link definition with part of a link that uses it
+
+x [o⟦ne]
+
+[one]: a.md⟧
+> edit.backspace
+x o⟦⟧
+⟨script⟩
+Deleting from the middle of a link to the middle of its definition
+
+x [o⟦ne]
+
+[⟧one]: a.md
+> edit.backspace
+x o⟦⟧one]: a.md
+⟨script⟩
+Deleting what's between two links
+
+[one⟦] and [⟧two][one]
+
+[one]: a.md
+> edit.delete
+[one⟦⟧][one][two][one]
+
+[one]: a.md
+⟨script⟩
+Deleting from raw HTML to the empty line above it joins what's left to the text above
+
+one
+⟦
+<⟧div
+two
+> edit.backspace
+one
+⟦⟧div
+two
+⟨script⟩
+Deleting from raw HTML to the empty line below it joins what's left to the text below
+
+<di⟦v
+⟧
+two
+> edit.backspace
+<di⟦⟧
+two

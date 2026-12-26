@@ -514,20 +514,31 @@ impl Checker {
                 screen: &after,
                 cursor: is_first.then_some(step.to.head.offset),
             };
+            let is_source = matches!(edit.blocks(), Touched::Source);
+            let without_links = if step.mode == ViewMode::Hidden && !is_source {
+                edit.without_lost_links(&after)?
+            } else {
+                None
+            };
+            let original = without_links.map(|without| std::mem::replace(&mut edit, without));
+            let check_rest = |edit: &Edit<'_>| {
+                let edit = original.as_ref().unwrap_or(edit);
+                check_rest_of_source(&edit.before, &edit.selected, &after)
+            };
             if step.from.is_cursor() && key.is_empty() {
                 let is_backspace = *command == Command::Backspace;
                 match beside(&edit.before, edit.removed.start, is_backspace, step.mode)? {
                     Beside::Letter(range) => edit.removed = range,
                     Beside::BlankLine(blank) => {
                         check_blank_line(&edit, &blank, &state)?;
-                        check_rest_of_source(&edit.before, &edit.selected, &after)?;
+                        check_rest(&edit)?;
                         let is_same = after.text == edit.before.text;
                         self.next = self.next.filter(|_| is_same);
                         continue;
                     }
                     Beside::Block(plan) => {
                         self.check_leaving(&edit, *plan, step, &state)?;
-                        check_rest_of_source(&edit.before, &edit.selected, &after)?;
+                        check_rest(&edit)?;
                         check_fences(&edit, &after)?;
                         check_code_lines(&edit.before, &after)?;
                         let (around, _) = around(&after, step.to.head.offset, step.mode)?;
@@ -546,7 +557,7 @@ impl Checker {
                 Some(joined) => self.check_beside_blank(&edit, &joined, step, &state)?,
                 None => self.check_replacement(&edit, step, &state)?,
             };
-            check_rest_of_source(&edit.before, &edit.selected, &after)?;
+            check_rest(&edit)?;
             if step.mode == ViewMode::Hidden {
                 check_line_symbols(&edit, &state)?;
                 check_fences(&edit, &after)?;
@@ -1440,7 +1451,21 @@ fn check_several(
 
 /// Checks an edit that takes part of some raw source. What's left of that can turn into anything,
 /// so only its characters count. What's left of the other blocks has to stay as it is.
+///
+/// If the selection starts or ends on a blank line, what's left can join the text beyond it, as any
+/// text there does.
 fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
+    let apart = check_rest_of_raw_joined(edit, state, [false, false]);
+    let ways = [[true, false], [false, true], [true, true]];
+    let joins = |joined| check_rest_of_raw_joined(edit, state, joined).is_ok();
+    if apart.is_err() && ways.into_iter().any(joins) {
+        return Ok(());
+    }
+    apart
+}
+
+/// `joined` says whether the text above and below the blank lines at the ends counts as touched.
+fn check_rest_of_raw_joined(edit: &Edit<'_>, state: &State<'_>, joined: [bool; 2]) -> Result<()> {
     let (before, after) = (&edit.before, state.screen);
     let wrong = |what: &str| {
         format!(
@@ -1448,10 +1473,29 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
             after.text
         )
     };
-    let touched: Vec<&ViewBlock> = before.blocks_in(&edit.removed).collect();
+    let mut touched: Vec<&ViewBlock> = before.blocks_in(&edit.removed).collect();
+    let (old, new) = (before.faded.blocks(), after.faded.blocks());
+    let [joins_above, joins_below] = joined;
     let ends = touched.first().zip(touched.last());
     let (first, last) = ends.context("the edit is in no block")?;
-    let (old, new) = (before.faded.blocks(), after.faded.blocks());
+    let is_blank = |block: &ViewBlock| block.kind == BlockKind::Blank;
+    let is_text = |block: &&ViewBlock| !is_blank(block) && can_join(block);
+    let above = old
+        .iter()
+        .rfind(|above| above.source.end < first.source.start);
+    let above = above.filter(|above| is_blank(first) && is_text(above));
+    let below = old
+        .iter()
+        .find(|below| last.source.end < below.source.start);
+    let below = below.filter(|below| is_blank(last) && is_text(below));
+    if joins_above {
+        touched.insert(0, above.context("no text is above")?);
+    }
+    if joins_below {
+        touched.push(below.context("no text is below")?);
+    }
+    let ends = touched.first().zip(touched.last());
+    let (first, last) = ends.context("the edit is in no block")?;
     let is_above = |block: &&ViewBlock| block.source.end <= first.source.start && block != first;
     let above = old.iter().take_while(is_above).count();
     let below = old
@@ -1459,18 +1503,8 @@ fn check_rest_of_raw(edit: &Edit<'_>, state: &State<'_>) -> Result<()> {
         .saturating_sub(above.saturating_add(touched.len()));
     let end = new.len().checked_sub(below).filter(|end| *end > above);
     let end = end.with_context(|| wrong("other blocks are gone"))?;
-    let has_definition = touched.iter().any(|block| {
-        let source = before.text.get(block.source.clone()).unwrap_or("");
-        block.kind == BlockKind::Source && source.trim_start_matches([' ', '>']).starts_with('[')
-    });
     let is_same = |(old, new): (&ViewBlock, &ViewBlock)| {
-        let source = |screen: &Screen, block: &ViewBlock| {
-            screen.text.get(block.source.clone()).map(str::to_owned)
-        };
-        // Without its definition, a link is text.
-        is_alike(old, new)
-            && (looks(before, &old.source).eq(looks(after, &new.source))
-                || has_definition && source(before, old) == source(after, new))
+        is_alike(old, new) && looks(before, &old.source).eq(looks(after, &new.source))
     };
     ensure!(
         old.iter().zip(new).take(above).all(is_same)
@@ -2077,6 +2111,90 @@ impl Edit<'_> {
             after.text
         );
         Ok(())
+    }
+
+    /// The same edit in a draft where the links that lose their definition are text, which is what
+    /// markdown makes of them. What a selection leaves of a link has no brackets.
+    fn without_lost_links(&self, after: &Screen) -> Result<Option<Self>> {
+        let before = &self.before;
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        let mut links: BTreeMap<(usize, usize), Range<usize>> = BTreeMap::new();
+        for letter in &before.letters {
+            if let Some((link, _)) = letter.link {
+                let place = links
+                    .entry((letter.block, link))
+                    .or_insert_with(|| letter.source.clone());
+                place.end = letter.source.end;
+            }
+        }
+        for text in links.into_values() {
+            let (above, below) = (
+                before.text.get(..text.start).unwrap_or(""),
+                before.text.get(text.end..).unwrap_or(""),
+            );
+            let is_symbol = |character| "*_~`\\".contains(character);
+            let open = above.trim_end_matches(is_symbol).strip_suffix('[');
+            let rest = below.trim_start_matches(is_symbol).strip_prefix(']');
+            let Some((open, rest)) = open.zip(rest).filter(|(_, rest)| !rest.starts_with('('))
+            else {
+                continue;
+            };
+            let close = before
+                .text
+                .len()
+                .saturating_sub(rest.len())
+                .saturating_sub(1);
+            let label = rest
+                .strip_prefix('[')
+                .and_then(|rest| rest.split(']').next());
+            let end = label.map_or(0, |label| label.len().saturating_add(2));
+            let end = close.saturating_add(end).saturating_add(1);
+            let open = open.len();
+            let own = before.text.get(open.saturating_add(1)..close).unwrap_or("");
+            let label = label.filter(|label| !label.is_empty()).unwrap_or(own);
+            let probe = Screen::of_text(&format!("[{label}]\n\n{}", after.text))?;
+            if probe
+                .letters
+                .first()
+                .is_some_and(|first| first.link.is_some())
+            {
+                continue;
+            }
+            let is_cut = self.removed.start < end && open < self.removed.end;
+            if is_cut {
+                edits.push((open, open.saturating_add(1), String::new()));
+                edits.push((close, end, String::new()));
+            } else {
+                edits.push((open, open, "\\".into()));
+                let next = close.saturating_add(1);
+                edits.extend((next < end).then(|| (next, next, "\\".into())));
+            }
+        }
+        if edits.is_empty() {
+            return Ok(None);
+        }
+        edits.sort();
+        let mut text = before.text.clone();
+        for (start, end, new) in edits.iter().rev() {
+            text = replaced(&text, &(*start..*end), new);
+        }
+        let place = |offset: usize| {
+            edits.iter().fold(offset, |place, (start, end, new)| {
+                let gone = offset.clamp(*start, *end).saturating_sub(*start);
+                let added = if *start < offset { new.len() } else { 0 };
+                place.saturating_sub(gone).saturating_add(added)
+            })
+        };
+        let part = |range: &Range<usize>| place(range.start)..place(range.end);
+        Ok(Some(Self {
+            is_alone: self.is_alone,
+            typed: self.typed,
+            is_line_break: self.is_line_break,
+            is_new_block: self.is_new_block,
+            selected: part(&self.selected),
+            removed: part(&self.removed),
+            before: Screen::of_text(&text)?,
+        }))
     }
 
     /// The same edit in a draft that has fences around the code that it's in, if that has only
