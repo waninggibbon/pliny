@@ -74,12 +74,12 @@ one⟦⟧
 > edit.undo
 ⟦⟧
 ⟨script⟩
-a new line ends a run and is a step by itself
+a line break ends a run and is a step by itself
 
 ⟦⟧
 > edit.type "one"
 one⟦⟧
-> edit.new_line
+> edit.line_break
 one
 ⟦⟧
 > edit.type "two"
@@ -264,3 +264,29 @@ one ⟦⟧two
 zero
 one ⟦⟧two
 three
+⟨script⟩
+A Backspace that can't delete ends the undo step
+
+one[^1]⟦two⟧[three](a.md)
+
+[^1]: Four
+> edit.type "x"
+one[^1]x⟦⟧[three](a.md)
+
+[^1]: Four
+> edit.backspace
+one[^1]x⟦⟧[three](a.md)
+
+[^1]: Four
+> test.refused
+one[^1]x⟦⟧[three](a.md)
+
+[^1]: Four
+> edit.type "y"
+one[^1]xy⟦⟧[three](a.md)
+
+[^1]: Four
+> edit.undo
+one[^1]x⟦⟧[three](a.md)
+
+[^1]: Four

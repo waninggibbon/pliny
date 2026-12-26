@@ -7,6 +7,7 @@
     )
 )]
 
+mod blocks;
 mod command;
 mod document;
 mod formatting;

@@ -1,0 +1,188 @@
+A fence typed in fenced code makes the block's own fence longer
+
+One
+
+```rust
+let a = 1;
+⟦⟧
+let b = 2;
+```
+
+- two
+> edit.type "```"
+One
+
+````rust
+let a = 1;
+```⟦⟧
+let b = 2;
+````
+
+- two
+> edit.type "`"
+One
+
+`````rust
+let a = 1;
+````⟦⟧
+let b = 2;
+`````
+
+- two
+> edit.undo
+One
+
+```rust
+let a = 1;
+⟦⟧
+let b = 2;
+```
+
+- two
+⟨script⟩
+A fence of `~` typed in a block with that fence
+
+~~~
+⟦⟧
+~~~
+> edit.type "~~~"
+~~~~
+~~~⟦⟧
+~~~~
+⟨script⟩
+A fence that isn't the block's own needs nothing
+
+~~~
+⟦⟧
+~~~
+> edit.type "```"
+~~~
+```⟦⟧
+~~~
+⟨script⟩
+A fence with text after it doesn't close the block
+
+```
+⟦⟧one
+```
+> edit.type "``` "
+```
+``` ⟦⟧one
+```
+⟨script⟩
+A fence typed over a selection in code
+
+```
+one
+⟦two⟧
+three
+```
+> edit.type "```"
+````
+one
+```⟦⟧
+three
+````
+⟨script⟩
+Deleting what's before a fence in code
+
+```
+- ⟦⟧```
+two
+```
+> edit.backspace
+```
+-⟦⟧```
+two
+```
+> edit.backspace
+````
+⟦⟧```
+two
+````
+⟨script⟩
+Enter before a fence in code
+
+```
+one⟦⟧```
+two
+```
+> edit.new_line
+````
+one
+⟦⟧```
+two
+````
+⟨script⟩
+A fence typed in code in a list item in a quote
+
+> - one
+>   ```
+>   ⟦⟧
+>   ```
+> - two
+> edit.type "```"
+> - one
+>   ````
+>   ```⟦⟧
+>   ````
+> - two
+⟨script⟩
+A fence typed in code that has no closing fence
+
+```
+one
+⟦⟧
+> edit.type "```"
+````
+one
+```⟦⟧
+⟨script⟩
+A fence typed in code with only indentation
+
+One
+
+    two⟦⟧
+> edit.new_line
+One
+
+```
+two
+⟦⟧
+```
+> edit.type "```"
+One
+
+````
+two
+```⟦⟧
+````
+⟨script⟩
+Code in a list item that's indented with a tab and spaces gets fences
+
+- one
+
+⟨U+0009⟩  two
+⟦⟧
+⟨U+0009⟩  three
+> edit.type "a"
+- one
+
+  ```
+  two
+  a⟦⟧
+  three
+  ```
+⟨script⟩
+Backspace in code in a list item that's indented with a tab and spaces
+
+- one
+
+⟨U+0009⟩  two
+⟨U+0009⟩  ⟦⟧three
+> edit.backspace
+- one
+
+  ```
+  two⟦⟧three
+  ```

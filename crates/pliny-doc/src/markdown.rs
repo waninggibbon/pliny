@@ -96,7 +96,7 @@ pub enum BlockKind {
     Source,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ContainerKind {
     Quote,
     Item {
@@ -112,7 +112,7 @@ pub enum ContainerKind {
 }
 
 /// A quote, list item, footnote or table that a block is inside.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Container {
     pub kind: ContainerKind,
     /// Two blocks are in the same container only if this is the same too.
@@ -123,6 +123,13 @@ pub struct Container {
 pub struct Link {
     pub address: String,
     pub title: String,
+}
+
+/// Where a link like `[this]` or `[this][label]` gets its address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Reference {
+    pub label: String,
+    pub definition: Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,6 +197,8 @@ pub(crate) struct Block {
     pub spans: Vec<Span>,
     pub nodes: Vec<Node>,
     pub links: Vec<Link>,
+    /// One for each link, or `None` if the link has its own address.
+    pub references: Vec<Option<Reference>>,
 }
 
 impl Block {
@@ -224,6 +233,7 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
         list_numbers: Vec::new(),
         leaf: None,
         table: Table::default(),
+        reference: None,
     };
     let frontmatter = frontmatter(text);
     if let Some(range) = frontmatter.clone() {
@@ -233,13 +243,31 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
     let base = builder.base;
     // The parser would treat a scene break as the start of frontmatter anywhere in the draft.
     let options = options();
-    for (event, range) in
-        Parser::new_ext(text.get(base..).unwrap_or(""), options).into_offset_iter()
-    {
+    let mut events = Parser::new_ext(text.get(base..).unwrap_or(""), options).into_offset_iter();
+    while let Some((event, range)) = events.next() {
+        if let Event::Start(Tag::Link { link_type, id, .. }) = &event {
+            let is_reference = matches!(
+                link_type,
+                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+            );
+            let definition = events.reference_definitions().get(id);
+            let definition = definition.filter(|_| is_reference);
+            builder.reference = definition.map(|definition| Reference {
+                label: id.to_string(),
+                definition: definition.span.start + base..definition.span.end + base,
+            });
+        }
         builder.event(event, range.start + base..range.end + base);
     }
     builder.finish_leaf();
     fill_lines(text, builder.blocks, &builder.every_container)
+}
+
+/// Whether some markdown has a definition for the links with a label.
+pub(crate) fn defines(text: &str, label: &str) -> bool {
+    let base = frontmatter(text).map_or(0, |frontmatter| frontmatter.end);
+    let parser = Parser::new_ext(text.get(base..).unwrap_or(""), options());
+    parser.reference_definitions().get(label).is_some()
 }
 
 fn options() -> Options {
@@ -286,7 +314,7 @@ pub(crate) fn line_start(text: &str, offset: usize) -> usize {
 }
 
 /// The end of a line, before its line break.
-fn line_end(text: &str, offset: usize) -> usize {
+pub(crate) fn line_end(text: &str, offset: usize) -> usize {
     text.get(offset..)
         .and_then(|after| after.find(['\n', '\r']))
         .map_or(text.len(), |length| offset + length)
@@ -307,7 +335,7 @@ fn after_empty_label(text: &str, end: usize) -> usize {
     end + if after.starts_with("[]") { 2 } else { 0 }
 }
 
-fn skip_spaces(text: &str, offset: usize) -> usize {
+pub(crate) fn skip_spaces(text: &str, offset: usize) -> usize {
     let after = text.get(offset..).unwrap_or("");
     offset + (after.len() - after.trim_start_matches([' ', '\t']).len())
 }
@@ -320,7 +348,7 @@ fn is_only_spaces(text: &str) -> bool {
     text.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
 }
 
-fn is_indented(containers: &[Container]) -> bool {
+pub(crate) fn is_indented(containers: &[Container]) -> bool {
     containers
         .iter()
         .any(|container| !matches!(container.kind, ContainerKind::Quote | ContainerKind::Table))
@@ -337,8 +365,18 @@ fn skip_quote_marker(text: &str, offset: usize) -> Option<usize> {
     Some(after + usize::from(has_space))
 }
 
+/// How long the start of a line is up to and including its last quote mark, out of so many.
+pub(crate) fn after_quotes(line: &str, quotes: usize) -> usize {
+    let marks = line.char_indices();
+    let marks = marks.take_while(|(_, character)| matches!(character, ' ' | '\t' | '>'));
+    let marks = marks
+        .filter(|(_, character)| *character == '>')
+        .take(quotes);
+    marks.last().map_or(0, |(index, _)| index + 1)
+}
+
 /// Skips the quote markers and list indentation that start a later line of a block.
-fn skip_line_prefix(text: &str, line_start: usize, containers: &[Container]) -> usize {
+pub(crate) fn skip_line_prefix(text: &str, line_start: usize, containers: &[Container]) -> usize {
     let mut offset = line_start;
     for container in containers {
         match container.kind {
@@ -375,6 +413,7 @@ struct Leaf {
     nodes: Vec<Node>,
     open_nodes: Vec<usize>,
     links: Vec<Link>,
+    references: Vec<Option<Reference>>,
     /// The end of the last thing the parser reported.
     read_to: usize,
     image: Option<Image>,
@@ -398,6 +437,7 @@ impl Leaf {
             nodes: Vec::new(),
             open_nodes: Vec::new(),
             links: Vec::new(),
+            references: Vec::new(),
             image: None,
         }
     }
@@ -552,6 +592,8 @@ struct Builder<'a> {
     list_numbers: Vec<Option<u64>>,
     leaf: Option<Leaf>,
     table: Table,
+    /// For the link that starts next.
+    reference: Option<Reference>,
 }
 
 impl Builder<'_> {
@@ -673,7 +715,10 @@ impl Builder<'_> {
                     address: dest_url.into_string(),
                     title: title.into_string(),
                 };
-                self.leaf(&range).open(kind, first(1), Some(link));
+                let reference = self.reference.take();
+                let leaf = self.leaf(&range);
+                leaf.references.push(reference);
+                leaf.open(kind, first(1), Some(link));
             }
             Tag::Image {
                 link_type,
@@ -717,7 +762,13 @@ impl Builder<'_> {
                 if let Some(Some(next)) = self.list_numbers.last_mut() {
                     *next = next.saturating_add(1);
                 }
-                self.start_container(ContainerKind::Item { number, done: None }, range);
+                // The parser takes the columns of the indentation off the marker's offset. A tab is
+                // several, so that can be the line break or quote mark before it.
+                let before = |character| matches!(character, ' ' | '\t' | '\r' | '\n' | '>');
+                let item = self.text.get(range.clone()).unwrap_or("");
+                let start = range.end - item.trim_start_matches(before).len();
+                let item = ContainerKind::Item { number, done: None };
+                self.start_container(item, start..range.end);
             }
             Tag::FootnoteDefinition(label) => {
                 let label = label.into_string();
@@ -780,9 +831,16 @@ impl Builder<'_> {
                     leaf.open_nodes.pop();
                     leaf.nodes.pop();
                     leaf.links.pop();
+                    leaf.references.pop();
                     leaf.literal(text, range, &containers);
                 } else {
-                    let end = skip_spaces(text, leaf.read_to).min(range.end.saturating_sub(1));
+                    let is_line_start = line_start(text, leaf.read_to) == leaf.read_to;
+                    let end = if is_line_start {
+                        skip_line_prefix(text, leaf.read_to, &containers)
+                    } else {
+                        leaf.read_to
+                    };
+                    let end = skip_spaces(text, end).min(range.end.saturating_sub(1));
                     let is_short = text.get(end..range.end) == Some("]");
                     leaf.close(
                         end..if is_short {
@@ -912,11 +970,32 @@ impl Builder<'_> {
         } else {
             without_line_break(self.text, &leaf.range)
         };
-        let source = line_start(self.text, leaf.range.start)..line_end(self.text, end);
+        let mut source = line_start(self.text, leaf.range.start)..line_end(self.text, end);
         if matches!(leaf.kind, BlockKind::Code { .. }) {
-            self.drop_last_line_break(&mut leaf);
+            if self.is_open_fence(&leaf) {
+                source.end = self.text.len();
+            } else {
+                self.drop_last_line_break(&mut leaf);
+            }
         }
         self.push_block(leaf, source);
+    }
+
+    /// Whether the last line of the text is an empty line of some code that has no closing fence. The
+    /// parser leaves that out.
+    fn is_open_fence(&self, leaf: &Leaf) -> bool {
+        let first_line = line_end(self.text, leaf.range.start);
+        let is_fenced = leaf
+            .spans
+            .first()
+            .is_none_or(|span| first_line < span.source.start);
+        let line = leaf.spans.last().map_or_else(
+            || first_line + line_break(self.text, first_line),
+            |last| last.source.end,
+        );
+        let start = skip_line_prefix(self.text, line, &self.containers);
+        let is_empty = self.text.get(start..).is_some_and(is_only_spaces);
+        is_fenced && is_empty && (self.containers.is_empty() || start > line)
     }
 
     /// The line break after the last line of code belongs to the fence, or to nothing.
@@ -995,7 +1074,7 @@ impl Builder<'_> {
         }
         if is_empty {
             content.start = filler.push_empty(&leaf.kind, source.clone());
-            content.end = content.start;
+            content.end = filler.push_tail(&leaf.kind, content.start..source.end);
         } else {
             content.end = filler.push_tail(&leaf.kind, offset..source.end);
         }
@@ -1004,12 +1083,15 @@ impl Builder<'_> {
             spans: filler.spans,
             nodes: leaf.nodes,
             links: leaf.links,
+            references: leaf.references,
             containers,
             source,
             content,
         });
     }
 }
+
+const FOOTNOTE_INDENTATION: usize = 4;
 
 /// Adds a block for each line that no block has yet.
 fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> Vec<Block> {
@@ -1033,9 +1115,26 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
         while let Some(container) = later.next_if(|container| container.source.start <= end) {
             open.push(container);
         }
-        open.retain(|container| container.source.end > offset);
+        // Only an indented line can go on with a list item or footnote that has ended.
+        let is_empty = |part: &str| part.trim_matches(['\n', '\r', ' ', '\t', '>']).is_empty();
+        let mut is_inside = text.get(offset..end).is_some_and(is_empty);
+        let last_start = open.last().map_or(0, |last| last.source.start);
+        open.retain(|container| {
+            let is_blank = text.get(container.source.end..offset).is_some_and(is_empty);
+            let is_open = container.source.end > offset
+                || is_inside
+                    && is_blank
+                    && last_start < container.source.end
+                    && can_go_on(text, container);
+            is_inside &= is_open;
+            is_open
+        });
         let next = blocks.peek().map_or(&[][..], |block| &block.containers);
-        filled.push(line_block(text, offset..end, &open, next));
+        let next_start = later.peek().map(|container| container.source.start);
+        let goes_on = |container: &Container| {
+            next.contains(container) || next_start.is_some_and(|next| next < container.source.end)
+        };
+        filled.push(line_block(text, offset..end, &open, goes_on));
         let after = end + line_break(text, end);
         if after == end {
             return filled;
@@ -1044,9 +1143,28 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
     }
 }
 
-/// `open` is every container whose source reaches this line, and `next` the containers of the
-/// block after it.
-fn line_block(text: &str, line: Range<usize>, open: &[&Container], next: &[Container]) -> Block {
+/// Whether indented text below a blank line is part of a list item or footnote. An item without
+/// text ends there.
+fn can_go_on(text: &str, container: &Container) -> bool {
+    let start = skip_item_marker(text, container.source.start, &container.kind);
+    match container.kind {
+        ContainerKind::Footnote { .. } => true,
+        ContainerKind::Item { .. } => {
+            let content = text.get(start..container.source.end).unwrap_or("");
+            !content.trim().is_empty()
+        }
+        ContainerKind::Quote | ContainerKind::Table => false,
+    }
+}
+
+/// `open` is every container whose source reaches this line, and `goes_on` says whether something
+/// after it is in one.
+fn line_block(
+    text: &str,
+    line: Range<usize>,
+    open: &[&Container],
+    goes_on: impl Fn(&Container) -> bool,
+) -> Block {
     let mut containers = Vec::new();
     let mut start = line.start;
     let mut starts_item = false;
@@ -1067,7 +1185,18 @@ fn line_block(text: &str, line: Range<usize>, open: &[&Container], next: &[Conta
             }
             _ => {
                 let after = skip_spaces(text, start).min(line.end);
-                (after < line.end || next.contains(container)).then_some(after)
+                let marker = container.source.start;
+                let needed = match container.kind {
+                    ContainerKind::Footnote { .. } => column(text, start) + FOOTNOTE_INDENTATION,
+                    _ => column(text, marker) + item_marker_width(text, marker),
+                };
+                let mut places = start..=after;
+                let own = places.find(|place| column(text, *place) >= needed);
+                // Text typed on such a line would be in the list item or footnote.
+                let is_indented = can_go_on(text, container) && own.is_some();
+                let is_open = after < line.end || is_indented || goes_on(container);
+                let after = own.filter(|_| after == line.end).unwrap_or(after);
+                is_open.then_some(after)
             }
         };
         let Some(after) = after else {
@@ -1101,8 +1230,32 @@ fn line_block(text: &str, line: Range<usize>, open: &[&Container], next: &[Conta
     }
 }
 
+/// How far the text of a list item is from the start of its marker, which `item` starts with.
+pub(crate) fn item_marker_width(text: &str, start: usize) -> usize {
+    let item = text.get(start..line_end(text, start)).unwrap_or("");
+    let after = item.trim_start_matches(|character: char| character.is_ascii_digit());
+    let after = after.get(1..).unwrap_or("");
+    let marker = item.len() - after.len();
+    let own = start + item.len() - after.trim_start_matches([' ', '\t']).len();
+    let width = column(text, own) - column(text, start);
+    let has_text = own < start + item.len();
+    if has_text && width <= marker + 4 {
+        width
+    } else {
+        marker + 1
+    }
+}
+
+/// How many columns are before a place on its line. A tab goes to the next multiple of four.
+pub(crate) fn column(text: &str, offset: usize) -> usize {
+    let before = text.get(line_start(text, offset)..offset).unwrap_or("");
+    before.chars().fold(0, |column, character| {
+        column + if character == '\t' { 4 - column % 4 } else { 1 }
+    })
+}
+
 /// Skips the symbols that start a list item or footnote, and the space after them.
-fn skip_item_marker(text: &str, start: usize, kind: &ContainerKind) -> usize {
+pub(crate) fn skip_item_marker(text: &str, start: usize, kind: &ContainerKind) -> usize {
     let after = text.get(start..line_end(text, start)).unwrap_or("");
     let length = match kind {
         ContainerKind::Footnote { .. } => after.find("]:").map_or(0, |length| length + 2),
@@ -1142,6 +1295,7 @@ fn symbol_block(source: Range<usize>, containers: &[Container]) -> Block {
         spans,
         nodes: Vec::new(),
         links: Vec::new(),
+        references: Vec::new(),
     }
 }
 
@@ -1160,6 +1314,7 @@ fn source_block(text: &str, source: Range<usize>, containers: &[Container]) -> B
         spans: leaf.spans,
         nodes: Vec::new(),
         links: Vec::new(),
+        references: Vec::new(),
     }
 }
 
@@ -1224,11 +1379,11 @@ impl Filler<'_> {
             BlockKind::Heading(_) | BlockKind::Paragraph => source.end,
             _ => {
                 let first = line_end(self.text, source.start);
-                (first + line_break(self.text, first)).min(source.end)
+                let line = first + line_break(self.text, first);
+                skip_line_prefix(self.text, line, self.containers).min(source.end)
             }
         };
         self.push(source.start..content, Shown::Symbol);
-        self.push(content..source.end, Shown::Symbol);
         content
     }
 
@@ -1286,6 +1441,21 @@ impl Filler<'_> {
             BlockKind::Paragraph => {
                 self.push_gap(kind, gap.clone());
                 return gap.end;
+            }
+            // The symbols before the last line of code are part of the line break above it.
+            BlockKind::Code { .. } if line_start(self.text, gap.start) == gap.start => {
+                let line = skip_line_prefix(self.text, gap.start, self.containers).min(gap.end);
+                let rest = self.text.get(line..gap.end);
+                let (line, end) = if rest.is_some_and(is_only_spaces) {
+                    (line, gap.end)
+                } else {
+                    let line = skip_spaces(self.text, line).min(gap.end);
+                    (line, line)
+                };
+                self.push(gap.start..line, Shown::Symbol);
+                self.push(line..end, Shown::Text);
+                self.push(end..gap.end, Shown::Symbol);
+                return end;
             }
             _ => gap.start,
         };

@@ -1,0 +1,567 @@
+Backspace at the start of a heading makes it a paragraph
+
+zero
+
+## ⟦⟧one
+> edit.backspace
+zero
+
+⟦⟧one
+> edit.undo
+zero
+
+## ⟦⟧one
+⟨script⟩
+Backspace at the start of a heading right below text keeps them apart
+
+zero
+## ⟦⟧one
+two
+> edit.backspace
+zero
+
+⟦⟧one
+
+two
+⟨script⟩
+Backspace at the start of a heading with a line under it makes it a paragraph
+
+⟦⟧one
+two
+===
+> edit.backspace
+⟦⟧one
+two
+⟨script⟩
+Backspace at the start of a heading that starts like a list keeps its text
+
+## ⟦⟧1. one
+> edit.backspace
+⟦⟧1\. one
+⟨script⟩
+Backspace at the start of a list item makes it a paragraph and splits the list
+
+- zero
+- ⟦⟧one
+- two
+> edit.backspace
+- zero
+
+⟦⟧one
+- two
+> test.pause
+- zero
+
+⟦⟧one
+- two
+> edit.backspace
+- zero⟦⟧one
+- two
+> edit.undo
+- zero
+
+⟦⟧one
+- two
+> edit.undo
+- zero
+- ⟦⟧one
+- two
+⟨script⟩
+Backspace at the start of a numbered item leaves the numbers below as they are
+
+1. zero
+2. ⟦⟧one
+3. two
+4. three
+> edit.backspace
+1. zero
+
+⟦⟧one
+
+3. two
+4. three
+⟨script⟩
+Backspace at the start of the first item puts it above the list
+
+1. ⟦⟧one
+1. two
+> edit.backspace
+⟦⟧one
+1. two
+⟨script⟩
+Backspace at the start of a task takes the check box off too
+
+- [x] zero
+- [ ] ⟦⟧one
+- [ ] two
+> edit.backspace
+- [x] zero
+
+⟦⟧one
+- [ ] two
+⟨script⟩
+Backspace at the start of a nested item makes it a paragraph in the item around it
+
+- a
+  - ⟦⟧b
+  - c
+> edit.backspace
+- a
+
+  ⟦⟧b
+  - c
+> edit.type "x"
+- a
+
+  x⟦⟧b
+  - c
+⟨script⟩
+What's nested in an item moves out one level with it
+
+- a
+  - ⟦⟧b
+    - c
+      - d
+
+      e
+  - f
+> edit.backspace
+- a
+
+  ⟦⟧b
+    - c
+      - d
+
+      e
+  - f
+⟨script⟩
+What's in a numbered item keeps its own numbers when it moves out
+
+10. ⟦⟧a
+
+    b
+    1. c
+    1. d
+11. e
+> edit.backspace
+⟦⟧a
+
+b
+1. c
+1. d
+11. e
+⟨script⟩
+Code in an item moves out with it
+
+- ⟦⟧a
+  ```
+  one
+    two
+  ```
+- b
+> edit.backspace
+⟦⟧a
+  ```
+  one
+    two
+  ```
+- b
+⟨script⟩
+Backspace at the start of an item on the first line of another one takes off only the inner marker
+
+- - ⟦⟧a
+  - b
+> edit.backspace
+- ⟦⟧a
+  - b
+⟨script⟩
+Backspace at the start of a quote takes its first paragraph out
+
+> ⟦⟧one
+>
+> two
+> edit.backspace
+⟦⟧one
+
+> two
+⟨script⟩
+All lines of the first paragraph leave a quote
+
+> ⟦⟧one
+> **two**
+> - three
+> edit.backspace
+⟦⟧one
+**two**
+> - three
+⟨script⟩
+Backspace in a quote inside another one leaves only the inner one
+
+> > ⟦⟧one
+> edit.backspace
+> ⟦⟧one
+> edit.backspace
+⟦⟧one
+⟨script⟩
+Backspace at the start of a list item in a quote stays in the quote
+
+> - zero
+> - ⟦⟧one
+> edit.backspace
+> - zero
+>
+> ⟦⟧one
+⟨script⟩
+Backspace at the start of a quote in a list item stays in the item
+
+- > ⟦⟧one
+  >
+  > two
+> edit.backspace
+- ⟦⟧one
+
+  > two
+⟨script⟩
+Backspace at the start of a later paragraph of a quote does the same as between any two
+
+> one
+>
+> ⟦⟧two
+> edit.backspace
+> one
+>⟦⟧two
+⟨script⟩
+Backspace in an empty item leaves an empty line
+
+- zero
+- ⟦⟧
+- two
+> edit.backspace
+- zero
+
+⟦⟧
+
+- two
+> edit.type "x"
+- zero
+
+x⟦⟧
+
+- two
+⟨script⟩
+Backspace in an empty nested item leaves an empty line in the item around it
+
+- a
+  - b
+  - ⟦⟧
+  - c
+> edit.backspace
+- a
+  - b
+
+  ⟦⟧
+
+  - c
+> edit.type "x"
+- a
+  - b
+
+  x⟦⟧
+
+  - c
+⟨script⟩
+An empty line can't end a list item, so Backspace in an empty item at the end of others leaves them too
+
+- a
+  - b
+  - ⟦⟧
+> edit.backspace
+- a
+  - b
+
+⟦⟧
+> edit.type "x"
+- a
+  - b
+
+x⟦⟧
+⟨script⟩
+Backspace in an empty item that starts another one leaves only the inner one
+
+- - ⟦⟧
+> edit.backspace
+- ⟦⟧
+> edit.backspace
+⟦⟧
+⟨script⟩
+Backspace at the start of a footnote makes its references text
+
+one[^1]
+
+[^1]: ⟦⟧two
+> edit.backspace
+one[^1]
+
+⟦⟧two
+⟨script⟩
+Backspace at the start of a later paragraph of an item takes it out of that
+
+- one
+
+  ⟦⟧two
+  - three
+> edit.backspace
+- one
+
+⟦⟧two
+  - three
+⟨script⟩
+Backspace in the only item, heading or quote leaves an empty line
+
+- [ ] ⟦⟧
+> edit.backspace
+⟦⟧
+⟨script⟩
+Backspace in an empty heading leaves an empty line
+
+one
+
+## ⟦⟧
+> edit.backspace
+one
+
+⟦⟧
+⟨script⟩
+Backspace in faded mode still deletes one symbol
+
+- ⟦⟧one
+> view.faded
+- ⟦⟧one
+> edit.backspace
+-⟦⟧one
+⟨script⟩
+Backspace on an empty line at the end of a footnote takes the line out
+
+[^1]: one
+
+    ⟦⟧
+> edit.backspace
+[^1]: one
+⟦⟧
+⟨script⟩
+The empty quote below some text leaves an empty line
+
+one
+> ⟦⟧
+> edit.backspace
+one
+
+⟦⟧
+⟨script⟩
+Code indented further than its item needs moves out with it
+
+- ⟦⟧one
+    ```
+    two
+      three
+
+    ```
+> edit.backspace
+⟦⟧one
+```
+two
+  three
+
+```
+⟨script⟩
+Backspace at the start of an item nested in a quote
+
+> - one
+>   - ⟦⟧two
+>
+>     three
+>   - four
+> edit.backspace
+> - one
+>
+>   ⟦⟧two
+>
+>     three
+>   - four
+⟨script⟩
+Backspace at the start of an item with a paragraph of two lines below
+
+- ⟦⟧one
+
+  two
+  three
+> edit.backspace
+⟦⟧one
+
+two
+three
+⟨script⟩
+Backspace at the start of an item with code below that has no closing fence
+
+- ⟦⟧one
+  ```
+  two
+
+three
+> edit.backspace
+⟦⟧one
+  ```
+  two
+
+  ```
+three
+⟨script⟩
+Backspace at the start of an item with wide markers
+
+-   one
+-   ⟦⟧two
+> edit.backspace
+-   one
+
+⟦⟧two
+⟨script⟩
+Backspace at the start of a numbered item with two spaces after the number
+
+1.  ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a heading with three spaces after its symbols
+
+##   ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a heading with five spaces after its symbols
+
+##     ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a task with three spaces after its box
+
+- [ ]   ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a footnote with three spaces after its label
+
+[^1]:   ⟦⟧two
+> edit.backspace
+⟦⟧two
+⟨script⟩
+Backspace at the start of a nested item with a wide marker
+
+-   one
+    -   ⟦⟧two
+> edit.backspace
+-   one
+
+    ⟦⟧two
+⟨script⟩
+Backspace at the start of a paragraph that is indented further than its item
+
+- one
+
+    ⟦⟧two
+> edit.backspace
+- one
+
+⟦⟧two
+⟨script⟩
+A numbered list that moves out of an item stays apart from the one below
+
+- one
+- ⟦⟧two
+  1. three
+  2. four
+
+1. five
+> edit.backspace
+- one
+
+⟦⟧two
+1) three
+2) four
+
+1. five
+⟨script⟩
+A numbered list that moves out of an item stays apart from one below that starts at the next number
+
+- one
+- ⟦⟧two
+  1. three
+2. four
+> edit.backspace
+- one
+
+⟦⟧two
+1) three
+2. four
+⟨script⟩
+Typing in an empty nested item above a paragraph of the item around it
+
+- one
+
+  -⟦⟧
+
+    two
+> edit.type "x"
+- one
+
+  - x⟦⟧
+
+  two
+⟨script⟩
+Typing in an empty item above an indented paragraph
+
+one
+
+-⟦⟧
+
+  two
+> edit.type "x"
+one
+
+- x⟦⟧
+
+two
+⟨script⟩
+Backspace in an empty item right below the empty first line of another
+
+-
+  -⟦⟧
+  one
+> edit.backspace
+-⟦⟧
+  one
+> edit.undo
+-
+  -⟦⟧
+  one
+⟨script⟩
+Backspace in an empty nested item keeps the paragraph below out of the item above
+
+- one
+  - two
+  -⟦⟧
+
+    three
+> edit.backspace
+- one
+  - two
+
+ ⟨U+0020⟩⟦⟧
+
+  three
+> edit.undo
+- one
+  - two
+  -⟦⟧
+
+    three

@@ -6,12 +6,12 @@ use std::{
 use anyhow::{Error, Result, bail, ensure};
 use fastrand::Rng;
 use pliny_doc::{
-    Command, Document, Format, Origin, Outcome, Position, Selection, ViewMode, Viewpoint,
+    Command, Document, Format, Origin, Outcome, Position, Selection, View, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    check::{Tally, state_before_substitution},
+    check::{Tally, state_before_substitution, with_whole_blocks},
     script::{self, Action, Script, State, Step},
 };
 
@@ -121,15 +121,11 @@ const PROSE: &[&str] = &[
     "**bold with *italic* inside** ",
     "[titled](a.md \"A title\") ",
     "&copy; ",
-    "\n\n",
-    "\n\n",
-    "\n\n## ",
-    "\n\n- ",
-    "\n- ",
-    "\n\n> ",
-    "\n\n---\n\n",
-    "\n\n```\nlet a = 1;\n```\n\n",
+    "noted.[^1] ",
+    "![a garden](garden.png) ",
 ];
+
+const CODE: &[&str] = &["let a = 1;", "one\n\ntwo", "- [ ] three"];
 
 const TYPED_PROSE: &[&str] = &[
     "a",
@@ -179,11 +175,8 @@ const JAPANESE: &[&str] = &[
     "`コード`",
     "[リンク](a.md)",
     "**太字と*強調*です**",
-    "\n\n",
-    "\n\n",
-    "\n\n## ",
-    "\n\n- ",
-    "\n\n> ",
+    "注[^1]",
+    "![庭](niwa.png)",
 ];
 
 const TYPED_JAPANESE: &[&str] = &[
@@ -342,7 +335,7 @@ fn shorten<T: Clone>(mut commands: Vec<T>, fails: impl Fn(&[T]) -> bool) -> Vec<
 enum RandomCommand {
     Run(Command),
     Pause,
-    Select(Position, Position),
+    Select(Selected),
     Change(Origin, Draft),
 }
 
@@ -362,10 +355,11 @@ fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     // The document stores a long text in several parts, so some drafts need to be long. Most
     // are short, and so are the first ones, to keep a printed script readable.
     let most_pieces = if seed % 50 == 49 { 600 } else { 8 };
+    let has_windows_line_endings = text != Text::Hard && rng.u8(..) < 30;
     let sections: Vec<Section> = (0..rng.usize(1..=3))
         .map(|_| {
             let has_byte_order_mark = rng.u8(..) < 50;
-            let mut text = text.draft(rng, most_pieces);
+            let mut text = text.draft(rng, most_pieces, has_windows_line_endings);
             if !has_byte_order_mark {
                 // Opening a file takes this character at the start as its byte order mark.
                 text = text.trim_start_matches('\u{feff}').into();
@@ -378,24 +372,19 @@ fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
         .collect();
     let mut start = Draft {
         sections,
-        start: Position {
+        selected: Selected::cursor(Position {
             section: 0,
             offset: 0,
-        },
-        end: Position {
-            section: 0,
-            offset: 0,
-        },
+        }),
     };
-    if let Some((from, to)) = text.selection(rng, &start) {
-        start.start = from;
-        start.end = to;
+    if let Some(selected) = text.selection(rng, &start, ViewMode::Hidden) {
+        start.selected = selected;
     }
 
     let mut model = Model::new(start.clone())?;
     let mut commands = Vec::new();
     for _ in 0..STEPS {
-        let command = random_command(rng, text, &model.draft);
+        let command = random_command(rng, text, &model);
         if let Some(command) = command
             && model.run(&command).is_some()
         {
@@ -416,7 +405,9 @@ fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     Ok((start, commands))
 }
 
-fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomCommand> {
+fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomCommand> {
+    let draft = &model.draft;
+    let mode = model.viewpoint.mode();
     Some(match rng.u8(0..100) {
         0..27 => {
             let typed = text.typed(rng);
@@ -428,7 +419,8 @@ fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomComm
         27..38 => RandomCommand::Run(Command::Backspace),
         38..45 => RandomCommand::Run(Command::Delete),
         45..51 => RandomCommand::Run(Command::NewLine),
-        51..66 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
+        51..54 => RandomCommand::Run(Command::LineBreak),
+        54..66 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
         66..69 => RandomCommand::Run(Command::View(rng.choice([
             ViewMode::Hidden,
             ViewMode::Hidden,
@@ -437,17 +429,19 @@ fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomComm
         69..75 => RandomCommand::Run(Command::Undo),
         75..79 => RandomCommand::Run(Command::Redo),
         79..82 => RandomCommand::Pause,
-        82..95 => {
-            let (start, end) = text.selection(rng, draft)?;
-            RandomCommand::Select(start, end)
-        }
+        82..95 => RandomCommand::Select(text.selection(rng, draft, mode)?),
         _ => {
             let mut after = draft.clone();
+            let has_windows_line_endings = text != Text::Hard
+                && draft
+                    .sections
+                    .iter()
+                    .any(|section| section.text.contains("\r\n"));
             for _ in 0..rng.usize(1..=3) {
-                let (start, end) = text.selection(rng, &after)?;
-                after = after.replace(start, end, &text.draft(rng, 2))?;
+                let selected = text.selection(rng, &after, mode)?;
+                after = after.replace(selected, &text.draft(rng, 2, has_windows_line_endings))?;
             }
-            (after.start, after.end) = text.selection(rng, &after)?;
+            after.selected = text.selection(rng, &after, mode)?;
             let origin = rng.choice([
                 Origin::Command,
                 Origin::Substitution,
@@ -459,13 +453,32 @@ fn random_command(rng: &mut Rng, text: Text, draft: &Draft) -> Option<RandomComm
     })
 }
 
+/// Where a writer who clicks on what a place looks like in hidden mode puts the cursor.
+fn on_screen(document: &Document, position: Position) -> Option<Position> {
+    let view = View::new(document, position.section, ViewMode::Hidden)?;
+    let offset = view.source_offset(view.screen_position(position.offset))?;
+    Some(Position { offset, ..position })
+}
+
 impl Text {
-    fn draft(self, rng: &mut Rng, most_pieces: usize) -> String {
-        let count = rng.usize(0..=most_pieces.saturating_mul(3));
-        match self {
-            Self::Hard => hard_text(rng, most_pieces, true),
-            Self::Prose => pieces(rng, PROSE, count),
-            Self::Japanese => pieces(rng, JAPANESE, count),
+    fn draft(self, rng: &mut Rng, most_pieces: usize, has_windows_line_endings: bool) -> String {
+        let words = match self {
+            Self::Hard => return hard_text(rng, most_pieces, true),
+            Self::Prose => PROSE,
+            Self::Japanese => JAPANESE,
+        };
+        let count = rng.usize(0..=most_pieces.div_ceil(2).min(60));
+        let mut draft = String::new();
+        for _ in 0..count {
+            draft.push_str(&block(rng, words));
+        }
+        if has_windows_line_endings {
+            draft = draft.replace('\n', "\r\n");
+        }
+        if rng.bool() {
+            draft.trim_end().into()
+        } else {
+            draft
         }
     }
 
@@ -478,12 +491,31 @@ impl Text {
         }
     }
 
-    /// In ordinary text, a selection is a few whole words, and nothing starts or ends between two
-    /// symbols.
-    fn selection(self, rng: &mut Rng, draft: &Draft) -> Option<(Position, Position)> {
+    /// In ordinary text, a selection is a few whole words, and it starts and ends where a writer can
+    /// put the cursor.
+    fn selection(self, rng: &mut Rng, draft: &Draft, mode: ViewMode) -> Option<Selected> {
         if self == Self::Hard {
-            return draft.random_selection(rng);
+            let (start, end) = draft.random_selection(rng)?;
+            return Some(Selected {
+                start,
+                end,
+                is_backwards: false,
+            });
         }
+        let (mut start, mut end) = self.words(rng, draft)?;
+        if mode == ViewMode::Hidden {
+            let (document, _) = draft.state().open().ok()?;
+            (start, end) = (on_screen(&document, start)?, on_screen(&document, end)?);
+        }
+        Some(Selected {
+            start,
+            end,
+            is_backwards: start < end && rng.u8(..) < 80,
+        })
+    }
+
+    /// A few whole words, or a cursor that isn't between two symbols.
+    fn words(self, rng: &mut Rng, draft: &Draft) -> Option<(Position, Position)> {
         let section = rng.choice(0..draft.sections.len())?;
         let text = &draft.sections.get(section)?.text;
         let position = |offset| Position { section, offset };
@@ -514,6 +546,109 @@ impl Text {
     }
 }
 
+/// A paragraph, heading, list or something else that ordinary drafts have, and usually a blank line.
+fn block(rng: &mut Rng, words: &[&str]) -> String {
+    let mut text = |most: usize| {
+        let count = rng.usize(1..=most);
+        pieces(rng, words, count).trim_end().to_string()
+    };
+    let (short, long, other) = (text(3), text(12), text(5));
+    let block = match rng.u8(0..100) {
+        0..27 => long,
+        27..30 => format!("{long}\n{other}"),
+        30..32 => format!("{long}\\\n{other}"),
+        32..34 => format!("{long}  \n{other}"),
+        34..41 => format!("## {short}"),
+        41..45 => format!("{short}\n==="),
+        45..49 => format!("{short}\n---"),
+        49..52 => format!("> {long}"),
+        52..54 => format!(">{long}"),
+        54..57 => format!("> {other}\n>\n> {short}"),
+        57..58 => format!(">{other}\n>\n>{short}"),
+        58..78 => return list(rng, words),
+        78..81 => "---".into(),
+        81..82 => match rng.u8(0..3) {
+            0 => format!("<div>\n{short}\n</div>"),
+            1 => format!("<!-- {short} -->"),
+            _ => format!("{short} <kbd>a</kbd> {other}"),
+        },
+        82..87 => format!("```\n{}\n```", rng.choice(CODE).unwrap_or(&"")),
+        // Right under a paragraph, it would be part of that.
+        87..90 => format!("\n{}", indented(rng.choice(CODE).unwrap_or(&""), "    ")),
+        90..94 => format!("| {short} | {other} |\n| --- | --- |\n| {other} | {short} |"),
+        94..96 => format!("[^{}]: {long}", rng.u8(1..=2)),
+        96..97 => format!("[^1]: {other}\n\n    {long}"),
+        // What's left while writing: a line that was just started.
+        97..98 => "- ".into(),
+        98..99 => "## ".into(),
+        _ => return "\n".into(),
+    };
+    // Text often comes right under a heading, and a list right under the text that introduces it.
+    let is_close = rng.u8(..) < 50;
+    format!("{block}{}", if is_close { "\n" } else { "\n\n" })
+}
+
+/// A list of one kind, which can have a second paragraph or another list in its items.
+fn list(rng: &mut Rng, words: &[&str]) -> String {
+    let kind = rng.usize(0..4);
+    let is_loose = rng.u8(..) < 50;
+    let bullet = rng.choice(["-", "-", "-", "*", "+"]).unwrap_or("-");
+    let delimiter = if rng.u8(..) < 60 { ")" } else { "." };
+    let has_tabs = rng.u8(..) < 80;
+    let mut list = String::new();
+    for number in 1..=rng.usize(1..=4) {
+        let marker = match kind {
+            0 | 1 => format!("{bullet} "),
+            2 => format!("{number}{delimiter} "),
+            _ => format!("{bullet} [{}] ", if rng.bool() { " " } else { "x" }),
+        };
+        let indentation = match kind {
+            _ if has_tabs => "\t",
+            2 => "   ",
+            _ => "  ",
+        };
+        let count = rng.usize(1..=6);
+        list.push_str(&format!(
+            "{marker}{}\n",
+            pieces(rng, words, count).trim_end()
+        ));
+        let count = rng.usize(1..=4);
+        let inside = pieces(rng, words, count);
+        let inside = inside.trim_end();
+        match rng.u8(..) {
+            0..30 => list.push_str(&format!(
+                "{indentation}{bullet} {inside}\n{indentation}{bullet} {inside}\n"
+            )),
+            30..45 => list.push_str(&format!("{indentation}1{delimiter} {inside}\n")),
+            45..70 => list.push_str(&format!("\n{indentation}{inside}\n\n")),
+            70..80 => {
+                let code = format!("```\n{}\n```", rng.choice(CODE).unwrap_or(&""));
+                list.push_str(&format!("{}\n", indented(&code, indentation)));
+            }
+            80..84 => {
+                let code = indented(rng.choice(CODE).unwrap_or(&""), "    ");
+                list.push_str(&format!("\n{}\n\n", indented(&code, indentation)));
+            }
+            84..94 => list.push_str(&format!("{indentation}> {inside}\n")),
+            _ if is_loose => list.push('\n'),
+            _ => {}
+        }
+    }
+    if !list.ends_with("\n\n") {
+        list.push('\n');
+    }
+    list
+}
+
+/// Puts something before every line that isn't blank.
+fn indented(text: &str, indentation: &str) -> String {
+    let lines = text.split('\n').map(|line| match line {
+        "" => String::new(),
+        line => format!("{indentation}{line}"),
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn pieces(rng: &mut Rng, pieces: &[&str], count: usize) -> String {
     let pieces = (0..count).filter_map(|_| rng.choice(pieces).copied());
     pieces.collect()
@@ -542,8 +677,42 @@ struct Section {
 #[derive(Clone, PartialEq, Eq)]
 struct Draft {
     sections: Vec<Section>,
+    selected: Selected,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Selected {
     start: Position,
     end: Position,
+    /// Whether the cursor is at the start.
+    is_backwards: bool,
+}
+
+impl Selected {
+    fn cursor(position: Position) -> Self {
+        Self {
+            start: position,
+            end: position,
+            is_backwards: false,
+        }
+    }
+
+    fn of(selection: Selection) -> Self {
+        Self {
+            start: selection.start(),
+            end: selection.end(),
+            is_backwards: selection.head < selection.anchor,
+        }
+    }
+
+    fn selection(self) -> Selection {
+        let (anchor, head) = if self.is_backwards {
+            (self.end, self.start)
+        } else {
+            (self.start, self.end)
+        };
+        Selection { anchor, head }
+    }
 }
 
 impl Draft {
@@ -571,11 +740,12 @@ impl Draft {
             };
             format!("{mark}{}", section.text)
         });
+        let Selection { anchor, head } = self.selected.selection();
         State {
             file_texts: file_texts.collect(),
             file_selection: Selection {
-                anchor: in_file(self.start),
-                head: in_file(self.end),
+                anchor: in_file(anchor),
+                head: in_file(head),
             },
         }
     }
@@ -614,13 +784,13 @@ impl Draft {
         });
         Some(Self {
             sections: sections.collect::<Option<_>>()?,
-            start: selection.start(),
-            end: selection.end(),
+            selected: Selected::of(selection),
         })
     }
 
     /// Leaves the cursor after the new text.
-    fn replace(&self, start: Position, end: Position, text: &str) -> Option<Self> {
+    fn replace(&self, selected: Selected, text: &str) -> Option<Self> {
+        let Selected { start, end, .. } = selected;
         let mut sections = Vec::new();
         for (index, section) in self.sections.iter().enumerate() {
             let mut section = section.clone();
@@ -643,8 +813,7 @@ impl Draft {
         };
         Some(Self {
             sections,
-            start: cursor,
-            end: cursor,
+            selected: Selected::cursor(cursor),
         })
     }
 }
@@ -688,6 +857,7 @@ impl Model {
         if self.has_failed {
             return None;
         }
+        self.take_in_whole_blocks();
         match command {
             RandomCommand::Run(Command::Undo) => {
                 self.run = None;
@@ -709,11 +879,11 @@ impl Model {
             }
             RandomCommand::Run(command) => return Some(self.edit(command)),
             RandomCommand::Pause => self.run = None,
-            RandomCommand::Select(start, end) => {
-                if !self.draft.holds(*start) || !self.draft.holds(*end) {
+            RandomCommand::Select(selected) => {
+                if !self.draft.holds(selected.start) || !self.draft.holds(selected.end) {
                     return None;
                 }
-                (self.draft.start, self.draft.end) = (*start, *end);
+                self.draft.selected = *selected;
                 self.run = None;
             }
             RandomCommand::Change(_, after) => {
@@ -723,7 +893,23 @@ impl Model {
                 self.record(after.clone(), None);
             }
         }
-        Some(self.follow(&command.action()))
+        let outcome = self.follow(&command.action());
+        if matches!(command, RandomCommand::Run(_)) {
+            self.take_in_whole_blocks();
+        }
+        Some(outcome)
+    }
+
+    /// Selects what hidden mode does. The draft keeps what a command asked for until the next one,
+    /// so that the script shows it.
+    fn take_in_whole_blocks(&mut self) {
+        if self.viewpoint.mode() == ViewMode::Faded {
+            return;
+        }
+        let selected = self.draft.selected.selection();
+        if let Ok(selection) = with_whole_blocks(&self.document, selected) {
+            self.draft.selected = Selected::of(selection);
+        }
     }
 
     /// Does the same in the document.
@@ -756,7 +942,10 @@ impl Model {
                 Some(Run::Inserting)
             }
             Command::Backspace | Command::Delete => Some(Run::Deleting),
-            Command::View(_) => return outcome,
+            Command::View(_) => {
+                self.draft = after;
+                return outcome;
+            }
             _ => None,
         };
         let is_typing = matches!(command, Command::Type(_));
@@ -791,37 +980,46 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use crate::sweep::{KNOWN_BUGS, KnownBugs};
 
-    /// Hard text that the editor still gets wrong. The drafts have a carriage return alone beside
-    /// a line feed, a paragraph that starts with a backslash and a line break, a tab at the start
-    /// of a list item, a table row without pipes, or a deleted link definition.
-    const KNOWN_FAILURES: &[u64] = &[14, 15, 49, 129, 140, 149, 153, 173, 183, 269, 298, 346, 359];
-
-    fn check_random_edits(text: Text) {
-        let is_known = |seed: &u64| text == Text::Hard && KNOWN_FAILURES.contains(seed);
-        let seeds = (0..400).filter(|seed| !is_known(seed));
-        if let Err(failure) = run(text, seeds, Script::run) {
-            panic!(
-                "seed {}: {:#}\n\n{}",
-                failure.seed, failure.error, failure.script
-            );
+    /// Every seed has to pass but the ones that fail from a bug on the list.
+    fn check_random_edits(text: Text, seeds_with_known_bugs: &[u64]) {
+        let known_bugs = KnownBugs::read(Path::new(KNOWN_BUGS)).unwrap();
+        let failures = (0..400).filter_map(|seed| run(text, [seed], Script::run).err());
+        let mut seeds = Vec::new();
+        let mut new = Vec::new();
+        for Failure {
+            seed,
+            script,
+            error,
+        } in failures
+        {
+            seeds.push(seed);
+            let failing = script::parse(&script).unwrap().remove(0);
+            if let Some(script) = known_bugs.new_bug(&failing).unwrap() {
+                new.push(format!("seed {seed}: {error:#}\n\n{script}"));
+            }
         }
+        assert!(new.is_empty(), "{} new:\n\n{}", new.len(), new.join("\n\n"));
+        assert_eq!(seeds, seeds_with_known_bugs);
     }
 
     #[test]
     fn edits_of_hard_text_change_only_what_they_should_and_undo_exactly() {
-        check_random_edits(Text::Hard);
+        check_random_edits(Text::Hard, &[175, 179, 267]);
     }
 
     #[test]
     fn edits_of_prose_change_only_what_they_should_and_undo_exactly() {
-        check_random_edits(Text::Prose);
+        check_random_edits(Text::Prose, &[]);
     }
 
     #[test]
     fn edits_of_japanese_change_only_what_they_should_and_undo_exactly() {
-        check_random_edits(Text::Japanese);
+        check_random_edits(Text::Japanese, &[]);
     }
 
     #[test]

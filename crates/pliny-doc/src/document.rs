@@ -106,7 +106,7 @@ impl fmt::Display for EditError {
 
 impl Error for EditError {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Section {
     has_byte_order_mark: bool,
     text: Rope,
@@ -171,6 +171,15 @@ pub struct Document {
     redo: Vec<Step>,
     /// Set while the next key press can still join the last undo step.
     run: Option<Run>,
+    /// Where the last change to the text added a line break or a new paragraph, if it did.
+    line_place: Option<Position>,
+}
+
+/// A document before a line break or a new paragraph is added.
+pub(crate) struct LineStart {
+    sections: Vec<Section>,
+    step_count: usize,
+    redo: Vec<Step>,
 }
 
 impl Document {
@@ -180,6 +189,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             run: None,
+            line_place: None,
         }
     }
 
@@ -218,6 +228,7 @@ impl Document {
         };
         self.sections = sections;
         self.redo.clear();
+        self.line_place = None;
 
         let joins_run = run.is_some() && run == self.run;
         match self.undo.last_mut() {
@@ -235,6 +246,48 @@ impl Document {
         Ok(())
     }
 
+    pub(crate) fn line_start(&mut self) -> LineStart {
+        self.end_run();
+        LineStart {
+            sections: self.sections.clone(),
+            step_count: self.undo.len(),
+            redo: self.redo.clone(),
+        }
+    }
+
+    /// Makes one undo step of the changes since `start`, the last of which added a line break or a
+    /// new paragraph at `place`. Undoing it selects what was selected before.
+    pub(crate) fn finish_line(&mut self, start: LineStart, selection: Selection, place: Position) {
+        let steps = self.undo.split_off(start.step_count.min(self.undo.len()));
+        if self.sections == start.sections {
+            self.redo = start.redo;
+        } else {
+            let mut step = steps.concat();
+            if let Some(first) = step.first_mut() {
+                first.selection_after = selection;
+            }
+            self.undo.push(step);
+            self.line_place = Some(place);
+        }
+        self.end_run();
+    }
+
+    /// Sets what redoing the last change selects. The place can depend on the text after the change.
+    pub(crate) fn finish_selection(&mut self, selection: Selection) {
+        // The history holds the reverse of each change.
+        let last = self.undo.last_mut().and_then(|step| step.last_mut());
+        if let Some(last) = last {
+            last.selection_before = selection;
+        }
+    }
+
+    /// The change that takes back a line break or a new paragraph and where the cursor was before
+    /// it, if nothing has changed since and the cursor is still after it.
+    pub(crate) fn line_before(&self, cursor: Position) -> Option<(&Change, Position)> {
+        let change = self.undo.last()?.last()?;
+        (change.selection_before == Selection::cursor(cursor)).then_some((change, self.line_place?))
+    }
+
     /// Makes the next key press start a new undo step.
     ///
     /// Call this when the writer pauses or moves the cursor. The document has no clock, and it
@@ -246,13 +299,17 @@ impl Document {
     /// Returns the changes it made, in order. There are none if there was nothing to undo.
     pub fn undo(&mut self) -> Result<Vec<Change>, EditError> {
         self.end_run();
-        revert(&mut self.sections, &mut self.undo, &mut self.redo)
+        let changes = revert(&mut self.sections, &mut self.undo, &mut self.redo)?;
+        self.line_place = self.line_place.filter(|_| changes.is_empty());
+        Ok(changes)
     }
 
     /// Returns the changes it made, in order. There are none if there was nothing to redo.
     pub fn redo(&mut self) -> Result<Vec<Change>, EditError> {
         self.end_run();
-        revert(&mut self.sections, &mut self.redo, &mut self.undo)
+        let changes = revert(&mut self.sections, &mut self.redo, &mut self.undo)?;
+        self.line_place = self.line_place.filter(|_| changes.is_empty());
+        Ok(changes)
     }
 
     /// The start of the character before a position, or the same position at the start of a
@@ -289,7 +346,8 @@ impl Document {
     /// The line ending that a new line at this position should use.
     ///
     /// A section with mixed endings gives the one before the position, or else the one after. A
-    /// carriage return alone doesn't count as one.
+    /// carriage return alone doesn't count as one, but after it, a line feed alone would only make
+    /// it longer.
     pub fn line_ending(&self, position: Position) -> Result<&'static str, EditError> {
         let section = self.section(position)?;
         let find = || {
@@ -301,7 +359,14 @@ impl Document {
             section.slice(line)
         };
         let line = find().ok_or(EditError::NoSuchPosition(position))?;
-        Ok(if line.ends_with("\r\n") { "\r\n" } else { "\n" })
+        let before = position.offset.checked_sub(1);
+        let before = before.and_then(|before| section.slice(before..position.offset));
+        let is_after_return = before.is_some_and(|before| before == "\r");
+        Ok(if line.ends_with("\r\n") || is_after_return {
+            "\r\n"
+        } else {
+            "\n"
+        })
     }
 
     pub(crate) fn check_selection(&self, selection: Selection) -> Result<(), EditError> {
@@ -439,7 +504,7 @@ mod tests {
         document: &mut Document,
         selection: Selection,
     ) -> Result<Selection, EditError> {
-        let mut viewpoint = Viewpoint::new(selection, ViewMode::Faded);
+        let mut viewpoint = Viewpoint::new(document, selection, ViewMode::Faded);
         let outcome = command.run(document, &mut viewpoint)?;
         assert_eq!(outcome, Outcome::Done);
         Ok(viewpoint.selection())

@@ -9,8 +9,13 @@ use crate::{
 pub enum Command {
     /// Types one key press, which can hold more than one character.
     Type(String),
+    /// Starts a paragraph or a list item, as Enter does. On an empty list item or an empty line of
+    /// a quote, it leaves that instead.
     NewLine,
-    /// Deletes the selection, or the character before the cursor.
+    /// Starts a line in the same paragraph or list item, as Shift+Enter does.
+    LineBreak,
+    /// Deletes the selection, or the character before the cursor. Right after a new paragraph or a
+    /// line break, it takes that back.
     Backspace,
     /// Deletes the selection, or the character after the cursor.
     Delete,
@@ -29,6 +34,9 @@ pub enum Outcome {
     /// Nothing changed, because markdown has no way to format this selection, or because nothing
     /// in it can be formatted.
     CannotFormat,
+    /// Nothing changed, because markdown has no way to write what would be left without the
+    /// selection.
+    CannotDelete,
 }
 
 /// Where a writer is in a document, and how they see it. Several can share one document.
@@ -67,6 +75,7 @@ impl Command {
                 return Ok(Self::Type(text.ok_or(CommandError::NeedsText)?.into()));
             }
             "edit.new_line" => Self::NewLine,
+            "edit.line_break" => Self::LineBreak,
             "edit.backspace" => Self::Backspace,
             "edit.delete" => Self::Delete,
             "edit.undo" => Self::Undo,
@@ -89,6 +98,7 @@ impl Command {
         match self {
             Self::Type(_) => "edit.type",
             Self::NewLine => "edit.new_line",
+            Self::LineBreak => "edit.line_break",
             Self::Backspace => "edit.backspace",
             Self::Delete => "edit.delete",
             Self::Undo => "edit.undo",
@@ -113,35 +123,49 @@ impl Command {
         document.check_selection(selection)?;
         match self {
             Self::Type(text) if !matches!(text.as_str(), "\n" | "\r" | "\r\n") => {
-                replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing)?;
+                return replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing);
             }
-            Self::Type(_) | Self::NewLine => {
-                let line_ending = Typed::LineBreak(document.line_ending(selection.start())?);
-                replace_selection(document, viewpoint, line_ending, Origin::Command)?;
-            }
+            Self::Type(_) | Self::NewLine => return end_line(document, viewpoint, false),
+            Self::LineBreak => return end_line(document, viewpoint, true),
             Self::Backspace | Self::Delete => {
-                if selection.is_cursor() {
-                    delete_beside(document, viewpoint, *self == Self::Backspace)?;
+                let outcome = if selection.is_cursor() {
+                    delete_beside(document, viewpoint, *self == Self::Backspace)?
                 } else {
-                    replace_selection(document, viewpoint, Typed::Nothing, Origin::Deleting)?;
+                    replace_selection(document, viewpoint, Typed::Nothing, Origin::Deleting)?
+                };
+                if outcome == Outcome::CannotDelete {
+                    document.end_run();
                 }
+                return Ok(outcome);
             }
-            Self::Undo => viewpoint.follow(&document.undo()?),
-            Self::Redo => viewpoint.follow(&document.redo()?),
+            Self::Undo => {
+                let changes = document.undo()?;
+                viewpoint.follow(document, &changes);
+            }
+            Self::Redo => {
+                let changes = document.redo()?;
+                viewpoint.follow(document, &changes);
+            }
             Self::Format(format) => return toggle_format(document, viewpoint, *format),
-            Self::View(mode) => viewpoint.mode = *mode,
+            Self::View(mode) => {
+                viewpoint.mode = *mode;
+                viewpoint.place(document, selection);
+            }
         }
         Ok(Outcome::Done)
     }
 }
 
 impl Viewpoint {
-    pub fn new(selection: Selection, mode: ViewMode) -> Self {
-        Self {
+    /// The selection can grow, as in [`Viewpoint::select`].
+    pub fn new(document: &Document, selection: Selection, mode: ViewMode) -> Self {
+        let mut viewpoint = Self {
             selection,
             mode,
             formats: None,
-        }
+        };
+        viewpoint.place(document, selection);
+        viewpoint
     }
 
     pub fn selection(&self) -> Selection {
@@ -152,17 +176,62 @@ impl Viewpoint {
         self.mode
     }
 
-    /// Moves the cursor or selection, which cancels formatting that waits for the next letter.
+    /// Moves the cursor or selection, which cancels formatting that waits for the next letter. In
+    /// hidden mode, a selection with only one end in a code block or table takes in all of it.
     ///
     /// Call [`Document::end_run`] too if the writer moved it.
-    pub fn select(&mut self, selection: Selection) {
-        self.selection = selection;
+    pub fn select(&mut self, document: &Document, selection: Selection) {
+        self.place(document, selection);
         self.formats = None;
     }
 
-    fn follow(&mut self, changes: &[Change]) {
+    fn place(&mut self, document: &Document, selection: Selection) {
+        self.selection = match self.mode {
+            ViewMode::Hidden => with_whole_blocks(document, selection),
+            ViewMode::Faded => selection,
+        };
+    }
+
+    fn follow(&mut self, document: &Document, changes: &[Change]) {
         if let Some(change) = changes.last() {
-            self.select(change.selection_after);
+            self.select(document, change.selection_after);
+        }
+    }
+}
+
+fn with_whole_blocks(document: &Document, selection: Selection) -> Selection {
+    if selection.is_cursor() {
+        return selection;
+    }
+    let (mut start, mut end) = (selection.start(), selection.end());
+    let section_at = |position| section(document, position).ok();
+    let above = section_at(start);
+    let is_one = start.section == end.section;
+    let other = (!is_one).then(|| section_at(end)).flatten();
+    let below = if is_one { &above } else { &other };
+    let block_at = |section: &Option<Section>, position: Position| {
+        section.as_ref()?.whole_block(position.offset)
+    };
+    let (first, last) = (block_at(&above, start), block_at(below, end));
+    let is_same = is_one && first == last;
+    let is_cut = |text: &Range<usize>, position: Position| {
+        !is_same && text.start < position.offset && position.offset < text.end
+    };
+    if let Some(text) = first.filter(|text| is_cut(text, start)) {
+        start.offset = text.start;
+    }
+    if let Some(text) = last.filter(|text| is_cut(text, end)) {
+        end.offset = text.end;
+    }
+    if selection.anchor <= selection.head {
+        Selection {
+            anchor: start,
+            head: end,
+        }
+    } else {
+        Selection {
+            anchor: end,
+            head: start,
         }
     }
 }
@@ -174,42 +243,95 @@ fn section(document: &Document, position: Position) -> Result<Section, EditError
         .ok_or(EditError::NoSuchPosition(position))
 }
 
-/// Deletes the character before or after the cursor. Where a block's own symbols are in the way, it
-/// deletes those as faded mode would.
+/// Deletes the character before or after the cursor. At the start of a heading, list item, quote or
+/// footnote, Backspace takes the text out of that.
 fn delete_beside(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
     is_before: bool,
-) -> Result<(), EditError> {
+) -> Result<Outcome, EditError> {
     let cursor = viewpoint.selection.head;
     let formats = viewpoint.formats;
-    if viewpoint.mode == ViewMode::Hidden {
+    let mode = viewpoint.mode;
+    let range = if mode == ViewMode::Faded {
+        if is_before {
+            (document.previous_character(cursor)?, cursor)
+        } else {
+            (cursor, document.next_character(cursor)?)
+        }
+    } else {
         let section = section(document, cursor)?;
-        if let Some(deletion) = section.delete_beside(cursor.offset, is_before, formats) {
-            return apply(
-                document,
-                viewpoint,
-                cursor,
-                deletion,
-                Vec::new(),
-                Origin::Deleting,
-            );
+        let line = document.line_before(cursor).filter(|_| is_before);
+        let at = |offset| Position { offset, ..cursor };
+        match (line, section.character_beside(cursor.offset, is_before)) {
+            (None, Some(character)) => (at(character.start), at(character.end)),
+            (line, _) => {
+                let left = || {
+                    let is_start = is_before && line.is_none();
+                    is_start.then(|| section.leave_block(cursor.offset, formats))?
+                };
+                let deletion = match (line, left()) {
+                    (Some((change, place)), _) => Section::take_back(change, place.offset, formats),
+                    (None, Some(left)) if left.edits.is_empty() => {
+                        return Ok(Outcome::CannotDelete);
+                    }
+                    (None, Some(left)) => left,
+                    (None, None) => section.delete_beside(cursor.offset, is_before, formats),
+                };
+                let origin = Origin::Deleting;
+                apply(document, viewpoint, cursor, deletion, Vec::new(), origin)?;
+                return Ok(Outcome::Done);
+            }
+        }
+    };
+    let origin = Origin::Deleting;
+    replace(document, viewpoint, range, mode, Typed::Nothing, origin)
+}
+
+/// Deletes the selection, and starts a new line where it was. That is one undo step.
+fn end_line(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    is_line_break: bool,
+) -> Result<Outcome, EditError> {
+    let selection = viewpoint.selection;
+    let ending_before = document.line_ending(selection.start())?;
+    let start = document.line_start();
+    let has_selection = !selection.is_cursor();
+    if has_selection {
+        let outcome = replace_selection(document, viewpoint, Typed::Nothing, Origin::Command)?;
+        if outcome != Outcome::Done {
+            return Ok(outcome);
         }
     }
-    let range = if is_before {
-        (document.previous_character(cursor)?, cursor)
-    } else {
-        (cursor, document.next_character(cursor)?)
+    let cursor = viewpoint.selection.head;
+    let section = section(document, cursor)?;
+    if has_selection && section.is_in_table(cursor.offset) {
+        return Ok(Outcome::Done);
+    }
+    // The selection can hold the only line endings.
+    let line_ending = match document.line_ending(cursor)? {
+        "\n" => ending_before,
+        ending => ending,
     };
-    let mode = ViewMode::Faded;
-    replace(
+    let mode = viewpoint.mode;
+    let line = section.end_line(
+        cursor.offset,
+        line_ending,
+        mode,
+        viewpoint.formats,
+        is_line_break,
+    );
+    apply(
         document,
         viewpoint,
-        range,
-        mode,
-        Typed::Nothing,
-        Origin::Deleting,
-    )
+        cursor,
+        line,
+        Vec::new(),
+        Origin::Command,
+    )?;
+    document.finish_line(start, selection, cursor);
+    Ok(Outcome::Done)
 }
 
 fn replace_selection(
@@ -217,7 +339,7 @@ fn replace_selection(
     viewpoint: &mut Viewpoint,
     typed: Typed<'_>,
     origin: Origin,
-) -> Result<(), EditError> {
+) -> Result<Outcome, EditError> {
     let range = (viewpoint.selection.start(), viewpoint.selection.end());
     replace(document, viewpoint, range, viewpoint.mode, typed, origin)
 }
@@ -230,15 +352,22 @@ fn replace(
     mode: ViewMode,
     typed: Typed<'_>,
     origin: Origin,
-) -> Result<(), EditError> {
+) -> Result<Outcome, EditError> {
     let formats = viewpoint.formats;
-    let replace_in_section = |index, typed| -> Result<Replacement, EditError> {
+    let mut shows_text = false;
+    let mut is_stuck = matches!(typed, Typed::Nothing);
+    let mut replace_in_section = |index, typed| -> Result<Replacement, EditError> {
         let range = offsets_in_section(document, (start, end), index)?;
         let position = Position {
             section: index,
             offset: range.start,
         };
-        Ok(section(document, position)?.replace(range, typed, mode, formats))
+        let mut section = section(document, position)?;
+        section.is_selected_beyond = start.section != end.section;
+        let replacement = section.replace(range.clone(), typed, mode, formats);
+        is_stuck &= replacement.edits.is_empty();
+        shows_text |= section.shows_text(&range, mode);
+        Ok(replacement)
     };
     let first = replace_in_section(start.section, typed)?;
     let mut rest = Vec::new();
@@ -246,7 +375,11 @@ fn replace(
         let replacement = replace_in_section(index, Typed::Nothing)?;
         rest.extend(edits_in(index, replacement.edits));
     }
-    apply(document, viewpoint, start, first, rest, origin)
+    if is_stuck && shows_text {
+        return Ok(Outcome::CannotDelete);
+    }
+    apply(document, viewpoint, start, first, rest, origin)?;
+    Ok(Outcome::Done)
 }
 
 fn edits_in(section: usize, edits: Edits) -> impl Iterator<Item = Edit> {
@@ -276,7 +409,7 @@ fn apply(
         selection_before: viewpoint.selection,
         selection_after: typed,
     })?;
-    viewpoint.select(typed);
+    viewpoint.select(document, typed);
     if let Some((edits, offset)) = replacement.substitution {
         let finished = cursor(offset);
         document.apply(Change {
@@ -285,7 +418,7 @@ fn apply(
             selection_before: typed,
             selection_after: finished,
         })?;
-        viewpoint.select(finished);
+        viewpoint.select(document, finished);
     }
     let cursor = viewpoint.selection.head;
     if let Some(formats) = replacement.formats {
@@ -397,6 +530,7 @@ fn toggle_format(
         selection_before: selection,
         selection_after,
     })?;
-    viewpoint.select(selection_after);
+    viewpoint.select(document, selection_after);
+    document.finish_selection(viewpoint.selection);
     Ok(Outcome::Done)
 }

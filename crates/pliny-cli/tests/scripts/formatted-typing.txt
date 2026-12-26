@@ -278,13 +278,13 @@ deleting from one bold paragraph into another
 > edit.backspace
 **on⟦⟧wo**
 ⟨script⟩
-Enter in the middle of bold text, twice
+a line break in the middle of bold text, twice
 
 **on⟦⟧e**
-> edit.new_line
+> edit.line_break
 **on
 ⟦⟧e**
-> edit.new_line
+> edit.line_break
 **on**
 
 ⟦⟧**e**
@@ -377,13 +377,13 @@ symbols that start a block stay text when typed
 ⟦⟧
 > edit.type "- a"
 \- a⟦⟧
-> edit.new_line
+> edit.line_break
 \- a
 ⟦⟧
 > edit.type "# b"
 \- a
 \# b⟦⟧
-> edit.new_line
+> edit.line_break
 \- a
 \# b
 ⟦⟧
@@ -426,25 +426,25 @@ three⟧ four
 ⟨section⟩
 three⟧ four
 ⟨script⟩
-Enter in the middle of a bold heading, and of a bold table cell
+a line break in the middle of a bold heading, and of a bold table cell
 
 ## a **b⟦⟧c** d
-> edit.new_line
+> edit.line_break
 ## a **b**
 ⟦⟧**c** d
 ⟨script⟩
-Enter at the start and the end of a heading
+a line break at the start and the end of a heading
 
 one
 
 ## ⟦⟧two
 
 three
-> edit.new_line
+> edit.line_break
 one
 
 
-⟦⟧## two
+## ⟦⟧two
 
 three
 > test.select
@@ -454,7 +454,7 @@ one
 ## two⟦⟧
 
 three
-> edit.new_line
+> edit.line_break
 one
 
 
@@ -473,10 +473,10 @@ five*
 ## one **t⟦⟧**ee *four*
 *five*
 ⟨script⟩
-Enter over all of a link's text
+a line break over all of a link's text
 
 a [⟦b⟧](c.md) d
-> edit.new_line
+> edit.line_break
 a 
 ⟦⟧ d
 ⟨script⟩
@@ -625,20 +625,20 @@ the first word of a second line in a list item
 - one
   **x⟦⟧** three
 ⟨script⟩
-Enter at the end of bold text in a list item
+a line break at the end of bold text in a list item
 
 - one **two⟦⟧** three
-> edit.new_line
+> edit.line_break
 - one **two**
-⟦⟧ three
+  ⟦⟧ three
 > edit.type "x"
 - one **two
-x⟦⟧** three
+  x⟦⟧** three
 ⟨script⟩
-Enter before a space in a paragraph
+a line break before a space in a paragraph
 
 one **two⟦⟧** three
-> edit.new_line
+> edit.line_break
 one **two**
 ⟦⟧ three
 > edit.type "x"
@@ -710,28 +710,28 @@ deleting past a bold word into bold text
 only what the parser misreads gets a backslash
 
 It's "fine", (ok). ⟦⟧---
-> edit.new_line
+> edit.line_break
 It's "fine", (ok).⟨U+0020⟩
 ⟦⟧\---
 ⟨script⟩
 the same before a line of equals signs
 
 It's "fine", (ok). ⟦⟧===
-> edit.new_line
+> edit.line_break
 It's "fine", (ok).⟨U+0020⟩
 ⟦⟧\===
 ⟨script⟩
 the same for a list marker
 
 It's "fine", (ok). ⟦⟧- two
-> edit.new_line
+> edit.line_break
 It's "fine", (ok).⟨U+0020⟩
 ⟦⟧\- two
 ⟨script⟩
 the same for a number
 
 It's "fine", (ok). ⟦⟧1. two
-> edit.new_line
+> edit.line_break
 It's "fine", (ok).⟨U+0020⟩
 ⟦⟧1\. two
 ⟨script⟩
@@ -743,11 +743,11 @@ one\
 one
 ⟦⟧
 ⟨script⟩
-the same with Enter
+the same with a line break
 
 one\
 ⟦⟧two
-> edit.new_line
+> edit.line_break
 one
 
 ⟦⟧two
@@ -769,3 +769,140 @@ a rewrite keeps character codes
 &copy; **on⟦e⟧**
 > edit.type "."
 &copy; **on.⟦⟧**
+⟨script⟩
+Line breaks in code end it and start it again
+
+one `two⟦⟧three` four
+> edit.line_break
+one `two`
+⟦⟧`three` four
+> edit.type "x"
+one `two`
+`x⟦⟧three` four
+> edit.undo
+one `two`
+⟦⟧`three` four
+> edit.undo
+one `two⟦⟧three` four
+⟨script⟩
+Enter in code that goes on over a line break
+
+one `two⟦⟧three
+four` five
+> edit.new_line
+one `two`
+
+⟦⟧`three`
+`four` five
+⟨script⟩
+Typing in code that goes on over a line break
+
+> one `two⟦⟧
+> three` four
+> edit.type "x"
+> one `twox⟦⟧`
+> `three` four
+⟨script⟩
+Typing beside code that goes on over a line break leaves it as it is
+
+one⟦⟧ `two
+three` four
+> edit.type "x"
+onex⟦⟧ `two
+three` four
+⟨script⟩
+Deleting part of code that goes on over a line break
+
+one `two
+th⟦r⟧ee` four
+> edit.backspace
+one `two`
+`th⟦⟧ee` four
+⟨script⟩
+Typing a hyphen in code at the start of a line
+
+one `two⟦⟧ three`
+> edit.line_break
+one `two`
+⟦⟧` three`
+> edit.type "-"
+one `two`
+`-⟦⟧ three`
+⟨script⟩
+Turning lines into code gives each line its own
+
+⟦one\
+two
+three⟧
+> format.code
+`⟦one`\
+`two`
+`three⟧`
+> format.code
+⟦one\
+two
+three⟧
+⟨script⟩
+Making code bold gives each line its own code
+
+⟦one `two
+three` four⟧
+> format.bold
+**⟦one `two`
+`three` four⟧**
+⟨script⟩
+Typing a space and then a letter over all of some code stays in code
+
+one
+
+`⟦two⟧`
+> edit.type " t"
+one
+
+ `t⟦⟧`
+⟨script⟩
+Typing a backtick doesn't make code of text on two lines
+
+one\` two
+three⟦⟧
+> edit.type "`"
+one\` two
+three`⟦⟧
+⟨script⟩
+A symbol typed with bold turned on in faded mode goes in as it is
+
+one ⟦⟧
+> view.faded
+one ⟦⟧
+> format.bold
+one ⟦⟧
+> edit.type "*"
+one *⟦⟧
+⟨script⟩
+Bold turned on in faded mode beside loose symbols leaves them
+
+one ** ⟦⟧
+> view.faded
+one ** ⟦⟧
+> format.bold
+one ** ⟦⟧
+> edit.type "two"
+one ** **two⟦⟧**
+⟨script⟩
+Bold turned off in faded mode ends where the letter goes
+
+**one⟦⟧two**
+> view.faded
+**one⟦⟧two**
+> format.bold
+**one⟦⟧two**
+> edit.type "x"
+**one**x⟦⟧**two**
+⟨script⟩
+A space at the end of bold text in a link in faded mode stays in the link
+
+[**one⟦⟧**](a.md)
+> view.faded
+[**one⟦⟧**](a.md)
+> edit.type " "
+[**one** ⟦⟧](a.md)

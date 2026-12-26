@@ -1,8 +1,8 @@
-a new line uses the Windows ending the file has
+a line break uses the Windows ending the file has
 
 one⟨cr⟩
 two⟦⟧
-> edit.new_line
+> edit.line_break
 one⟨cr⟩
 two⟨cr⟩
 ⟦⟧
@@ -10,22 +10,22 @@ two⟨cr⟩
 one⟨cr⟩
 two⟦⟧
 ⟨script⟩
-a new line in the first line looks at the ending after it
+a line break in the first line looks at the ending after it
 
 o⟦⟧ne⟨cr⟩
 two
-> edit.new_line
+> edit.line_break
 o⟨cr⟩
 ⟦⟧ne⟨cr⟩
 two
 ⟨script⟩
-a new line with mixed endings copies the one before
+a line break with mixed endings copies the one before
 
 one
 two⟨cr⟩
 three⟦⟧
 four
-> edit.new_line
+> edit.line_break
 one
 two⟨cr⟩
 three⟨cr⟩
@@ -37,7 +37,7 @@ tw⟦⟧o⟨cr⟩
 three⟨cr⟩
 
 four
-> edit.new_line
+> edit.line_break
 one
 tw
 ⟦⟧o⟨cr⟩
@@ -84,10 +84,10 @@ a byte order mark stays when the text before the cursor goes
 > edit.type "1"
 ⟨U+FEFF⟩1⟦⟧ two
 ⟨script⟩
-a new line in a file with only lone carriage returns is a line feed
+a line break in a file with only lone carriage returns is a line feed
 
 one⟨U+000D⟩two⟦⟧
-> edit.new_line
+> edit.line_break
 one⟨U+000D⟩two
 ⟦⟧
 > edit.type "three"
@@ -98,3 +98,19 @@ one⟨U+000D⟩two
 ⟦⟧
 > edit.undo
 one⟨U+000D⟩two⟦⟧
+⟨script⟩
+a line break above a list item with the only Windows line ending in it
+
+- ⟦⟧one⟨cr⟩
+two
+> edit.line_break
+⟨cr⟩
+- ⟦⟧one⟨cr⟩
+two
+⟨script⟩
+Backspace in the middle of a Windows line ending deletes all of it
+
+one⟨U+000D⟩⟦⟧
+two
+> edit.backspace
+one⟦⟧two

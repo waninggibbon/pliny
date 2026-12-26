@@ -268,11 +268,10 @@ fn markdown_files_come_back_the_same() {
             offset: text.floor_char_boundary(end.offset / 2),
         });
         for position in [start, middle.unwrap(), end] {
+            let cursor = Selection::cursor(position);
+            let mut viewpoint = Viewpoint::new(&document, cursor, ViewMode::Faded);
             let outcome = Edit::Type("typed".into())
-                .run(
-                    &mut document,
-                    &mut Viewpoint::new(Selection::cursor(position), ViewMode::Faded),
-                )
+                .run(&mut document, &mut viewpoint)
                 .unwrap();
             assert_eq!(outcome, Outcome::Done);
             let edited = document.file_text(section).unwrap();
@@ -292,12 +291,8 @@ fn markdown_files_come_back_the_same() {
             offset: document.section_text(files.len() - 1).unwrap().len(),
         },
     };
-    let outcome = Edit::Backspace
-        .run(
-            &mut document,
-            &mut Viewpoint::new(everything, ViewMode::Hidden),
-        )
-        .unwrap();
+    let mut viewpoint = Viewpoint::new(&document, everything, ViewMode::Hidden);
+    let outcome = Edit::Backspace.run(&mut document, &mut viewpoint).unwrap();
     assert_eq!(outcome, Outcome::Done);
     assert!((0..files.len()).all(|section| document.section_text(section).unwrap().is_empty()));
     document.undo().unwrap();

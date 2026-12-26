@@ -69,3 +69,1132 @@ two⟧
 > edit.undo
 ⟦one
 two⟧
+⟨script⟩
+Joining two lines of indented code
+
+    one
+    ⟦⟧two
+> edit.backspace
+```
+one⟦⟧two
+```
+⟨script⟩
+Joining two lines of code in a list item
+
+- ```
+  one⟦⟧
+  two
+  ```
+> edit.delete
+- ```
+  one⟦⟧two
+  ```
+⟨script⟩
+Deleting everything up to the end of a footnote
+
+one[^1]⟦
+
+0) two
+
+    > three
+[^1]:
+⟧
+> edit.backspace
+one[^1]⟦⟧
+> edit.undo
+one[^1]⟦
+
+0) two
+
+    > three
+[^1]:
+⟧
+⟨script⟩
+Deleting a footnote that another paragraph refers to
+
+one **two[^1]**
+
+thr⟦ee
+
+[^1]: four⟧
+> edit.backspace
+one **two[^1]**
+
+thr⟦⟧
+⟨script⟩
+Joining text with a list item that has indented code
+
+one⟦⟧
+- two
+
+      three
+      four
+> edit.delete
+one⟦⟧two
+
+  ```
+  three
+  four
+  ```
+⟨script⟩
+Deleting from some text to the end of a line of code
+
+on⟦e
+
+    two⟧
+    three
+> edit.backspace
+on⟦⟧
+⟨script⟩
+Deleting from some text to the end of some code
+
+on⟦e
+
+    two⟧
+
+three
+> edit.backspace
+on⟦⟧
+
+three
+⟨script⟩
+Deleting a whole block of code without text
+
+one
+⟦```
+```
+⟧two
+> edit.backspace
+one
+
+⟦⟧two
+⟨script⟩
+Backspace on an empty line between a footnote and a list
+
+[^1]: one
+
+⟦⟧
+- two
+> edit.backspace
+[^1]: one
+⟦⟧
+- two
+⟨script⟩
+Deleting all the text of a footnote's first paragraph
+
+[^1]: ⟦one⟧
+
+    two
+> edit.backspace
+[^1]:⟨U+0020⟩⟦⟧
+
+    two
+⟨script⟩
+Deleting all the text of an underlined heading in a task
+
+- [ ] `⟦Title⟧`
+  ---
+> edit.backspace
+- [ ]⟨U+0020⟩⟦⟧
+⟨script⟩
+Deleting the only letter of an underlined heading in a task
+
+- [ ] **T⟦⟧**
+  ---
+> edit.backspace
+- [ ]⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter over all the text of an underlined heading in a task
+
+- [x] [⟦Title⟧](u.md)
+  ===
+> edit.new_line
+⟦⟧
+⟨script⟩
+What's left of raw HTML can look like a quote
+
+⟦<d⟧>
+> edit.backspace
+⟦⟧\>
+⟨script⟩
+Enter over part of some raw HTML keeps the rest
+
+⟦<d⟧>
+> edit.new_line
+
+
+⟦⟧\>
+⟨script⟩
+Deleting what markdown can't write without the selection
+
+- <b>⟦one⟧
+> edit.backspace
+- <b>⟦one⟧
+> test.refused
+- <b>⟦one⟧
+> edit.new_line
+- <b>⟦one⟧
+> test.refused
+- <b>⟦one⟧
+⟨script⟩
+Backspace at the start of a draft has nothing to delete
+
+⟦⟧one
+> edit.backspace
+⟦⟧one
+⟨script⟩
+Joining an item with lines that are indented to the paragraph above
+
+q*⟦é*
+1. ⟧y
+ z
+> edit.backspace
+q⟦⟧y
+z
+⟨script⟩
+Deleting up to code that starts with a space keeps it code
+
+a⟦
+- b
+
+      ⟧ c
+> edit.backspace
+a⟦⟧
+- ```
+   c
+  ```
+⟨script⟩
+Backspace on the empty last line of code in a quote
+
+> ```
+> one
+> ⟦⟧
+> ```
+> edit.backspace
+> ```
+> one⟦⟧
+> ```
+⟨script⟩
+Backspace on the empty last line of code in a list item
+
+- one
+  ```
+  two
+  ⟦⟧
+  ```
+> edit.backspace
+- one
+  ```
+  two⟦⟧
+  ```
+⟨script⟩
+Backspace on the empty last line of code that isn't closed yet
+
+> ```
+> one
+> ⟦⟧
+> edit.backspace
+> ```
+> one⟦⟧
+⟨script⟩
+Backspace takes back each empty line of code that isn't closed yet
+
+```
+one
+
+
+⟦⟧
+> edit.backspace
+```
+one
+
+⟦⟧
+> edit.backspace
+```
+one
+⟦⟧
+> edit.backspace
+```
+one⟦⟧
+⟨script⟩
+Backspace takes back each empty line of code that isn't closed in a quote
+
+> ```
+> one
+> 
+> ⟦⟧
+> edit.backspace
+> ```
+> one
+> ⟦⟧
+> edit.backspace
+> ```
+> one⟦⟧
+⟨script⟩
+Deleting the only letter of an indented line in a list item
+
+- one
+  ⟦⟧a
+  two
+> edit.delete
+- one
+  ⟦⟧
+  two
+⟨script⟩
+Deleting the only letter of the last line in a list item
+
+- one
+ ⟦⟧a
+> edit.delete
+- one
+ ⟦⟧
+⟨script⟩
+Deleting the last letter of a list item under a line of spaces
+
+- one
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩
+  a⟦⟧
+> edit.backspace
+- one
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩
+  ⟦⟧
+⟨script⟩
+Deleting a word before a space at the end of a line
+
+⟦one⟧⟨U+0020⟩
+> edit.backspace
+⟦⟧⟨U+0020⟩
+⟨script⟩
+Joining several lines to a list item above another list
+
+3. one⟦⟧
+
+two
+three
+1. four
+> edit.delete
+3. one⟦⟧two
+three
+1. four
+⟨script⟩
+Deleting part of some indented code
+
+    one t⟦wo
+    thr⟧ee
+> edit.backspace
+```
+one t⟦⟧ee
+```
+⟨script⟩
+Deleting from indented code to a paragraph
+
+    on⟦e
+
+tw⟧o
+> edit.backspace
+⟦⟧o
+⟨script⟩
+Deleting from one piece of indented code to another
+
+    on⟦e
+
+two
+
+    th⟧ree
+    four
+> edit.backspace
+⟦⟧
+⟨script⟩
+Indented code stays out of a list item that comes to be right above it
+
+- one
+
+⟦⟧two
+
+    three
+> edit.backspace
+- one⟦⟧two
+
+```
+three
+```
+⟨script⟩
+Deleting from code past its end takes all of it
+
+```
+one
+⟦two
+```
+⟧
+> edit.backspace
+⟦⟧
+⟨script⟩
+A footnote reference can't be right before a link, so what's between them stays
+
+[^1]: a **b**[^1]⟦⟧e[f](a.md)
+> edit.delete
+[^1]: a **b**[^1]⟦⟧e[f](a.md)
+> test.refused
+[^1]: a **b**[^1]⟦⟧e[f](a.md)
+> test.select
+[^1]: a **b**[^1]⟦e⟧[f](a.md)
+> edit.backspace
+[^1]: a **b**[^1]⟦e⟧[f](a.md)
+> test.refused
+[^1]: a **b**[^1]⟦e⟧[f](a.md)
+> edit.type "x"
+[^1]: a **b**[^1]x⟦⟧[f](a.md)
+⟨script⟩
+Two footnote references can be beside each other, and so can one and a bold link
+
+one[^1]⟦a⟧[^2] two[^1]b **[f](a.md)**
+
+[^1]: three
+
+[^2]: four
+> edit.backspace
+one[^1]⟦⟧[^2] two[^1]b **[f](a.md)**
+
+[^1]: three
+
+[^2]: four
+> test.select
+one[^1][^2] two[^1]⟦b ⟧**[f](a.md)**
+
+[^1]: three
+
+[^2]: four
+> edit.backspace
+one[^1][^2] two[^1]⟦⟧**[f](a.md)**
+
+[^1]: three
+
+[^2]: four
+⟨script⟩
+Code that is all that's left of a numbered item gets the next number
+
+1. one⟦two
+2. three
+3. four
+   ```
+   ⟧five
+   ```
+4. six
+> edit.delete
+1. one⟦⟧
+2. ```
+   five
+   ```
+4. six
+⟨script⟩
+Delete in an empty task brings up the text of a quote below
+
+- [ ]⟨U+0020⟩⟦⟧
+  > one
+> edit.delete
+- [ ] ⟦⟧one
+> edit.undo
+- [ ]⟨U+0020⟩⟦⟧
+  > one
+⟨script⟩
+The quote below a check box without a space after it comes up too
+
+- [ ]⟦⟧
+  > one
+> edit.delete
+- [ ] ⟦⟧one
+⟨script⟩
+Formatting that markdown can't close before a letter goes when code between is deleted too
+
+~~*one*⟦~~
+
+```
+two
+```
+
+⟧three
+> edit.backspace
+~~*on*e⟦⟧~~three
+⟨script⟩
+A task that only has code left loses its check box
+
+- [ ] one⟦
+- [ ] two
+  ```
+  ⟧three
+  four
+  ```
+
+  five
+> edit.backspace
+- [ ] one⟦⟧
+- ```
+  three
+  four
+  ```
+
+  five
+> edit.undo
+- [ ] one⟦
+- [ ] two
+  ```
+  ⟧three
+  four
+  ```
+
+  five
+⟨script⟩
+Backspace at the start of an item that starts with bold leaves that alone
+
+- **⟦⟧one** two
+> edit.backspace
+⟦⟧**one** two
+⟨script⟩
+Backspace at the start of a quote that starts with code leaves that alone
+
+> `⟦⟧one` two
+> edit.backspace
+⟦⟧`one` two
+⟨script⟩
+Deleting what's between two numbered lists makes them one
+
+1. one
+⟦
+two
+
+1. ⟧three
+> edit.backspace
+1. one
+1. ⟦⟧three
+⟨script⟩
+Text that joins a list item leaves an indented quote below out of it
+
+- one
+
+⟦⟧two
+  > three
+> edit.backspace
+- one⟦⟧two
+> three
+⟨script⟩
+Text that joins a list item leaves an indented list below out of it
+
+- one
+
+⟦⟧two
+  - three
+    - four
+  - five
+> edit.backspace
+- one⟦⟧two
+- three
+  - four
+- five
+⟨script⟩
+The first line of a quote that leaves it stays apart from the text above
+
+one
+>⟦⟧two
+>
+> three
+> edit.backspace
+one
+
+⟦⟧two
+
+> three
+⟨script⟩
+A footnote reference can't be right before a link that is only partly bold or that has code
+
+[^1]: a[^1]⟦b⟧[**f** g](a.md) c[^1]d[`e`](a.md)
+> edit.backspace
+[^1]: a[^1]⟦b⟧[**f** g](a.md) c[^1]d[`e`](a.md)
+> test.refused
+[^1]: a[^1]⟦b⟧[**f** g](a.md) c[^1]d[`e`](a.md)
+> test.select
+[^1]: a[^1]b[**f** g](a.md) c[^1]⟦d⟧[`e`](a.md)
+> edit.backspace
+[^1]: a[^1]b[**f** g](a.md) c[^1]⟦d⟧[`e`](a.md)
+> test.refused
+[^1]: a[^1]b[**f** g](a.md) c[^1]⟦d⟧[`e`](a.md)
+⟨script⟩
+Backspace on an empty line in the middle of a quote removes the line
+
+> one
+>⟦⟧
+> two
+> edit.backspace
+> one⟦⟧
+> two
+⟨script⟩
+Deleting the text of two items keeps the paragraph below in the first one
+
+- ⟦one
+- two⟧
+
+  three
+- four
+> edit.backspace
+-⟨U+0020⟩⟦⟧
+  three
+- four
+> edit.undo
+- ⟦one
+- two⟧
+
+  three
+- four
+⟨script⟩
+Deleting a selection that ends right before indented code in another section keeps its indentation
+
+one⟦ two
+⟨section⟩
+⟨U+0009⟩⟧code
+> edit.backspace
+one⟦⟧
+⟨section⟩
+⟨U+0009⟩code
+> edit.undo
+one⟦ two
+⟨section⟩
+⟨U+0009⟩⟧code
+⟨script⟩
+What's left of some raw HTML stays when it starts with `>` and formatted text follows
+
+⟦one
+<div⟧>
+two *three*
+> edit.backspace
+⟦⟧\>
+two *three*
+⟨script⟩
+Deleting from code into raw HTML
+
+```
+one⟦ two
+```
+
+<div⟧ class="a">
+> edit.backspace
+⟦⟧ class="a">
+⟨script⟩
+Deleting all of some code and part of the raw HTML below
+
+```
+⟦one
+```
+
+<div⟧ class="a">
+> edit.backspace
+⟦⟧ class="a">
+⟨script⟩
+A comment that loses its end is text, so it doesn't hide what's below
+
+<!-- one ⟦two -->
+
+three⟧ **four**
+
+# Five
+> edit.backspace
+\<!-- one ⟦⟧ **four**
+
+# Five
+> edit.undo
+<!-- one ⟦two -->
+
+three⟧ **four**
+
+# Five
+⟨script⟩
+What's left of a comment doesn't format the text after it
+
+<!-- `one⟦ two` -->
+three⟧ **four**
+> edit.backspace
+\<!-- `one⟦⟧ **four**
+⟨script⟩
+What's left of raw HTML in a quote stays apart from the block below
+
+> **one ⟦two**
+<!-- three⟧ -->
+four
+> edit.type "a"
+> **one a⟦⟧** -->
+
+four
+⟨script⟩
+What's left of raw HTML with formatted text above it
+
+one **two ⟦three**
+<div>
+four⟧ *five*
+> edit.backspace
+one **two** ⟦⟧ \*five\*
+⟨script⟩
+Deleting the text before raw HTML leaves only that
+
+⟦one⟧<br>
+> edit.backspace
+⟦⟧<br>
+⟨script⟩
+Delete before an item with code when the item above is indented
+
+  - one⟦⟧
+- two
+  ```
+  three
+  ```
+> edit.delete
+- one⟦⟧two
+  ```
+  three
+  ```
+⟨script⟩
+Deleting from one link to another keeps them apart when a word in them was bold
+
+[**one** ⟧two](a.md) [**three⟦** four](a.md)
+> edit.backspace
+**[one](a.md)** ⟦⟧ [four](a.md)
+⟨script⟩
+Text that joins a list item leaves the source of a list further below as it was
+
+- one
+
+⟦⟧two
+  - three
+2) four
+
+       five
+> edit.backspace
+- one⟦⟧two
+- three
+2) four
+
+       five
+⟨script⟩
+Text that joins a list item leaves an item without text further below as it was
+
+- one
+
+⟦⟧two
+  - three
+
+-
+> edit.backspace
+- one⟦⟧two
+- three
+
+-
+⟨script⟩
+Only the first paragraph below text that joins a list item loses its indentation
+
+- one
+
+⟦⟧two
+
+  three
+
+  four
+> edit.backspace
+- one⟦⟧two
+
+three
+
+  four
+⟨script⟩
+A list item that moves out of another one keeps the spaces after its marker
+
+- one
+
+⟦⟧two
+  -   three
+
+      four
+> edit.backspace
+- one⟦⟧two
+-   three
+
+    four
+⟨script⟩
+Typing beside loose stars in a list item leaves the ones in the next item
+
+- one
+⟨U+0009⟩- *a**b⟦c*d⟧e
+⟨U+0009⟩- *a**bc*de
+> edit.type "(*f"
+- one
+⟨U+0009⟩- *a\*\*b*(\**f⟦⟧*e
+⟨U+0009⟩- *a**bc*de
+⟨script⟩
+Backspace after a space on an empty line in a list item deletes the space
+
+- one
+
+  ⟦⟧
+> edit.type " "
+- one
+
+  ⟨U+0020⟩⟦⟧
+> edit.backspace
+- one
+
+ ⟨U+0020⟩⟦⟧
+> edit.backspace
+- one
+⟦⟧
+⟨script⟩
+Backspace after a space on an empty line in a footnote deletes the space
+
+[^1]: one
+
+    ⟨U+0020⟩⟦⟧
+> edit.backspace
+[^1]: one
+
+   ⟨U+0020⟩⟦⟧
+⟨script⟩
+Backspace before a space on an empty line in a quote takes one line away
+
+> one
+>
+> ⟦⟧⟨U+0020⟩
+>
+> two
+> edit.backspace
+> one
+> ⟦⟧⟨U+0020⟩
+>
+> two
+⟨script⟩
+Backspace on the last letter of an item above a line of spaces
+
+Shopping:
+- q⟦⟧
+ ⟨U+0020⟩
+> edit.backspace
+Shopping:
+
+-⟨U+0020⟩⟦⟧
+ ⟨U+0020⟩
+⟨script⟩
+Backspace twice on a one-letter item above a line of spaces
+
+- one
+- t⟦⟧
+ ⟨U+0020⟩
+> edit.backspace
+- one
+-⟨U+0020⟩⟦⟧
+ ⟨U+0020⟩
+> edit.backspace
+- one
+
+⟦⟧
+ ⟨U+0020⟩
+⟨script⟩
+Backspace on the last bold letter of an item above a line of spaces
+
+one
+- **q⟦⟧**
+ ⟨U+0020⟩
+> edit.backspace
+one
+
+-⟨U+0020⟩⟦⟧
+ ⟨U+0020⟩
+⟨script⟩
+Backspace on the last letter of a numbered item above a line of spaces
+
+one
+1. q⟦⟧
+  ⟨U+0020⟩
+> edit.backspace
+one
+
+1.⟨U+0020⟩⟦⟧
+  ⟨U+0020⟩
+⟨script⟩
+Joining two items leaves a paragraph below the nested ones as it was
+
+- one⟦⟧
+	- two
+		- three
+
+	four
+> edit.delete
+- one⟦⟧two
+	- three
+
+	four
+⟨script⟩
+Joining two items leaves the item below the nested ones as it was
+
+- one⟦⟧
+	- two
+		- three
+	- four
+> edit.delete
+- one⟦⟧two
+	- three
+	- four
+⟨script⟩
+Backspace on the only bold letter of a line that's indented further than its item
+
+- one
+   **a⟦⟧**
+- two
+> edit.backspace
+- one
+  ⟨U+0020⟩⟦⟧
+- two
+⟨script⟩
+Backspace on the only struck letter of a line that's indented less than its item
+
+1. one
+
+   two
+ ~~a⟦⟧~~
+## head
+> edit.backspace
+1. one
+
+   two
+⟨U+0020⟩⟦⟧
+## head
+⟨script⟩
+Deleting a link definition makes text of the links that use it
+
+[one] and *[two][One]* or [three](b.md)
+
+four⟦
+
+[one]: a.md⟧
+> edit.backspace
+[one] and *[two][One]* or [three](b.md)
+
+four⟦⟧
+> edit.undo
+[one] and *[two][One]* or [three](b.md)
+
+four⟦
+
+[one]: a.md⟧
+⟨script⟩
+Deleting a link definition and the text right after a link that uses it
+
+[one] and *[two][one]* or ⟦three
+
+[one]: a.md⟧
+> edit.backspace
+[one] and *[two][one]* or⟨U+0020⟩⟦⟧
+⟨script⟩
+Deleting a link definition with part of a link that uses it
+
+x [o⟦ne]
+
+[one]: a.md⟧
+> edit.backspace
+x o⟦⟧
+⟨script⟩
+Deleting from the middle of a link to the middle of its definition
+
+x [o⟦ne]
+
+[⟧one]: a.md
+> edit.backspace
+x o⟦⟧one]: a.md
+⟨script⟩
+Deleting what's between two links
+
+[one⟦] and [⟧two][one]
+
+[one]: a.md
+> edit.delete
+[one⟦⟧][one][two][one]
+
+[one]: a.md
+⟨script⟩
+Deleting from raw HTML to the empty line above it joins what's left to the text above
+
+one
+⟦
+<⟧div
+two
+> edit.backspace
+one
+⟦⟧div
+two
+⟨script⟩
+Deleting from raw HTML to the empty line below it joins what's left to the text below
+
+<di⟦v
+⟧
+two
+> edit.backspace
+<di⟦⟧
+two
+⟨script⟩
+Delete in the empty line above a footnote that starts with a list item
+
+⟦⟧
+[^1]:- one
+> edit.delete
+[^1]:- ⟦⟧one
+⟨script⟩
+Delete in the empty line above a nested list on one line
+
+⟦⟧
+- - one
+> edit.delete
+- - ⟦⟧one
+⟨script⟩
+Deleting code and all the text after it keeps the marker of its item
+
+- ```
+  ⟦one
+  ```
+
+two⟧
+> edit.backspace
+-⟨U+0020⟩⟦⟧
+⟨script⟩
+Deleting everything takes the marker of an item that starts with code
+
+⟦- ```
+  one
+  ```
+
+two⟧
+> edit.backspace
+⟦⟧
+⟨script⟩
+Typing over a line of an item whose next line has extra spaces
+
+- ⟦one
+⟧   two
+> edit.type "x"
+- x⟦⟧two
+⟨script⟩
+Deleting the text of a heading in an item keeps the blank line below
+
+- # ⟦one⟧
+
+  two
+> edit.backspace
+- #⟨U+0020⟩⟦⟧
+
+  two
+⟨script⟩
+Deleting the last letter before a space in an item keeps the space
+
+- a⟦⟧⟨U+0020⟩
+
+  two
+> edit.backspace
+- ⟦⟧&#32;
+
+  two
+> edit.type "x"
+- x⟦⟧⟨U+0020⟩
+
+  two
+⟨script⟩
+Delete on a line of spaces that has to stay above a scene break
+
+one
+ ⟦⟧
+---
+> edit.delete
+one
+⟨U+0020⟩⟦⟧
+---
+⟨script⟩
+Backspace beside links whose definitions are in a list
+
+See⟦⟧ [the docs][1] for [more][2].
+
+- [1]: http://a.b
+- [2]: http://c.d
+> edit.backspace
+Se⟦⟧ [the docs][1] for [more][2].
+
+- [1]: http://a.b
+- [2]: http://c.d
+⟨script⟩
+Typing beside a link whose definition is in a footnote
+
+see [a]⟦⟧ b
+
+[^1]: [a]: u
+> edit.type "x"
+see [a]x⟦⟧ b
+
+[^1]: [a]: u
+⟨script⟩
+Typing beside a link with a label that wraps in a quote
+
+> As [the long
+> name] says⟦⟧
+
+[the long name]: http://a.b
+> edit.type "."
+> As [the long
+> name] says.⟦⟧
+
+[the long name]: http://a.b
+⟨script⟩
+Typing beside a link with other capitals than its definition
+
+See [ΣΑΣ]⟦⟧ and [SS] and [One].
+
+[σας]: a.md
+[ẞ]: b.md
+[oNE]: c.md
+> edit.type "x"
+See [ΣΑΣ]x⟦⟧ and [SS] and [One].
+
+[σας]: a.md
+[ẞ]: b.md
+[oNE]: c.md
+⟨script⟩
+Typing beside a link with a bracket in its label
+
+See [a\]: b]⟦⟧ now.
+
+[a\]: b]: a.md
+> edit.type "x"
+See [a\]: b]x⟦⟧ now.
+
+[a\]: b]: a.md
+⟨script⟩
+Deleting a definition in a list makes text of the link
+
+See [one] now.⟦
+
+- [one]: a.md⟧
+- two
+> edit.backspace
+See [one] now.⟦⟧
+- two
+⟨script⟩
+Deleting one of two definitions with the same label keeps the link
+
+See [one] now.
+
+⟦[one]: a.md⟧
+
+[ONE]: b.md
+> edit.backspace
+See [one] now.
+
+⟦⟧
+
+[ONE]: b.md
+⟨script⟩
+Deleting a definition that only an image's description uses leaves the next link alone
+
+![a [b][c] d](x.png) and [e](f.md) too⟦.
+
+[c]: c.md⟧
+> edit.backspace
+![a [b][c] d](x.png) and [e](f.md) too⟦⟧

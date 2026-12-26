@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashSet},
+    collections::{BinaryHeap, HashMap, HashSet},
     ops::Range,
     sync::LazyLock,
 };
@@ -37,7 +37,7 @@ impl Atom {
     /// What it is in markdown inside code, which shows a backslash or an entity as it is.
     pub fn code_text(&self, is_in_table: bool) -> &str {
         if self.is_break() {
-            self.text.trim_start_matches('\\')
+            &self.text
         } else if is_in_table && self.shown == "|" {
             // A cell ends at a pipe without a backslash, even in code.
             "\\|"
@@ -51,8 +51,7 @@ impl Atom {
 ///
 /// If markdown can't say all of it, the characters that lose something are as few as possible.
 /// Punctuation goes first, then the atoms in `typed`, and other letters only if nothing else works.
-/// With `is_exact`, it returns `None` instead. What's outside the range has to be plain. With
-/// `splits_code`, the code in `typed` can't be part of the code around it.
+/// With `is_exact`, it returns `None` instead. What's outside the range has to be plain.
 ///
 /// It follows the rules `pulldown-cmark` pairs symbols by, one character at a time, and tries the
 /// cheapest way so far first.
@@ -61,9 +60,26 @@ pub(crate) fn place(
     atoms: &Range<usize>,
     typed: &Range<usize>,
     is_exact: bool,
-    splits_code: bool,
+    found: &mut Found,
 ) -> Option<Placed> {
-    let steps = steps(inline, atoms, typed, splits_code);
+    let steps = steps(inline, atoms, typed);
+    let key = (steps, is_exact);
+    if !found.0.contains_key(&key) {
+        let way = find(&key.0, is_exact);
+        found.0.insert(key.clone(), way);
+    }
+    let (path, loss) = found.0.get(&key)?.as_ref()?;
+    Some(write(inline, atoms, &key.0, path, *loss))
+}
+
+/// The best way through some steps, or `None` if there isn't one.
+type Way = Option<(Vec<Visit>, Loss)>;
+
+/// The ways found so far, by the steps and whether they had to be exact.
+#[derive(Default)]
+pub(crate) struct Found(HashMap<(Vec<Step>, bool), Way>);
+
+fn find(steps: &[Step], is_exact: bool) -> Way {
     let mut visits = vec![Visit {
         cost: Cost::default(),
         step: 0,
@@ -79,8 +95,7 @@ pub(crate) fn place(
             continue;
         }
         let Some(step) = steps.get(visit.step) else {
-            let path = path(&visits, index);
-            return Some(write(inline, atoms, &steps, &path, visit.cost.loss));
+            return Some((path(&visits, index), visit.cost.loss));
         };
         let mut visit_next = |cost, state, runs| {
             queue.push(Reverse((cost, visits.len())));
@@ -128,6 +143,8 @@ struct Cost {
     loss: Loss,
     /// Formats that end and start again inside a word.
     split_words: u32,
+    /// Spaces that lose formatting that they're in the middle of.
+    lost_spaces: u32,
     wrong_spaces: u32,
     symbols: u32,
     /// Counts symbols that aren't in their usual order, which is strikethrough outside bold and
@@ -144,6 +161,7 @@ impl Cost {
                 punctuation: self.loss.punctuation + other.loss.punctuation,
             },
             split_words: self.split_words + other.split_words,
+            lost_spaces: self.lost_spaces + other.lost_spaces,
             wrong_spaces: self.wrong_spaces + other.wrong_spaces,
             symbols: self.symbols + other.symbols,
             disorder: self.disorder + other.disorder,
@@ -192,7 +210,7 @@ static RUNS: LazyLock<Vec<Vec<Run>>> = LazyLock::new(|| {
 });
 
 /// What the parser looks at on either side of some symbols.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Beside {
     Space,
     Letter,
@@ -301,9 +319,6 @@ impl State {
             return None;
         }
         let stays_in_code = runs.is_empty() && sides.starts_code;
-        if stays_in_code && self.is_in_code && sides.splits_code {
-            return None;
-        }
         let mut before = if self.is_in_code && !stays_in_code {
             Beside::Punctuation
         } else {
@@ -394,22 +409,24 @@ impl State {
 }
 
 /// What is around a place that symbols can go.
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Sides {
     before: Beside,
     after: Beside,
     /// Whether the next character is code, which gets symbols of its own if it follows any others.
     starts_code: bool,
-    /// Whether code can't go on from the character before to the next.
-    splits_code: bool,
     must_be_closed: bool,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Letter {
     wanted: Formats,
     /// What the characters on either side should have. Only their formatting can spread to this.
     beside: Formats,
     is_code: bool,
     is_space: bool,
+    /// The formats that a space is in the middle of.
+    inside: Formats,
     is_typed: bool,
     is_punctuation: bool,
     must_be_plain: bool,
@@ -430,6 +447,7 @@ impl Letter {
         let mut cost = Cost::default();
         if self.is_space {
             cost.wrong_spaces = wrong;
+            cost.lost_spaces = self.inside.without_all(formats).count();
         } else if self.is_punctuation && extra == 0 {
             cost.loss.punctuation = wrong;
         } else if self.is_typed {
@@ -441,6 +459,7 @@ impl Letter {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Step {
     Symbols(Sides),
     OpenLink(usize),
@@ -448,12 +467,7 @@ enum Step {
     Atom(Letter),
 }
 
-fn steps(
-    inline: &Inline,
-    atoms: &Range<usize>,
-    typed: &Range<usize>,
-    splits_code: bool,
-) -> Vec<Step> {
+fn steps(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Vec<Step> {
     let character_after = |index: usize| -> Option<char> {
         let atom = inline.atoms.get(index)?;
         if atom.kind == AtomKind::BlockBreak {
@@ -496,8 +510,6 @@ fn steps(
             before: Beside::new(before),
             after: Beside::new(after),
             starts_code: code.is_some_and(|index| is_code(inline, index)),
-            splits_code: splits_code
-                && code.is_some_and(|index| typed.start == index || typed.end == index),
             must_be_closed: is_last,
         }));
     };
@@ -543,6 +555,7 @@ fn steps(
             beside: formats_at(index.checked_sub(1)).union(formats_at(index.checked_add(1))),
             is_code: is_code(inline, index),
             is_space: atom.is_space(),
+            inside: inline.formats_inside(index).without(Format::Code),
             is_typed: typed.contains(&index),
             is_punctuation: atom.is_punctuation(),
             must_be_plain: inline.ends_paragraph(index),
@@ -552,7 +565,8 @@ fn steps(
 }
 
 /// Whether symbols may go before each atom, and after the last. Formatting that can't start or end
-/// where it should can do so on the other side of the spaces, the punctuation or the letter there.
+/// where it should can do so on the other side of the spaces, the punctuation or the letter there,
+/// or at a line break inside it.
 /// Long text would take too long if every place could have symbols.
 fn can_change(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Vec<bool> {
     let formats = |index: usize| {
@@ -589,26 +603,32 @@ fn can_change(inline: &Inline, atoms: &Range<usize>, typed: &Range<usize>) -> Ve
     };
     mark(&mut (atoms.start..=atoms.end).map(|place| (place, place.saturating_sub(1))));
     mark(&mut (atoms.start..=atoms.end).rev().map(|place| (place, place)));
+    for (place, atom) in inline.atoms.iter().enumerate().skip(atoms.start) {
+        if atom.is_break() && atom.formats != Formats::default() {
+            let beside = can_change.iter_mut().skip(place - atoms.start).take(2);
+            beside.for_each(|can_change| *can_change = true);
+        }
+    }
     can_change
 }
 
 fn is_code(inline: &Inline, index: usize) -> bool {
     let atom = inline.atoms.get(index);
-    atom.is_some_and(Atom::is_code) && !inline.ends_paragraph(index)
+    atom.is_some_and(Atom::is_code)
 }
 
 #[derive(Clone, Copy)]
-struct Visit<'a> {
+struct Visit {
     cost: Cost,
     step: usize,
     state: State,
     /// Which visit led here, and with which symbols.
     previous: usize,
-    runs: &'a [Run],
+    runs: &'static [Run],
 }
 
 /// The visits that lead to the last one, without the first, which has done no step.
-fn path<'a>(visits: &[Visit<'a>], last: usize) -> Vec<Visit<'a>> {
+fn path(visits: &[Visit], last: usize) -> Vec<Visit> {
     let mut path = Vec::new();
     let mut index = last;
     while let Some(visit) = visits.get(index).filter(|visit| visit.step > 0) {
@@ -623,7 +643,7 @@ fn write(
     inline: &Inline,
     atoms: &Range<usize>,
     steps: &[Step],
-    path: &[Visit<'_>],
+    path: &[Visit],
     loss: Loss,
 ) -> Placed {
     let mut formats = Vec::with_capacity(atoms.len());
@@ -662,7 +682,7 @@ fn write(
     let mut gap = String::from(fence(atoms.start, false));
     let mut label = String::new();
     let mut index = atoms.start;
-    for (step, visit) in steps.iter().zip(path) {
+    for (place, (step, visit)) in steps.iter().zip(path).enumerate() {
         match step {
             Step::Symbols(_) => {
                 let symbols: String = visit.runs.iter().map(|run| run.text()).collect();
@@ -677,8 +697,14 @@ fn write(
                 let Some(link) = inline.links.get(*link) else {
                     continue;
                 };
-                // The text of a link such as `[this]` is what finds its address.
-                if matches!(link.close.as_str(), "]" | "][]") && label != link.label {
+                let mut rest = steps.iter().skip(place + 1);
+                let next = rest.find(|step| !matches!(step, Step::Symbols(_)));
+                let is_beside_link = matches!(next, Some(Step::OpenLink(_)));
+                // The text of a link such as `[this]` is what finds its address, unless another
+                // link follows right after.
+                if link.close == "]" && is_beside_link
+                    || matches!(link.close.as_str(), "]" | "][]") && label != link.label
+                {
                     gap.push_str(&format!("][{}]", link.label));
                 } else {
                     gap.push_str(&link.close);
@@ -720,9 +746,8 @@ fn code_symbols(inline: &Inline, atoms: &Range<usize>) -> [String; 2] {
     let lengths: Vec<usize> = runs.map(str::len).collect();
     let length = (1..).find(|length| !lengths.contains(length)).unwrap_or(1);
     let ticks = "`".repeat(length);
-    let is_space = |character: char| matches!(character, ' ' | '\n' | '\r');
     let would_lose_spaces =
-        code.starts_with(is_space) && code.ends_with(is_space) && !code.chars().all(is_space);
+        code.starts_with(' ') && code.ends_with(' ') && !code.trim_matches(' ').is_empty();
     let padding = if would_lose_spaces || code.starts_with('`') || code.ends_with('`') {
         " "
     } else {

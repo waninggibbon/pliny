@@ -74,11 +74,22 @@ impl Letter {
     }
 }
 
+/// The character code that a space or tab can be written as.
+pub fn space_code(shown: &str) -> Option<&'static str> {
+    match shown {
+        " " => Some("&#32;"),
+        "\t" => Some("&#9;"),
+        _ => None,
+    }
+}
+
 /// How many of an intended text's letters have the wrong formatting, or rather which ones. From
 /// the best to the worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Miss {
     Nothing,
+    /// A space inside some formatting or a link doesn't have it.
+    Space,
     /// Some punctuation has less than it should.
     Punctuation,
     /// Some of what was just typed.
@@ -147,6 +158,40 @@ impl Screen {
         Self::new(&Document::new([format!("\u{feff}{text}").as_str()]), 0)
     }
 
+    /// Every letter and its formatting.
+    pub fn looks(&self) -> Vec<(String, Formats)> {
+        let letters = self.letters.iter();
+        letters
+            .map(|letter| (letter.shown.clone(), letter.formats))
+            .collect()
+    }
+
+    /// How often some formatting ends between two characters and starts again.
+    pub fn split_words(&self) -> usize {
+        let pairs = self.letters.iter().zip(self.letters.iter().skip(1));
+        let splits = pairs.map(|(before, after)| {
+            let is_word = before.block == after.block && !before.is_space() && !after.is_space();
+            let between = before.source.end..after.source.start;
+            let between = self.text.get(between).filter(|_| is_word).unwrap_or("");
+            let changes = |format| {
+                usize::from(before.formats.contains(format) != after.formats.contains(format))
+            };
+            let extra = |symbols: &[char], needed: usize| {
+                let count = between.matches(symbols).count();
+                count.saturating_sub(needed)
+            };
+            let bold = changes(Format::Bold).saturating_mul(2);
+            let stars = extra(&['*', '_'], bold.saturating_add(changes(Format::Italic)));
+            let tildes = extra(&['~'], changes(Format::Strikethrough).saturating_mul(2));
+            // Fewer symbols than these can be formatting inside the same formatting, and so can two
+            // stars alone.
+            usize::from(stars > 1 && between != "**")
+                .saturating_add(usize::from(stars > 5))
+                .saturating_add(usize::from(tildes > 3))
+        });
+        splits.sum()
+    }
+
     /// How many letters come before a place in the source.
     pub fn index_at(&self, offset: usize) -> usize {
         self.index_of(self.view.screen_position(offset), offset)
@@ -173,6 +218,33 @@ impl Screen {
         let mut blocks = self.faded.blocks().iter();
         let block = blocks.find(|block| offset <= block.source.end);
         block.map_or(offset..offset, |block| content_of(&self.text, block))
+    }
+
+    /// Where a code block or table is in the source, and where its text is. The block can be any cell
+    /// of the table.
+    pub fn whole_block(&self, block: &ViewBlock) -> Option<(Range<usize>, Range<usize>)> {
+        let mut containers = block.containers.iter();
+        let table = containers.find(|container| container.kind == ContainerKind::Table);
+        let blocks = self.faded.blocks().iter();
+        let blocks: Vec<&ViewBlock> = match table {
+            Some(table) => blocks
+                .filter(|block| block.containers.contains(table))
+                .collect(),
+            None if matches!(block.kind, BlockKind::Code { .. }) => vec![block],
+            None => return None,
+        };
+        let (first, last) = blocks.first().zip(blocks.last())?;
+        let (start, end) = (first.source.start, last.source.end);
+        // The line under the headings doesn't show.
+        let is_shown = |block: &&&ViewBlock| block.kind != BlockKind::TableRule;
+        let last = blocks.iter().rfind(is_shown)?;
+        let text = content_of(&self.text, first).start..content_of(&self.text, last).end;
+        // An empty line at the end of some code ends after its indentation.
+        let rest = self.text.get(text.end..end).unwrap_or("");
+        let line = rest.trim_start_matches([' ', '\t', '>']);
+        let has_line = line.is_empty() || line.starts_with(['\n', '\r']);
+        let indentation = if has_line { rest.len() - line.len() } else { 0 };
+        Some((start..end, text.start..text.end + indentation))
     }
 
     pub fn is_after_escape(&self, offset: usize) -> bool {
@@ -221,7 +293,13 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
             && run.link.is_none()
             && source(run) != "\\"
     };
-    let lead = runs.by_ref().take_while(is_lead).last();
+    let mut lead: Vec<&Run> = runs.by_ref().take_while(is_lead).collect();
+    let is_cell = matches!(block.kind, BlockKind::TableCell { .. });
+    if is_cell && lead.len() > 1 && lead.len() == block.runs.len() {
+        // The last pipe of an empty cell isn't before its text.
+        lead.pop();
+    }
+    let lead = lead.last();
     let start = lead.map_or(block.source.start, |run| run.source.end);
     let is_tail = |run: &&Run| {
         let first = source(run).trim_start().chars().next();
@@ -235,12 +313,14 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
     }
     let part = |range: Range<usize>| text.get(range).unwrap_or("");
     let lead = part(block.source.start..start);
-    let symbols = lead.trim_end_matches(' ').len();
+    let symbols = lead.trim_end_matches([' ', '\t']).len();
     // The symbols need one space, and what's inside a list item needs its indentation.
     let needed = if symbols > 0 {
         symbols.saturating_add(1)
     } else {
-        indentation(text, block)
+        let indentation = indentation(text, block);
+        let is_enough = |length: &usize| lead.get(..*length).map(width) >= Some(indentation);
+        (0..lead.len()).find(is_enough).unwrap_or(lead.len())
     };
     let symbols_end = start;
     let start = start.min(block.source.start.saturating_add(needed));
@@ -250,29 +330,42 @@ fn content_of(text: &str, block: &ViewBlock) -> Range<usize> {
         .len()
         .saturating_sub(tail.trim_start_matches(' ').len());
     let end = end.saturating_add(spaces.saturating_sub(1));
-    let is_cell = matches!(block.kind, BlockKind::TableCell { .. });
-    if is_cell && part(start..end).trim().is_empty() {
-        return start..end.saturating_sub(1).max(start);
-    }
     start..end.max(start)
 }
 
-/// How far the text of a list item or footnote is from the start of its first line.
-fn indentation(text: &str, block: &ViewBlock) -> usize {
+/// How far the lines of a list item or footnote have to be from the start of its first one.
+pub fn indentation(text: &str, block: &ViewBlock) -> usize {
     let marker = block.containers.iter().rev().find_map(|container| {
         let start = container.source.start;
         let marker = text.get(start..)?;
         let length = match container.kind {
-            ContainerKind::Item { number: None, .. } => 2,
-            ContainerKind::Item { .. } => marker.find(['.', ')'])?.saturating_add(2),
+            ContainerKind::Item { .. } => {
+                let symbols = marker.find(['-', '*', '+', '.', ')'])?.saturating_add(1);
+                let line = marker.get(symbols..)?.lines().next().unwrap_or("");
+                let spaces = line.find(|character| character != ' ');
+                let spaces = spaces.filter(|spaces| *spaces <= 4).unwrap_or(1);
+                symbols.saturating_add(spaces)
+            }
             ContainerKind::Footnote { .. } => 4,
             _ => return None,
         };
         let line = text.get(..start)?.rfind(['\n', '\r']);
         let line = line.map_or(0, |line_break| line_break.saturating_add(1));
-        Some(start.saturating_sub(line).saturating_add(length))
+        Some(width(text.get(line..start)?).saturating_add(length))
     });
     marker.unwrap_or(0)
+}
+
+/// How many columns the start of a line has. A tab goes to the next multiple of four.
+pub fn width(line: &str) -> usize {
+    line.chars().fold(0_usize, |width, character| {
+        let next = width.saturating_add(1);
+        if character == '\t' {
+            next.next_multiple_of(4)
+        } else {
+            next
+        }
+    })
 }
 
 /// Adds the spaces that don't show to the letters of a block: the ones between its symbols and its
@@ -293,7 +386,7 @@ fn with_hidden_spaces(
     });
     let hidden = |spaces: Range<usize>, formats, link: Option<(usize, Link)>| {
         spaces.map(move |start| Letter {
-            shown: " ".into(),
+            shown: part(start..start.saturating_add(1)).into(),
             formats,
             kind: LetterKind::Text,
             link: link.clone(),
@@ -310,9 +403,9 @@ fn with_hidden_spaces(
         let last = letters.last();
         if last.is_none_or(|last| last.shown == "\n" && is_indented) {
             let gap = part(end..letter.source.start);
-            let rest = gap.trim_start_matches(['>', ' ']);
+            let rest = gap.trim_start_matches(['>', ' ', '\t']);
             let prefix = gap.strip_suffix(rest).unwrap_or(gap);
-            let symbols = prefix.trim_end_matches(' ').len();
+            let symbols = prefix.trim_end_matches([' ', '\t']).len();
             let needed = if symbols > 0 {
                 symbols.saturating_add(1)
             } else {
@@ -328,7 +421,7 @@ fn with_hidden_spaces(
     }
     let gap = part(end.min(content.end)..content.end);
     let start = content.end.saturating_sub(gap.len());
-    let symbols = gap.trim_end_matches(' ').len();
+    let symbols = gap.trim_end_matches([' ', '\t']).len();
     letters.extend(hidden(
         start.saturating_add(symbols)..content.end,
         Formats::default(),
@@ -423,8 +516,8 @@ pub fn holds_formatting(kind: &BlockKind) -> bool {
 /// Compares the letters on screen with the ones that should be there. `typed` says which of those
 /// are new.
 ///
-/// Returns `None` if they aren't the same words, links and images. Spaces can have any formatting,
-/// because markdown can't always give them the right one.
+/// Returns `None` if they aren't the same words, links and images. A space at the start or end of
+/// some formatting can have any, because markdown can't have one there.
 pub fn miss(
     intended: &[Letter],
     typed: &Range<usize>,
@@ -434,6 +527,8 @@ pub fn miss(
     if intended.len() != actual.len() {
         return None;
     }
+    let all = intended;
+    let every_actual = actual;
     let mut character = String::new();
     let mut last: Option<(&Letter, &Letter)> = None;
     let mut is_punctuation = false;
@@ -461,23 +556,37 @@ pub fn miss(
             return None;
         }
         last = Some((intended, actual));
-        // A line break in code can't have a backslash.
-        let is_line_break = |letter: &Letter| {
-            letter.shown == "\n" && letter.kind == LetterKind::Text && !letter.is_code()
-        };
+        let is_line_break =
+            |letter: &Letter| letter.shown == "\n" && letter.kind == LetterKind::Text;
+        // A space that would change its block can be a character code.
+        let code = space_code(&intended.shown);
+        let is_plain =
+            |letter: &Letter| letter.markdown.is_empty() || Some(&*letter.markdown) == code;
         if intended.shown != actual.shown
             || (intended.markdown != actual.markdown
+                && !(code.is_some() && is_plain(intended) && is_plain(actual))
                 && !actual.is_code()
                 && !(intended.shown == "\n" && !(is_line_break(intended) && is_line_break(actual))))
         {
             return None;
         }
         if intended.is_space() {
-            return Some(worst);
+            let is_source = intended.kind == LetterKind::Text && actual.kind == LetterKind::Fixed;
+            if is_source || joins_links(all, every_actual, index) {
+                return None;
+            }
+            let is_inside = is_lost_inside(all, index, actual);
+            return Some(if is_inside {
+                worst.max(Miss::Space)
+            } else {
+                worst
+            });
         }
         let is_cut = intended.kind == LetterKind::Cut;
         let is_same_kind = intended.kind == actual.kind
             || is_cut && matches!(actual.kind, LetterKind::Text | LetterKind::Literal)
+            // In a block of its own, raw HTML is source.
+            || intended.kind == LetterKind::Literal && actual.kind == LetterKind::Fixed
             || can_become_literal
                 && intended.kind == LetterKind::Text
                 && actual.kind == LetterKind::Literal;
@@ -506,6 +615,44 @@ pub fn miss(
             Miss::Letters
         }))
     })
+}
+
+/// Whether a space lost some formatting or a link that the letters on both sides of it should have.
+fn is_lost_inside(intended: &[Letter], index: usize, actual: &Letter) -> bool {
+    let is_text = |letter: &&Letter| !letter.is_space() || letter.shown == "\n";
+    let above = intended.iter().take(index).rfind(is_text);
+    let below = intended.iter().skip(index).find(is_text);
+    let Some((above, below)) = above.zip(below) else {
+        return false;
+    };
+    let is_line = above.shown != "\n" && below.shown != "\n" && actual.shown != "\n";
+    let is_lost = |format: &Format| {
+        above.formats.contains(*format)
+            && below.formats.contains(*format)
+            && intended
+                .get(index)
+                .is_some_and(|space| space.formats.contains(*format))
+            && !actual.formats.contains(*format)
+    };
+    let is_split = above.link.is_some() && above.link == below.link && actual.link.is_none();
+    is_line && (is_split || Format::ALL.iter().any(is_lost))
+}
+
+/// Whether two links with a space between them became one.
+fn joins_links(intended: &[Letter], actual: &[Letter], index: usize) -> bool {
+    let is_text = |letter: &Letter| !letter.is_space();
+    let above = intended.iter().take(index).rposition(is_text);
+    let below = intended.iter().skip(index).position(is_text);
+    let below = below.map(|below| index.saturating_add(below));
+    let link = |letters: &[Letter], index: Option<usize>| {
+        let letter = letters.get(index?)?;
+        letter.link.as_ref().map(|(link, _)| (letter.block, *link))
+    };
+    let is_one = |letters| {
+        let above = link(letters, above);
+        above.is_some() && above == link(letters, below)
+    };
+    is_one(actual) && !is_one(intended)
 }
 
 pub fn describe(letters: &[Letter]) -> String {

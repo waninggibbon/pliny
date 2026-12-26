@@ -193,7 +193,7 @@ the edge of a table
 
 ⟦⟧one
 ⟨script⟩
-a selection from text into code keeps the fence
+a selection from text into code takes in all of it
 
 on⟦e
 
@@ -204,35 +204,26 @@ co⟧de
 two **three**
 > edit.backspace
 on⟦⟧
-```
-de
-```
 
 two **three**
 > edit.type "x"
 onx⟦⟧
-```
-de
-```
 
 two **three**
 > edit.undo
 on⟦⟧
-```
-de
-```
 
 two **three**
 > edit.undo
 on⟦e
 
 ```
-co⟧de
+code⟧
 ```
 
 two **three**
 ⟨script⟩
-a selection from code into text keeps the fence
+a selection from code into text takes in all the code
 
 ```
 co⟦de
@@ -240,10 +231,7 @@ co⟦de
 
 tw⟧o **three**
 > edit.delete
-```
-co⟦⟧
-```
-o **three**
+⟦⟧o **three**
 ⟨script⟩
 a selection from frontmatter into text keeps the frontmatter
 
@@ -557,9 +545,6 @@ thr⟧ee
 ```
 > edit.type "x"
 [one x⟦⟧](a.md)
-```
-ee
-```
 ⟨script⟩
 typing over a paragraph and the start of the code after it
 
@@ -570,9 +555,6 @@ tw⟧o
 ```
 > edit.type "x"
 x⟦⟧
-```
-o
-```
 ⟨script⟩
 typing over code and the start of the text after it
 
@@ -613,12 +595,845 @@ a heading between a table and text keeps its symbol, because the text would join
 
 | a |
 | - |
-| b⟦c |
+| bc⟦ |
 # one⟧
 two
 > edit.backspace
 | a |
 | - |
-| b⟦⟧ |
+| bc⟦⟧ |
 #⟨U+0020⟩
 two
+⟨script⟩
+the first word of a list item goes, and what's nested in the item stays
+
+- **⟦Name:⟧** text
+  - nested
+> edit.backspace
+- ⟦⟧&#32;text
+  - nested
+> edit.type "Title:"
+- **Title:⟦⟧** text
+  - nested
+⟨script⟩
+the first word of a numbered item goes, and its second paragraph stays
+
+1. ⟦Buy⟧ milk
+
+   And eggs.
+2. Pay
+> edit.backspace
+1. ⟦⟧&#32;milk
+
+   And eggs.
+2. Pay
+> edit.type "Get"
+1. Get⟦⟧ milk
+
+   And eggs.
+2. Pay
+⟨script⟩
+a space at the start of a list item leaves what's nested in it
+
+- ⟦⟧Pay
+  - rent
+> edit.type " "
+- &#32;⟦⟧Pay
+  - rent
+⟨script⟩
+all of an item's text goes, and its second paragraph stays
+
+- ⟦Buy⟧
+
+  And eggs.
+- Pay
+> edit.backspace
+- ⟦⟧
+  And eggs.
+- Pay
+⟨script⟩
+the first item of a numbered list goes in one press, and the rest keep their numbers
+
+Steps:
+
+1. ⟦⟧
+2. Pay
+3. Rest
+> edit.backspace
+Steps:
+
+⟦⟧
+
+2. Pay
+3. Rest
+⟨script⟩
+a whole first item goes, and the next one gets its number
+
+⟦1. Buy
+⟧2. Pay
+3. Rest
+> edit.backspace
+1. ⟦⟧Pay
+3. Rest
+⟨script⟩
+Delete on the blank line above a numbered list
+
+Steps:
+⟦⟧
+1. Buy
+2. Pay
+> edit.delete
+Steps:
+1. ⟦⟧Buy
+2. Pay
+⟨script⟩
+Delete on the blank line above a to-do list
+
+Steps:
+⟦⟧
+- [ ] Buy
+- [ ] Pay
+> edit.delete
+Steps:
+- [ ] ⟦⟧Buy
+- [ ] Pay
+⟨script⟩
+spaces at the start of a paragraph below a list keep it out of the list
+
+- Buy
+
+⟦⟧Pay
+> edit.type " "
+- Buy
+
+ ⟦⟧Pay
+> edit.type " "
+- Buy
+
+&#32; ⟦⟧Pay
+> edit.type " "
+- Buy
+
+&#32;  ⟦⟧Pay
+⟨script⟩
+deleting into a heading leaves the text under it apart
+
+on⟦e
+
+## t⟧wo
+three
+> edit.backspace
+on⟦⟧wo
+
+three
+⟨script⟩
+deleting from a paragraph into an underlined heading leaves a paragraph
+
+on⟦e
+
+Tit⟧le
+=====
+
+two
+> edit.backspace
+on⟦⟧le
+
+two
+⟨script⟩
+deleting from an underlined heading into a paragraph leaves a heading
+
+Ti⟦tle
+=====
+
+tw⟧o
+> edit.backspace
+Ti⟦⟧o
+=====
+⟨script⟩
+an underlined heading stays one when the lines above it go
+
+⟦one
+two
+
+⟧Title
+=====
+
+three
+> edit.backspace
+⟦⟧Title
+=====
+
+three
+⟨script⟩
+a heading stays one when the lines above it go
+
+one
+
+⟦two
+
+⟧## Title
+three
+> edit.backspace
+one
+
+## ⟦⟧Title
+three
+⟨script⟩
+emptying the first item right under a paragraph keeps the list
+
+Shopping list:
+- ⟦milk⟧
+- eggs
+> edit.backspace
+Shopping list:
+
+- ⟦⟧
+- eggs
+> edit.undo
+Shopping list:
+- ⟦milk⟧
+- eggs
+⟨script⟩
+a line break in a heading leaves the text under it apart
+
+# On⟦⟧e
+two
+> edit.line_break
+# On
+⟦⟧e
+
+two
+⟨script⟩
+Backspace on a blank line that has to stay goes to the text above
+
+> one
+⟦⟧
+two
+> edit.backspace
+> one⟦⟧
+
+two
+⟨script⟩
+Delete before a blank line that has to stay joins the text below it
+
+one⟦⟧
+
+2. Pay
+3. Rest
+> edit.delete
+one⟦⟧Pay
+
+3. Rest
+⟨script⟩
+a selection from a list item into the list after a scene break
+
+- on⟦e
+
+---
+
+- tw⟧o
+  - nested
+- three
+> edit.backspace
+- on⟦⟧o
+  - nested
+- three
+⟨script⟩
+a selection from a paragraph into a list item with a nested list
+
+on⟦e
+
+- tw⟧o
+  - nested
+- three
+> edit.backspace
+on⟦⟧o
+  - nested
+- three
+⟨script⟩
+typing in the first list item under a paragraph after emptying it
+
+Shopping:
+- ⟦milk⟧
+- eggs
+> edit.backspace
+Shopping:
+
+- ⟦⟧
+- eggs
+> edit.type "tea"
+Shopping:
+
+- tea⟦⟧
+- eggs
+⟨script⟩
+emptying the first line of an underlined heading
+
+Title⟦
+
+⟧more
+===
+
+After
+> edit.backspace
+Title⟦⟧more
+
+After
+⟨script⟩
+a selection from a table cell into the text below
+
+| a | b |
+| - | - |
+| c | d⟦e |
+
+af⟧ter this
+> edit.backspace
+⟦⟧ter this
+⟨script⟩
+typing in an empty table cell
+
+| a | b |
+| - | - |
+| ⟦⟧ | d |
+> edit.type "x"
+| a | b |
+| - | - |
+| x⟦⟧ | d |
+⟨script⟩
+a selection into code, with a list below that stays as it is
+
+wo⟦rds
+
+```
+one
+tw⟧o
+three
+```
+
+- item
+
+  second
+> edit.backspace
+wo⟦⟧
+
+- item
+
+  second
+⟨script⟩
+a selection from a paragraph into a list item with a second paragraph
+
+on⟦e
+
+- two
+
+  th⟧ree
+
+  four
+- five
+> edit.backspace
+on⟦⟧ree
+
+four
+- five
+⟨script⟩
+a selection across numbered items
+
+1. on⟦e
+2. two
+3. th⟧ree
+4. four
+> edit.backspace
+1. on⟦⟧ree
+4. four
+⟨script⟩
+a selection of a whole numbered item
+
+1. ⟦one
+2. ⟧two
+3. three
+> edit.backspace
+1. ⟦⟧two
+3. three
+⟨script⟩
+deleting the first word of an item keeps the list in it
+
+- **⟦one⟧** two
+  - three
+> edit.backspace
+- ⟦⟧&#32;two
+  - three
+> edit.type "x"
+- **x⟦⟧** two
+  - three
+⟨script⟩
+deleting the first word of an item with symbols on screen
+
+- **⟦one⟧** two
+  - three
+> view.faded
+- **⟦one⟧** two
+  - three
+> edit.backspace
+- **⟦⟧** two
+  - three
+⟨script⟩
+Backspace at the start of a heading of several lines makes it a paragraph before it joins
+
+one
+
+⟦⟧two
+three
+===
+> edit.backspace
+one
+
+⟦⟧two
+three
+> test.pause
+one
+
+⟦⟧two
+three
+> edit.backspace
+one
+⟦⟧two
+three
+⟨script⟩
+Delete joins text with a heading of several lines if the blank line can't go
+
+one⟦⟧
+
+two
+three
+===
+> edit.delete
+one⟦⟧two
+three
+⟨script⟩
+Backspace keeps a blank line that keeps symbols from being properties
+
+---
+⟦⟧
+one
+---
+> edit.backspace
+---
+⟦⟧
+one
+---
+⟨script⟩
+Deleting the text above a list that isn't part of the one before it
+
+- one
+
+⟦two⟧
+  - three
+> edit.backspace
+- one
+
+⟦⟧
+- three
+⟨script⟩
+Typing on a blank line above a list item without text
+
+1. one
+⟦⟧
+   2.
+> edit.type "x"
+1. one
+x⟦⟧
+
+   2.
+⟨script⟩
+A deletion from the first cell of a table past its end
+
+| one⟦ | two |
+| --- | --- |
+---⟧
+> edit.backspace
+⟦⟧
+⟨script⟩
+Backspace empties a table row without pipes
+
+| a | b |
+| - | - |
+| c | d |
+o⟦⟧
+> edit.backspace
+| a | b |
+| - | - |
+| c | d |
+| ⟦⟧ |
+⟨script⟩
+Typing over a selection from a table to an underline
+
+| ⟦a | b |
+| - | - |
+
+> **⟧one**
+=
+> edit.type "x"
+x⟦⟧**one**
+\=
+⟨script⟩
+A deletion from a list item to the text of the next one, after its spaces
+
+1. ⟦
+2.   ⟧one
+> edit.backspace
+1. ⟦⟧one
+⟨script⟩
+Delete after code that isn't closed
+
+~~~~
+⟦⟧
+
+> edit.delete
+~~~~
+⟦⟧
+⟨script⟩
+Typing spaces at the end of code that isn't closed
+
+```
+one
+⟦⟧
+> edit.type "  x"
+```
+one
+⟨U+0020⟩⟨U+0020⟩x⟦⟧
+⟨script⟩
+Typing in code in a quote that has no text yet
+
+> ```
+> ⟦⟧
+> edit.type "*"
+> ```
+> *⟦⟧
+⟨script⟩
+Backspace leaves no symbol of a closing fence
+
+⟦one⟧```two
+> edit.backspace
+⟦⟧\```two
+⟨script⟩
+Backspace leaves no symbol of raw HTML
+
+⟦
+<b⟧>
+> edit.backspace
+⟦⟧\>
+⟨script⟩
+Backspace over the start of code leaves no closing fence
+
+⟦```
+one
+```
+
+two
+
+- three
+  - ⟧four
+
+- five
+> edit.backspace
+  - ⟦⟧four
+
+- five
+⟨script⟩
+Typing over a selection from code to formatted text
+
+one `⟦two`
+
+**three *fo⟧ur*five** six
+> edit.type "x"
+one `x⟦⟧`***ur*five** six
+⟨script⟩
+Typing over a selection from a cell to the formatted text of the next
+
+| a | b |
+| - | - |
+| one ⟦| *⟧two*three |
+> edit.type "x"
+| a | b |
+| - | - |
+| onex⟦⟧ | *two*three |
+⟨script⟩
+Typing over a line break to an empty item keeps a paragraph below out of the list
+
+- one⟦
+-  ⟧
+
+  two
+> edit.type "t"
+- onet⟦⟧
+
+two
+⟨script⟩
+Enter on an empty last item above an indented paragraph
+
+- one
+- two
+- ⟦⟧
+
+  second
+> edit.new_line
+- one
+- two
+
+⟦⟧
+
+second
+⟨script⟩
+Enter on an empty item in an empty item leaves the inner one
+
+1. one
+2. - ⟦⟧
+> edit.new_line
+1. one
+2.⟨U+0020⟩⟦⟧
+⟨script⟩
+Shift+Enter in a list item keeps the rest of the paragraph in it
+
+- one⟦⟧
+two
+> edit.line_break
+- one
+ ⟨U+0020⟩⟦⟧
+  two
+> edit.type "x"
+- one
+  x⟦⟧
+  two
+⟨script⟩
+Shift+Enter in a list item keeps the indentation of the rest
+
+- one⟦⟧
+  two
+> edit.line_break
+- one
+ ⟨U+0020⟩⟦⟧
+  two
+> edit.type "x"
+- one
+  x⟦⟧
+  two
+⟨script⟩
+Enter in a list item, then text above the rest of the paragraph
+
+- one⟦⟧
+  two
+> edit.new_line
+- one
+- ⟦⟧
+  two
+> edit.type "x"
+- one
+- x⟦⟧
+
+  two
+⟨script⟩
+Shift+Enter in a list item in a quote
+
+> - one⟦⟧
+>   two
+> edit.line_break
+> - one
+>  ⟨U+0020⟩⟦⟧
+>   two
+> edit.type "x"
+> - one
+>   x⟦⟧
+>   two
+⟨script⟩
+Enter at the start of a quote below a footnote
+
+[^1]: one
+
+> ⟦⟧two
+> edit.new_line
+[^1]: one
+
+>⟨U+0020⟩
+>
+> ⟦⟧two
+⟨script⟩
+Typing over text that ended a list keeps an indented paragraph out of it
+
+- ⟦one
+
+two⟧
+
+  three
+> edit.type "x"
+- x⟦⟧
+
+three
+⟨script⟩
+Typing after the fence of code that has only an empty line
+
+```⟦⟧
+
+> edit.type "x"
+```
+x⟦⟧
+⟨script⟩
+Typing on an unindented empty line of code in a list item
+
+- ```
+  one
+⟦⟧
+two
+> edit.type "x"
+- ```
+  one
+  x⟦⟧
+two
+⟨script⟩
+Enter at the end of a line of code, above the line that closes it
+
+`one⟦⟧
+`
+> edit.new_line
+`one`
+
+⟦⟧
+
+⟨script⟩
+A space at the start of a line of code in a quote
+
+> ```
+> one
+>⟦⟧
+> ```
+> edit.type " "
+> ```
+> one
+> ⟨U+0020⟩⟦⟧
+> ```
+⟨script⟩
+A space before some code in a quote that has no space after its marker
+
+>```
+>⟦⟧one
+>```
+> edit.type " "
+>```
+> ⟨U+0020⟩⟦⟧one
+>```
+⟨script⟩
+A space on an empty line of code in a list item that isn't indented
+
+- ```
+  one
+⟦⟧
+  two
+  ```
+> edit.type " "
+- ```
+  one
+  ⟨U+0020⟩⟦⟧
+  two
+  ```
+⟨script⟩
+Text after a space on an empty line right below the text of a list item
+
+- one
+  ⟨U+0020⟩⟦⟧
+> edit.type "x"
+- one
+   x⟦⟧
+⟨script⟩
+Text in the new item stays apart from the next paragraph
+
+- one⟦⟧
+
+  second
+
+- two
+> edit.new_line
+- one
+-⟨U+0020⟩⟦⟧
+  second
+
+- two
+> edit.type "x"
+- one
+- x⟦⟧
+
+  second
+
+- two
+⟨script⟩
+Text in the new numbered item stays apart from the next paragraph
+
+1. one⟦⟧
+
+   second
+
+2. two
+> edit.new_line
+1. one
+2.⟨U+0020⟩⟦⟧
+   second
+
+2. two
+> edit.type "x"
+1. one
+2. x⟦⟧
+
+   second
+
+2. two
+⟨script⟩
+Text in the new task stays apart from the next paragraph
+
+- [ ] one⟦⟧
+
+  second
+
+- [ ] two
+> edit.new_line
+- [ ] one
+- [ ]⟨U+0020⟩⟦⟧
+  second
+
+- [ ] two
+> edit.type "x"
+- [ ] one
+- [ ] x⟦⟧
+
+  second
+
+- [ ] two
+⟨script⟩
+Text in an emptied item stays apart from the next paragraph
+
+- ⟦one⟧
+
+  second
+
+- two
+> edit.backspace
+-⟨U+0020⟩⟦⟧
+  second
+
+- two
+> edit.type "x"
+- x⟦⟧
+
+  second
+
+- two
+⟨script⟩
+Text in an emptied item in a quote stays apart from the next paragraph
+
+> - ⟦one⟧
+>
+>   second
+> edit.backspace
+> -⟨U+0020⟩⟦⟧
+>   second
+> edit.type "x"
+> - x⟦⟧
+>
+>   second

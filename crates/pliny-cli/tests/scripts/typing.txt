@@ -34,26 +34,26 @@ typing quote marks
 > edit.type "she said "hi""
 she said "hi"⟦⟧
 ⟨script⟩
-a new line
+a line break
 
 one⟦⟧two
-> edit.new_line
+> edit.line_break
 one
 ⟦⟧two
 ⟨script⟩
-a new line in place of a selection
+a line break in place of a selection
 
 one⟦ and ⟧two
-> edit.new_line
+> edit.line_break
 one
 ⟦⟧two
 > edit.undo
 one⟦ and ⟧two
 ⟨script⟩
-a new line at the end of a draft
+a line break at the end of a draft
 
 one⟦⟧
-> edit.new_line
+> edit.line_break
 one
 ⟦⟧
 ⟨script⟩
@@ -64,10 +64,12 @@ two⟦⟧
 > edit.type "⟨U+000A⟩three"
 one⟨cr⟩
 two⟨cr⟩
+⟨cr⟩
 three⟦⟧
 > edit.undo
 one⟨cr⟩
 two⟨cr⟩
+⟨cr⟩
 ⟦⟧
 > edit.undo
 one⟨cr⟩
@@ -80,20 +82,26 @@ one
 > edit.type "a⟨U+000D⟩b⟨U+000D⟩⟨U+000A⟩c"
 one
 a
+
 b
+
 c⟦⟧
 > edit.undo
 one
 a
+
 b
+
 ⟦⟧
 > edit.undo
 one
 a
+
 b⟦⟧
 > edit.undo
 one
 a
+
 ⟦⟧
 ⟨script⟩
 a tab at the start of a paragraph makes it code, as in other markdown editors
@@ -107,9 +115,339 @@ typing a table keeps the text as it was typed
 ⟦⟧
 > edit.type "| a | b |"
 | a | b |⟦⟧
-> edit.new_line
+> edit.line_break
 | a | b |
 ⟦⟧
 > edit.type "| - | - |"
 \| a \| b \|
 \| - | - |⟦⟧
+⟨script⟩
+Typing on an empty line in the middle of indented code
+
+    one
+⟦⟧
+    two
+> edit.type "x"
+```
+one
+x⟦⟧
+two
+```
+⟨script⟩
+Typing in empty code in a list item
+
+- ```
+⟦⟧
+  ```
+> edit.type "x"
+- ```
+  x⟦⟧
+  ```
+⟨script⟩
+Typing in indented code gives it fences
+
+one
+
+    two⟦⟧
+    three
+
+four
+> edit.type "x"
+one
+
+```
+twox⟦⟧
+three
+```
+
+four
+> edit.undo
+one
+
+    two⟦⟧
+    three
+
+four
+⟨script⟩
+Typing beside indented code leaves it as it is
+
+one⟦⟧
+
+    two
+
+three
+> edit.type "x"
+onex⟦⟧
+
+    two
+
+three
+⟨script⟩
+Typing in indented code that has a fence in it
+
+    ```
+    one⟦⟧
+    ```
+> edit.type "x"
+````
+```
+onex⟦⟧
+```
+````
+⟨script⟩
+Typing in indented code in a list item
+
+- one
+
+      two⟦⟧
+        three
+- four
+> edit.type "x"
+- one
+
+  ```
+  twox⟦⟧
+    three
+  ```
+- four
+⟨script⟩
+Typing in indented code right after a list marker
+
+-     one⟦⟧
+- two
+> edit.type "x"
+- ```
+  onex⟦⟧
+  ```
+- two
+⟨script⟩
+Typing in indented code in a quote
+
+>     one⟦⟧
+>
+>     two
+> edit.type "x"
+> ```
+> onex⟦⟧
+>⟨U+0020⟩
+> two
+> ```
+⟨script⟩
+Typing in code indented with a tab
+
+⟨U+0009⟩one⟦⟧
+⟨U+0009⟩⟨U+0009⟩two
+> edit.type "x"
+```
+onex⟦⟧
+⟨U+0009⟩two
+```
+⟨script⟩
+Typing in indented code in a draft from Windows
+
+    one⟦⟧⟨cr⟩
+    two
+> edit.type "x"
+```⟨cr⟩
+onex⟦⟧⟨cr⟩
+two⟨cr⟩
+```
+⟨script⟩
+Typing before the last space of the indentation in a list item with two spaces after its marker
+
+3.  one
+
+   ⟦⟧ two
+> edit.type "x "
+3.  one
+
+    x ⟦⟧two
+⟨script⟩
+A wide space at the start of a line isn't indentation
+
+- one
+
+⟦⟧
+  ⟨U+3000⟩二
+> edit.type "a"
+- one
+
+  a⟦⟧
+  ⟨U+3000⟩二
+⟨script⟩
+Typing after a scene break above text that ends in a line with a space
+
+---⟦⟧
+one
+⟨U+0020⟩
+> edit.type "x"
+---
+x⟦⟧
+
+one
+⟨U+0020⟩
+⟨script⟩
+Typing the letter that's already there in indented code moves past it
+
+    ⟦o⟧ne
+> edit.type "o"
+    o⟦⟧ne
+⟨script⟩
+Typing a space after a quote symbol in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type ">"
+>⟦⟧
+> edit.type " "
+>⟨U+0020⟩⟦⟧
+⟨script⟩
+A space typed where bold meets bold italic keeps both bold
+
+**one⟦⟧*****two*** three
+> edit.type " "
+**one ⟦⟧*two*** three
+⟨script⟩
+A space typed between two struck words stays struck when only one is bold
+
+~~**one**⟦⟧two~~ three
+> edit.type " "
+~~**one** ⟦⟧two~~ three
+⟨script⟩
+A space typed in a link between bold and other text keeps it one link
+
+[**one**⟦⟧two](a.md) three
+> edit.type " "
+[**one** ⟦⟧two](a.md) three
+⟨script⟩
+Brackets after a footnote reference don't make it a link
+
+One.[^1]⟦⟧ two
+
+[^1]: Three
+> edit.type "()"
+One.[^1](\)⟦⟧ two
+
+[^1]: Three
+⟨script⟩
+Typing over raw HTML and formatted text starts without formatting
+
+<!-- one ⟦two -->
+**three⟧ four**
+> edit.type "ab"
+\<!-- one ab⟦⟧ **four**
+⟨script⟩
+A wide space below raw HTML isn't part of it
+
+<div>
+⟦⟧
+> edit.type "⟨U+3000⟩"
+<div>
+
+⟨U+3000⟩⟦⟧
+⟨script⟩
+Typing a list under a paragraph in faded mode
+
+Shopping:
+⟦⟧
+> view.faded
+Shopping:
+⟦⟧
+> edit.type "- milk"
+Shopping:
+- milk⟦⟧
+⟨script⟩
+Typing a nested list in faded mode
+
+- a
+⟦⟧
+> view.faded
+- a
+⟦⟧
+> edit.type "  - b"
+- a
+  - b⟦⟧
+⟨script⟩
+Typing a space after the line under a heading in faded mode
+
+Title
+===⟦⟧
+> view.faded
+Title
+===⟦⟧
+> edit.type " "
+Title
+===⟨U+0020⟩⟦⟧
+⟨script⟩
+Typing a task in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "- [ ] a"
+- [ ] a⟦⟧
+⟨script⟩
+Typing a space at the start of bold text in faded mode
+
+a **⟦⟧one**
+> view.faded
+a **⟦⟧one**
+> edit.type " "
+a ** ⟦⟧one**
+⟨script⟩
+Taking the check off a task in faded mode
+
+- [x⟦⟧] a
+> view.faded
+- [x⟦⟧] a
+> edit.backspace
+- [⟦⟧] a
+> edit.type " "
+- [ ⟦⟧] a
+⟨script⟩
+Text typed on a line of spaces below an empty list item stays out of it
+
+-⟨U+0020⟩
+
+  ⟨U+0020⟩⟦⟧
+> edit.type "x"
+-⟨U+0020⟩
+
+   x⟦⟧
+⟨script⟩
+Shift+Enter before a tab at the end of an empty heading
+
+# ⟦⟧⟨U+0009⟩
+> edit.line_break
+#⟨U+0020⟩
+⟦⟧⟨U+0009⟩
+⟨script⟩
+Shift+Enter before one letter after extra spaces in an item
+
+-   ⟦⟧a
+> edit.line_break
+
+-   ⟦⟧a
+⟨script⟩
+Typing empty brackets after a link that has a definition
+
+[one]⟦⟧
+
+[one]: a.md
+> edit.type "[]"
+[one][\]⟦⟧
+
+[one]: a.md
+> edit.undo
+[one]⟦⟧
+
+[one]: a.md
+⟨script⟩
+Typing a space at the start of an item with inline code turned on
+
+- ⟦⟧one
+> format.code
+- ⟦⟧one
+> edit.type " a"
+-  `a⟦⟧`one

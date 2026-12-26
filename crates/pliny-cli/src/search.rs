@@ -12,25 +12,24 @@ const MOST_ASSIGNMENTS: usize = 200;
 /// Looks for markdown that gives some letters more of their formatting than `miss`, by trying
 /// symbols around the formatted text near the change and parsing each result.
 ///
+/// A space isn't worth ending some formatting inside a word and starting it again, so that only
+/// counts if `after` does so as often.
+///
 /// It knows nothing of the parser's rules or of how the editor chooses symbols, so it can show
 /// that the editor missed something. It's slow, and only runs when an edit loses formatting.
 pub fn find_better(
     before: &Screen,
+    after: &Screen,
     intended: &[Letter],
     near: &Range<usize>,
     miss: Option<Miss>,
     miss_of: impl Fn(&Screen) -> Option<Miss>,
 ) -> Result<Option<String>> {
-    let is_plain = |letter: &Letter| letter.is_plain();
-    let start = intended.iter().take(near.start).rposition(is_plain);
-    let start = start.map_or(0, |start| start.saturating_add(1));
-    let rest = intended.iter().skip(near.end);
-    let end = rest.clone().position(is_plain).unwrap_or(rest.len());
-    let end = near.end.saturating_add(end);
-    let Some(part) = Part::new(before, intended, start..end, near)? else {
+    let Some(part) = Part::new(before, intended, formatted_around(intended, near), near)? else {
         return Ok(None);
     };
     let mut tries = MOST_TRIES;
+    let split_words = after.split_words();
     for formats in part.assignments(miss).into_iter().take(MOST_ASSIGNMENTS) {
         let mut writer = Writer {
             part: &part,
@@ -38,7 +37,11 @@ pub fn find_better(
             found: None,
             tries: &mut tries,
             is_better: |text: &str| {
-                let found = miss_of(&Screen::of_text(text)?);
+                let screen = Screen::of_text(text)?;
+                let found = miss_of(&screen);
+                if miss == Some(Miss::Space) && screen.split_words() > split_words {
+                    return Ok(false);
+                }
                 Ok(found.is_some_and(|found| miss.is_none_or(|miss| found < miss)))
             },
         };
@@ -48,6 +51,26 @@ pub fn find_better(
         }
     }
     Ok(None)
+}
+
+/// Whether [`find_better`] can write the text near a change. It can't if some of that is code or
+/// raw source.
+pub fn can_write(letters: &[Letter], near: &Range<usize>) -> bool {
+    let mut letters = letters
+        .get(formatted_around(letters, near))
+        .into_iter()
+        .flatten();
+    letters.all(|letter| letter.kind != LetterKind::Fixed)
+}
+
+/// The letters near a change, and the ones on both sides for as long as they have formatting.
+fn formatted_around(letters: &[Letter], near: &Range<usize>) -> Range<usize> {
+    let is_plain = |letter: &Letter| letter.is_plain();
+    let start = letters.iter().take(near.start).rposition(is_plain);
+    let start = start.map_or(0, |start| start.saturating_add(1));
+    let rest = letters.iter().skip(near.end);
+    let end = rest.clone().position(is_plain).unwrap_or(rest.len());
+    start..near.end.saturating_add(end)
 }
 
 /// Letters that change formatting together.
@@ -116,7 +139,7 @@ impl Part {
                 return Ok(None);
             }
             let is_break = letter.shown == "\n";
-            if letter.is_space() && !letter.is_code() || letter.kind == LetterKind::BlockBreak {
+            if is_break || letter.is_space() && !letter.is_code() {
                 let text = if is_break && letter.source.is_empty() {
                     "\n".into()
                 } else if letter.kind == LetterKind::BlockBreak {
@@ -233,7 +256,7 @@ impl Part {
             {
                 ticks.push('`');
             }
-            let is_padded = chunk.text.starts_with(['`', ' ', '\n'])
+            let is_padded = chunk.text.starts_with(['`', ' '])
                 && !chunk.text.chars().all(|character| character == ' ')
                 || chunk.text.ends_with('`');
             let pad = if is_padded { " " } else { "" };

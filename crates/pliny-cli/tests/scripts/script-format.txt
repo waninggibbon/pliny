@@ -46,6 +46,10 @@ one!⟦⟧
 ⟨script⟩
 typing characters by their codes
 
+```
 ⟦⟧
+```
 > edit.type "⟨U+0009⟩⟨U+0022⟩ "
+```
 ⟨U+0009⟩" ⟦⟧
+```
