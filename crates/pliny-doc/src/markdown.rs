@@ -1157,8 +1157,8 @@ fn line_block(
                 let own = places.find(|place| column(text, *place) >= needed);
                 // Text typed on such a line would be in the list item or footnote.
                 let is_indented = can_go_on(text, container) && own.is_some();
-                let after = own.filter(|_| after == line.end).unwrap_or(after);
                 let is_open = after < line.end || is_indented || goes_on(container);
+                let after = own.filter(|_| after == line.end).unwrap_or(after);
                 is_open.then_some(after)
             }
         };

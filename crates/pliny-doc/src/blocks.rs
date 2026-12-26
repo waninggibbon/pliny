@@ -940,9 +940,10 @@ impl Section {
         let mut region = index..index + 1;
         if let Some(item) = &old_item {
             let rest = self.blocks.iter().enumerate().skip(index + 1);
-            let last = rest
-                .rev()
-                .find(|(_, block)| block.containers.contains(item));
+            // Whether a blank line below is in the item depends on the text in it.
+            let last = rest.rev().find(|(_, block)| {
+                block.kind != BlockKind::Blank && block.containers.contains(item)
+            });
             region.end = last.map_or(region.end, |(last, _)| last + 1);
             // Text that isn't indented enough for this item can be for the next one.
             let next = self.next_shown(region.end);

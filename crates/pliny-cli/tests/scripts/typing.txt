@@ -405,3 +405,13 @@ Taking the check off a task in faded mode
 - [⟦⟧] a
 > edit.type " "
 - [ ⟦⟧] a
+⟨script⟩
+Text typed on a line of spaces below an empty list item stays out of it
+
+-⟨U+0020⟩
+
+  ⟨U+0020⟩⟦⟧
+> edit.type "x"
+-⟨U+0020⟩
+
+   x⟦⟧

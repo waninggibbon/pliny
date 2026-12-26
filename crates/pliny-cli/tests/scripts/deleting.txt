@@ -865,3 +865,51 @@ Backspace before a space on an empty line in a quote takes one line away
 > ⟦⟧⟨U+0020⟩
 >
 > two
+⟨script⟩
+Backspace on the last letter of an item above a line of spaces
+
+Shopping:
+- q⟦⟧
+ ⟨U+0020⟩
+> edit.backspace
+Shopping:
+
+-⟨U+0020⟩⟦⟧
+ ⟨U+0020⟩
+⟨script⟩
+Backspace twice on a one-letter item above a line of spaces
+
+- one
+- t⟦⟧
+ ⟨U+0020⟩
+> edit.backspace
+- one
+-⟨U+0020⟩⟦⟧
+ ⟨U+0020⟩
+> edit.backspace
+- one
+
+⟦⟧
+ ⟨U+0020⟩
+⟨script⟩
+Backspace on the last bold letter of an item above a line of spaces
+
+one
+- **q⟦⟧**
+ ⟨U+0020⟩
+> edit.backspace
+one
+
+-⟨U+0020⟩⟦⟧
+ ⟨U+0020⟩
+⟨script⟩
+Backspace on the last letter of a numbered item above a line of spaces
+
+one
+1. q⟦⟧
+  ⟨U+0020⟩
+> edit.backspace
+one
+
+1.⟨U+0020⟩⟦⟧
+  ⟨U+0020⟩

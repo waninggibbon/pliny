@@ -1385,3 +1385,14 @@ Enter after a space that starts a list item leaves the space in the item above
 - one
 -⟨U+0020⟩⟨U+0020⟩
 - ⟦⟧two
+⟨script⟩
+Enter in a list item with a wider line of spaces below it
+
+- ab⟦⟧
+   ⟨U+0020⟩
+- cd
+> edit.new_line
+- ab
+-⟨U+0020⟩⟦⟧
+   ⟨U+0020⟩
+- cd

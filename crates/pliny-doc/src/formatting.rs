@@ -1866,14 +1866,9 @@ impl Section {
             let containers = after.blocks.get(place);
             let containers = containers.map_or(&[][..], |block| &block.containers);
             let mut pairs = below.iter().zip(containers);
-            // Which spaces of a blank line are indentation depends on the list item it's in. A new
-            // item can start below it.
-            let has_text = after
-                .blocks
-                .get(region.start)
-                .is_some_and(|block| !is_blank(block));
+            // Which spaces of a blank line are indentation depends on the list item it's in.
             let is_same_line = |old: &Block, new: &Block| {
-                has_text && is_blank(old) && is_blank(new) && old.source.len() == new.source.len()
+                is_blank(old) && is_blank(new) && old.source.len() == new.source.len()
             };
             let is_same = |(old, new)| {
                 is_same_block(old, new)
