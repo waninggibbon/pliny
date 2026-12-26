@@ -11,7 +11,7 @@ use pliny_doc::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    check::{Tally, state_before_substitution},
+    check::{Tally, state_before_substitution, with_whole_blocks},
     script::{self, Action, Script, State, Step},
 };
 
@@ -696,6 +696,23 @@ impl Selected {
             is_backwards: false,
         }
     }
+
+    fn of(selection: Selection) -> Self {
+        Self {
+            start: selection.start(),
+            end: selection.end(),
+            is_backwards: selection.head < selection.anchor,
+        }
+    }
+
+    fn selection(self) -> Selection {
+        let (anchor, head) = if self.is_backwards {
+            (self.end, self.start)
+        } else {
+            (self.start, self.end)
+        };
+        Selection { anchor, head }
+    }
 }
 
 impl Draft {
@@ -723,15 +740,13 @@ impl Draft {
             };
             format!("{mark}{}", section.text)
         });
-        let (start, end) = (in_file(self.selected.start), in_file(self.selected.end));
-        let (anchor, head) = if self.selected.is_backwards {
-            (end, start)
-        } else {
-            (start, end)
-        };
+        let Selection { anchor, head } = self.selected.selection();
         State {
             file_texts: file_texts.collect(),
-            file_selection: Selection { anchor, head },
+            file_selection: Selection {
+                anchor: in_file(anchor),
+                head: in_file(head),
+            },
         }
     }
 
@@ -769,11 +784,7 @@ impl Draft {
         });
         Some(Self {
             sections: sections.collect::<Option<_>>()?,
-            selected: Selected {
-                start: selection.start(),
-                end: selection.end(),
-                is_backwards: selection.head < selection.anchor,
-            },
+            selected: Selected::of(selection),
         })
     }
 
@@ -846,6 +857,7 @@ impl Model {
         if self.has_failed {
             return None;
         }
+        self.take_in_whole_blocks();
         match command {
             RandomCommand::Run(Command::Undo) => {
                 self.run = None;
@@ -881,7 +893,23 @@ impl Model {
                 self.record(after.clone(), None);
             }
         }
-        Some(self.follow(&command.action()))
+        let outcome = self.follow(&command.action());
+        if matches!(command, RandomCommand::Run(_)) {
+            self.take_in_whole_blocks();
+        }
+        Some(outcome)
+    }
+
+    /// Selects what hidden mode does. The draft keeps what a command asked for until the next one,
+    /// so that the script shows it.
+    fn take_in_whole_blocks(&mut self) {
+        if self.viewpoint.mode() == ViewMode::Faded {
+            return;
+        }
+        let selected = self.draft.selected.selection();
+        if let Ok(selection) = with_whole_blocks(&self.document, selected) {
+            self.draft.selected = Selected::of(selection);
+        }
     }
 
     /// Does the same in the document.
@@ -914,7 +942,10 @@ impl Model {
                 Some(Run::Inserting)
             }
             Command::Backspace | Command::Delete => Some(Run::Deleting),
-            Command::View(_) => return outcome,
+            Command::View(_) => {
+                self.draft = after;
+                return outcome;
+            }
             _ => None,
         };
         let is_typing = matches!(command, Command::Type(_));

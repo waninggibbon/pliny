@@ -138,22 +138,34 @@ impl Command {
                 }
                 return Ok(outcome);
             }
-            Self::Undo => viewpoint.follow(&document.undo()?),
-            Self::Redo => viewpoint.follow(&document.redo()?),
+            Self::Undo => {
+                let changes = document.undo()?;
+                viewpoint.follow(document, &changes);
+            }
+            Self::Redo => {
+                let changes = document.redo()?;
+                viewpoint.follow(document, &changes);
+            }
             Self::Format(format) => return toggle_format(document, viewpoint, *format),
-            Self::View(mode) => viewpoint.mode = *mode,
+            Self::View(mode) => {
+                viewpoint.mode = *mode;
+                viewpoint.place(document, selection);
+            }
         }
         Ok(Outcome::Done)
     }
 }
 
 impl Viewpoint {
-    pub fn new(selection: Selection, mode: ViewMode) -> Self {
-        Self {
+    /// The selection can grow, as in [`Viewpoint::select`].
+    pub fn new(document: &Document, selection: Selection, mode: ViewMode) -> Self {
+        let mut viewpoint = Self {
             selection,
             mode,
             formats: None,
-        }
+        };
+        viewpoint.place(document, selection);
+        viewpoint
     }
 
     pub fn selection(&self) -> Selection {
@@ -164,17 +176,59 @@ impl Viewpoint {
         self.mode
     }
 
-    /// Moves the cursor or selection, which cancels formatting that waits for the next letter.
+    /// Moves the cursor or selection, which cancels formatting that waits for the next letter. In
+    /// hidden mode, a selection with only one end in a code block or table takes in all of it.
     ///
     /// Call [`Document::end_run`] too if the writer moved it.
-    pub fn select(&mut self, selection: Selection) {
-        self.selection = selection;
+    pub fn select(&mut self, document: &Document, selection: Selection) {
+        self.place(document, selection);
         self.formats = None;
     }
 
-    fn follow(&mut self, changes: &[Change]) {
+    fn place(&mut self, document: &Document, selection: Selection) {
+        self.selection = match self.mode {
+            ViewMode::Hidden => with_whole_blocks(document, selection),
+            ViewMode::Faded => selection,
+        };
+    }
+
+    fn follow(&mut self, document: &Document, changes: &[Change]) {
         if let Some(change) = changes.last() {
-            self.select(change.selection_after);
+            self.select(document, change.selection_after);
+        }
+    }
+}
+
+fn with_whole_blocks(document: &Document, selection: Selection) -> Selection {
+    if selection.is_cursor() {
+        return selection;
+    }
+    let (mut start, mut end) = (selection.start(), selection.end());
+    let block_at = |position: Position| {
+        section(document, position)
+            .ok()?
+            .whole_block(position.offset)
+    };
+    let (first, last) = (block_at(start), block_at(end));
+    let is_same = start.section == end.section && first == last;
+    let is_cut = |text: &Range<usize>, position: Position| {
+        !is_same && text.start < position.offset && position.offset < text.end
+    };
+    if let Some(text) = first.filter(|text| is_cut(text, start)) {
+        start.offset = text.start;
+    }
+    if let Some(text) = last.filter(|text| is_cut(text, end)) {
+        end.offset = text.end;
+    }
+    if selection.anchor <= selection.head {
+        Selection {
+            anchor: start,
+            head: end,
+        }
+    } else {
+        Selection {
+            anchor: end,
+            head: start,
         }
     }
 }
@@ -351,7 +405,7 @@ fn apply(
         selection_before: viewpoint.selection,
         selection_after: typed,
     })?;
-    viewpoint.select(typed);
+    viewpoint.select(document, typed);
     if let Some((edits, offset)) = replacement.substitution {
         let finished = cursor(offset);
         document.apply(Change {
@@ -360,7 +414,7 @@ fn apply(
             selection_before: typed,
             selection_after: finished,
         })?;
-        viewpoint.select(finished);
+        viewpoint.select(document, finished);
     }
     let cursor = viewpoint.selection.head;
     if let Some(formats) = replacement.formats {
@@ -472,6 +526,6 @@ fn toggle_format(
         selection_before: selection,
         selection_after,
     })?;
-    viewpoint.select(selection_after);
+    viewpoint.select(document, selection_after);
     Ok(Outcome::Done)
 }

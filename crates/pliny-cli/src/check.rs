@@ -110,6 +110,37 @@ fn draft(document: &Document, selection: Selection) -> Draft {
     (texts.collect(), selection)
 }
 
+/// What a selection in hidden mode should be. One with only one end in a code block or table takes
+/// in all of it.
+pub fn with_whole_blocks(document: &Document, selection: Selection) -> Result<Selection> {
+    if selection.is_cursor() {
+        return Ok(selection);
+    }
+    let text_at = |position: Position| -> Result<Option<Range<usize>>> {
+        let screen = Screen::new(document, position.section)?;
+        let mut blocks = screen.blocks_in(&(position.offset..position.offset));
+        let whole = blocks.next().and_then(|block| screen.whole_block(block));
+        Ok(whole.map(|(_, text)| text))
+    };
+    let (mut start, mut end) = (selection.start(), selection.end());
+    let (first, last) = (text_at(start)?, text_at(end)?);
+    if start.section == end.section && first == last {
+        return Ok(selection);
+    }
+    let cut = |text: Option<Range<usize>>, offset: usize| {
+        text.filter(|text| text.start < offset && offset < text.end)
+    };
+    start.offset = cut(first, start.offset).map_or(start.offset, |text| text.start);
+    end.offset = cut(last, end.offset).map_or(end.offset, |text| text.end);
+    let is_backwards = selection.head < selection.anchor;
+    let (anchor, head) = if is_backwards {
+        (end, start)
+    } else {
+        (start, end)
+    };
+    Ok(Selection { anchor, head })
+}
+
 /// The text of each section with every line ending as `\n`, and where the cursor is in that.
 fn lines_in(document: &Document, cursor: Position) -> Result<(Vec<String>, Position)> {
     let lines = |text: &str| text.replace("\r\n", "\n");
@@ -167,6 +198,13 @@ impl Checker {
         let before = document.clone();
         let from = viewpoint.clone();
         let outcome = command.run(document, viewpoint)?;
+        if viewpoint.mode() == ViewMode::Hidden {
+            let selection = viewpoint.selection();
+            ensure!(
+                with_whole_blocks(document, selection)? == selection,
+                "the selection has only part of a code block or table"
+            );
+        }
         let is_edit = outcome != Outcome::CannotDelete;
         if ends_line(command) && !from.selection().is_cursor() && is_edit {
             self.check_line_in_place(command, (before, from), (document, viewpoint))?;
@@ -262,7 +300,12 @@ impl Checker {
                 }
                 Ok(())
             }
-            Command::View(_) => {
+            Command::View(mode) => {
+                let from = match mode {
+                    ViewMode::Hidden => with_whole_blocks(step.before, step.from)?,
+                    ViewMode::Faded => step.from,
+                };
+                let step = Step { from, ..*step };
                 ensure!(step.changed_nothing(), "it changed the draft");
                 Ok(())
             }
@@ -470,9 +513,6 @@ impl Checker {
                 screen: &after,
                 cursor: is_first.then_some(step.to.head.offset),
             };
-            if !step.from.is_cursor() && step.mode == ViewMode::Hidden {
-                edit.removed = edit.with_empty_code();
-            }
             if step.from.is_cursor() && key.is_empty() {
                 let is_backspace = *command == Command::Backspace;
                 match beside(&edit.before, edit.removed.start, is_backspace, step.mode)? {
@@ -614,7 +654,7 @@ impl Checker {
             return Ok(());
         };
         let mut document = step.after.clone();
-        let mut viewpoint = Viewpoint::new(step.to, step.mode);
+        let mut viewpoint = Viewpoint::new(&document, step.to, step.mode);
         let outcome = Command::Type("x".into()).run(&mut document, &mut viewpoint)?;
         let cursor = viewpoint.selection().head;
         let typed = Screen::new(&document, cursor.section)?;
@@ -842,6 +882,14 @@ fn check_rest_of_source(before: &Screen, edited: &Range<usize>, after: &Screen) 
     let touched: Vec<&ViewBlock> = before.blocks_in(edited).collect();
     let mut first = touched.first().map_or(0, |first| first.source.start);
     let mut last = touched.last().map_or(0, |last| last.source.end);
+    // The line under a table's headings goes with the rest of it.
+    let whole = touched.last().and_then(|last| before.whole_block(last));
+    if let Some((source, text)) = whole
+        && edited.start <= text.start
+        && text.end <= edited.end
+    {
+        last = last.max(source.end);
+    }
     // Text on an empty line can go on in the lines beside it, and so can what's left when a line
     // break next to one goes.
     let is_empty =
@@ -2086,72 +2134,21 @@ impl Edit<'_> {
         }))
     }
 
-    /// The selection with the lines of code at either end that it leaves without text. If nothing
-    /// else is left, that's all of the code.
-    fn with_empty_code(&self) -> Range<usize> {
-        let before = &self.before;
-        let mut removed = self.removed.clone();
-        let blocks: Vec<&ViewBlock> = before.blocks_in(&removed).collect();
-        let [first, .., last] = blocks.as_slice() else {
-            return removed;
-        };
-        let is_code = |block: &ViewBlock| matches!(block.kind, BlockKind::Code { .. });
-        let letters_in = |part: Range<usize>| {
-            let letters = before.letters.iter();
-            letters.filter(move |letter| part.contains(&letter.source.start))
-        };
-        let start = before.content_at(first.source.end).start;
-        if is_code(first) && letters_in(start..removed.start).all(Letter::is_space) {
-            removed.start = removed.start.min(start);
-        }
-        let end = before.content_at(last.source.end).end;
-        if is_code(last) {
-            let rest = removed.end..end;
-            let text = letters_in(rest.clone()).find(|letter| !letter.is_space());
-            let text = text.map(|text| text.source.start);
-            let mut above = letters_in(removed.end..text.unwrap_or(end));
-            let line_break = above.rfind(|letter| letter.shown == "\n");
-            let line = line_break.map(|line_break| line_break.source.end);
-            let line = line.and_then(|line| letters_in(line..end).next());
-            let place = match text {
-                Some(_) => line.map(|first| first.source.start),
-                None => Some(end),
-            };
-            removed.end = place.map_or(removed.end, |place| place.max(removed.end));
-        }
-        removed
-    }
-
     /// Whether all of a block is selected, together with something outside it or its symbols.
     fn is_whole(&self, block: &ViewBlock) -> bool {
         let before = &self.before;
-        let table = block
-            .containers
-            .iter()
-            .find(|container| container.kind == ContainerKind::Table);
-        let blocks = before.faded.blocks().iter();
-        let blocks: Vec<&ViewBlock> = match table {
-            Some(table) => blocks
-                .filter(|block| block.containers.contains(table))
-                .collect(),
-            None => vec![block],
-        };
-        let content = |block: &ViewBlock| before.content_at(block.source.end);
-        let Some((first, last)) = blocks.first().zip(blocks.last()) else {
-            return false;
-        };
-        let has_text = has_own_text(first) || is_cell(first);
-        let all = if has_text {
-            content(first).start..content(last).end
-        } else {
-            first.source.start..last.source.end
+        let has_text = has_own_text(block) || is_in_table(block);
+        let all = match before.whole_block(block) {
+            Some((_, text)) => text,
+            None if has_text => before.content_at(block.source.end),
+            None => block.source.clone(),
         };
         // In a block without text, every place looks the same.
-        if has_own_text(first) && all.is_empty() && blocks.len() == 1 {
+        if has_own_text(block) && all.is_empty() {
             let touched: Vec<&ViewBlock> = before.blocks_in(&self.removed).collect();
-            return touched.len() > 1 && touched.contains(first);
+            return touched.len() > 1 && touched.contains(&block);
         }
-        let is_inside = all == self.removed && blocks.len() == 1 && has_text;
+        let is_inside = all == self.removed && has_own_text(block);
         self.removed.start <= all.start && all.end <= self.removed.end && !is_inside
     }
 

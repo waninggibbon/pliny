@@ -564,7 +564,8 @@ impl Plan {
         let changed = first..lines.len();
         let is_empty = above.can_join() && !above.has_text() && !above.continues;
         let is_filled = first == last && is_empty && has_text(&typed);
-        let joined = joined.filter(|_| first != last && below.can_join());
+        let joins = first != last && (below.can_join() || below_goes);
+        let joined = joined.filter(|_| joins);
         let (source, kind) = joined.map(|line| (line.containers, line.kind)).unzip();
         let source = source.or(kept);
         let mut is_under = true;

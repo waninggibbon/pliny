@@ -193,7 +193,7 @@ the edge of a table
 
 ⟦⟧one
 ⟨script⟩
-a selection from text into code keeps the fence
+a selection from text into code takes in all of it
 
 on⟦e
 
@@ -204,35 +204,26 @@ co⟧de
 two **three**
 > edit.backspace
 on⟦⟧
-```
-de
-```
 
 two **three**
 > edit.type "x"
 onx⟦⟧
-```
-de
-```
 
 two **three**
 > edit.undo
 on⟦⟧
-```
-de
-```
 
 two **three**
 > edit.undo
 on⟦e
 
 ```
-co⟧de
+code⟧
 ```
 
 two **three**
 ⟨script⟩
-a selection from code into text keeps the fence
+a selection from code into text takes in all the code
 
 ```
 co⟦de
@@ -240,10 +231,7 @@ co⟦de
 
 tw⟧o **three**
 > edit.delete
-```
-co⟦⟧
-```
-o **three**
+⟦⟧o **three**
 ⟨script⟩
 a selection from frontmatter into text keeps the frontmatter
 
@@ -557,9 +545,6 @@ thr⟧ee
 ```
 > edit.type "x"
 [one x⟦⟧](a.md)
-```
-ee
-```
 ⟨script⟩
 typing over a paragraph and the start of the code after it
 
@@ -570,9 +555,6 @@ tw⟧o
 ```
 > edit.type "x"
 x⟦⟧
-```
-o
-```
 ⟨script⟩
 typing over code and the start of the text after it
 
@@ -613,13 +595,13 @@ a heading between a table and text keeps its symbol, because the text would join
 
 | a |
 | - |
-| b⟦c |
+| bc⟦ |
 # one⟧
 two
 > edit.backspace
 | a |
 | - |
-| b⟦⟧ |
+| bc⟦⟧ |
 #⟨U+0020⟩
 two
 ⟨script⟩
@@ -906,11 +888,7 @@ a selection from a table cell into the text below
 
 af⟧ter this
 > edit.backspace
-| a | b |
-| - | - |
-| c | d⟦⟧
-
-ter this
+⟦⟧ter this
 ⟨script⟩
 typing in an empty table cell
 
@@ -937,10 +915,6 @@ three
   second
 > edit.backspace
 wo⟦⟧
-```
-o
-three
-```
 
 - item
 
@@ -1077,8 +1051,7 @@ A deletion from the first cell of a table past its end
 | --- | --- |
 ---⟧
 > edit.backspace
-| one⟦⟧ |  |
-| --- | --- |
+⟦⟧
 ⟨script⟩
 Backspace empties a table row without pipes
 

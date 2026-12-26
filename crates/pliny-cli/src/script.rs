@@ -6,7 +6,7 @@ use pliny_doc::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::check::{Checker, Tally};
+use crate::check::{Checker, Tally, with_whole_blocks};
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 const SCRIPT_BREAK: &str = "⟨script⟩";
@@ -39,6 +39,7 @@ pub struct State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Run(Command),
+    /// Selects what the text after it shows. In hidden mode more can end up selected.
     Select,
     Pause,
     /// Checks that the command before it said it couldn't format the selection.
@@ -313,7 +314,8 @@ impl Action {
                     "test.select only moves the selection, but the text after it is different"
                 );
                 document.end_run();
-                viewpoint.select(document_selection(document, after.file_selection)?);
+                let selection = document_selection(document, after.file_selection)?;
+                viewpoint.select(document, selection);
                 if let Some(checker) = checker {
                     checker.forget_formats();
                 }
@@ -328,7 +330,7 @@ impl Action {
                     selection_before: viewpoint.selection(),
                     selection_after,
                 })?;
-                viewpoint.select(selection_after);
+                viewpoint.select(document, selection_after);
                 if let Some(checker) = checker {
                     checker.forget();
                 }
@@ -342,13 +344,24 @@ impl State {
     pub fn open(&self) -> Result<(Document, Viewpoint)> {
         let document = Document::new(self.file_texts.iter().map(String::as_str));
         let selection = document_selection(&document, self.file_selection)?;
-        Ok((document, Viewpoint::new(selection, ViewMode::Hidden)))
+        let viewpoint = Viewpoint::new(&document, selection, ViewMode::Hidden);
+        Ok((document, viewpoint))
     }
 
     pub fn of(document: &Document, viewpoint: &Viewpoint) -> Result<Self> {
         Ok(Self {
             file_texts: file_texts(document),
             file_selection: file_selection(document, viewpoint.selection())?,
+        })
+    }
+
+    /// What's selected in hidden mode if the writer selects what this shows.
+    fn with_whole_blocks(&self, document: &Document) -> Result<Self> {
+        let selection = document_selection(document, self.file_selection)?;
+        let selection = with_whole_blocks(document, selection)?;
+        Ok(Self {
+            file_selection: file_selection(document, selection)?,
+            ..self.clone()
         })
     }
 }
@@ -375,6 +388,12 @@ impl Script {
             outcome = action
                 .run(&mut document, &mut viewpoint, after, Some(&mut checker))
                 .with_context(|| format!("line {line}: {action} failed"))?;
+            let is_request = matches!(action, Action::Select | Action::Change(_));
+            let after = if is_request && viewpoint.mode() == ViewMode::Hidden {
+                &after.with_whole_blocks(&document)?
+            } else {
+                after
+            };
             let actual = State::of(&document, &viewpoint)?;
             ensure!(
                 actual == *after,

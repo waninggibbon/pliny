@@ -220,6 +220,28 @@ impl Screen {
         block.map_or(offset..offset, |block| content_of(&self.text, block))
     }
 
+    /// Where a code block or table is in the source, and where its text is. The block can be any cell
+    /// of the table.
+    pub fn whole_block(&self, block: &ViewBlock) -> Option<(Range<usize>, Range<usize>)> {
+        let mut containers = block.containers.iter();
+        let table = containers.find(|container| container.kind == ContainerKind::Table);
+        let blocks = self.faded.blocks().iter();
+        let blocks: Vec<&ViewBlock> = match table {
+            Some(table) => blocks
+                .filter(|block| block.containers.contains(table))
+                .collect(),
+            None if matches!(block.kind, BlockKind::Code { .. }) => vec![block],
+            None => return None,
+        };
+        let (first, last) = blocks.first().zip(blocks.last())?;
+        let (start, end) = (first.source.start, last.source.end);
+        // The line under the headings doesn't show.
+        let is_shown = |block: &&&ViewBlock| block.kind != BlockKind::TableRule;
+        let last = blocks.iter().rfind(is_shown)?;
+        let text = content_of(&self.text, first).start..content_of(&self.text, last).end;
+        Some((start..end, text))
+    }
+
     pub fn is_after_escape(&self, offset: usize) -> bool {
         let Some(backslash) = offset.checked_sub(1) else {
             return false;

@@ -261,7 +261,13 @@ impl Section {
         formats: Formats,
         is_short: bool,
     ) -> Option<Plan> {
-        let touched = self.blocks_in(range);
+        let mut touched = self.blocks_in(range);
+        let next = self.blocks.get(touched.end);
+        // The line under the headings of a table without rows goes with them.
+        let takes_rule = next.is_some_and(|next| next.kind == BlockKind::TableRule)
+            && touched.len() > 1
+            && self.is_whole(touched.end, range);
+        touched.end += usize::from(takes_rule);
         let (first, last) = (touched.start, touched.end.checked_sub(1)?);
         let (above, below) = (self.blocks.get(first)?, self.blocks.get(last)?);
         let is_everything = self.is_everything(range);
@@ -276,7 +282,11 @@ impl Section {
 
         let narrow = self.inline(&touched)?;
         let mut start = narrow.index_at(range.start);
-        let mut end = narrow.index_at(range.end);
+        let mut end = if takes_rule {
+            narrow.atoms.len()
+        } else {
+            narrow.index_at(range.end)
+        };
         let line = narrow.atoms.get(end..)?.split(Atom::is_break).next();
         if is_enter && start == end && !line.is_none_or(is_blank) {
             // Spaces that don't show stay with the text after them.
@@ -448,7 +458,7 @@ impl Section {
                 around.push(Piece::of(self.blocks.get(blank)?, blank));
             }
         }
-        if can_join(below) && !(empties_item && first == last) || loses_box {
+        if can_join(below) && !(empties_item && first == last) || loses_box || below_goes {
             let is_gone = |container: &Container| {
                 below.containers.contains(container) && !new_containers.contains(container)
             };
@@ -1218,6 +1228,15 @@ impl Section {
         is_heading && !has_lines || block.containers.iter().any(starts)
     }
 
+    /// Where the text is of the code block or table at a place.
+    pub fn whole_block(&self, offset: usize) -> Option<Range<usize>> {
+        let index = self.block_at(offset);
+        let block = self.blocks.get(index)?;
+        let is_code = matches!(block.kind, BlockKind::Code { .. });
+        let is_whole = is_code || table_in(&block.containers).is_some();
+        self.room_of_whole(index).filter(|_| is_whole)
+    }
+
     fn is_everything(&self, range: &Range<usize>) -> bool {
         let everything = self.on_screen(0)..self.on_screen(self.text.len());
         let text = self.text.get(range.clone()).unwrap_or("");
@@ -1253,28 +1272,30 @@ impl Section {
 
     /// Whether a selection covers a block, or all of the table that it's in.
     fn is_whole(&self, index: usize, range: &Range<usize>) -> bool {
-        let Some(block) = self.blocks.get(index) else {
-            return false;
-        };
+        self.room_of_whole(index)
+            .is_some_and(|room| range.start <= room.start && room.end <= range.end)
+    }
+
+    /// Where letters can go in a block, or in all of the table that it's in.
+    fn room_of_whole(&self, index: usize) -> Option<Range<usize>> {
+        let block = self.blocks.get(index)?;
+        if block.kind == BlockKind::SceneBreak {
+            return Some(block.source.clone());
+        }
         let blocks = &self.blocks;
         let ends = match table_in(&block.containers) {
             Some(table) => {
                 let first = blocks.partition_point(|block| block.source.end <= table.source.start);
                 let end = blocks.partition_point(|block| block.source.start < table.source.end);
-                blocks.get(first).zip(blocks.get(end.saturating_sub(1)))
+                let is_shown = |block: &&Block| block.kind != BlockKind::TableRule;
+                let mut rows = blocks.get(first..end)?.iter().filter(is_shown);
+                let first = rows.next()?;
+                Some((first, rows.next_back().unwrap_or(first)))
             }
             None => Some((block, block)),
         };
-        ends.is_some_and(|(first, last)| {
-            let content = if block.kind == BlockKind::SceneBreak {
-                block.source.clone()
-            } else {
-                inline::room(&self.text, first).start..inline::room(&self.text, last).end
-            };
-            if content.is_empty() {
-                return (range.start..range.end).contains(&block.source.start);
-            }
-            range.start <= content.start && content.end <= range.end
+        ends.map(|(first, last)| {
+            inline::room(&self.text, first).start..inline::room(&self.text, last).end
         })
     }
 

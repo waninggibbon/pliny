@@ -126,7 +126,7 @@ bold in a heading, a list item, a quote and a table cell
 
 | **four** | **five** |
 |------|------|
-| **s⟧**ix | seven |
+| **six** | **seven**⟧ |
 ⟨script⟩
 bold leaves code blocks and frontmatter alone
 

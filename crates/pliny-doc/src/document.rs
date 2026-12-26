@@ -495,7 +495,7 @@ mod tests {
         document: &mut Document,
         selection: Selection,
     ) -> Result<Selection, EditError> {
-        let mut viewpoint = Viewpoint::new(selection, ViewMode::Faded);
+        let mut viewpoint = Viewpoint::new(document, selection, ViewMode::Faded);
         let outcome = command.run(document, &mut viewpoint)?;
         assert_eq!(outcome, Outcome::Done);
         Ok(viewpoint.selection())

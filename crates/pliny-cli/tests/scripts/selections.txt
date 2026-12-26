@@ -1,0 +1,505 @@
+A selection from text into code takes in all the code
+
+on⟦e
+
+```
+a
+b⟧b
+```
+
+two
+> test.pause
+on⟦e
+
+```
+a
+bb⟧
+```
+
+two
+> edit.delete
+on⟦⟧
+
+two
+> edit.undo
+on⟦e
+
+```
+a
+bb⟧
+```
+
+two
+> edit.redo
+on⟦⟧
+
+two
+⟨script⟩
+A selection from code into text takes in all the code
+
+```
+a
+b⟦b
+```
+
+two⟧ three
+> test.pause
+```
+⟦a
+bb
+```
+
+two⟧ three
+> edit.type "x"
+x⟦⟧ three
+⟨script⟩
+A backwards selection into code takes in all of it and stays backwards
+
+```
+a⟧a
+```
+
+tw⟦o
+> test.pause
+```
+⟧aa
+```
+
+tw⟦o
+> edit.backspace
+⟦⟧o
+> edit.undo
+```
+⟧aa
+```
+
+tw⟦o
+⟨script⟩
+A backwards selection that ends in code takes in all of it
+
+o⟧ne
+
+```
+a⟦a
+```
+> test.pause
+o⟧ne
+
+```
+aa⟦
+```
+> edit.new_line
+o
+
+⟦⟧
+⟨script⟩
+Moving a selection into code takes in all of it
+
+one⟦⟧
+
+    a
+    bb
+
+two
+> test.select
+o⟦ne
+
+    a
+    b⟧b
+
+two
+> test.pause
+o⟦ne
+
+    a
+    bb⟧
+
+two
+⟨script⟩
+A selection inside one code block stays as it is
+
+one
+
+```
+a⟦a
+b⟧b
+```
+> test.pause
+one
+
+```
+a⟦a
+b⟧b
+```
+> edit.delete
+one
+
+```
+a⟦⟧b
+```
+⟨script⟩
+A selection of all the text in one code block leaves the block
+
+one
+
+```
+⟦aa⟧
+```
+> edit.delete
+one
+
+```
+⟦⟧
+```
+⟨script⟩
+A selection that only reaches the edge of some code doesn't take it in
+
+on⟦e
+
+```
+⟧aa
+```
+> test.pause
+on⟦e
+
+```
+⟧aa
+```
+⟨script⟩
+A selection from text into code in the same list item
+
+- on⟦e
+
+  ```
+  a⟧a
+  ```
+- two
+> test.pause
+- on⟦e
+
+  ```
+  aa⟧
+  ```
+- two
+> edit.delete
+- on⟦⟧
+- two
+⟨script⟩
+A selection from code in a list item into the next item takes in the code, not the item
+
+- one
+
+  ```
+  a⟦a
+  ```
+- tw⟧o
+> test.pause
+- one
+
+  ```
+  ⟦aa
+  ```
+- tw⟧o
+> edit.delete
+- one
+
+  ⟦⟧o
+⟨script⟩
+A selection into code in a quote
+
+on⟦e
+
+> two
+>
+> ```
+> a⟧a
+> ```
+>
+> three
+> test.pause
+on⟦e
+
+> two
+>
+> ```
+> aa⟧
+> ```
+>
+> three
+⟨script⟩
+A selection from text into a table takes in all the table
+
+on⟦e
+
+| a | b |
+| --- | --- |
+| c⟧ | d |
+
+two
+> test.pause
+on⟦e
+
+| a | b |
+| --- | --- |
+| c | d⟧ |
+
+two
+> edit.type "x"
+onx⟦⟧
+
+two
+⟨script⟩
+A backwards selection from below a table into it
+
+- one
+
+  | a | b⟧b |
+  | --- | --- |
+  | c | d |
+
+- tw⟦o
+> test.pause
+- one
+
+  | ⟧a | bb |
+  | --- | --- |
+  | c | d |
+
+- tw⟦o
+⟨script⟩
+A selection across cells of one table stays as it is
+
+| a⟦a | b |
+| --- | --- |
+| c⟧c | d |
+
+two
+> test.pause
+| a⟦a | b |
+| --- | --- |
+| c⟧c | d |
+
+two
+⟨script⟩
+A selection from one code block into another takes in both
+
+```
+a⟦a
+```
+
+one
+
+~~~
+b⟧b
+~~~
+> test.pause
+```
+⟦aa
+```
+
+one
+
+~~~
+bb⟧
+~~~
+> edit.delete
+⟦⟧
+⟨script⟩
+A selection from code into a table takes in both
+
+```
+a⟦a
+```
+
+| b⟧b | c |
+| --- | --- |
+> test.pause
+```
+⟦aa
+```
+
+| bb | c⟧ |
+| --- | --- |
+⟨script⟩
+A selection from code into another section takes in all the code
+
+one
+
+```
+a⟦a
+```
+⟨section⟩
+two
+
+| b⟧b | c |
+| --- | --- |
+
+three
+> test.pause
+one
+
+```
+⟦aa
+```
+⟨section⟩
+two
+
+| bb | c⟧ |
+| --- | --- |
+
+three
+> edit.delete
+one
+
+```
+⟦⟧
+```
+⟨section⟩
+
+
+three
+> edit.undo
+one
+
+```
+⟦aa
+```
+⟨section⟩
+two
+
+| bb | c⟧ |
+| --- | --- |
+
+three
+⟨script⟩
+A selection from text into code when the symbols are hidden again
+
+⟦⟧one
+
+```
+aa
+```
+> view.faded
+⟦⟧one
+
+```
+aa
+```
+> test.select
+on⟦e
+
+```
+a⟧a
+```
+> test.pause
+on⟦e
+
+```
+a⟧a
+```
+> view.hidden
+on⟦e
+
+```
+aa⟧
+```
+> view.faded
+on⟦e
+
+```
+aa⟧
+```
+⟨script⟩
+In faded mode part of some code goes with the text above
+
+⟦⟧one
+
+```
+aa
+```
+> view.faded
+⟦⟧one
+
+```
+aa
+```
+> test.select
+on⟦e
+
+```
+a⟧a
+```
+> edit.delete
+on⟦⟧a
+```
+> view.hidden
+on⟦⟧a
+```
+> edit.undo
+on⟦e
+
+```
+aa⟧
+```
+⟨script⟩
+Bold on a selection that ends in code leaves the code
+
+on⟦e
+
+```
+a⟧a
+```
+> format.bold
+on**⟦e**
+
+```
+aa⟧
+```
+⟨script⟩
+A cursor in code stays a cursor
+
+one
+
+```
+a⟦⟧a
+```
+> test.pause
+one
+
+```
+a⟦⟧a
+```
+⟨script⟩
+Deleting a table without rows takes the line under its headings
+
+on⟦e
+
+| a⟧ | b |
+| --- | --- |
+> edit.delete
+on⟦⟧
+⟨script⟩
+What's below some code in a list item that goes stays in the item above
+
+- one⟦
+- two
+
+  ```
+  a⟧a
+  ```
+
+  three
+> edit.delete
+- one⟦⟧
+
+  three
+⟨script⟩
+A selection from code without text into the text below takes in the code
+
+```
+⟦
+```
+
+tw⟧o
+> edit.delete
+⟦⟧o
