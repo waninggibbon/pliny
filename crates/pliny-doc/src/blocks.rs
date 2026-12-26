@@ -514,24 +514,12 @@ impl Section {
             // that below an empty item with a blank line under it.
             let is_pulled_in = |block: &Block, piece: Option<&Piece>| {
                 let above = piece.map_or(&new_containers, |piece| &piece.containers);
-                let pairs = above.iter().zip(&block.containers);
-                let depth = pairs.take_while(|(above, own)| above == own).count();
-                let shared = above.get(..=depth).unwrap_or(above);
                 let marker = |container: &Container| {
-                    if above.get(depth) == Some(container) {
-                        let place = piece.and_then(|piece| self.place_left(piece, container));
-                        Marker::New(place, 0)
-                    } else {
-                        Marker::Old
-                    }
+                    let place = piece.and_then(|piece| self.place_left(piece, container));
+                    Marker::New(place, 0)
                 };
-                let least = self.prefix(shared, marker, Symbols::Plain);
-                let shared = above.get(..depth).unwrap_or(&[]);
-                let start = markdown::skip_line_prefix(&self.text, block.source.start, shared);
-                let start = markdown::skip_spaces(&self.text, start);
-                let item = above.get(depth).filter(|item| has_marker(item));
+                let item = self.item_that_takes(block, above, marker);
                 item.is_some_and(|item| has_text || !below.containers.contains(item))
-                    && markdown::column(&self.text, start) >= markdown::column(&least, least.len())
             };
             // What's in an item that moves goes along.
             let follows = |block: &Block, above: Option<&Piece>| {
@@ -1156,7 +1144,16 @@ impl Section {
             kept.cloned().collect()
         };
 
-        let region = index..end;
+        let line = self.inline(&(index..index + 1))?.atoms;
+        // Without the item, the indentation of what's below can put that in the one above.
+        let next = self.next_shown(end);
+        let shown = self.blocks.get(..index)?;
+        let shown = shown.iter().rfind(|block| block.kind != BlockKind::Blank);
+        let taken = self.blocks.get(next).zip(shown).filter(|(next, shown)| {
+            let item = self.item_that_takes(next, &shown.containers, |_| Marker::Old);
+            is_blank(&line) && item.is_some()
+        });
+        let region = index..if taken.is_some() { next + 1 } else { end };
         let draft = self.inline(&region)?;
         let own = Piece {
             kind: BlockKind::Paragraph,
@@ -1167,7 +1164,6 @@ impl Section {
             ..Piece::of(block, index)
         };
         let ending = self.line_ending_beside(index);
-        let line = self.inline(&(index..index + 1))?.atoms;
         let mut wanted = draft.clone();
         let mut pieces = Vec::new();
         let mut removed = 0..0;
@@ -1223,7 +1219,7 @@ impl Section {
             wanted.replace(removed.clone(), Vec::new());
             pieces.push(own);
         }
-        for index in index + 1..end {
+        for index in index + 1..region.end {
             let block = self.blocks.get(index)?;
             pieces.push(Piece {
                 containers: outside(&block.containers),
@@ -1296,6 +1292,32 @@ impl Section {
         let block = self.blocks.get(index);
         let mut containers = block.map_or(&[][..], |block| &block.containers).iter();
         containers.any(|container| has_marker(container) && self.starts_at(index, container))
+    }
+
+    /// The list item or footnote that a block isn't in, but would be from its indentation if it came
+    /// right below some text in the containers in `above`. `marker` says how that item is written.
+    fn item_that_takes<'a>(
+        &self,
+        block: &Block,
+        above: &'a [Container],
+        marker: impl Fn(&Container) -> Marker,
+    ) -> Option<&'a Container> {
+        let pairs = above.iter().zip(&block.containers);
+        let depth = pairs.take_while(|(above, own)| above == own).count();
+        let item = above.get(depth).filter(|item| has_marker(item))?;
+        let marker = |container: &Container| {
+            if container == item {
+                marker(container)
+            } else {
+                Marker::Old
+            }
+        };
+        let least = self.prefix(above.get(..=depth)?, marker, Symbols::Plain);
+        let start = markdown::skip_line_prefix(&self.text, block.source.start, above.get(..depth)?);
+        let start = markdown::skip_spaces(&self.text, start);
+        let is_inside =
+            markdown::column(&self.text, start) >= markdown::column(&least, least.len());
+        is_inside.then_some(item)
     }
 
     /// Whether a block is the first in a list item or footnote and has no text.

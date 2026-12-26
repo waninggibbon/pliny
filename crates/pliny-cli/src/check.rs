@@ -2754,7 +2754,7 @@ impl Edit<'_> {
         };
         let first = before.blocks_in(&self.removed).next();
         let has_symbols = first.is_some_and(|first| {
-            can_join(first)
+            (can_join(first) || self.is_whole(first))
                 && !self.selected.is_empty()
                 && self.selected.start <= first.source.start
                 && before.content_at(first.source.end) != first.source

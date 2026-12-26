@@ -544,3 +544,24 @@ Backspace in an empty item right below the empty first line of another
 -
   -⟦⟧
   one
+⟨script⟩
+Backspace in an empty nested item keeps the paragraph below out of the item above
+
+- one
+  - two
+  -⟦⟧
+
+    three
+> edit.backspace
+- one
+  - two
+
+ ⟨U+0020⟩⟦⟧
+
+  three
+> edit.undo
+- one
+  - two
+  -⟦⟧
+
+    three

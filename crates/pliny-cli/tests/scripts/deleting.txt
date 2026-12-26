@@ -1033,3 +1033,37 @@ two
 > edit.backspace
 <di⟦⟧
 two
+⟨script⟩
+Delete in the empty line above a footnote that starts with a list item
+
+⟦⟧
+[^1]:- one
+> edit.delete
+[^1]:- ⟦⟧one
+⟨script⟩
+Delete in the empty line above a nested list on one line
+
+⟦⟧
+- - one
+> edit.delete
+- - ⟦⟧one
+⟨script⟩
+Deleting code and all the text after it keeps the marker of its item
+
+- ```
+  ⟦one
+  ```
+
+two⟧
+> edit.backspace
+-⟨U+0020⟩⟦⟧
+⟨script⟩
+Deleting everything takes the marker of an item that starts with code
+
+⟦- ```
+  one
+  ```
+
+two⟧
+> edit.backspace
+⟦⟧
