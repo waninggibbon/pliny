@@ -277,7 +277,8 @@ impl Section {
         let narrow = self.inline(&touched)?;
         let mut start = narrow.index_at(range.start);
         let mut end = narrow.index_at(range.end);
-        if is_enter && start == end {
+        let line = narrow.atoms.get(end..)?.split(Atom::is_break).next();
+        if is_enter && start == end && !line.is_none_or(is_blank) {
             // Spaces that don't show stay with the text after them.
             let before = narrow.atoms.get(..start)?.iter().rev();
             start -= before.take_while(|atom| atom.is_hidden).count();
@@ -330,6 +331,10 @@ impl Section {
             .all(|character| matches!(character, ' ' | '\t'))
             && !is_enter;
         let has_text = types_text || !is_blank(head) || is_merged && !is_blank(tail);
+        // Spaces that would put the line in the list item above it need a character code, which
+        // makes them text.
+        let is_blank_text = typed.is_blank() && !typed.text().is_empty() && !is_enter;
+        let continues_item = is_blank_text && first == last && self.is_below_item(first);
 
         let mut main = Piece {
             is_changed: true,
@@ -523,6 +528,7 @@ impl Section {
         }
         let before = first.checked_sub(1).filter(|before| {
             let is_line_gone = takes_last && above.kind == BlockKind::Blank;
+            let has_text = has_text || continues_item;
             (above.kind == BlockKind::Blank && has_text || is_line_gone) && next_can_join(*before)
         });
         let mut pieces = Vec::new();
@@ -648,6 +654,7 @@ impl Section {
                 let lines = Lines {
                     typed: typed_atoms.clone(),
                     is_enter: is_enter && !goes_below,
+                    adds_line: is_enter,
                     has_symbols,
                     is_one_line,
                     outside,
@@ -998,6 +1005,7 @@ impl Section {
                 let old = Lines {
                     typed: 0..0,
                     is_enter: false,
+                    adds_line: false,
                     has_symbols: true,
                     is_one_line: false,
                     outside: Vec::new(),
@@ -1338,7 +1346,7 @@ impl Section {
                 let prefix = prefix.get(..quotes + space).unwrap_or("");
                 let mut is_start = false;
                 for (index, atom) in plan.atoms_of(index) {
-                    if atom.kind == AtomKind::LineBreak {
+                    if atom.kind == AtomKind::LineBreak && !plan.typed.contains(&index) {
                         let line = markdown::line_start(&atom.text, atom.text.len());
                         let line_break = atom.text.get(..line).unwrap_or("");
                         frame.texts.push((index, [line_break, prefix].concat()));
@@ -1349,6 +1357,20 @@ impl Section {
                         is_start = false;
                     }
                 }
+            }
+            if let Some(piece) = piece.filter(|_| symbols != Symbols::Left) {
+                let mut atoms = plan.atoms_of(index);
+                let typed = atoms.find(|(index, atom)| {
+                    atom.kind == AtomKind::LineBreak && plan.typed.contains(index)
+                });
+                let marker = |container: &Container| {
+                    let new = self.new_marker(plan, index + 1, container);
+                    new.filter(|_| is_plain).unwrap_or(Marker::Old)
+                };
+                let prefix = self.prefix(&piece.containers, marker, Symbols::Plain);
+                let text =
+                    typed.map(|(index, atom)| (index, [&atom.text, prefix.as_str()].concat()));
+                frame.texts.extend(text);
             }
             if let Some(piece) = piece.filter(|piece| piece.is_moved && is_plain) {
                 let lines = plan.atoms_of(index);
@@ -1406,6 +1428,9 @@ impl Section {
                 }
             };
             if !is_left && above.is_some() && piece.is_some() {
+                let own = atom.map_or("", |atom| atom.text.as_str());
+                let own = own.get(..markdown::line_break(own, 0)).unwrap_or("");
+                let ending = if own.is_empty() { ending } else { own };
                 trail.push_str(self.separator(above, piece, ending));
             }
             if blanks.contains(&index) {
@@ -1459,6 +1484,7 @@ impl Section {
     /// The spaces at the start of a line that changes, which could make it another kind of block or
     /// go missing.
     pub fn places_for_codes(&self, plan: &Plan) -> Vec<usize> {
+        let is_below_item = plan.region.clone().any(|index| self.is_below_item(index));
         let mut pieces = plan.pieces.iter();
         let mut is_start = true;
         let mut places = Vec::new();
@@ -1474,7 +1500,7 @@ impl Section {
                 let is_tab = self.text.get(source.clone()) == Some("\t");
                 is_tab && block.is_some_and(is_start) && !self.is_below_item(index)
             };
-            let is_typed = plan.typed.contains(&index);
+            let is_typed = plan.typed.contains(&index) && !is_below_item;
             let makes_code =
                 atom.text == "\t" && (is_typed || atom.source.as_ref().is_some_and(was_start));
             if is_changed && space_code(&atom.text).is_some() && !atom.is_code() && !makes_code {
@@ -2019,6 +2045,8 @@ pub(crate) struct Fence {
 struct Lines {
     typed: Range<usize>,
     is_enter: bool,
+    /// Whether what's typed is a line break, which can also go below the block.
+    adds_line: bool,
     /// Whether the block stays when its first line has no text.
     has_symbols: bool,
     /// Whether the block ends with the line that changes.
@@ -2084,7 +2112,7 @@ impl Lines {
             let mut new = piece.clone();
             if is_blank {
                 new.kind = BlockKind::Blank;
-                new.is_new = false;
+                new.is_new = self.adds_line && line == lower;
                 new.is_old_line = is_old;
                 if is_continued || is_above {
                     new.before = None;

@@ -423,7 +423,8 @@ impl Plan {
                     // Spaces that don't show stay with the text after them.
                     let hidden = line.letters.iter().take(column).rev();
                     let hidden = hidden.take_while(|letter| letter.is_hidden).count();
-                    let column = column.saturating_sub(hidden);
+                    let has_rest = line.letters.get(column..).is_some_and(has_text);
+                    let column = column.saturating_sub(if has_rest { hidden } else { 0 });
                     let (upper, lower) = split(&line, column, line_break, change.before);
                     // The text is still in the block that it was in.
                     let line_above = first.checked_sub(1).and_then(|before| old.get(before));

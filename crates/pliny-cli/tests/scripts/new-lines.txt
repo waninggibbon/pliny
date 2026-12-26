@@ -631,7 +631,7 @@ a line break in a quote
 > on⟦⟧e
 > edit.line_break
 > on
-⟦⟧e
+> ⟦⟧e
 ⟨script⟩
 a line break at the end of a paragraph, then typing
 
@@ -1088,12 +1088,12 @@ Shift+Enter before the space at the end of a nested item
 > edit.line_break
 - one
   - two
-  ⟦⟧  ⟨U+0020⟩
+    ⟦⟧⟨U+0020⟩
   - three
 > edit.type "x"
 - one
   - two
-  x⟦⟧  ⟨U+0020⟩
+    x⟦⟧⟨U+0020⟩
   - three
 ⟨script⟩
 Enter at the start of a finished task adds an unfinished one above
@@ -1224,3 +1224,120 @@ Enter on an empty item in a footnote in faded mode takes its marker off
 [^1]: *⟦⟧
 > edit.new_line
 [^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+Tab on an empty line below a list doesn't put the text in the list
+
+- one
+⟦⟧
+> edit.type "⟨U+0009⟩two"
+- one
+&#9;two⟦⟧
+⟨script⟩
+Shift+Enter in a quote starts a line in the quote
+
+> one two⟦⟧
+> three
+> edit.line_break
+> one two
+>⟨U+0020⟩⟦⟧
+> three
+⟨script⟩
+Shift+Enter twice in a list item, then typing
+
+- one⟦⟧
+- two
+> edit.line_break
+- one
+ ⟨U+0020⟩⟦⟧
+- two
+> edit.line_break
+- one
+ ⟨U+0020⟩
+ ⟨U+0020⟩⟦⟧
+- two
+> edit.type "x"
+- one
+ ⟨U+0020⟩
+  x⟦⟧
+- two
+⟨script⟩
+Shift+Enter twice in the last list item, then typing
+
+> 1. one⟦⟧
+> edit.line_break
+> 1. one
+>   ⟨U+0020⟩⟦⟧
+> edit.line_break
+> 1. one
+>   ⟨U+0020⟩
+>   ⟨U+0020⟩⟦⟧
+> edit.type "x"
+> 1. one
+>   ⟨U+0020⟩
+>    x⟦⟧
+> edit.backspace
+> 1. one
+>   ⟨U+0020⟩
+>   ⟨U+0020⟩⟦⟧
+> edit.backspace
+> 1. one
+>   ⟨U+0020⟩⟦⟧
+⟨script⟩
+Shift+Enter over all the text of a heading keeps an empty heading above the new line
+
+##  ⟦one⟧
+> edit.line_break
+## ⟨U+0020⟩
+⟦⟧
+> edit.type "x"
+## ⟨U+0020⟩
+x⟦⟧
+⟨script⟩
+Shift+Enter in the middle of a heading
+
+# on⟦⟧e
+> edit.line_break
+# on
+⟦⟧e
+> edit.type "x"
+# on
+x⟦⟧e
+⟨script⟩
+Shift+Enter in a heading in a list item keeps the new line in the item
+
+- # one⟦⟧
+> edit.line_break
+- # one
+ ⟨U+0020⟩⟦⟧
+> edit.type "x"
+- # one
+  x⟦⟧
+⟨script⟩
+Shift+Enter on an empty line in a footnote
+
+[^1]: one
+
+    ⟦⟧⟨U+0020⟩
+    two
+> edit.line_break
+[^1]: one
+
+   ⟨U+0020⟩
+    ⟦⟧⟨U+0020⟩
+    two
+> edit.type "x"
+[^1]: one
+
+   ⟨U+0020⟩
+    x⟦⟧⟨U+0020⟩
+    two
+⟨script⟩
+Shift+Enter after a scene break in a list item starts a line in the item
+
+1. ---⟦⟧
+> edit.line_break
+1. ---
+  ⟨U+0020⟩⟦⟧
+> edit.type "x"
+1. ---
+   x⟦⟧

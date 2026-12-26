@@ -1072,7 +1072,7 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
         while let Some(container) = later.next_if(|container| container.source.start <= end) {
             open.push(container);
         }
-        // Only an indented line can go on with a footnote that has ended.
+        // Only an indented line can go on with a list item or footnote that has ended.
         let is_empty = |part: &str| part.trim_matches(['\n', '\r', ' ', '\t', '>']).is_empty();
         let mut is_inside = text.get(offset..end).is_some_and(is_empty);
         let last_start = open.last().map_or(0, |last| last.source.start);
@@ -1082,7 +1082,7 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
                 || is_inside
                     && is_blank
                     && last_start < container.source.end
-                    && matches!(container.kind, ContainerKind::Footnote { .. });
+                    && can_go_on(text, container);
             is_inside &= is_open;
             is_open
         });
@@ -1097,6 +1097,20 @@ fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> 
             return filled;
         }
         offset = after;
+    }
+}
+
+/// Whether indented text below a blank line is part of a list item or footnote. An item without
+/// text ends there.
+fn can_go_on(text: &str, container: &Container) -> bool {
+    let start = skip_item_marker(text, container.source.start, &container.kind);
+    match container.kind {
+        ContainerKind::Footnote { .. } => true,
+        ContainerKind::Item { .. } => {
+            let content = text.get(start..container.source.end).unwrap_or("");
+            !content.trim().is_empty()
+        }
+        ContainerKind::Quote | ContainerKind::Table => false,
     }
 }
 
@@ -1128,9 +1142,15 @@ fn line_block(
             }
             _ => {
                 let after = skip_spaces(text, start).min(line.end);
-                // Text typed on such a line would be in the footnote.
-                let is_footnote = matches!(container.kind, ContainerKind::Footnote { .. });
-                let is_indented = is_footnote && after - start >= FOOTNOTE_INDENTATION;
+                // Text typed on such a line would be in the list item or footnote.
+                let is_indented = match container.kind {
+                    ContainerKind::Footnote { .. } => after - start >= FOOTNOTE_INDENTATION,
+                    _ => {
+                        let marker = container.source.start;
+                        let needed = column(text, marker) + item_marker_width(text, marker);
+                        can_go_on(text, container) && column(text, after) >= needed
+                    }
+                };
                 (after < line.end || is_indented || goes_on(container)).then_some(after)
             }
         };

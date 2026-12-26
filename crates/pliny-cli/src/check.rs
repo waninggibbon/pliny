@@ -1650,7 +1650,9 @@ fn is_empty_item(screen: &Screen, offset: usize) -> bool {
             !matches!(container.kind, ContainerKind::Quote | ContainerKind::Table)
                 && block.source.start <= container.source.start
         };
-        can_join(block) && block.text.trim().is_empty() && block.containers.iter().any(starts)
+        let text = screen.text.get(screen.content_at(block.source.end));
+        let is_empty = text.is_some_and(|text| text.trim().is_empty());
+        can_join(block) && is_empty && block.containers.iter().any(starts)
     })
 }
 
@@ -2298,8 +2300,9 @@ impl Edit<'_> {
         let start = index.saturating_sub(hidden);
         let above = start.checked_sub(1).and_then(|above| letters.get(above));
         let is_start = above.is_none_or(|above| above.kind == LetterKind::BlockBreak);
-        let next = letters.get(index);
-        let has_text = next.is_some_and(|next| next.kind != LetterKind::BlockBreak);
+        let rest = letters.iter().skip(index);
+        let mut rest = rest.take_while(|letter| letter.kind != LetterKind::BlockBreak);
+        let has_text = rest.any(|letter| !letter.is_hidden);
         if is_start && has_text { start } else { index }
     }
 

@@ -127,7 +127,20 @@ Rules that hidden mode needs:
 - **Over a selection,** both delete it and then do what they do at that place, in one undo step. In a table they only delete.
 - Enter inside bold text, inline code or a link ends it there and starts it again in the new paragraph.
 - There's no blank line between a list item and the new one. The numbers in the source of the items below stay as they are, because markdown counts from the first one.
-- Shift+Enter on a list item without text starts another item, because markdown would end the item at an empty line.
+
+In hidden mode, Shift+Enter does this:
+
+| Where | What Shift+Enter does |
+| --- | --- |
+| Paragraph | Starts a line in it. On an empty line, adds another empty line |
+| Quote, list item, footnote | Starts a line in it, with the quote marks or indentation that keep it there. Pressed twice, what you type next is a second paragraph in the same quote, item or footnote |
+| List item without text | Starts another item, because markdown would end the item at an empty line |
+| Heading | Markdown can't have two lines in one. At the start, adds an empty line above. Anywhere else, what's after the cursor becomes a paragraph right below. With all its text selected, the heading stays, empty |
+| Scene break | Starts a line below, in the same list item or quote |
+| Table cell | The same as Enter |
+| Code, frontmatter, raw source | Adds a line ending |
+
+An indented empty line below a list item is part of that item, so text typed there stays in it. Without the indentation it's below the list, and spaces typed there don't move it into the item.
 
 In faded mode Enter adds one line ending, and starts the new line with the quote marks and list marker of the one before it. A number goes up by one. On a line that has nothing but such symbols, Enter removes the last of them. Shift+Enter only adds the line ending.
 

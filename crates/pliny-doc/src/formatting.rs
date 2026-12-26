@@ -1165,7 +1165,7 @@ impl Section {
         let way = |plan, formats| Way {
             plan,
             formats,
-            frames: self.frames(plan),
+            frames: self.frames(plan, typed),
         };
         let write = |way: &mut Way<'_>, leeway| self.write_way(way, leeway, range, typed);
         let mut as_planned = way(plan, formats);
@@ -1181,7 +1181,7 @@ impl Section {
                 let mut way = Way {
                     plan,
                     formats,
-                    frames: section.frames(plan),
+                    frames: section.frames(plan, typed),
                 };
                 section.write_way(&mut way, Leeway::None, range, typed)
             });
@@ -1234,7 +1234,9 @@ impl Section {
         let index = self.block_at(offset);
         let block = self.blocks.get(index);
         let text = block.and_then(|block| self.text.get(block.content.clone()));
-        text.is_some_and(|text| text.trim().is_empty()) && self.has_marker_at(index)
+        text.is_some_and(|text| text.trim().is_empty())
+            && block.is_some_and(can_join)
+            && self.has_marker_at(index)
     }
 
     /// Whether there is any text in a range, not counting the line breaks between blocks.
@@ -1370,12 +1372,18 @@ impl Section {
     }
 
     /// The ways to write the symbols around some text, from the plainest change on.
-    fn frames(&self, plan: &Plan) -> Vec<Frame> {
+    fn frames(&self, plan: &Plan, typed: Typed<'_>) -> Vec<Frame> {
         let blanks = subsets(self.places_for_blanks(plan));
+        // The line that a line break starts needs the symbols of the quotes and list items it's in.
+        let all = if matches!(typed, Typed::LineBreak(_)) {
+            [Symbols::Own, Symbols::Plain, Symbols::Left]
+        } else {
+            [Symbols::Left, Symbols::Own, Symbols::Plain]
+        };
         let mut frames = Vec::new();
         for codes in &subsets(self.places_for_codes(plan)) {
             for blanks in &blanks {
-                for symbols in [Symbols::Left, Symbols::Own, Symbols::Plain] {
+                for symbols in all {
                     if symbols == Symbols::Left && plan.is_short {
                         continue;
                     }

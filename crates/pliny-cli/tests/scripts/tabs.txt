@@ -221,7 +221,7 @@ A space keeps its code when the code block below would move without it
 
 ⟨U+0009⟩    three
 ⟨script⟩
-Text after a tab below a list stays out of the list
+Text after a tab below a list goes into the item that the tab is in line with
 
 - one
 
@@ -229,7 +229,7 @@ Text after a tab below a list stays out of the list
 > edit.type "two"
 - one
 
-&#9;two⟦⟧
+⟨U+0009⟩two⟦⟧
 ⟨script⟩
 Enter before a tab that's written as a code leaves the code
 

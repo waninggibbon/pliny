@@ -1225,11 +1225,11 @@ Shift+Enter in a list item keeps the rest of the paragraph in it
 two
 > edit.line_break
 - one
-⟦⟧
+ ⟨U+0020⟩⟦⟧
   two
 > edit.type "x"
 - one
-x⟦⟧
+  x⟦⟧
   two
 ⟨script⟩
 Shift+Enter in a list item keeps the indentation of the rest
@@ -1238,11 +1238,11 @@ Shift+Enter in a list item keeps the indentation of the rest
   two
 > edit.line_break
 - one
-⟦⟧
+ ⟨U+0020⟩⟦⟧
   two
 > edit.type "x"
 - one
-x⟦⟧
+  x⟦⟧
   two
 ⟨script⟩
 Enter in a list item, then text before the rest of the paragraph
@@ -1264,11 +1264,11 @@ Shift+Enter in a list item in a quote
 >   two
 > edit.line_break
 > - one
->⟦⟧
+>  ⟨U+0020⟩⟦⟧
 >   two
 > edit.type "x"
 > - one
->x⟦⟧
+>   x⟦⟧
 >   two
 ⟨script⟩
 Enter at the start of a quote below a footnote
