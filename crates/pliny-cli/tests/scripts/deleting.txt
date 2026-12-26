@@ -772,3 +772,73 @@ Deleting from one link to another keeps them apart when a word in them was bold
 [**one** ⟧two](a.md) [**three⟦** four](a.md)
 > edit.backspace
 **[one](a.md)** ⟦⟧ [four](a.md)
+⟨script⟩
+Text that joins a list item leaves the source of a list further below as it was
+
+- one
+
+⟦⟧two
+  - three
+2) four
+
+       five
+> edit.backspace
+- one⟦⟧two
+- three
+2) four
+
+       five
+⟨script⟩
+Text that joins a list item leaves an item without text further below as it was
+
+- one
+
+⟦⟧two
+  - three
+
+-
+> edit.backspace
+- one⟦⟧two
+- three
+
+-
+⟨script⟩
+Only the first paragraph below text that joins a list item loses its indentation
+
+- one
+
+⟦⟧two
+
+  three
+
+  four
+> edit.backspace
+- one⟦⟧two
+
+three
+
+  four
+⟨script⟩
+A list item that moves out of another one keeps the spaces after its marker
+
+- one
+
+⟦⟧two
+  -   three
+
+      four
+> edit.backspace
+- one⟦⟧two
+-   three
+
+    four
+⟨script⟩
+Typing beside loose stars in a list item leaves the ones in the next item
+
+- one
+⟨U+0009⟩- *a**b⟦c*d⟧e
+⟨U+0009⟩- *a**bc*de
+> edit.type "(*f"
+- one
+⟨U+0009⟩- *a\*\*b*(\**f⟦⟧*e
+⟨U+0009⟩- *a**bc*de

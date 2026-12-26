@@ -1621,7 +1621,7 @@ impl Section {
     }
 
     /// Writes the formatted text around a change again, so that it shows what it should. If symbols
-    /// further away get in the way, it writes everything in the region again.
+    /// further away get in the way, it writes all of the blocks that change again.
     fn rewrite(
         &self,
         rewrite: &Rewrite<'_>,
@@ -1629,8 +1629,7 @@ impl Section {
         is_exact: bool,
     ) -> Option<(Attempt, Loss)> {
         let stretch = rewrite.wanted.formatted_stretch(&rewrite.plan.added);
-        let everything = 0..rewrite.wanted.atoms.len();
-        let mut stretches = [stretch, everything].into_iter();
+        let mut stretches = [stretch, rewrite.plan.changed_atoms()].into_iter();
         stretches.find_map(|stretch| self.rewrite_stretch(rewrite, gaps, stretch, is_exact))
     }
 
@@ -1668,8 +1667,7 @@ impl Section {
             .chain(gaps.iter().skip(stretch.end + 1).cloned())
             .collect();
         let can_escape = |index: &usize| wanted.atoms.get(*index).is_some_and(can_escape);
-        let everything = 0..wanted.atoms.len();
-        let mut wider = [stretch, everything].into_iter();
+        let mut wider = [stretch, rewrite.plan.changed_atoms()].into_iter();
         let mut escaped = BTreeSet::new();
         let attempt = |escaped: &BTreeSet<usize>| {
             self.attempt(rewrite, &wanted, rewrite.write(&gaps, escaped), false)

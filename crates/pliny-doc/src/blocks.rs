@@ -78,11 +78,12 @@ pub(crate) struct Frame {
 }
 
 /// Where the marker of a list item or footnote is, for a line in it. With a place in the draft, it
-/// goes as far from the start of its line as that is.
+/// goes as far from the start of its line as that is. The number is how many more spaces than one
+/// are after it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Marker {
-    Here(Option<usize>),
-    /// On a line above that's written again, with some spaces before its text that don't show.
+    Here(Option<usize>, usize),
+    /// On a line above that's written again.
     New(Option<usize>, usize),
     /// Where it was in the draft.
     Old,
@@ -179,6 +180,20 @@ impl Plan {
                 pieces += usize::from(is_break);
                 !is_break && pieces == piece
             })
+    }
+
+    /// The wanted atoms from the first piece that changes to the last one.
+    pub fn changed_atoms(&self) -> Range<usize> {
+        let mut starts = vec![0];
+        let atoms = self.wanted.atoms.iter().enumerate();
+        let breaks = atoms.filter(|(_, atom)| atom.kind == AtomKind::BlockBreak);
+        starts.extend(breaks.map(|(index, _)| index + 1));
+        let is_changed = |piece: &Piece| piece.is_changed || piece.can_join;
+        let first = self.pieces.iter().position(is_changed).unwrap_or(0);
+        let last = self.pieces.iter().rposition(is_changed);
+        let start = starts.get(first).copied().unwrap_or(0);
+        let next = last.and_then(|last| starts.get(last + 1));
+        start..next.map_or(self.wanted.atoms.len(), |next| next - 1)
     }
 
     /// Writes the references to some footnotes as text.
@@ -436,28 +451,60 @@ impl Section {
             // another item can't stay indented.
             let depth = below.containers.len();
             let is_line_emptied = below.kind != BlockKind::Blank && !has_text && !has_symbols;
-            let is_in_list = |containers: &[Container]| {
-                let outside = containers.get(..depth);
-                outside == Some(&below.containers)
-                    && containers.get(depth).is_some_and(has_marker)
+            let is_indented_item = |containers: &[Container]| {
+                let marker = containers.get(depth).filter(|item| has_marker(item));
+                containers.starts_with(&below.containers)
                     && (new_containers.len() > depth || is_line_emptied)
+                    && marker.is_some_and(|marker| {
+                        let outside =
+                            self.prefix(&below.containers, |_| Marker::Old, Symbols::Plain);
+                        let column = markdown::column(&self.text, marker.source.start);
+                        column > markdown::column(&outside, outside.len())
+                    })
             };
-            // The indentation of other text would put it in that item too.
-            let is_pulled_in = |block: &Block| {
-                let line = self.text.get(block.source.start..).unwrap_or("");
-                let pairs = new_containers.iter().zip(&block.containers);
-                let depth = pairs.take_while(|(new, old)| new == old).count();
-                new_containers.get(depth).is_some_and(has_marker) && line.starts_with([' ', '\t'])
+            // The indentation of other text would put it in the item above it.
+            let is_pulled_in = |block: &Block, above: &[Container]| {
+                let pairs = above.iter().zip(&block.containers);
+                let depth = pairs.take_while(|(above, own)| above == own).count();
+                let shared = above.get(..=depth).unwrap_or(above);
+                let marker = |container: &Container| {
+                    if above.get(depth) == Some(container) {
+                        Marker::New(None, 0)
+                    } else {
+                        Marker::Old
+                    }
+                };
+                let least = self.prefix(shared, marker, Symbols::Plain);
+                let shared = above.get(..depth).unwrap_or(&[]);
+                let start = markdown::skip_line_prefix(&self.text, block.source.start, shared);
+                let start = markdown::skip_spaces(&self.text, start);
+                let item = above.get(depth).filter(|item| has_marker(item));
+                item.is_some_and(|item| !below.containers.contains(item))
+                    && markdown::column(&self.text, start) >= markdown::column(&least, least.len())
             };
-            let moves = |index: usize| {
+            // What's in an item that moves goes along.
+            let follows = |block: &Block, above: Option<&Piece>| {
+                let above = above.filter(|above| above.is_moved);
+                let mut own = block.containers.iter().filter(|own| has_marker(own));
+                above.is_some_and(|above| {
+                    own.any(|own| above.containers.contains(own) && !new_containers.contains(own))
+                })
+            };
+            let moves = |index: usize, around: &[Piece]| {
+                let above = around.iter().rfind(|above| !above.is_blank());
+                let containers = above.map_or(&new_containers, |above| &above.containers);
                 let block = self.blocks.get(self.next_shown(index));
                 block.is_some_and(|block| {
                     block.containers.iter().any(is_gone)
-                        || is_in_list(&block.containers)
-                        || is_pulled_in(block)
+                        || is_indented_item(&block.containers)
+                        || is_pulled_in(block, containers)
+                        || follows(block, above)
                 })
             };
-            while let Some(block) = self.blocks.get(region.end).filter(|_| moves(region.end)) {
+            while let Some(block) = self.blocks.get(region.end) {
+                if !moves(region.end, &around) {
+                    break;
+                }
                 around.push(Piece {
                     containers: moved(&block.containers, &below.containers, &new_containers),
                     is_moved: true,
@@ -1658,7 +1705,8 @@ impl Section {
         }
         let marker = |container: &Container| {
             if self.starts_in_piece(plan, index, container) {
-                Marker::Here(self.place_left(piece, container).filter(|_| is_plain))
+                let place = self.place_left(piece, container).filter(|_| is_plain);
+                Marker::Here(place, self.marker_spaces(piece, container))
             } else {
                 let new = self.new_marker(plan, index, container);
                 new.filter(|_| is_plain).unwrap_or(Marker::Old)
@@ -1691,8 +1739,22 @@ impl Section {
             (piece.is_changed || piece.is_moved) && self.starts_in_piece(plan, first, container);
         let atoms = plan.atoms_of(first);
         let spaces = atoms.take_while(|(_, atom)| atom.is_hidden && !piece.is_moved);
+        let spaces = spaces.count() + self.marker_spaces(piece, container);
         let place = self.place_left(piece, container);
-        is_written.then(|| Marker::New(place, spaces.count()))
+        is_written.then_some(Marker::New(place, spaces))
+    }
+
+    /// How many more spaces than one are after the marker of a list item that moves.
+    fn marker_spaces(&self, piece: &Piece, container: &Container) -> usize {
+        let start = container.source.start;
+        let marker = self.text.get(container.source.clone()).unwrap_or("");
+        let symbol = marker.find(['-', '*', '+', '.', ')']).unwrap_or(0);
+        let width = markdown::item_marker_width(&self.text, start);
+        if piece.is_moved {
+            width.saturating_sub(symbol + 2)
+        } else {
+            0
+        }
     }
 
     /// Where the marker of the list item right around another one was, if a piece leaves only that.
@@ -1807,7 +1869,7 @@ impl Section {
             text.push_str(self.text.get(end..block.source.start)?);
             let marker = |container: &Container| {
                 if has_marker(container) && starts_in(container, block) {
-                    Marker::Here(None)
+                    Marker::Here(None, 0)
                 } else {
                     Marker::Old
                 }
@@ -1889,18 +1951,18 @@ impl Section {
                         own.map_or_else(|| number.to_string(), String::from)
                     });
                     let place = match marker {
-                        Marker::Here(None) if symbols == Symbols::Own => Some(start),
-                        Marker::Here(place) | Marker::New(place, _) => place,
+                        Marker::Here(None, _) if symbols == Symbols::Own => Some(start),
+                        Marker::Here(place, _) | Marker::New(place, _) => place,
                         Marker::Old => Some(start),
                     };
                     if let Some(place) = place {
                         self.indent_to(&mut prefix, place);
                     }
                     let spaces = match marker {
-                        Marker::Here(_) => {
+                        Marker::Here(_, spaces) => {
                             prefix.push_str(&digits);
                             prefix.push(symbol);
-                            prefix.push(' ');
+                            prefix.push_str(&" ".repeat(spaces + 1));
                             prefix.push_str(match done {
                                 Some(true) => "[x] ",
                                 Some(false) => "[ ] ",
@@ -1916,7 +1978,7 @@ impl Section {
                     };
                     prefix.push_str(&" ".repeat(spaces));
                 }
-                ContainerKind::Footnote { label } if matches!(marker, Marker::Here(_)) => {
+                ContainerKind::Footnote { label } if matches!(marker, Marker::Here(..)) => {
                     prefix.push_str(&format!("[^{label}]: "));
                 }
                 // CommonMark has no footnotes. The parser wants four spaces, whatever the label.
