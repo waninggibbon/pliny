@@ -85,3 +85,15 @@ Deleting up to the first item of a list in a quote moves what's in that item one
 > edit.delete
 ⟦⟧
 > a
+⟨script⟩
+Typing in indented lines between ``` that are part of the paragraph above splits the paragraph. It should stay one paragraph.
+
+one
+⟨U+0009⟩```
+⟨U+0009⟩a⟦⟧
+⟨U+0009⟩```
+> edit.type "x"
+one
+⟨U+0009⟩
+`⟨U+0009⟩ax⟦⟧`
+⟨U+0009⟩
