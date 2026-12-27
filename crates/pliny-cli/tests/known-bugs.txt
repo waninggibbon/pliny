@@ -370,3 +370,52 @@ Shift+Tab does nothing there with the cursor right before the marker either.
   ⟦⟧-
   -  a
     -
+⟨script⟩
+Deleting from above a list item to the empty first line of a quote in it takes the rest of the quote out of the list. That should stay where it is.
+
+⟦
+-
+⟧  >
+  >a
+> edit.backspace
+⟦⟧
+  >a
+⟨script⟩
+The same happens if the selection ends after the symbol of the quote's empty line.
+
+⟦
+-
+  >⟧
+  >a
+> edit.backspace
+⟦⟧
+  >a
+⟨script⟩
+Typing over a selection from above a list item to the empty first line of a quote in it takes the rest of the quote out of the list too.
+
+⟦
+-
+⟧  >
+  >a
+> edit.type "x"
+x⟦⟧
+
+  >a
+⟨script⟩
+Enter in faded mode on an empty item right above an empty line of a quote takes that line out. It should only start another item.
+
+-⟦⟧
+  >
+  a
+> view.faded
+-⟦⟧
+  >
+  a
+> test.select
+-⟦⟧
+  >
+  a
+> edit.new_line
+-
+-⟨U+0020⟩⟦⟧
+  a
