@@ -2147,7 +2147,7 @@ There are three jobs left:
 - order seeds
 
 > Rest is part of the work.
->
+
 ⟦⟧
 > edit.type "Then I wait for spring."
 # A garden in winter
@@ -2161,5 +2161,5 @@ There are three jobs left:
 - order seeds
 
 > Rest is part of the work.
->
+
 Then I wait for spring.⟦⟧

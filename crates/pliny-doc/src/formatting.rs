@@ -2174,8 +2174,10 @@ impl Section {
                 )
             };
             let depth = |containers: &[Container]| containers.iter().filter(is_shown).count();
+            let (most, actual) = (depth(&piece.containers), depth(&block.containers));
             let is_in_place = !piece.is_new && !piece.is_moved
-                || depth(&piece.containers) == depth(&block.containers);
+                || actual == most
+                || piece.can_leave && actual < most;
             return is_joined || is_blank(block) && is_in_place;
         }
         // A paragraph with only raw HTML is a block of that in markdown, and shows the same.

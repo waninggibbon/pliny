@@ -384,13 +384,13 @@ two
 two
 > edit.new_line
 > one
->
+
 ⟦⟧
 
 two
 > edit.type "x"
 > one
->
+
 x⟦⟧
 
 two
@@ -427,7 +427,6 @@ Enter in a quote in a list item
   > ⟦⟧
 > edit.new_line
 - > one
-  >
 - ⟦⟧
 ⟨script⟩
 Enter at the end of a heading
@@ -1665,3 +1664,188 @@ Backspace right after Enter in a heading, a quote and a task
 - [ ] ⟦⟧e
 > edit.backspace
 - [x] on⟦⟧e
+⟨script⟩
+Backspace and undo after Enter leaves a quote
+
+> one
+>
+> ⟦⟧
+>
+> two
+> edit.new_line
+> one
+
+⟦⟧
+
+> two
+> edit.backspace
+> one
+>
+> ⟦⟧
+>
+> two
+> edit.new_line
+> one
+
+⟦⟧
+
+> two
+> edit.undo
+> one
+>
+> ⟦⟧
+>
+> two
+⟨script⟩
+Leaving a quote in the middle
+
+> one
+>
+> ⟦⟧
+>
+> two
+> edit.new_line
+> one
+
+⟦⟧
+
+> two
+> edit.type "x"
+> one
+
+x⟦⟧
+
+> two
+⟨script⟩
+Leaving a quote in the middle in a draft from Windows
+
+> one⟨cr⟩
+>⟨cr⟩
+> ⟦⟧⟨cr⟩
+>⟨cr⟩
+> two
+> edit.new_line
+> one⟨cr⟩
+⟨cr⟩
+⟦⟧⟨cr⟩
+⟨cr⟩
+> two
+> edit.type "x"
+> one⟨cr⟩
+⟨cr⟩
+x⟦⟧⟨cr⟩
+⟨cr⟩
+> two
+⟨script⟩
+Leaving a quote between two of its lines
+
+> one
+> ⟦⟧
+> two
+> edit.new_line
+> one
+
+⟦⟧
+
+> two
+⟨script⟩
+Leaving a quote at its first line
+
+> ⟦⟧
+>
+> one
+> edit.new_line
+⟦⟧
+
+> one
+⟨script⟩
+Leaving a quote in a quote, and then the other one
+
+> > one
+> >
+> > ⟦⟧
+> >
+> > two
+> edit.new_line
+> > one
+>
+> ⟦⟧
+>
+> > two
+> edit.new_line
+> > one
+
+⟦⟧
+
+> > two
+⟨script⟩
+Leaving a quote in a list item takes its blank lines along
+
+- > one
+  >
+  > ⟦⟧
+- two
+> edit.new_line
+- > one
+- ⟦⟧
+- two
+> edit.backspace
+- > one
+  >
+  > ⟦⟧
+- two
+⟨script⟩
+Leaving a quote in a footnote
+
+[^1]: > one
+    >
+    > ⟦⟧
+> edit.new_line
+[^1]: > one
+
+    ⟦⟧
+> edit.type "two"
+[^1]: > one
+
+    two⟦⟧
+⟨script⟩
+Leaving a list in a quote, and then the quote
+
+> - one
+> - ⟦⟧
+>
+> two
+> edit.new_line
+> - one
+>
+> ⟦⟧
+>
+> two
+> edit.new_line
+> - one
+
+⟦⟧
+
+> two
+⟨script⟩
+Leaving a quote that ends with code
+
+> ```
+> one
+> ```
+>
+> ⟦⟧
+> edit.new_line
+> ```
+> one
+> ```
+
+⟦⟧
+⟨script⟩
+Leaving a quote that a footnote starts with keeps the footnote
+
+[^1]: > ⟦⟧
+> edit.new_line
+[^1]:⟨U+0020⟩⟦⟧
+> edit.type "one"
+[^1]: one⟦⟧

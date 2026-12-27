@@ -125,7 +125,7 @@ Rules that hidden mode needs:
 | Start of a list item | Adds an empty item above. In a task that one isn't checked, and the text keeps its check box |
 | Empty list item | Leaves the list, one level at a time. If the item has a list in it, Enter adds another item instead |
 | Quote | Starts a paragraph in the quote |
-| Empty line in a quote | Leaves the quote. In the middle, that splits the quote in two |
+| Empty line in a quote | Leaves the quote, and takes its `>` off the blank lines right above and below. In the middle, that splits the quote in two |
 | Footnote | Starts a paragraph in the footnote. On an empty one at its end, leaves the footnote |
 | Heading | At the start, adds an empty paragraph above. Anywhere else, what's after the cursor becomes a paragraph |
 | Table cell | Nothing. At the very end of the table it starts a line below, and at the very start it adds one above |
