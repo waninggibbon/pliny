@@ -319,7 +319,16 @@ fn delete_beside(
     let cursor = viewpoint.selection.head;
     let formats = viewpoint.formats;
     let mode = viewpoint.mode;
-    let range = if mode == ViewMode::Faded {
+    let line = document.line_before(cursor).filter(|_| is_before);
+    let range = if let Some((change, place)) = line {
+        let edit = InSections {
+            first: Section::take_back(change, place.position.offset, formats),
+            rest: Vec::new(),
+            line: place.line,
+        };
+        apply(document, viewpoint, cursor, edit, Origin::Deleting)?;
+        return Ok(Outcome::Done);
+    } else if mode == ViewMode::Faded {
         if is_before {
             (document.previous_character(cursor)?, cursor)
         } else {
@@ -327,37 +336,23 @@ fn delete_beside(
         }
     } else {
         let section = section_with(document, viewpoint, cursor)?;
-        let line = document.line_before(cursor).filter(|_| is_before);
         let at = |offset| Position { offset, ..cursor };
-        match (line, section.character_beside(cursor.offset, is_before)) {
-            (None, Some(character)) => (at(character.start), at(character.end)),
-            (line, _) => {
-                let left = || {
-                    let is_start = is_before && line.is_none();
-                    is_start.then(|| section.leave_block(cursor.offset, formats))?
-                };
-                let deletion = match (line, left()) {
-                    (Some((change, place)), _) => {
-                        Section::take_back(change, place.position.offset, formats)
-                    }
-                    (None, Some(left)) if left.edits.is_empty() => {
-                        return Ok(Outcome::CannotDelete);
-                    }
-                    (None, Some(left)) => left,
-                    (None, None) => section.delete_beside(cursor.offset, is_before, formats),
-                };
-                let line = match line {
-                    Some((_, place)) => place.line,
-                    None => section.line_after(cursor.offset, &deletion, false),
-                };
-                let edit = InSections {
-                    first: deletion,
-                    rest: Vec::new(),
-                    line,
-                };
-                apply(document, viewpoint, cursor, edit, Origin::Deleting)?;
-                return Ok(Outcome::Done);
-            }
+        if let Some(character) = section.character_beside(cursor.offset, is_before) {
+            (at(character.start), at(character.end))
+        } else {
+            let left = is_before.then(|| section.leave_block(cursor.offset, formats));
+            let deletion = match left.flatten() {
+                Some(left) if left.edits.is_empty() => return Ok(Outcome::CannotDelete),
+                Some(left) => left,
+                None => section.delete_beside(cursor.offset, is_before, formats),
+            };
+            let edit = InSections {
+                line: section.line_after(cursor.offset, &deletion, false),
+                first: deletion,
+                rest: Vec::new(),
+            };
+            apply(document, viewpoint, cursor, edit, Origin::Deleting)?;
+            return Ok(Outcome::Done);
         }
     };
     let origin = Origin::Deleting;

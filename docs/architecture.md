@@ -87,7 +87,7 @@ Rules that hidden mode needs:
 - If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type. Moving the cursor cancels it.
 - **Text typed on a blank line is a paragraph of its own,** in the quote or list item that the line is in. It gets a blank line above and below, also where markdown can do without one, such as beside a heading. Blank lines that are there already count. A heading, list or quote started there by typing its symbols gets the same, except beside a list that it joins. Between two items of a list, a paragraph splits the list. A paragraph in a list item has no blank line between it and the next item, as after Enter.
 - **An empty line of a paragraph isn't a blank line, though the source can look the same.** Right after Shift+Enter in a paragraph, or after deleting all the text of one of its lines, what you type goes on in that paragraph. Right after Shift+Enter in a heading or at a scene break, it's a paragraph right below, without a blank line above it. The editor remembers what the line is, and never writes that to the file. Moving the cursor away or a change from outside makes it a blank line. Undo and redo remember it for the places they go back to, except that undoing a change from outside leaves a blank line.
-- In faded mode what you type goes in where the cursor is, and nothing else in the source changes, with two exceptions. A space at the end of bold, italic or struck text goes after its symbols, as above. A letter typed after turning bold on gets symbols around it, or the ones right before the cursor move behind it. If that would take a backslash or change any other text, the letter goes in without them.
+- In faded mode what you type goes in where the cursor is, and nothing else in the source changes, with three exceptions. The first text in an empty list item gets a blank line below it if there's more of the item on the next line. A space at the end of bold, italic or struck text goes after its symbols, as above. A letter typed after turning bold on gets symbols around it, or the ones right before the cursor move behind it. If that would take a backslash or change any other text, the letter goes in without them.
 - What you type after deleting takes the formatting of the first letter you deleted. If you deleted only spaces, it takes the formatting of the character before the cursor.
 - Markdown doesn't show a space at the start of a list item, heading or table cell. When deleting a word leaves one there, it stays in the file and shows again once there's text before it. If the space would change the block, such as by moving a nested list out of its item, it's written as `&#32;` until there's text before it.
 - Deleting across blocks joins what's left into the first one, which stays what it is. If nothing is left on the first line, the last block stays what it is instead, and a numbered item takes the number of the first one that went. What was nested in an item that goes is then nested in the one that takes its place, or in nothing.
@@ -116,7 +116,7 @@ Rules that hidden mode needs:
 - A link such as `[this]` gets its label written out, as in `[this][this]`, when an edit puts another link right after it.
 - An emptied table cell stays a cell. In a row without pipes, it gets them.
 
-**Enter starts a paragraph or a list item, and Shift+Enter a line in the same one.** They are `edit.new_line` and `edit.line_break`. In hidden mode, Enter does this:
+**Enter starts a paragraph or a list item, and Shift+Enter a line in the same one.** They are `edit.new_line` and `edit.line_break`. In ordinary text Enter does this in both view modes:
 
 | Where | What Enter does |
 | --- | --- |
@@ -125,19 +125,37 @@ Rules that hidden mode needs:
 | Start of a list item | Adds an empty item above. In a task that one isn't checked, and the text keeps its check box |
 | Empty list item | Leaves the list, one level at a time. If the item has a list in it, Enter adds another item instead |
 | Quote | Starts a paragraph in the quote |
-| Empty line in a quote | Leaves the quote. In the middle, that splits the quote in two |
+| Empty line in a quote | Leaves the quote, and takes its `>` off the blank lines right above and below. In the middle, that splits the quote in two |
 | Footnote | Starts a paragraph in the footnote. On an empty one at its end, leaves the footnote |
 | Heading | At the start, adds an empty paragraph above. Anywhere else, what's after the cursor becomes a paragraph |
 | Table cell | Nothing. At the very end of the table it starts a line below, and at the very start it adds one above |
 | Code, frontmatter, raw source | Adds a line ending |
 
-- **Markdown has no empty paragraphs.** While one is empty, it's an empty line with a blank line, or an end of the draft, on either side. Typing in it needs no other change.
+- **Markdown has no empty paragraphs.** While one is empty, it's an empty line with a blank line, or an end of the draft, on either side. Typing in it needs no other change. An empty list item can't have a blank line below it, because markdown would take the text there out of the item. So the blank line goes in along with the first text you type.
 - **Backspace right after Enter or Shift+Enter takes it back exactly,** and so does one undo.
 - **Over a selection,** both delete it and then do what they do at that place, in one undo step. In a table they only delete.
 - Enter inside bold text, inline code or a link ends it there and starts it again in the new paragraph.
+- After Enter past the symbols that end some bold text, which only faded mode can tell from before them, what you type is plain.
 - There's no blank line between a list item and the new one. The numbers in the source of the items below stay as they are, because markdown counts from the first one.
 
-In hidden mode, Shift+Enter does this:
+**In faded mode, Enter puts something in at the cursor and leaves the rest of the source as it is.** That's a blank line with the marks of the quote, item or footnote that the cursor is in, or the next item's marker. What's after the cursor then starts a line, and markdown reads it from there. So symbols after the cursor stay symbols, where hidden mode writes them as text with backslashes: Enter before `## Two` leaves a heading. If what's after the cursor starts with a list marker of its own, the line gets no second one. Spaces after the cursor stay on their line when the text goes into a new list item, because in front of it they would push out what's nested there. The rest of the source changes only where the table above says so: symbols go when you leave a list or quote, what's nested in an item goes along, and formatting that the cursor splits ends and starts again.
+
+In these places, faded mode does something else. Hidden mode has no place for the cursor in some of them, and others are for typing tables and frontmatter by hand:
+
+| Where | What Enter does |
+| --- | --- |
+| Inside symbols, such as between the two `*` of bold text or in a link's address, and inside an image or a character code | Adds a line ending |
+| Right before the marker of a nested item or quote, or the symbols of a heading or table in one | The same as before its text: adds an empty item or paragraph above |
+| Right before a scene break, an empty item or the symbols that open some code, in a quote or item | Adds an empty line above in the same quote or item. If they come right after a list marker, adds an empty item |
+| Before the symbols that open other code or frontmatter, and inside the line under a table's headings | Adds a line ending |
+| In code that only indentation marks | Adds a line with the same indentation |
+| After the symbols that close some code or frontmatter | Starts a paragraph below, or another item if the code is in one |
+| End of a table's row, or of a line outside code that starts with `\|` | Starts a line right below, with the quote marks or indentation that keep it in the same quote, item or footnote |
+| Below a `---` on the draft's first line, or right after it, if nothing above the cursor closes it as frontmatter yet and there's no blank line in between | Adds a line ending |
+
+The first line of a table typed without a pipe at its start looks like any other text, so it needs Shift+Enter.
+
+In faded mode, Shift+Enter only adds a line ending. In hidden mode it does this:
 
 | Where | What Shift+Enter does |
 | --- | --- |
@@ -175,8 +193,6 @@ In hidden mode, a space typed after one of these does the same as the command:
 That works at the start of a paragraph that isn't a heading or in a list, with or without text after the cursor. If the symbols are alone on the paragraph's first line, only that line becomes the heading, item or quote, and the lines below stay a paragraph. That's what happens after deleting the text of that line. On a blank line above some text, they start a block of their own. At the start of a later line and in a footnote, the symbols stay text. The list gets the markers of the one it joins, or `-` and `1.`.
 
 An indented empty line below a list item is part of that item, so text typed there stays in it. Without the indentation it's below the list, and spaces typed there don't move it into the item. If the text below the line is still in the item, so is the line.
-
-In faded mode Enter adds one line ending, and starts the new line with the quote marks and list marker of the one before it. A number goes up by one. On a line that has nothing but such symbols, Enter removes the last of them. Shift+Enter only adds the line ending.
 
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
@@ -329,7 +345,7 @@ A script starts with a title and a blank line. Another command can follow the te
 - After each of the first six, the cursor moves to every other place in the same block and the ones right above and below, and each of the six runs there.
 - Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete, each kind of formatting and each of the block commands above. Backwards, a letter, bold and a bulleted list.
 
-After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
+After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. In faded mode it also types a letter and then Enter in front of every line. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
 
 `pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting, images, lists, tables, code, quotes, footnotes and now and then raw HTML. Those two use the different markers and indentation that other apps write. What's selected in them can run backwards, and in hidden mode it starts and ends where a click could put the cursor, which includes places inside code and tables.
 
@@ -340,6 +356,10 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **A letter or digit that changes more than the text it's typed in.** The kind of its block, the block's place in a list or quote, and all other blocks have to stay the same. In hidden mode so do the spaces around it. In faded mode the symbols of the other blocks have to stay too, also when a letter is deleted. That leaves out letters in symbols, code, raw source and tables, which can change what's around them there. In hidden mode, a letter on a blank line has to be a paragraph of its own in the same quote or item, unless the editor remembers the line as part of a paragraph.
 - **In hidden mode, any other edit that changes a block it doesn't touch:** its kind, its place in a list, quote or footnote, or where its links and images go. What's below the edit in the same list item can move out of that item along with it. Text can't become code either, unless a tab or space typed in it explains that.
 - **In hidden mode, code that loses or gains spaces or line breaks** other than the ones selected and typed. The cursor also has to stay in the code it was in, unless that has no text left.
+- **Enter in faded mode that changes the source away from the cursor,** apart from the symbols that go when it leaves a list or quote, the indentation of what goes along with an item, and a blank line below. It can't add a backslash, fences or a second list marker either, and what's after the cursor has to start a line.
+- **Enter in faded mode that changes the kind of a block above or below, or its place in a list, quote or footnote,** unless it leaves a list or quote. The blocks below aren't compared if a marker, fence or other symbols of a block come right after the cursor, because those can take them in.
+- **Enter in faded mode that gives another text or cursor than in hidden mode,** where hidden mode follows those rules too. The same goes for the blocks that a letter typed in the new paragraph gives.
+- **Enter that leaves a quote but not its `>` on the blank lines beside the cursor.**
 - **Typed symbols that turn into formatting and change another block.**
 - **A block command, or a heading, list or quote started by typing, that gives something else than was asked.** Every selected paragraph with text has to become what was asked.
 - **A block command or typed symbol that changes more than blocks.** Every letter stays in order with its formatting, no block joins another or splits, and links go where they went. Items keep their check boxes and whether they're done. Blocks that aren't selected keep their kind, and their place unless a selected one is in the same list. What's nested in an item that leaves its list moves out with it. The same letters stay selected.
@@ -347,7 +367,7 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**
 
-It doesn't look at which symbols, blank lines and backslashes the source has, whether formatting ended up exactly where it should, on which side of a space the cursor is, the cursor and selection after formatting, blocks that change in faded mode after Enter or after typing or deleting anything but a letter or digit, or whether a command that said no could have worked. Those are up to the scripts.
+It doesn't look at which symbols, blank lines and backslashes the source has, whether formatting ended up exactly where it should, on which side of a space the cursor is, the cursor and selection after formatting, blocks that change in faded mode after Shift+Enter, after Enter in the places where that's meant to differ from hidden mode, or after typing or deleting anything but a letter or digit, or whether a command that said no could have worked. Those are up to the scripts.
 
 In hidden mode, after an edit that touches raw source, frontmatter or a link definition, changes which footnotes there are, or makes raw source of a paragraph, only the words have to stay. The same goes for a tab or space that makes code of a paragraph. Symbols, blocks and the place of the cursor can change, because what's left of the source can mean something else.
 
@@ -355,6 +375,12 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 
 - In code whose lines are indented less than its symbols, Enter before a space takes out the space. So does deleting what's before the space at the start of a line.
 - In code in a quote without a space after its `>`, Enter before a space takes out the space.
+- Enter in a list item doesn't always start another one if the item's text goes on with a raw HTML tag on a line of its own. In faded mode, that tag can end up outside the item.
+- Enter in a paragraph or list item only adds a line ending if the text has inline code or a link that starts with a line break. In faded mode, Enter at the start of such a link at the top of a draft adds one line above it instead of two.
+- In faded mode, Enter in a list item with extra spaces after its marker takes in code below that's indented less than the item's text.
+- In faded mode, Enter right before code or a scene break in a list item takes it out of the item if there's nothing else on the marker's line.
+- In faded mode, Enter in a list item can change what's below in the item if its text goes on without indentation, or if an empty quote is right below it.
+- In faded mode, a letter typed in a table's headings can make a table of lines in a quote if only the line below has a `>`.
 - Deleting what's between two pieces of code that are marked only by indentation can indent the lower one further.
 - A tab typed at the start of a formatted paragraph shows the symbols of the formatting.
 - Editing the line that closes a code block can open the block again when that line has spaces before its symbols.

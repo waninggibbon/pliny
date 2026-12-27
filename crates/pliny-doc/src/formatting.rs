@@ -350,7 +350,12 @@ impl Section {
         formats: Option<Formats>,
     ) -> Replacement {
         if mode == ViewMode::Faded {
-            return self.replace_in_source(range, typed, formats);
+            let place = range.start;
+            let mut replacement = self.replace_in_source(range, typed, formats);
+            if !typed.is_blank() && self.is_right_above_rest_of_item(place) {
+                self.end_paragraph(place, &mut replacement);
+            }
+            return replacement;
         }
         // The marker of a list item that starts with code goes only if the selection has that too.
         let range = if self.is_everything(&range) {
@@ -366,6 +371,30 @@ impl Section {
         Replacement {
             edits: vec![smallest_edit(0, &self.text, &after.text)],
             ..replacement
+        }
+    }
+
+    /// Whether a place is in an empty list item with other text of that on the next line.
+    fn is_right_above_rest_of_item(&self, offset: usize) -> bool {
+        let index = self.block_at(offset);
+        let own = self.blocks.get(index);
+        let below = self.blocks.get(index + 1);
+        let below = below.filter(|below| below.kind != BlockKind::Blank);
+        self.line == EmptyLine::Blank
+            && own.is_some_and(|own| own.content.start <= offset)
+            && below.is_some_and(|below| self.is_below_empty_marker(index, &below.containers))
+    }
+
+    /// Adds a blank line below the line that a place is on.
+    fn end_paragraph(&self, offset: usize, replacement: &mut Replacement) {
+        let index = self.block_at(offset);
+        let containers = self.blocks.get(index).map(|block| &block.containers);
+        let blank = containers.map_or(String::new(), |containers| self.blank_line(containers));
+        let blank = [self.line_ending_beside(index), &blank].concat();
+        let end = markdown::line_end(&self.text, offset);
+        match replacement.edits.last_mut() {
+            Some((range, text)) if range.end == end => text.push_str(&blank),
+            _ => replacement.edits.push((end..end, blank)),
         }
     }
 
@@ -1021,25 +1050,19 @@ impl Section {
         let lead = self.text.get(start..offset).unwrap_or("");
         let is_source =
             |block: &Block| !block.holds_formatting() && block.kind != BlockKind::SceneBreak;
-        let is_prefix = |character: char| matches!(character, '>' | ' ' | '\t');
         let is_symbol = |place: usize| {
             self.span_at(place)
                 .is_some_and(|span| span.shown == Shown::Symbol)
         };
-        let label = block.and_then(|block| block.containers.last());
-        let label = label.filter(|container| {
-            matches!(container.kind, ContainerKind::Footnote { .. })
-                && start <= container.source.start
-        });
-        // Below a footnote's label, the parser wants four spaces, whatever the label.
-        let width = label.map_or(usize::MAX, |label| label.source.start - start + 4);
-        let prefix = lead
+        let is_lead = |(index, character): &(usize, char)| {
+            is_symbol(start + index) && !matches!(character, '`' | '~')
+        };
+        let length = lead
             .char_indices()
-            .take_while(|(index, character)| {
-                is_symbol(start + index) && !matches!(character, '`' | '~')
-            })
-            .map(|(_, character)| if is_prefix(character) { character } else { ' ' });
-        let prefix: String = prefix.take(width).collect();
+            .take_while(is_lead)
+            .map(|(_, character)| character.len_utf8());
+        let lead = lead.get(..length.sum()).unwrap_or("");
+        let prefix = block.map_or(String::new(), |block| blank_markers(lead, start, block));
         if block.is_some_and(is_source) {
             return prefix;
         }
@@ -1420,92 +1443,450 @@ impl Section {
         formats: Option<Formats>,
         is_line_break: bool,
     ) -> Replacement {
-        let start_line = || {
-            let offset = match mode {
-                ViewMode::Hidden => self.on_screen(offset),
-                ViewMode::Faded => offset,
+        let line_break = Typed::LineBreak(line_ending);
+        if mode == ViewMode::Faded {
+            return if is_line_break {
+                self.replace(offset..offset, line_break, mode, formats)
+            } else {
+                self.end_line_in_source(offset, line_ending, formats)
             };
-            let block = self.blocks.get(self.block_at(offset))?;
-            let is_text = can_join(block) || block.kind == BlockKind::SceneBreak;
-            if is_line_break && (mode == ViewMode::Faded || !self.is_empty_item(offset)) || !is_text
-            {
-                return None;
-            }
-            if mode == ViewMode::Faded {
-                return self.continue_line(offset, line_ending, formats);
-            }
-            let formats = formats.unwrap_or_else(|| self.formats_at(offset, mode));
-            let plan = |section: &Self, range: &Range<usize>| {
-                section.plan_new_line(range.start, line_ending)
-            };
-            self.write_plan(plan, &(offset..offset), Typed::Nothing, formats)
-        };
-        start_line().unwrap_or_else(|| {
-            let line_break = Typed::LineBreak(line_ending);
-            self.replace(offset..offset, line_break, mode, formats)
+        }
+        let place = self.on_screen(offset);
+        let is_new_line = !is_line_break || self.is_empty_item(place);
+        let started = is_new_line.then(|| self.start_line(place, line_ending, mode, formats));
+        started
+            .flatten()
+            .unwrap_or_else(|| self.replace(offset..offset, line_break, mode, formats))
+    }
+
+    /// Starts a paragraph or list item, if a place is in some text.
+    fn start_line(
+        &self,
+        place: usize,
+        line_ending: &str,
+        mode: ViewMode,
+        formats: Option<Formats>,
+    ) -> Option<Replacement> {
+        let block = self.blocks.get(self.block_at(place))?;
+        let is_text = can_join(block) || block.kind == BlockKind::SceneBreak;
+        if !is_text && !self.is_after_fence(place) {
+            return None;
+        }
+        let around = |mode| formats.unwrap_or_else(|| self.formats_at(place, mode));
+        let plan =
+            |section: &Self, range: &Range<usize>| section.plan_new_line(range.start, line_ending);
+        let hidden = around(ViewMode::Hidden);
+        let started = self.write_plan(plan, &(place..place), Typed::Nothing, hidden)?;
+        // Past the closing symbols in faded mode, the next paragraph doesn't go on in them.
+        let shared = hidden.intersection(around(mode));
+        Some(Replacement {
+            formats: Some(shared),
+            ..started
         })
     }
 
-    /// Starts a line in the source with the symbols that the one before it has, such as the next
-    /// number of a list. On a line that has nothing else, the last of them goes away instead.
-    ///
-    /// Returns `None` if there are no such symbols before the place.
-    fn continue_line(
+    /// Adds a line, paragraph or list item in faded mode, and leaves the rest of the source as it
+    /// is. The text before the cursor decides which, because the text after it starts a line.
+    fn end_line_in_source(
         &self,
         offset: usize,
         line_ending: &str,
         formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let block = self.blocks.get(self.block_at(offset))?;
-        let start = markdown::line_start(&self.text, offset);
-        let line_end = markdown::line_end(&self.text, offset);
-        let end = if start == block.source.start {
-            start + self.prefix_length(block)
-        } else {
-            markdown::skip_line_prefix(&self.text, start, &block.containers)
-        };
-        let on_line = |container: &&Container| start <= container.source.start;
-        let mut inner = block.containers.iter().rev().filter(on_line);
-        let last = inner.find(|container| has_marker(container));
-        // The new line isn't in the footnote that this one starts, unless it's an item in that.
-        let label = last.filter(|last| matches!(last.kind, ContainerKind::Footnote { .. }));
-        let end = label.map_or(end, |label| label.source.start);
-        let lead = self.text.get(start..end).filter(|_| end <= offset)?;
-        let item = block.containers.iter().rev().find(|container| {
-            matches!(container.kind, ContainerKind::Item { .. }) && on_line(container)
-        });
-        let last = item.map(|item| item.source.start - start);
-        let is_empty = self.text.get(end..line_end)?.trim().is_empty();
-        if let Some(last) = last.or(lead.rfind('>')).filter(|_| is_empty) {
-            let rest = lead.get(..last)?;
-            let is_indentation = rest.trim().is_empty();
-            let rest = if is_indentation { "" } else { rest };
-            return Some(Replacement {
-                edits: vec![(start..line_end, rest.into())],
-                cursor: start + rest.len(),
-                substitution: None,
-                formats,
-            });
+    ) -> Replacement {
+        if let Some(lead) = self.lead_below_row(offset) {
+            let text = [line_ending, &lead].concat();
+            return plain(offset..offset, Typed::Text(&text));
         }
-        let (outer, marker) = lead.split_at_checked(last.unwrap_or(lead.len()))?;
-        let is_kept = |character: char| matches!(character, '>' | ' ' | '\t');
-        let outer = outer.chars();
-        let outer = outer.map(|character| if is_kept(character) { character } else { ' ' });
-        let symbols = marker.trim_start_matches(|character: char| character.is_ascii_digit());
-        let number = marker.strip_suffix(symbols)?.parse::<u64>().ok();
-        let number = number.map(|number| number.saturating_add(1).to_string());
-        let symbols = symbols.replace("[x]", "[ ]").replace("[X]", "[ ]");
-        let text = [
-            line_ending,
-            &outer.collect::<String>(),
-            &number.unwrap_or_default(),
-            &symbols,
-        ]
-        .concat();
-        Some(Replacement {
-            formats,
-            ..plain(offset..offset, Typed::Text(&text))
+        let line_break = Typed::LineBreak(line_ending);
+        let before = Self::new(self.text.get(..offset).unwrap_or("").into());
+        let is_source = |section: &Self| {
+            let block = section.blocks.get(section.block_at(offset));
+            block.is_some_and(|block| {
+                !block.holds_formatting()
+                    && !matches!(block.kind, BlockKind::SceneBreak | BlockKind::TableRule)
+            })
+        };
+        let marks = self.marks_before_block(offset);
+        if !before.is_after_fence(offset) && marks.is_none() {
+            let is_only_in_source = self.is_only_in_source(offset);
+            if is_source(self) && !is_only_in_source {
+                let place = self.on_screen(offset);
+                return self.replace_source(place..place, line_break);
+            }
+            if is_only_in_source && is_source(&before) {
+                return before.replace_source(offset..offset, line_break);
+            }
+            if is_only_in_source || before.is_in_open_properties(offset) {
+                return plain(offset..offset, line_break);
+            }
+        }
+        if self.is_in_table(offset) {
+            return self.end_line_in_table(offset, line_break);
+        }
+        let has_marker = self.is_before_marker(offset);
+        let block = self.blocks.get(self.block_at(offset));
+        // Hidden mode has no place for the cursor above some code, and takes the marker off an empty
+        // item.
+        let is_apart = |block: &Block| block.content.is_empty() || self.has_fence(block);
+        let apart = block.zip(marks).filter(|(block, _)| is_apart(block));
+        if let Some((block, marks)) = apart.filter(|_| !has_marker) {
+            let start = block.source.start;
+            // An item that starts on this line gets an empty one above.
+            let mut containers = block.containers.iter();
+            let own = containers.rfind(|own| is_item(own) && own.source.start < offset);
+            let own = own.and_then(|own| own.source.start.checked_sub(start));
+            let own = own.unwrap_or(marks.len());
+            let (outer, marker) = marks.split_at_checked(own).unwrap_or((marks, ""));
+            let text = [line_ending, &blank_markers(outer, start, block), marker].concat();
+            return plain(offset..offset, Typed::Text(&text));
+        }
+        let offset = if has_marker {
+            offset
+        } else {
+            self.after_spaces_in_item(offset)
+        };
+        let start = || self.start_line(offset, line_ending, ViewMode::Faded, formats);
+        let started = (!has_marker).then(start).flatten();
+        let started = started.filter(|started| self.keeps_source(offset, &started.edits));
+        started.unwrap_or_else(|| self.insert_line(offset, line_ending, formats))
+    }
+
+    /// The marks of quotes and list items before a place, if it's right before the symbols of what's
+    /// in them, such as a nested list or a heading.
+    fn marks_before_block(&self, offset: usize) -> Option<&str> {
+        let block = self.blocks.get(self.block_at(offset))?;
+        let line_start = markdown::line_start(&self.text, offset);
+        let marks = self.text.get(line_start..offset)?;
+        let is_first = line_start == block.source.start && offset < block.content.start;
+        let own = markdown::skip_spaces(&self.text, block.source.start + self.prefix_length(block));
+        let is_start = offset == own
+            || marks.chars().all(is_mark)
+            || block
+                .containers
+                .iter()
+                .any(|own| own.source.start == offset);
+        let has_space = self.text.get(offset..)?.starts_with([' ', '\t']);
+        let is_inside = !block.containers.is_empty() && !marks.is_empty();
+        let has_symbols = !matches!(block.kind, BlockKind::Code { .. }) || self.has_fence(block);
+        (is_first && is_start && is_inside && has_symbols && !has_space).then_some(marks)
+    }
+
+    /// Whether what's after a place has the marker for a new line itself.
+    fn is_before_marker(&self, offset: usize) -> bool {
+        let place = self.outside_symbols(offset);
+        let block = self.blocks.get(self.block_at(place));
+        let block = block.filter(|block| can_join(block));
+        let containers = block.map_or(&[][..], |block| &block.containers);
+        let end = markdown::line_end(&self.text, place);
+        let rest = self.text.get(place..end).unwrap_or("");
+        let line = self
+            .text
+            .get(markdown::line_start(&self.text, place)..place);
+        let is_first = line.is_none_or(|line| line.chars().all(is_mark));
+        let is_in_quote = || self.marks_before_block(place).is_none();
+        let is_marked =
+            brings_item(rest, containers) || brings_quote(rest, containers) && is_in_quote();
+        let (_, open) = self.split_symbols(place);
+        is_marked && !is_first && open.is_empty()
+    }
+
+    /// The place after the spaces that follow a place in the text of a list item. At the start of
+    /// the next item they would move its text, and what's nested in it would no longer be in line.
+    fn after_spaces_in_item(&self, offset: usize) -> usize {
+        let Some(block) = self.blocks.get(self.block_at(offset)) else {
+            return offset;
+        };
+        let place = self.outside_symbols(offset);
+        let end = markdown::line_end(&self.text, place);
+        let is_blank = |range| {
+            self.text
+                .get(range)
+                .is_none_or(|text: &str| text.trim().is_empty())
+        };
+        let after = markdown::skip_spaces(&self.text, place);
+        let is_between = !is_blank(block.content.start..offset) && !is_blank(place..end);
+        if block.containers.last().is_some_and(is_item) && is_between && place < after {
+            after
+        } else {
+            offset
+        }
+    }
+
+    /// Starts a line above or below a table where hidden mode does, but doesn't write the row again.
+    fn end_line_in_table(&self, offset: usize, line_break: Typed<'_>) -> Replacement {
+        let hidden = self.replace(offset..offset, line_break, ViewMode::Hidden, None);
+        let (range, added) = smallest_edit(0, &self.text, &self.text_with(&hidden.edits));
+        let row = self.text.get(range.clone()).unwrap_or("");
+        let parts = added.split_once(row).filter(|_| !row.trim().is_empty());
+        let (above, below) = parts.unwrap_or_default();
+        let has_line = |text: &str| text.contains(['\n', '\r']);
+        if has_line(above) {
+            let mut started = plain(range.start..range.start, Typed::Text(above));
+            started.cursor = offset + above.len();
+            started
+        } else if has_line(below) {
+            plain(range.end..range.end, Typed::Text(below))
+        } else {
+            hidden
+        }
+    }
+
+    /// Whether some edits only add a line, the symbols that split formatting there, and blank lines
+    /// or indentation below. Out of an empty line of a list or quote, its symbols can go.
+    fn keeps_source(&self, offset: usize, edits: &Edits) -> bool {
+        let text = |range: Range<usize>| self.text.get(range).unwrap_or("");
+        let is_blank = |text: &str| text.trim().is_empty();
+        let block = self.blocks.get(self.block_at(offset));
+        let is_empty = block.is_some_and(|block| is_blank(text(block.content.clone())));
+        let is_symbol = |character: char| {
+            character.is_whitespace()
+                || ">-*+.)[x]".contains(character)
+                || character.is_ascii_digit()
+        };
+        // The marks of a quote's line can come out as changed when they only move.
+        let has_marks = |gone: &str, added: &str| {
+            let quotes = |text: &str| text.matches('>').count();
+            gone.chars().all(is_mark) && quotes(gone) <= quotes(added)
+        };
+        let has_text_beside = |range: &Range<usize>| {
+            let between = range.end.min(offset)..range.start.max(offset);
+            let start = between.end - text(between.clone()).trim_start_matches(is_mark).len();
+            let end = between.start + text(between).trim_end_matches(is_mark).len();
+            start < end && self.shows_text(&(start..end), ViewMode::Hidden)
+        };
+        let is_kept = |(range, added): &(Range<usize>, String)| {
+            let gone = text(range.clone());
+            if is_empty {
+                return gone.chars().all(is_symbol);
+            }
+            let line_start = markdown::line_start(&self.text, range.start);
+            let is_edge = text(line_start..range.start).chars().all(is_mark)
+                || text(range.start..self.text.len()).starts_with(['\n', '\r']);
+            let is_below = offset < range.start && is_edge && added.chars().all(is_mark);
+            has_marks(gone, added) && (!has_text_beside(range) || is_below)
+        };
+        // The check box of a task that moves down is an edit too.
+        let (range, added) = smallest_edit(0, &self.text, &self.text_with(edits));
+        let is_added = has_marks(text(range.clone()), &added) && !has_text_beside(&range);
+        let is_kept = is_added || edits.iter().all(is_kept);
+        let new_symbols = ["\\", "&#", "```", "~~~"];
+        let mut added = edits.iter().map(|(_, added)| added);
+        is_kept && !added.any(|added| new_symbols.iter().any(|symbols| added.contains(symbols)))
+    }
+
+    /// Starts a paragraph or list item from only the text before a place. What's after that can start
+    /// with the marker of a list item or quote, and then doesn't get another.
+    fn insert_line(
+        &self,
+        offset: usize,
+        line_ending: &str,
+        formats: Option<Formats>,
+    ) -> Replacement {
+        let around = |mode| formats.unwrap_or_else(|| self.formats_at(offset, mode));
+        let formats = around(ViewMode::Hidden).intersection(around(ViewMode::Faded));
+        let offset = self.outside_symbols(offset);
+        let (close, open) = self.split_symbols(offset);
+        let (above, below) = self.text.split_at_checked(offset).unwrap_or_default();
+        let line = below.split(['\n', '\r']).next().unwrap_or("");
+        let before = Self::new(above.into());
+        let added = || {
+            let started = before.start_line(offset, line_ending, ViewMode::Faded, None);
+            let started = started.filter(|started| before.keeps_source(offset, &started.edits))?;
+            let after = before.text_with(&started.edits);
+            let added = after
+                .strip_prefix(above)
+                .filter(|added| !added.is_empty())?;
+            Some((
+                String::from(added),
+                before.blocks.last()?.containers.as_slice(),
+            ))
+        };
+        let (mut text, containers) = added().unwrap_or_else(|| {
+            let block = self.blocks.get(self.block_at(offset));
+            let containers = block.map_or(&[][..], |block| &block.containers);
+            let blank = self.blank_line(containers);
+            let lead = self.indentation(containers);
+            let line_breaks = if brings_item(line, containers) {
+                line_ending.into()
+            } else {
+                [line_ending, &blank, line_ending].concat()
+            };
+            ([line_breaks, lead].concat(), containers)
+        });
+
+        if open.is_empty() {
+            let line_start = markdown::line_start(&text, text.len());
+            let line_breaks = text.get(..line_start).unwrap_or("");
+            let lead = lead_before_marker(above, line, &text, containers);
+            text = lead.map_or(text.clone(), |lead| [line_breaks, lead].concat());
+        }
+
+        let cursor = offset + close.len() + text.len();
+        let line_end = offset + line.len();
+        let next = line_end + markdown::line_break(&self.text, line_end);
+        let next = self.blocks.get(self.block_at(next));
+        let is_filled = next.is_some_and(|next| next.kind != BlockKind::Blank);
+        let needs_blank = line.trim().is_empty() && line_end < self.text.len() && is_filled;
+        if needs_blank && !containers.last().is_some_and(is_item) {
+            text.push_str(line_ending);
+            text.push_str(&before.blank_line(containers));
+        }
+        // Markdown doesn't start or end formatting beside a space inside it.
+        let end = above.trim_end_matches([' ', '\t']).len();
+        let start = self.text.len() - below.trim_start_matches([' ', '\t']).len();
+        let mut edits: Edits = Vec::new();
+        let parts = [(end, close), (offset, text), (start, open)];
+        for (place, text) in parts.into_iter().filter(|(_, text)| !text.is_empty()) {
+            match edits.last_mut() {
+                Some((range, last)) if range.end == place => last.push_str(&text),
+                _ => edits.push((place..place, text)),
+            }
+        }
+        Replacement {
+            edits,
+            cursor,
+            substitution: None,
+            formats: Some(formats),
+        }
+    }
+
+    /// The place outside the symbols of formatting that have no text before or after a place.
+    fn outside_symbols(&self, offset: usize) -> usize {
+        let mut place = offset;
+        let block = self.blocks.get(self.block_at(offset));
+        let spans = block.map_or(&[][..], |block| &block.spans);
+        let is_blank = |range| {
+            self.text
+                .get(range)
+                .is_some_and(|text: &str| text.trim().is_empty())
+        };
+        for span in spans {
+            if place <= span.source.start
+                && is_blank(place..span.source.start)
+                && matches!(span.shown, Shown::Close(_))
+            {
+                place = span.source.end;
+            }
+        }
+        if place == offset {
+            for span in spans.iter().rev() {
+                if span.source.end <= place
+                    && is_blank(span.source.end..place)
+                    && matches!(span.shown, Shown::Open(_))
+                {
+                    place = span.source.start;
+                }
+            }
+        }
+        place
+    }
+
+    /// The symbols that end the formatting and links around a place, and the ones that start them
+    /// again.
+    fn split_symbols(&self, place: usize) -> (String, String) {
+        let block = self.blocks.get(self.block_at(place));
+        let spans = block.map_or(&[][..], |block| &block.spans);
+        let (mut close, mut open) = (String::new(), String::new());
+        for span in spans.iter().filter(|span| place <= span.source.start) {
+            let Shown::Close(node) = span.shown else {
+                continue;
+            };
+            let opening = spans.iter().find(|span| span.shown == Shown::Open(node));
+            if let Some(opening) = opening.filter(|opening| opening.source.end <= place) {
+                let symbols = |span: &Span| self.text.get(span.source.clone()).unwrap_or("");
+                close.push_str(symbols(span));
+                open = [symbols(opening), &open].concat();
+            }
+        }
+        let rest = self
+            .text
+            .get(place..)
+            .unwrap_or("")
+            .trim_start_matches([' ', '\t']);
+        let start = [&open, rest].concat();
+        // At the start of a line these would open a code block.
+        if !open.is_empty() && (start.starts_with("```") || start.starts_with("~~~")) {
+            return (String::new(), String::new());
+        }
+        (close, open)
+    }
+
+    /// Whether a place is inside some symbols, an image or a character code, on the line under a
+    /// table's headings, or before the symbols that open some code or frontmatter. Hidden mode has
+    /// no such place. More spaces after a marker's own aren't inside it.
+    fn is_only_in_source(&self, offset: usize) -> bool {
+        let block = self.blocks.get(self.block_at(offset));
+        let is_apart = block.is_some_and(|block| {
+            let is_before = offset == block.source.start && offset < block.content.start;
+            block.kind == BlockKind::TableRule || is_before && self.has_fence(block)
+        });
+        let line_start = markdown::line_start(&self.text, offset);
+        let line = self.text.get(line_start..offset).unwrap_or("");
+        let is_after_marks = line.ends_with([' ', '\t']) && {
+            let lead = block.map_or(String::new(), |block| self.indentation(&block.containers));
+            let has_marker = line.contains(|character| !matches!(character, ' ' | '\t' | '>'));
+            let width = |text: &str| markdown::column(text, text.len());
+            has_marker || width(line) >= width(&lead)
+        };
+        let is_inside = |span: &Span| {
+            let rest = self.text.get(offset..span.source.end).unwrap_or("");
+            let is_past = is_after_marks && rest.chars().all(|rest| matches!(rest, ' ' | '\t'));
+            span.shown != Shown::Text && span.source.start < offset && !is_past
+        };
+        is_apart || self.span_at(offset).is_some_and(is_inside)
+    }
+
+    /// Whether a place is in lines that a closing `---` would make frontmatter.
+    fn is_in_open_properties(&self, offset: usize) -> bool {
+        let first_end = markdown::line_end(&self.text, 0);
+        let first = self.text.get(..first_end).unwrap_or("");
+        let is_closed =
+            self.blocks.first().map(|block| &block.kind) == Some(&BlockKind::Properties);
+        let end = markdown::line_end(&self.text, offset);
+        let below = self.text.get(first_end..end).unwrap_or("");
+        let below = below.replace("\r\n", "\n");
+        let mut lines = below.split(['\n', '\r']).skip(1);
+        let is_below = first_end <= offset && lines.all(|line| !line.trim().is_empty());
+        first.trim_end() == "---" && !is_closed && is_below
+    }
+
+    /// What a line below starts with, if a place is at the end of a row of a table or of a line that
+    /// starts with a pipe, which can become one.
+    fn lead_below_row(&self, offset: usize) -> Option<String> {
+        let start = markdown::line_start(&self.text, offset);
+        let block = self.blocks.get(self.block_at(start))?;
+        let is_heading = matches!(block.kind, BlockKind::Heading(_));
+        let is_row = is_cell(block) || block.kind == BlockKind::TableRule;
+        let starts_here = |container: &&Container| {
+            container.kind != ContainerKind::Table && starts_in(container, block)
+        };
+        let last = block.containers.iter().rfind(starts_here);
+        let row_start = match last.filter(|_| start == block.source.start) {
+            Some(last) => markdown::skip_item_marker(&self.text, last.source.start, &last.kind),
+            None => markdown::skip_line_prefix(&self.text, start, &block.containers),
+        };
+        let row = self.text.get(row_start..offset)?;
+        let has_pipe = row.trim_start().starts_with('|');
+        let is_row = is_row || has_pipe && can_join(block) && !is_heading;
+        let is_end = offset == markdown::line_end(&self.text, offset);
+        let lead = self.text.get(start..row_start)?;
+        (is_row && is_end).then(|| blank_markers(lead, start, block))
+    }
+
+    /// Whether a place is after the symbols that close some code or frontmatter.
+    fn is_after_fence(&self, offset: usize) -> bool {
+        let block = self.blocks.get(self.block_at(offset));
+        block.is_some_and(|block| {
+            let is_end = offset == block.source.end && block.content.end < offset;
+            let fence = || self.fence(block);
+            let is_closed = block.kind == BlockKind::Properties
+                || fence().is_some_and(|fence| fence.close.is_some());
+            is_end && is_closed
         })
+    }
+
+    fn has_fence(&self, block: &Block) -> bool {
+        block.kind == BlockKind::Properties || self.fence(block).is_some()
     }
 
     /// Makes a change that takes back a new line.
@@ -2174,8 +2555,17 @@ impl Section {
                 )
             };
             let depth = |containers: &[Container]| containers.iter().filter(is_shown).count();
+            let (most, actual) = (depth(&piece.containers), depth(&block.containers));
+            // A blank line can be in a footnote without the indentation that text needs there.
+            let is_footnote =
+                |container: &Container| matches!(container.kind, ContainerKind::Footnote { .. });
+            let line = after.text.get(block.source.clone()).unwrap_or("");
+            let has_room = !piece.is_new
+                || !piece.containers.iter().any(is_footnote)
+                || line.ends_with([' ', '\t']);
             let is_in_place = !piece.is_new && !piece.is_moved
-                || depth(&piece.containers) == depth(&block.containers);
+                || actual == most && has_room
+                || piece.can_leave && actual < most;
             return is_joined || is_blank(block) && is_in_place;
         }
         // A paragraph with only raw HTML is a block of that in markdown, and shows the same.
@@ -2560,6 +2950,80 @@ fn character_beside(inline: &Inline, place: usize, is_before: bool) -> Option<Ra
         }));
     }
     range
+}
+
+/// What a new line starts with if the text that comes after it has the marker of a quote or list item
+/// itself, given what it would start with otherwise.
+fn lead_before_marker<'a>(
+    above: &'a str,
+    below: &str,
+    added: &'a str,
+    containers: &[Container],
+) -> Option<&'a str> {
+    if brings_quote(below, containers) {
+        let lead = added.get(markdown::line_start(added, added.len())..)?;
+        let quotes = containers.iter();
+        let quotes = quotes.filter(|own| own.kind == ContainerKind::Quote);
+        return lead.get(..markdown::after_quotes(lead, quotes.count()).checked_sub(1)?);
+    }
+    if !brings_item(below, containers) {
+        return None;
+    }
+    // It stays in line with the text before the cursor, and can have its own indentation already.
+    let own = above.get(markdown::line_start(above, above.len())..)?;
+    let marks = own.len() - own.trim_start_matches(is_mark).len();
+    let spaces = below.len() - below.trim_start().len();
+    let quotes = own.get(..marks)?.trim_end_matches([' ', '\t']).len();
+    own.get(..marks.saturating_sub(spaces).max(quotes))
+}
+
+fn is_item(container: &Container) -> bool {
+    matches!(container.kind, ContainerKind::Item { .. })
+}
+
+fn is_quote(container: &Container) -> bool {
+    container.kind == ContainerKind::Quote
+}
+
+/// Whether some text for a new line in a list item starts with the marker of another one, however far
+/// that's indented.
+fn brings_item(line: &str, containers: &[Container]) -> bool {
+    containers.last().is_some_and(is_item) && starts_with(line.trim_start(), is_item)
+}
+
+/// Whether some text for a new line in a quote starts with a quote's mark.
+fn brings_quote(line: &str, containers: &[Container]) -> bool {
+    containers.iter().any(is_quote) && starts_with(line, is_quote)
+}
+
+fn starts_with(line: &str, is_wanted: fn(&Container) -> bool) -> bool {
+    let section = Section::new(line.into());
+    let first = section.blocks.first();
+    let first = first.and_then(|first| first.containers.first());
+    first.is_some_and(is_wanted)
+}
+
+/// Whether a character can only be part of a quote's mark or of indentation at the start of a line.
+fn is_mark(character: char) -> bool {
+    character.is_whitespace() || character == '>'
+}
+
+/// The symbols before the text of a line, with spaces for the ones that only one line of a list item
+/// or footnote has.
+fn blank_markers(lead: &str, line_start: usize, block: &Block) -> String {
+    let mut containers = block.containers.iter().rev();
+    let label = containers.find(|container| container.kind != ContainerKind::Table);
+    let label = label.filter(|container| {
+        matches!(container.kind, ContainerKind::Footnote { .. })
+            && line_start <= container.source.start
+    });
+    // Below a footnote's label, the parser wants four spaces, whatever the label.
+    let width = label.map_or(usize::MAX, |label| label.source.start - line_start + 4);
+    let is_kept = |character: char| matches!(character, '>' | ' ' | '\t');
+    let blanked = lead
+        .chars()
+        .map(|character| if is_kept(character) { character } else { ' ' });
+    blanked.take(width).collect()
 }
 
 fn plain(range: Range<usize>, typed: Typed<'_>) -> Replacement {

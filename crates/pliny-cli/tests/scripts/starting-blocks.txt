@@ -1705,6 +1705,7 @@ Three
 One **two**
 
 ⟦⟧
+
 Three
 > edit.type "> "
 One **two**
@@ -1981,9 +1982,11 @@ The symbols of a heading typed in faded mode
 # One⟦⟧
 > edit.new_line
 # One
+
 ⟦⟧
 > edit.type "- two"
 # One
+
 - two⟦⟧
 ⟨script⟩
 Typing symbols in a draft from Windows
@@ -2147,7 +2150,7 @@ There are three jobs left:
 - order seeds
 
 > Rest is part of the work.
->
+
 ⟦⟧
 > edit.type "Then I wait for spring."
 # A garden in winter
@@ -2161,5 +2164,478 @@ There are three jobs left:
 - order seeds
 
 > Rest is part of the work.
->
+
 Then I wait for spring.⟦⟧
+⟨script⟩
+Writing a short post in faded mode with its symbols typed by hand
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "---"
+---⟦⟧
+> edit.new_line
+---
+⟦⟧
+> edit.type "title: A garden in winter"
+---
+title: A garden in winter⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+⟦⟧
+> edit.type "date: 2026-01-01"
+---
+title: A garden in winter
+date: 2026-01-01⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+⟦⟧
+> edit.type "---"
+---
+title: A garden in winter
+date: 2026-01-01
+---⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+⟦⟧
+> edit.type "# A garden in winter"
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+⟦⟧
+> edit.type "The garden is **quiet** now, and [the pond](pond.md) is frozen."
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+⟦⟧
+> edit.type "There are two jobs left:"
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+⟦⟧
+> edit.type "1. rake the leaves"
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2.⟨U+0020⟩⟦⟧
+> edit.type "order *seeds*"
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+3.⟨U+0020⟩⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+⟦⟧
+> edit.type "> Rest is part of the work."
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+>⟨U+0020⟩⟦⟧
+> edit.type "So is waiting."
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+>
+>⟨U+0020⟩⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+⟦⟧
+> edit.type "This counts the days:"
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:
+
+⟦⟧
+> edit.type "```sh"
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:
+
+```sh⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:
+
+```sh
+⟦⟧
+> edit.type "seq 90"
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:
+
+```sh
+seq 90⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:
+
+```sh
+seq 90
+⟦⟧
+> edit.type "```"
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:
+
+```sh
+seq 90
+```⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:
+
+```sh
+seq 90
+```
+
+⟦⟧
+> edit.type "Then it is spring."
+---
+title: A garden in winter
+date: 2026-01-01
+---
+
+# A garden in winter
+
+The garden is **quiet** now, and [the pond](pond.md) is frozen.
+
+There are two jobs left:
+
+1. rake the leaves
+2. order *seeds*
+
+> Rest is part of the work.
+>
+> So is waiting.
+
+This counts the days:
+
+```sh
+seq 90
+```
+
+Then it is spring.⟦⟧

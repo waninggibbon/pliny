@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context as _, Error, Result, anyhow, ensure};
 use pliny_doc::{
     BlockFormat, BlockKind, Command, Container, ContainerKind, Document, Formats, Outcome,
-    Position, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
+    Position, Run, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -36,11 +36,693 @@ pub fn run(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
 ) -> Result<Outcome> {
-    let (before, from) = (document.clone(), viewpoint.clone());
+    let (start, from) = (document.clone(), viewpoint.clone());
     let outcome = command.run(document, viewpoint)?;
-    let (before, after) = (Draft::new(&before, &from), Draft::new(document, viewpoint));
-    check(command, from.mode(), outcome, &before, &after)?;
+    let after = Draft::new(document, viewpoint);
+    let is_enter = match command {
+        Command::NewLine => true,
+        Command::Type(text) => matches!(text.as_str(), "\n" | "\r" | "\r\n"),
+        _ => false,
+    };
+    if is_enter && outcome == Outcome::Done && from.mode() == ViewMode::Faded {
+        check_faded_enter(start, from, &after)?;
+    } else {
+        let before = Draft::new(&start, &from);
+        check(command, from.mode(), outcome, &before, &after)?;
+    }
     Ok(outcome)
+}
+
+/// Enter in faded mode adds a line at the cursor and leaves the rest of the source as it is. Where
+/// hidden mode does that too, both do the same. At the end of a table's row and in unfinished
+/// frontmatter it adds just a line. It deletes what's selected first, as Backspace does in faded
+/// mode.
+fn check_faded_enter(
+    mut document: Document,
+    mut viewpoint: Viewpoint,
+    after: &Draft<'_>,
+) -> Result<()> {
+    let mut has_same_ending = true;
+    if !viewpoint.selection().is_cursor() {
+        let (start, from) = (document.clone(), viewpoint.clone());
+        let ending = start.line_ending(from.selection().start())?;
+        let outcome = Command::Backspace.run(&mut document, &mut viewpoint)?;
+        let (selected, deleted) = (Draft::new(&start, &from), Draft::new(&document, &viewpoint));
+        check(
+            &Command::Backspace,
+            ViewMode::Faded,
+            outcome,
+            &selected,
+            &deleted,
+        )?;
+        let cursor = viewpoint.selection().head;
+        let view = view(&deleted, cursor.section, ViewMode::Faded)?;
+        let (_, block) = block_at(&view, cursor.offset)?;
+        if nesting(block).contains(&ContainerKind::Table) {
+            return check_same_edit(&deleted, after);
+        }
+        // The selection can hold the only line endings.
+        has_same_ending = document.line_ending(cursor)? == ending;
+    }
+    if let Some(place) = after_spaces(&Draft::new(&document, &viewpoint))? {
+        viewpoint.select(&document, Selection::cursor(place));
+    }
+    let before = Draft::new(&document, &viewpoint);
+    let cursor = before.selection.head;
+    let faded = view(&before, cursor.section, ViewMode::Faded)?;
+    if has_line_below(&before)? {
+        ensure!(
+            adds_line(&before, after)?,
+            "Enter in a table or frontmatter in faded mode does more than add a line"
+        );
+        return Ok(());
+    }
+    check_source(&before, after)?;
+    let above = text(&before, cursor.section)?;
+    let above = Document::new([above.get(..cursor.offset).unwrap_or("")]);
+    let above = Draft {
+        document: &above,
+        selection: Selection::cursor(Position {
+            section: 0,
+            ..cursor
+        }),
+        is_on_line: false,
+    };
+    let is_before_symbols = is_before_symbols(&before)?;
+    let is_only_in_source =
+        is_only_in_source(&before)? || !is_before_symbols && is_only_in_source(&above)?;
+    if !is_only_in_source || is_before_symbols {
+        check_one_marker(&before, after)?;
+        check_blocks_beside(&before, after)?;
+    }
+    let mut hidden = document.clone();
+    for command in [Command::View(ViewMode::Hidden), Command::NewLine] {
+        let outcome = command.run(&mut hidden, &mut viewpoint)?;
+        ensure!(outcome == Outcome::Done, "hidden mode refuses Enter");
+    }
+    let hidden = Draft::new(&hidden, &viewpoint);
+    let block = block_at(&faded, cursor.offset)?.1;
+    let is_text = is_paragraph_or_heading(block);
+    // Hidden mode only adds a line ending where it finds no way to start a paragraph or item.
+    let marks = |draft| -> Result<(usize, String)> {
+        let source = text(draft, cursor.section)?;
+        Ok((source.matches('\n').count(), source.replace(is_mark, "")))
+    };
+    let ((line_count, old), (hidden_count, new)) = (marks(&before)?, marks(&hidden)?);
+    let is_stuck = is_text && hidden_count == line_count + 1 && old == new;
+    let is_source = block.kind == BlockKind::Source;
+    let can_compare = has_same_ending && !is_only_in_source && !is_source && !is_stuck;
+    let can_compare = can_compare
+        && check_source(&before, &hidden).is_ok()
+        && check_one_marker(&before, &hidden).is_ok();
+    let is_same = check_same_edit(&hidden, after);
+    if is_same.is_err() && !can_compare {
+        return check_line_start(&before, after);
+    }
+    is_same?;
+    if !nesting(block).contains(&ContainerKind::Table) {
+        check_left_quote(&before, after)?;
+    }
+    // In code Enter adds a line ending, and only the words have to stay.
+    let mode = if is_code(block) {
+        ViewMode::Faded
+    } else {
+        ViewMode::Hidden
+    };
+    check_edit(&Command::NewLine, mode, &before, after)?;
+    if is_text {
+        check_letter_after_enter(hidden.document, &viewpoint)?;
+    }
+    Ok(())
+}
+
+/// Enter adds nothing but a line at the cursor and what splits formatting there. Only the symbols of
+/// the empty line that it leaves a list or quote from can go, and blank lines beside the cursor.
+fn check_source(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let section = before.selection.head.section;
+    let (old, new) = (text(before, section)?, text(after, section)?);
+    let new = without_new_indentation(&old, &new, after.selection.head.offset);
+    let shorter = without_blank_line_below(&old, &new, after.selection.head.offset);
+    let is_kept = shorter.is_some_and(|new| check_added(before, after, &old, &new).is_ok());
+    if is_kept {
+        Ok(())
+    } else {
+        check_added(before, after, &old, &new)
+    }
+}
+
+fn check_added(before: &Draft<'_>, after: &Draft<'_>, old: &str, new: &str) -> Result<()> {
+    let Position { section, offset } = before.selection.head;
+    if old == new {
+        return Ok(());
+    }
+    let shared = |pairs: &mut dyn Iterator<Item = (char, char)>| -> usize {
+        let same = pairs.take_while(|(old, new)| old == new);
+        same.map(|(old, _)| old.len_utf8()).sum()
+    };
+    let above = shared(&mut old.chars().zip(new.chars()));
+    let below = old.len() - shared(&mut old.chars().rev().zip(new.chars().rev()));
+    let gone = old.get(above..below).unwrap_or("");
+    let added = new.get(above..(below + new.len()).saturating_sub(old.len()));
+    for symbols in ["\\", "&#", "```", "~~~"] {
+        ensure!(
+            !added.is_some_and(|added| added.contains(symbols)),
+            "Enter in faded mode adds {symbols}"
+        );
+    }
+    for mark in ["`", "~"] {
+        let lines = new.split(['\n', '\r']);
+        let longest = lines
+            .map(|line| {
+                let line =
+                    line.trim_start_matches(|character| "> \t-+*.)0123456789".contains(character));
+                line.len() - line.trim_start_matches(mark).len()
+            })
+            .max();
+        let fence = mark.repeat(longest.unwrap_or(0));
+        ensure!(
+            fence.len() < "```".len() || old.contains(&fence),
+            "Enter in faded mode adds {fence}"
+        );
+    }
+    // Text that's added between two equal ones can be on either side of them.
+    let start = if above < below {
+        above
+    } else {
+        offset.clamp(below, above)
+    };
+    let end = below.max(start);
+
+    let view = view(before, section, ViewMode::Faded)?;
+    let between = start.min(offset)..end.max(offset);
+    let mut runs = view.blocks().iter().flat_map(|block| &block.runs);
+    let is_text = |run: &Run| {
+        let shared = run.source.start.max(between.start)..run.source.end.min(between.end);
+        let text = old.get(shared).unwrap_or("");
+        run.kind != RunKind::Symbol && !text.trim().is_empty()
+    };
+    let quotes = |text: &str| text.matches('>').count();
+    let is_kept = gone.chars().all(is_mark) && quotes(gone) <= quotes(added.unwrap_or(""));
+    if is_kept && !runs.any(is_text) {
+        return Ok(());
+    }
+    let (_, block) = block_at(&view, offset)?;
+    let mut shown = block.runs.iter().filter(|run| run.kind != RunKind::Symbol);
+    let is_empty = shown.all(|run| old.get(run.source.clone()).unwrap_or("").trim().is_empty());
+    let around = |text: &str, offset: usize| -> [String; 2] {
+        let (above, below) = text.split_at_checked(offset).unwrap_or_default();
+        let above = above
+            .rsplit_once(['\n', '\r'])
+            .map_or("", |(above, _)| above);
+        let below = below
+            .split_once(['\n', '\r'])
+            .map_or("", |(_, below)| below);
+        let is_kept = |character: &char| !is_mark(*character);
+        [above, below].map(|text| text.chars().filter(is_kept).collect())
+    };
+    ensure!(
+        is_empty && around(old, offset) == around(new, after.selection.head.offset),
+        "Enter in faded mode changes more than the line at the cursor"
+    );
+    Ok(())
+}
+
+/// The text after Enter with the lines below the cursor's as they were, if they're only indented more
+/// or less. What's in an item goes along with it.
+fn without_new_indentation(old: &str, new: &str, offset: usize) -> String {
+    let (above, below) = new.split_at_checked(offset).unwrap_or_default();
+    let own = below.split_inclusive('\n').next().unwrap_or("");
+    let below = below.get(own.len()..).unwrap_or("");
+    let lines = || {
+        old.split_inclusive('\n')
+            .rev()
+            .zip(below.split_inclusive('\n').rev())
+    };
+    let lines = lines().take_while(|(old, new)| {
+        old.trim_start_matches(is_mark) == new.trim_start_matches(is_mark)
+    });
+    let (old_length, new_length) = lines.fold((0, 0), |(old_length, new_length), (old, new)| {
+        (old_length + old.len(), new_length + new.len())
+    });
+    let kept = below.get(..below.len() - new_length).unwrap_or("");
+    let old = old.get(old.len() - old_length..).unwrap_or("");
+    [above, own, kept, old].concat()
+}
+
+/// The text after Enter without the blank line that it adds below the line with the cursor, if it
+/// does.
+fn without_blank_line_below(old: &str, new: &str, offset: usize) -> Option<String> {
+    let below = new.get(offset..).unwrap_or("");
+    let mut lines = below.split_inclusive('\n');
+    let own = lines.next().map_or(0, str::len);
+    let blank = lines
+        .next()
+        .filter(|line| line.ends_with('\n') && line.chars().all(is_mark))?;
+    let rest = below.get(own + blank.len()..)?;
+    let above = new.get(..offset + own)?;
+    old.ends_with(rest).then(|| [above, rest].concat())
+}
+
+/// Whether a character is a quote's mark or a space, which is all that a blank line can have.
+fn is_mark(character: char) -> bool {
+    character.is_whitespace() || character == '>'
+}
+
+/// What's after the cursor starts a line, and the cursor goes along with it.
+fn check_line_start(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let letters = |draft: &Draft<'_>, has_symbols: bool| -> Result<[String; 2]> {
+        let Position { section, offset } = draft.selection.head;
+        let source = text(draft, section)?;
+        let start = source
+            .get(..offset)
+            .and_then(|above| above.rfind(['\n', '\r']));
+        let start = start.map_or(0, |line_break| line_break + 1);
+        let view = view(draft, section, ViewMode::Faded)?;
+        let runs = view.blocks().iter().flat_map(|block| &block.runs);
+        let runs: Vec<_> = runs.filter(|run| run.kind == RunKind::Symbol).collect();
+        let part = |part: Range<usize>| {
+            let letters = source.char_indices().filter(|(place, letter)| {
+                let is_symbol = || runs.iter().any(|run| run.source.contains(place));
+                let is_letter = part.contains(place) && letter.is_alphabetic();
+                is_letter && (has_symbols || !is_symbol())
+            });
+            letters.map(|(_, letter)| letter).collect()
+        };
+        Ok([part(start..offset), part(offset..source.len())])
+    };
+    let goes_along = |has_symbols| -> Result<bool> {
+        let [_, old] = letters(before, has_symbols)?;
+        let [_, new] = letters(after, has_symbols)?;
+        Ok(new.ends_with(&old))
+    };
+    let [above, _] = letters(after, false)?;
+    let is_start = above.is_empty() && (goes_along(true)? || goes_along(false)?);
+    ensure!(
+        is_start && !has_same_text(before.document, after.document),
+        "Enter in faded mode starts no line at the cursor"
+    );
+    Ok(())
+}
+
+/// The place that Enter in a list item goes by, if it's not the cursor. Spaces after the cursor stay
+/// on their line, because in front of the next item's text they would move what's nested in it.
+fn after_spaces(draft: &Draft<'_>) -> Result<Option<Position>> {
+    let Position { section, offset } = draft.selection.head;
+    let source = text(draft, section)?;
+    let view = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&view, offset)?;
+    let place = after_formats(block, offset);
+    let mut runs = block.runs.iter();
+    let text_start = runs.find(|run| run.kind != RunKind::Symbol);
+    let text_start = text_start.map_or(offset, |run| run.source.start);
+    let above = source.get(text_start..offset).unwrap_or("");
+    let rest = first_line(source.get(place..).unwrap_or(""));
+    let below = rest.trim_start_matches([' ', '\t']);
+    let spaces = rest.len() - below.len();
+    let is_in_item = matches!(nesting(block).last(), Some(ContainerKind::Item { .. }));
+    let is_between = !above.trim().is_empty() && !below.trim().is_empty() && spaces > 0;
+    let is_moved = is_paragraph_or_heading(block) && is_in_item && is_between;
+    let is_moved = is_moved && !starts_item(below)? && !is_only_in_source(draft)?;
+    Ok(is_moved.then_some(Position {
+        section,
+        offset: place + spaces,
+    }))
+}
+
+/// The place after the symbols that close formatting at the cursor.
+fn after_formats(block: &ViewBlock, offset: usize) -> usize {
+    block.runs.iter().fold(offset, |place, run| {
+        let before = block.runs.iter().rfind(|run| run.source.end <= place);
+        let ends_formats =
+            before.is_some_and(|before| before.formats != run.formats || before.link != run.link);
+        let is_closing = run.kind == RunKind::Symbol && run.source.start == place && ends_formats;
+        if is_closing { run.source.end } else { place }
+    })
+}
+
+/// What's after the cursor in a list item can have a marker of its own, and gets no other.
+fn check_one_marker(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let has_marks = |draft: &Draft<'_>| -> Result<bool> {
+        let Position { section, offset } = draft.selection.head;
+        let source = text(draft, section)?;
+        let above = source.get(..offset).unwrap_or("");
+        Ok(last_line(above).chars().all(is_mark))
+    };
+    ensure!(
+        !is_before_marker(before)? || has_marks(after)?,
+        "Enter in faded mode adds a marker before another one"
+    );
+    Ok(())
+}
+
+/// Whether the cursor is after a list item's marker, and what's after the cursor starts with another
+/// one.
+fn is_before_marker(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let source = text(draft, section)?;
+    let view = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&view, offset)?;
+    let place = after_formats(block, offset);
+    let (above, below) = source.split_at_checked(place).unwrap_or_default();
+    let is_in_item = matches!(nesting(block).last(), Some(ContainerKind::Item { .. }));
+    let is_in_item = is_in_item && is_paragraph_or_heading(block);
+    let mut runs = block.runs.iter();
+    let is_formatted = runs.any(|run| {
+        let is_inside = run.source.start <= place && place < run.source.end;
+        is_inside && run.formats != Formats::default()
+    });
+    Ok(
+        is_in_item
+            && !is_formatted
+            && !last_line(above).chars().all(is_mark)
+            && starts_item(below)?,
+    )
+}
+
+fn starts_item(rest: &str) -> Result<bool> {
+    let blocks = alone(first_line(rest).trim_start())?;
+    let first = blocks.first().and_then(|block| block.containers.first());
+    Ok(first.is_some_and(|first| matches!(first.kind, ContainerKind::Item { .. })))
+}
+
+/// The blocks above and below the cursor stay what they are and in what they're in, unless the
+/// cursor leaves a list or quote. If there's a marker or another block's symbols after the cursor,
+/// they can take in what's below, so that isn't compared.
+fn check_blocks_beside(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let Position { section, offset } = before.selection.head;
+    let old = view(before, section, ViewMode::Faded)?;
+    let new = view(after, section, ViewMode::Faded)?;
+    let (index, own) = block_at(&old, offset)?;
+    if own.kind == BlockKind::Source {
+        return Ok(());
+    }
+    let looks = |blocks: Option<&[ViewBlock]>| -> Vec<_> {
+        let is_empty = |block: &ViewBlock| is_paragraph_or_heading(block) && !has_text(block);
+        let blocks = blocks.unwrap_or(&[]).iter();
+        let blocks = blocks.filter(|block| block.kind != BlockKind::Blank && !is_empty(block));
+        let looks = blocks.map(|block| {
+            let mut containers = nesting(block);
+            for container in &mut containers {
+                // What's in a task that the cursor splits goes along with the new one.
+                if let ContainerKind::Item { done, .. } = container {
+                    *done = None;
+                }
+            }
+            (block.kind.clone(), containers)
+        });
+        looks.collect()
+    };
+    let source = text(before, section)?;
+    let place = after_formats(own, offset);
+    let rest = first_line(source.get(place..).unwrap_or(""));
+    let is_plain = alone(rest)?
+        .iter()
+        .all(|block| block.containers.is_empty() && is_paragraph_or_heading(block));
+    let is_end = rest.trim().is_empty() && own.source.end <= place + rest.len();
+    let is_before_symbols = is_before_symbols(before)? && !is_before_marker(before)?;
+    let below = if is_before_symbols {
+        index
+    } else if is_plain || is_end {
+        index + 1
+    } else {
+        old.blocks().len()
+    };
+    // Markdown makes a heading of text right above an empty bullet.
+    let is_underline = last_line(source.get(..offset).unwrap_or("")).trim() == "-";
+    let above = looks(old.blocks().get(..index).filter(|_| !is_underline));
+    let below = looks(old.blocks().get(below..));
+    let (_, line) = block_at(&new, after.selection.head.offset)?;
+    let is_leaving = !is_before_symbols && line.containers.len() < own.containers.len();
+    let new = looks(Some(new.blocks()));
+    let is_same = |(old, new): (&(BlockKind, Vec<_>), &(BlockKind, Vec<_>))| {
+        old.0 == new.0 && (is_leaving || old.1 == new.1)
+    };
+    ensure!(
+        above.len() + below.len() <= new.len()
+            && above.iter().zip(&new).all(is_same)
+            && below.iter().rev().zip(new.iter().rev()).all(is_same),
+        "Enter in faded mode changes a block away from the cursor"
+    );
+    Ok(())
+}
+
+/// Whether the cursor is right before the symbols of a block, past the marks of what it's in.
+fn is_before_symbols(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let source = text(draft, section)?;
+    let (above, below) = source.split_at_checked(offset).unwrap_or_default();
+    let line = last_line(above);
+    let faded = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&faded, offset)?;
+    let mut runs = block.runs.iter();
+    // Formatting and links are part of the text.
+    let text = runs.find(|run| {
+        run.kind != RunKind::Symbol || run.formats != Formats::default() || run.link.is_some()
+    });
+    let is_first = block.source.start + line.len() == offset
+        && text.is_none_or(|text| offset < text.source.start);
+    let is_empty = |block: &ViewBlock| !has_text(block) && !is_code(block);
+    let is_marker_done = line.ends_with([' ', '\t', '>']) && alone(line)?.iter().all(is_empty);
+    let line_start = offset - line.len();
+    let mut containers = block.containers.iter();
+    let is_in_line = line.chars().all(is_mark) && !block.containers.is_empty()
+        || containers.any(|own| (line_start..offset).contains(&own.source.start));
+    // A check box belongs to the marker before it.
+    let is_inside = below.starts_with(['[', ' ', '\t', '\n', '\r']);
+    Ok(is_first && is_in_line && is_marker_done && !below.is_empty() && !is_inside)
+}
+
+/// The blocks that a line would be by itself.
+fn alone(line: &str) -> Result<Vec<ViewBlock>> {
+    let view = View::new(&Document::new([line]), 0, ViewMode::Faded);
+    Ok(view.context("the section has no view")?.blocks().to_vec())
+}
+
+fn first_line(text: &str) -> &str {
+    text.split(['\n', '\r']).next().unwrap_or("")
+}
+
+fn last_line(text: &str) -> &str {
+    text.rsplit(['\n', '\r']).next().unwrap_or("")
+}
+
+fn has_text(block: &ViewBlock) -> bool {
+    block.runs.iter().any(|run| {
+        let text = block.text.get(run.screen.clone()).unwrap_or("");
+        run.kind != RunKind::Symbol && !text.trim().is_empty()
+    })
+}
+
+/// Leaving a quote takes its marks from the blank lines beside the cursor too.
+fn check_left_quote(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let quotes = |draft: &Draft<'_>, is_beside: bool| -> Result<usize> {
+        let Position { section, offset } = draft.selection.head;
+        let view = view(draft, section, ViewMode::Faded)?;
+        let (index, block) = block_at(&view, offset)?;
+        let beside = [index.checked_sub(1), Some(index + 1)];
+        let beside = beside.into_iter().flatten();
+        let beside = beside.filter_map(|index| view.blocks().get(index));
+        let blanks = beside.filter(|block| is_beside && block.kind == BlockKind::Blank);
+        Ok(blanks
+            .map(quote_count)
+            .max()
+            .unwrap_or_else(|| quote_count(block)))
+    };
+    let own = quotes(after, false)?;
+    ensure!(
+        own >= quotes(before, false)? || quotes(after, true)? <= own,
+        "Enter leaves a quote mark beside the line that it takes out of the quote"
+    );
+    Ok(())
+}
+
+/// A letter typed on the empty line that Enter leaves gives the same blocks in both modes. In a list
+/// item it can join the text right below in faded mode, because markdown has no way to keep an empty
+/// item apart from that. Where Enter could only add a line ending, there's no paragraph to look at.
+fn check_letter_after_enter(hidden: &Document, viewpoint: &Viewpoint) -> Result<()> {
+    let Position { section, offset } = viewpoint.selection().head;
+    let lines = view(&Draft::new(hidden, viewpoint), section, ViewMode::Faded)?;
+    let (index, line) = block_at(&lines, offset)?;
+    let above = index
+        .checked_sub(1)
+        .and_then(|above| lines.blocks().get(above));
+    let is_apart = above.is_none_or(|above| above.kind == BlockKind::Blank);
+    let is_item = matches!(nesting(line).last(), Some(ContainerKind::Item { .. }));
+    if line.kind != BlockKind::Blank || is_item || !is_apart {
+        return Ok(());
+    }
+    let type_letter = |mode| -> Result<_> {
+        let (mut document, mut viewpoint) = (hidden.clone(), viewpoint.clone());
+        for command in [Command::View(mode), Command::Type("x".into())] {
+            let outcome = command.run(&mut document, &mut viewpoint)?;
+            ensure!(
+                outcome == Outcome::Done,
+                "a letter typed after Enter is refused"
+            );
+        }
+        let view = view(
+            &Draft::new(&document, &viewpoint),
+            section,
+            ViewMode::Hidden,
+        )?;
+        let blocks = view.blocks().iter();
+        let blocks = blocks.filter(|block| block.kind != BlockKind::Blank);
+        let blocks = blocks.map(|block| {
+            let words: String = block
+                .text
+                .chars()
+                .filter(|letter| letter.is_alphanumeric())
+                .collect();
+            (block.kind.clone(), nesting(block), words)
+        });
+        Ok(blocks.collect::<Vec<_>>())
+    };
+    ensure!(
+        type_letter(ViewMode::Hidden)? == type_letter(ViewMode::Faded)?,
+        "a letter typed after Enter in faded mode gives other blocks than in hidden mode"
+    );
+    Ok(())
+}
+
+/// Whether the cursor is where Enter in faded mode adds just a line: at the end of what is or could
+/// be a row of a table, or in frontmatter that nothing closes yet.
+fn has_line_below(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let source = text(draft, section)?;
+    let (above, below) = source
+        .split_at_checked(offset)
+        .context("the cursor is inside a character")?;
+    let start = above
+        .rfind(['\n', '\r'])
+        .map_or(0, |line_break| line_break + 1);
+    let line = above.get(start..).unwrap_or("");
+    let is_end = below.is_empty() || below.starts_with(['\n', '\r']);
+    let first = line.find('|');
+
+    let view = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&view, start)?;
+    let is_in_table = nesting(block).contains(&ContainerKind::Table);
+    let is_text = block.kind == BlockKind::Paragraph;
+    let is_lead = |first: usize| {
+        let mut runs = view.blocks().iter().flat_map(|block| &block.runs);
+        let is_shown = |run: &Run| {
+            let is_before = start < run.source.end && run.source.start < start + first;
+            is_before && run.kind != RunKind::Symbol
+        };
+        let lead = line.get(..first).unwrap_or("");
+        lead.trim().is_empty() || lead.ends_with([' ', '\t', '>']) && !runs.any(is_shown)
+    };
+    let is_row = is_end && (is_in_table || is_text && first.is_some_and(is_lead));
+
+    let is_closed = View::new(&Document::new([above]), 0, ViewMode::Faded)
+        .context("the section has no view")?
+        .blocks()
+        .first()
+        .is_some_and(|block| block.kind == BlockKind::Properties);
+    let lines = above.replace("\r\n", "\n");
+    let mut lines = lines.split(['\n', '\r']);
+    let is_open = lines.next().is_some_and(|first| first.trim_end() == "---")
+        && lines.all(|line| !line.trim().is_empty())
+        && offset >= "---".len();
+    Ok(is_row || is_open && !is_closed)
+}
+
+/// Whether an edit only adds a line ending at the cursor, and the quote marks and indentation that
+/// keep the new line in the same quotes and list items.
+fn adds_line(before: &Draft<'_>, after: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = before.selection.head;
+    let (old, new) = (text(before, section)?, text(after, section)?);
+    let ending = before.document.line_ending(before.selection.head)?;
+    let added = old.split_at_checked(offset).and_then(|(above, below)| {
+        let added = new.strip_prefix(above)?.strip_suffix(below)?;
+        added.strip_prefix(ending)
+    });
+    let is_symbol = |character: char| matches!(character, '>' | ' ' | '\t');
+    let view = view(before, section, ViewMode::Faded)?;
+    let mut containers = nesting(block_at(&view, offset)?.1);
+    containers.retain(|container| *container != ContainerKind::Table);
+    let quotes = containers.iter();
+    let quotes = quotes.filter(|container| **container == ContainerKind::Quote);
+    let quotes = quotes.count();
+    let is_indented = containers
+        .last()
+        .is_some_and(|last| *last != ContainerKind::Quote);
+    let own = old.get(..offset).unwrap_or("");
+    let own = own.rsplit(['\n', '\r']).next().unwrap_or("");
+    let lead = own.len() - own.trim_start_matches(is_symbol).len();
+    let (lead, row) = own.split_at_checked(lead).unwrap_or_default();
+    let is_frontmatter = old.starts_with("---");
+    let is_inside = |added: &str| {
+        let indentation = added.rsplit('>').next().unwrap_or("");
+        added.matches('>').count() == quotes
+            && (!is_indented || indentation.len() > 1 || indentation == "\t")
+    };
+    let cursor = Position {
+        section,
+        offset: new.len().saturating_sub(old.len().saturating_sub(offset)),
+    };
+    // A row can be in a quote without the quote's mark.
+    let is_like_row = |added: &str| {
+        let is_bare = added.is_empty() && !is_indented && !lead.contains('>');
+        row.starts_with('|') && (added == lead || is_bare)
+    };
+    let is_line =
+        |added: &str| is_inside(added) || is_like_row(added) || is_frontmatter && added.is_empty();
+    Ok(
+        added.is_some_and(|added| added.chars().all(is_symbol) && is_line(added))
+            && after.selection == Selection::cursor(cursor),
+    )
+}
+
+fn check_same_edit(wanted: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    ensure!(
+        has_same_text(wanted.document, after.document) && wanted.selection == after.selection,
+        "Enter in faded mode does something else than in hidden mode"
+    );
+    Ok(())
+}
+
+/// Whether the cursor is where hidden mode has no place for it: inside some symbols, an image or a
+/// character code, on the line under a table's headings, or beside the symbols around some code or
+/// frontmatter.
+fn is_only_in_source(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let (hidden, faded) = (
+        view(draft, section, ViewMode::Hidden)?,
+        view(draft, section, ViewMode::Faded)?,
+    );
+    let source = text(draft, section)?;
+    let above = source.get(..offset).unwrap_or("");
+    let line = last_line(above);
+    let has_marker = line.contains(|character| !matches!(character, ' ' | '\t' | '>'));
+    // More spaces after a marker's own aren't inside it.
+    let is_after_marker = has_marker && line.ends_with(' ');
+    let is_inside = |run: &Run| {
+        let rest = source.get(offset..run.source.end).unwrap_or("");
+        run.source.start < offset
+            && !rest.is_empty()
+            && !(is_after_marker && rest.trim().is_empty())
+    };
+    let is_replaced = |run: &Run| run.screen.len() != run.source.len();
+    let mut shown = hidden.blocks().iter().flat_map(|block| &block.runs);
+    let mut runs = faded.blocks().iter().flat_map(|block| &block.runs);
+    let is_in_symbols = runs.any(|run| run.kind == RunKind::Symbol && is_inside(run))
+        || shown.any(|run| is_replaced(run) && is_inside(run));
+
+    let (_, block) = block_at(&faded, offset)?;
+    let has_fence = matches!(block.kind, BlockKind::Code { .. } | BlockKind::Properties);
+    let is_fence = |run: &Run| {
+        let text = block.text.get(run.screen.clone()).unwrap_or("");
+        run.kind == RunKind::Symbol && !text.trim().is_empty()
+    };
+    let is_beside = |run: Option<&Run>, place: usize| run.is_some_and(is_fence) && offset == place;
+    if is_paragraph_or_heading(block) && has_text(block) && is_before_symbols(draft)? {
+        return Ok(false);
+    }
+    let is_beside_fence = has_fence
+        && (is_beside(block.runs.first(), block.source.start)
+            || is_beside(block.runs.last(), block.source.end));
+    Ok(is_in_symbols || is_beside_fence || block.kind == BlockKind::TableRule)
 }
 
 /// Looks for lost words, symbols that nobody typed, a misplaced cursor, and blocks and links away
@@ -701,9 +1383,15 @@ impl Edit<'_> {
         let mut selected = self.selected.clone();
         let mut after = source_letters(&self.after);
         if !self.is_deletion() && self.typed.trim().is_empty() {
+            let is_symbol = |part: &str| {
+                let part = part.trim_start_matches('>');
+                let number = part.strip_suffix(['.', ')']).unwrap_or("");
+                let is_number = number.bytes().all(|byte| byte.is_ascii_digit());
+                matches!(part, "" | "-" | "*" | "+" | "[" | "]" | "[x]" | "[X]")
+                    || !number.is_empty() && is_number
+            };
             let is_marker = |text: Option<&str>| {
-                let is_word = |character: char| character.is_alphabetic() && character != 'x';
-                text.is_some_and(|text| !text.contains(is_word))
+                text.is_some_and(|text| text.split_whitespace().all(is_symbol))
             };
             let added = start..self.cursor;
             if is_marker(self.after.get(added.clone())) {
@@ -794,7 +1482,7 @@ impl Edit<'_> {
 
         let is_raw =
             |block: &ViewBlock| matches!(block.kind, BlockKind::Source | BlockKind::Properties);
-        let was_text = matches!(first.kind, BlockKind::Paragraph | BlockKind::Heading(_));
+        let was_text = is_paragraph_or_heading(first);
         let has_words = !first.text.trim().is_empty();
         let is_plain = self.is_letter() && !is_raw(first) && has_words;
 
@@ -1097,6 +1785,10 @@ fn is_beside_text(block: &ViewBlock, offset: usize) -> bool {
         })
 }
 
+fn is_paragraph_or_heading(block: &ViewBlock) -> bool {
+    matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_))
+}
+
 fn is_code(block: &ViewBlock) -> bool {
     matches!(block.kind, BlockKind::Code { .. })
 }
@@ -1239,6 +1931,144 @@ mod tests {
             "**one⟦⟧** two\n> edit.backspace\n**on⟦⟧** two",
         ];
         check_all(ViewMode::Faded, &scripts, None);
+    }
+
+    fn check_enter(script: &str) -> Result<()> {
+        with_script(script, |_, before, after| {
+            let viewpoint = Viewpoint::new(before.document, before.selection, ViewMode::Faded);
+            check_faded_enter(before.document.clone(), viewpoint, after)
+        })
+    }
+
+    #[test]
+    fn it_accepts_enter_in_faded_mode_that_does_the_same_as_in_hidden_mode() {
+        for script in [
+            "- one⟦⟧\n> edit.new_line\n- one\n- ⟦⟧",
+            "2. ⟦⟧\n> edit.new_line\n⟦⟧",
+            "**on⟦⟧e**\n> edit.new_line\n**on**\n\n⟦⟧**e**",
+            "on⟦e\n\ntw⟧o\n> edit.new_line\non\n\n⟦⟧o",
+            "*⟦⟧*one**\n> edit.new_line\n*\n⟦⟧*one**",
+            "> | a |⟦⟧\n> edit.new_line\n> | a |\n> ⟦⟧",
+            "---\ntitle: One⟦⟧\n> edit.new_line\n---\ntitle: One\n⟦⟧",
+            "one⟦⟧## two\n> edit.new_line\none\n\n⟦⟧## two",
+            "one⟦⟧\n1986. two\n> edit.new_line\none\n\n⟦⟧\n\n1986. two",
+            "- one\n- two⟦⟧- three\n> edit.new_line\n- one\n- two\n⟦⟧- three",
+            "one _tw⟦⟧o_\n> edit.new_line\none _tw_\n\n⟦⟧_o_",
+        ] {
+            let result = check_enter(script).map_err(|error| error.to_string());
+            assert_eq!(result, Ok(()), "{script}");
+        }
+    }
+
+    #[test]
+    fn it_notices_enter_in_faded_mode_that_does_something_else_than_in_hidden_mode() {
+        for script in [
+            "on⟦⟧e\n> edit.new_line\non\n⟦⟧e",
+            "- one\n- ⟦⟧\n> edit.new_line\n- one\n⟦⟧",
+            "> one⟦⟧\n> edit.new_line\n> one\n> ⟦⟧",
+            "> one\n>\n> ⟦⟧\n> edit.new_line\n> one\n>\n⟦⟧",
+            "one\n\n⟦⟧two\n> edit.new_line\none\n\n⟦⟧\n\ntwo",
+            "on⟦e tw⟧o\n> edit.new_line\non\n⟦⟧o",
+            "one\n\n---⟦⟧\n> edit.new_line\none\n\n---\n⟦⟧",
+            "---\n\none⟦⟧\n> edit.new_line\n---\n\none\n⟦⟧",
+            "| a ⟦⟧|\n> edit.new_line\n| a \n⟦⟧|",
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            assert!(error.contains("than in hidden mode"), "{script}\n{error}");
+        }
+    }
+
+    #[test]
+    fn it_notices_enter_in_faded_mode_that_changes_the_source_or_starts_no_line() {
+        for (script, expected) in [
+            ("one⟦⟧## two\n> edit.new_line\none\n\n⟦⟧\\## two", "adds \\"),
+            (
+                "one⟦⟧~~~\ntwo\n> edit.new_line\none\n\n⟦⟧~~~~\ntwo",
+                "adds ~~~~",
+            ),
+            (
+                "one _tw⟦⟧o_\n> edit.new_line\none *tw*\n\n⟦⟧*o*",
+                "changes more",
+            ),
+            (
+                "one\n\ntwo⟦⟧## three\n> edit.new_line\none\n\n\ntwo\n\n⟦⟧## three",
+                "changes more",
+            ),
+            (
+                "one⟦⟧## two\n> edit.new_line\none⟦⟧## two",
+                "starts no line",
+            ),
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            assert!(error.contains(expected), "{script}\n{error}");
+        }
+    }
+
+    #[test]
+    fn it_notices_enter_in_faded_mode_that_takes_a_block_out_of_what_it_is_in() {
+        for script in [
+            "- pack⟦⟧ bags\n  - socks\n> edit.new_line\n- pack\n- ⟦⟧ bags\n  - socks",
+            "- one\n  ⟦⟧- two\n> edit.new_line\n- one\n  \n⟦⟧- two",
+            "> one\n>\n> ⟦⟧## two\n> edit.new_line\n> one\n>\n> \n⟦⟧## two",
+            "- one\n\n  ⟦⟧```\n> edit.new_line\n- one\n\n  \n⟦⟧```",
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            let expected = "changes a block away from the cursor";
+            assert!(error.contains(expected), "{script}\n{error}");
+        }
+    }
+
+    #[test]
+    fn it_notices_enter_in_faded_mode_that_adds_a_second_marker() {
+        for script in [
+            "- [ ] a⟦⟧- [ ] b\n> edit.new_line\n- [ ] a\n- [ ] ⟦⟧- [ ] b",
+            "- a\n    - b⟦⟧    - c\n> edit.new_line\n- a\n    - b\n    - ⟦⟧    - c",
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            assert!(error.contains("adds a marker before"), "{script}\n{error}");
+        }
+    }
+
+    #[test]
+    fn it_notices_a_quote_mark_beside_the_line_that_leaves_the_quote() {
+        let script = "> one\n>\n> ⟦⟧\n> edit.new_line\n> one\n>\n⟦⟧";
+        let result = with_script(script, |_, before, after| check_left_quote(before, after));
+        let error = result.expect_err(script).to_string();
+        assert!(error.contains("a quote mark beside"), "{error}");
+    }
+
+    #[test]
+    fn it_notices_enter_in_a_table_or_frontmatter_in_faded_mode_that_starts_a_paragraph() {
+        for script in [
+            "1. | a |⟦⟧\n> edit.new_line\n1. | a |\n⟦⟧",
+            "> | a |⟦⟧\n> | - |\n> edit.new_line\n> | a |\n⟦⟧\n> | - |",
+            "- | a |\n  | - |\n  | b |⟦⟧\n> edit.new_line\n- | a |\n  | - |\n  | b |\n⟦⟧",
+            "| a |⟦⟧\n> edit.new_line\n| a |\n\n⟦⟧",
+            "| a |⟦⟧\n| - |\n> edit.new_line\n| a⟦⟧ |\n| - |",
+            "- | a |⟦⟧\n> edit.new_line\n- | a |\n- ⟦⟧",
+            "---⟦⟧\n> edit.new_line\n---\n\n⟦⟧",
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            assert!(
+                error.contains("does more than add a line"),
+                "{script}\n{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn it_notices_a_letter_after_enter_that_joins_the_text_below_in_faded_mode() {
+        for script in [
+            "one⟦⟧\ntwo\n> edit.new_line\none\n\n⟦⟧\ntwo",
+            "[^1]: one⟦⟧\n\n    two\n> edit.new_line\n[^1]: one\n\n⟦⟧\n\n    two",
+        ] {
+            let result = with_script(script, |_, _, after| {
+                let viewpoint = Viewpoint::new(after.document, after.selection, ViewMode::Hidden);
+                check_letter_after_enter(after.document, &viewpoint)
+            });
+            let error = result.expect_err(script).to_string();
+            assert!(error.contains("other blocks"), "{script}\n{error}");
+        }
     }
 
     #[test]

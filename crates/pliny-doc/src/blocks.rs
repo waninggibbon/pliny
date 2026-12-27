@@ -931,9 +931,22 @@ impl Section {
         };
         let mut outside = block.containers.clone();
         let leaves = is_start && is_end && outside.last().is_some_and(is_alone);
-        if leaves {
-            outside.pop();
-        }
+        let left = if leaves { outside.pop() } else { None };
+        // The line keeps the label of a footnote that starts on it.
+        let has_label = leaves
+            && outside.last().is_some_and(|last| {
+                matches!(last.kind, ContainerKind::Footnote { .. }) && self.starts_at(index, last)
+            });
+        let left_quote = left.filter(|left| left.kind == ContainerKind::Quote);
+        // The blank lines beside the cursor would keep the quote's symbols.
+        let is_left_blank = |block: &&Block| {
+            let is_inside = |quote| block.containers.contains(quote);
+            block.kind == BlockKind::Blank && left_quote.as_ref().is_some_and(is_inside)
+        };
+        let blanks_above = self.blocks.get(..index)?.iter().rev();
+        let blanks_above = blanks_above.take_while(is_left_blank).count();
+        let blanks_below = self.blocks.get(index + 1..)?.iter();
+        let blanks_below = blanks_below.take_while(is_left_blank).count();
         let old_item = outside.last().cloned();
         let old_item = old_item.filter(|last| matches!(last.kind, ContainerKind::Item { .. }));
         let mut containers = outside.clone();
@@ -959,10 +972,13 @@ impl Section {
             containers: outside,
             before: None,
             after: None,
+            is_moved: left_quote.is_some(),
+            can_leave: left_quote.is_some(),
             ..own.clone()
         };
         let empty = Piece {
             is_new: true,
+            can_leave: false,
             ..blank.clone()
         };
         // Something has to follow the marker of an item.
@@ -985,6 +1001,9 @@ impl Section {
         }
         let mut pieces = Vec::new();
         let mut converted = Vec::new();
+        if old_item.is_none() {
+            pieces.extend(iter::repeat_n(blank.clone(), blanks_above));
+        }
         if !is_start {
             pieces.push(own.clone());
             let line_break = head.iter().rposition(Atom::is_break);
@@ -1002,7 +1021,7 @@ impl Section {
             pieces.push(empty.clone());
         }
         let is_apart = if leaves {
-            !is_under_text
+            !is_under_text || has_label
         } else {
             is_blank_line
         };
@@ -1018,7 +1037,7 @@ impl Section {
         };
         let line_break = tail.iter().position(Atom::is_break);
         let first = line_break.filter(|first| is_blank(part(tail, 0..*first)));
-        if old_item.is_none() && (is_end || first.is_some()) {
+        if old_item.is_none() && !has_label && (is_end || first.is_some()) {
             pieces.push(empty);
         } else if is_start && !is_end {
             // A later paragraph of an item has no marker of its own to keep.
@@ -1031,19 +1050,26 @@ impl Section {
         } else {
             pieces.push(text.clone());
         }
-        pieces.extend(first.map(|first| {
-            let is_empty = is_blank(part(tail, first + 1..tail.len()));
-            if is_empty { blank.clone() } else { text }
-        }));
-        let has_blank_below = old_item.is_none() && is_end && is_filled(Some(index + 1));
-        pieces.extend(has_blank_below.then_some(blank));
+        let lines_below = first.map(|first| part(tail, first + 1..tail.len()));
+        let has_text_below = lines_below.is_some_and(|lines| !is_blank(lines));
+        // A blank line would end an empty item, so the text below stays right under that.
+        let is_split_below = has_text_below && old_item.is_none();
+        pieces.extend(is_split_below.then(|| blank.clone()));
+        pieces.extend(first.map(|_| if has_text_below { text } else { blank.clone() }));
+        let new_below = usize::from(is_end && is_filled(Some(index + 1)));
+        let new_below = if old_item.is_none() {
+            blanks_below + new_below
+        } else {
+            0
+        };
+        pieces.extend(iter::repeat_n(blank, new_below));
 
         // The indentation of what's below could put it in the list item above.
         let indented = below.filter(|below| {
             let line = self.text.get(below.source.start..).unwrap_or("");
             leaves && old_item.is_none() && line.starts_with([' ', '\t'])
         });
-        let mut region = index..index + 1;
+        let mut region = index - blanks_above..index + 1;
         if let Some(item) = &old_item {
             let rest = self.blocks.iter().enumerate().skip(index + 1);
             // Whether a blank line below is in the item depends on the text in it.
@@ -1082,7 +1108,9 @@ impl Section {
         } else {
             0
         };
-        for index in region.clone().skip(1 + gone) {
+        let gone = gone.max(blanks_below);
+        region.end = region.end.max(index + 1 + gone);
+        for index in index + 1 + gone..region.end {
             let block = self.blocks.get(index)?;
             let mut piece = Piece {
                 is_moved: true,
@@ -1098,6 +1126,7 @@ impl Section {
 
         let draft = self.inline(&region)?;
         let mut wanted = draft.clone();
+        let atoms_above = draft.index_at(narrow.source.start);
         converted.extend(first.map(|first| place + first));
         for line_break in converted {
             end_block(&mut wanted, line_break);
@@ -1114,7 +1143,7 @@ impl Section {
             )
         };
         let is_block_break = |atom: &Atom| atom.kind == AtomKind::BlockBreak;
-        let mut breaks_below = (narrow.atoms.len()..draft.atoms.len())
+        let mut breaks_below = (atoms_above + narrow.atoms.len()..draft.atoms.len())
             .filter(|index| draft.atoms.get(*index).is_some_and(is_block_break));
         let end = breaks_below.nth(gone).unwrap_or(draft.atoms.len());
         let removed = match (leaves || old_item.is_some() && is_blank_line, is_end) {
@@ -1127,7 +1156,8 @@ impl Section {
         if is_end && !leaves {
             added.extend(tail.iter().cloned());
         }
-        added.extend(has_blank_below.then(line_break));
+        let new_below = new_below + usize::from(is_split_below);
+        added.extend((0..new_below).map(|_| line_break()));
         let added_atoms = removed.start..removed.start + added.len();
         wanted.replace(removed.clone(), added);
         wanted.end_code_at_breaks(&added_atoms);
@@ -1959,7 +1989,7 @@ impl Section {
         }
         let has_spaces = piece.is_blank() && layout.atoms_of(index).next().is_some();
         if piece.is_blank() && (piece.is_new || has_spaces && is_plain) {
-            return self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
+            return self.indentation(&piece.containers);
         }
         if let Some(own) = own.filter(|_| !is_plain) {
             return own.into();
@@ -2237,9 +2267,12 @@ impl Section {
 
     /// A blank line needs the symbols of the quotes it's in, but no indentation at its end.
     pub fn blank_line(&self, containers: &[Container]) -> String {
+        self.indentation(containers).trim_end().into()
+    }
+
+    /// What a later line in some containers starts with.
+    pub fn indentation(&self, containers: &[Container]) -> String {
         self.prefix(containers, |_| Marker::Old, Symbols::Plain)
-            .trim_end()
-            .into()
     }
 
     /// What a line in some containers starts with.

@@ -1365,6 +1365,7 @@ Two.
 One.
 
 ⟦⟧
+
 Two.
 > edit.type "Mid."
 One.

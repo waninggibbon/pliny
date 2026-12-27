@@ -104,3 +104,239 @@ In code in a quote without a space after its `>`, Enter before a space takes out
 >```
 >a
 >⟦⟧ b
+⟨script⟩
+Enter in an item, below inline code that starts with a line break, only splits the line. A symbol that's left alone there becomes an item. The text should start another item.
+
+- `
+a`
+*⟦⟧a
+> edit.new_line
+- `
+a`
+*
+⟦⟧a
+⟨script⟩
+Enter in an item, in the text after inline code that starts with a line break, only splits the line too. The text should start another item.
+
+- `
+`a⟦⟧*
+> edit.new_line
+- `
+`a
+⟦⟧*
+⟨script⟩
+Enter in faded mode, in a bullet with more spaces after its marker than the code below is indented, puts that code in the new bullet. It should stay outside.
+
+-  a⟦⟧a
+  ```
+ a
+> view.faded
+-  a⟦⟧a
+  ```
+ a
+> edit.new_line
+-  a
+- ⟦⟧a
+  ```
+ a
+⟨script⟩
+Enter in faded mode, in a step with more spaces after its marker than the code below is indented, puts that code in the new step. It should stay outside.
+
+1.  a⟦⟧a
+   ```
+ a
+> view.faded
+1.  a⟦⟧a
+   ```
+ a
+> edit.new_line
+1.  a
+2. ⟦⟧a
+   ```
+ a
+⟨script⟩
+Enter in faded mode before a tag that starts a line of an item, above code, makes raw HTML of the tag and takes it out of the item. It should start another item.
+
+- a
+⟦⟧<a>
+  ```
+> view.faded
+- a
+⟦⟧<a>
+  ```
+> test.select
+- a
+⟦⟧<a>
+  ```
+> edit.new_line
+- a
+
+⟦⟧<a>
+  ```
+⟨script⟩
+Enter in faded mode in a link that starts with a line break, where the text is also the link's label, adds one blank line above. It should add two at the start of a draft.
+
+[
+⟦⟧aaa]
+
+[aaa]:a
+> view.faded
+[
+⟦⟧aaa]
+
+[aaa]:a
+> edit.new_line
+
+⟦⟧[
+aaa]
+
+[aaa]:a
+⟨script⟩
+A letter typed in faded mode in a table's headings, if that line of a quote has no `>` and the one below does, makes a table of the lines. They should stay a paragraph.
+
+>|
+|⟦⟧
+>|-
+> view.faded
+>|
+|⟦⟧
+>|-
+> edit.type "x"
+>|
+|x⟦⟧
+>|-
+⟨script⟩
+Enter in faded mode, before a line of an item's text that isn't indented, puts it below the item. The empty nested item under it becomes text. It should stay an item.
+
+- a
+⟦⟧a
+  -
+    a
+> view.faded
+- a
+⟦⟧a
+  -
+    a
+> test.select
+- a
+⟦⟧a
+  -
+    a
+> edit.new_line
+- a
+
+⟦⟧a
+  -
+    a
+⟨script⟩
+Enter in faded mode, right after a dash that starts a line of an item's text, takes the nested item below out of its item. It should stay nested.
+
+-   a
+-⟦⟧.
+    - a
+> view.faded
+-   a
+-⟦⟧.
+    - a
+> test.select
+-   a
+-⟦⟧.
+    - a
+> edit.new_line
+-   a
+-
+
+    ⟦⟧.
+    - a
+⟨script⟩
+Enter in faded mode, right before code in a bullet with nothing after its marker, takes the code out of the bullet. It should stay inside.
+
+-
+  ⟦⟧```
+> view.faded
+-
+  ⟦⟧```
+> edit.new_line
+-
+ ⟨U+0020⟩
+  ⟦⟧```
+⟨script⟩
+Enter in faded mode, with nothing selected before, in front of a line of an item's text that isn't indented, puts it below the item. The empty nested item under it becomes text. It should stay an item.
+
+- a
+⟦⟧a
+  -
+    a
+> view.faded
+- a
+⟦⟧a
+  -
+    a
+> edit.new_line
+- a
+
+⟦⟧a
+  -
+    a
+⟨script⟩
+Enter in faded mode, in an item with an empty quote and more text below it, takes both out of the item. They should go along with the new item.
+
+- a⟦⟧
+
+  >
+  a
+> view.faded
+- a⟦⟧
+
+  >
+  a
+> edit.new_line
+- a
+-⟨U+0020⟩⟦⟧
+
+  >
+  a
+⟨script⟩
+Enter in faded mode, right before a scene break in a bullet with nothing after its marker, takes it out of the bullet. It should stay inside.
+
+-
+  ⟦⟧---
+> view.faded
+-
+  ⟦⟧---
+> edit.new_line
+-
+ ⟨U+0020⟩
+  ⟦⟧---
+⟨script⟩
+Enter in faded mode, right before code in a step with nothing after its marker, takes the code out of the step. It should stay inside.
+
+2.
+   ⟦⟧```
+> view.faded
+2.
+   ⟦⟧```
+> edit.new_line
+2.
+  ⟨U+0020⟩
+   ⟦⟧```
+⟨script⟩
+Enter in faded mode, between a dash and a letter that start a line of an item's text, takes the nested item below out of its item. It should stay nested.
+
+-   a
+-⟦⟧a
+    - a
+> view.faded
+-   a
+-⟦⟧a
+    - a
+> test.select
+-   a
+-⟦⟧a
+    - a
+> edit.new_line
+-   a
+-
+
+    ⟦⟧a
+    - a
