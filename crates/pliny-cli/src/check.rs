@@ -3167,9 +3167,13 @@ impl Paste<'_> {
             [above.unwrap_or_default(), below.unwrap_or_default()].concat()
         };
         // In faded mode, symbols in the paste can go with ones in the draft that are text.
-        let pasted_symbols = ['*', '_', '`', '[', ']', '<', '~', '\\', '!'];
-        let has_symbols = self.pasted.contains(pasted_symbols)
-            || has_loose_symbols(self.before, self.before.selection.head)?;
+        let is_shown = |view: &View| {
+            let mut blocks = view.blocks().iter();
+            blocks
+                .any(|block| !is_code(block) && block.text.contains(['*', '_', '~', '`', '[', ']']))
+        };
+        let has_symbols =
+            is_shown(self.alone) || has_loose_symbols(self.before, self.before.selection.head)?;
         if is_exact || !has_symbols {
             let (old, new) = (own(&old), own(&new));
             // The symbols beside the cursor can have another meaning once they're beside a letter, or
@@ -3187,7 +3191,7 @@ impl Paste<'_> {
                 "the formatting or links of the draft changed: {change:?}"
             );
         }
-        let Some(pasted) = pasted.filter(|_| is_exact) else {
+        let Some(pasted) = pasted.filter(|_| is_exact || !has_symbols) else {
             return Ok(());
         };
         for (own, new) in iter::zip(looks(pasted), new.iter().skip(head)) {
@@ -3325,7 +3329,10 @@ impl Paste<'_> {
             return Ok(());
         }
         let count = |letters: &[Letter]| words(letters.to_vec()).len();
-        self.check_looks([count(head), count(tail)], *view, is_exact)?;
+        // Text in code and frontmatter has no formatting.
+        let is_formatted = !is_code(block) && block.kind != BlockKind::Properties;
+        let view = view.filter(|_| is_formatted);
+        self.check_looks([count(head), count(tail)], view, is_exact)?;
         self.check_numbers()
     }
 }
