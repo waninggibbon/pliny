@@ -256,7 +256,7 @@ impl Section {
             return None;
         }
         let delete = |above: &Block, below: &Block| {
-            let range = above.source.end..below.source.start;
+            let range = self.with_indent_below(above.source.end..below.source.start);
             let deletion = self.replace_formatted(&range, Typed::Nothing, formats)?;
             Some(self.finished(&range, Typed::Nothing, ViewMode::Hidden, formats, deletion))
         };
@@ -317,7 +317,17 @@ impl Section {
         mode: ViewMode,
         formats: Option<Formats>,
     ) -> Replacement {
-        let replacement = self.find_replacement(range.clone(), typed, mode, formats);
+        let range = match mode {
+            ViewMode::Hidden => self.with_indent_below(range),
+            ViewMode::Faded => range,
+        };
+        let mut replacement = self.find_replacement(range.clone(), typed, mode, formats);
+        if mode == ViewMode::Faded {
+            replacement.edits.extend(self.joined_indent(&range, typed));
+        }
+        if let Some(without_line) = self.without_held_line(&range, typed, &replacement) {
+            replacement = without_line;
+        }
         self.finished(&range, typed, mode, formats, replacement)
     }
 
@@ -372,6 +382,48 @@ impl Section {
             edits: vec![smallest_edit(0, &self.text, &after.text)],
             ..replacement
         }
+    }
+
+    /// The same first edit in an empty list item without the blank line that it had above it only
+    /// until it had text.
+    fn without_held_line(
+        &self,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+        replacement: &Replacement,
+    ) -> Option<Replacement> {
+        if !matches!(typed, Typed::Text(text) if !markdown::is_blank(text))
+            || !range.is_empty()
+            || replacement.substitution.is_some()
+        {
+            return None;
+        }
+        let index = self.block_at(range.start);
+        let line = self.blocks.get(self.held_line(index)?)?.source.start;
+        let gone = line..self.blocks.get(index)?.source.start;
+        let after = self.with_edits(&replacement.edits);
+        let without_line = after.with_edits(&vec![(gone.clone(), String::new())]);
+        let cursor = replacement.cursor.checked_sub(gone.len())?;
+        let block =
+            |section: &Self, offset| section.blocks.get(section.block_at(offset)).map(shape);
+        let is_same = without_line.blocks.len() + 1 == after.blocks.len()
+            && block(&without_line, cursor) == block(&after, replacement.cursor);
+        let mut edits = vec![(gone.clone(), String::new())];
+        if replacement
+            .edits
+            .iter()
+            .all(|(range, _)| gone.end <= range.start)
+        {
+            edits.extend(replacement.edits.iter().cloned());
+        } else {
+            edits = vec![smallest_edit(0, &self.text, &without_line.text)];
+        }
+        is_same.then_some(Replacement {
+            edits,
+            cursor,
+            substitution: None,
+            formats: replacement.formats,
+        })
     }
 
     /// Whether a place is in an empty list item with other text of that on the next line.
@@ -1382,7 +1434,7 @@ impl Section {
     }
 
     /// The text right above and below a line that would be one paragraph with text on that line.
-    fn text_beside(&self, line: usize) -> (Option<&Block>, Option<&Block>) {
+    pub fn text_beside(&self, line: usize) -> (Option<&Block>, Option<&Block>) {
         let goes_on = |index: usize| {
             let block = self.blocks.get(index)?;
             let mut containers = block.containers.iter();
@@ -3120,8 +3172,7 @@ fn can_escape(atom: &Atom) -> bool {
         && matches!(atom.text.as_bytes(), [character] if character.is_ascii_punctuation())
 }
 
-/// Some text as markdown that can't be a symbol or make a block. A tab still can, because typing one
-/// makes code.
+/// Some text as markdown that can't be a symbol or make a block, unless it starts with a tab.
 fn escaped(text: &str) -> String {
     let characters = text.chars().map(|character| match character {
         ' ' => "&#32;".into(),

@@ -20,6 +20,11 @@ pub enum Command {
     Backspace,
     /// Deletes the selection, or the character after the cursor.
     Delete,
+    /// Moves the list items with the cursor or in the selection a level in, or indents the
+    /// paragraphs, as Tab does. In code it types a tab.
+    Indent,
+    /// Moves list items a level out, or takes one indent off paragraphs.
+    Outdent,
     Undo,
     Redo,
     /// Turns a format on for all of the selection, or off if all of it has the format already.
@@ -96,6 +101,8 @@ impl Command {
             "edit.line_break" => Self::LineBreak,
             "edit.backspace" => Self::Backspace,
             "edit.delete" => Self::Delete,
+            "edit.indent" => Self::Indent,
+            "edit.outdent" => Self::Outdent,
             "edit.undo" => Self::Undo,
             "edit.redo" => Self::Redo,
             "format.bold" => Self::Format(Format::Bold),
@@ -129,6 +136,8 @@ impl Command {
             Self::LineBreak => "edit.line_break",
             Self::Backspace => "edit.backspace",
             Self::Delete => "edit.delete",
+            Self::Indent => "edit.indent",
+            Self::Outdent => "edit.outdent",
             Self::Undo => "edit.undo",
             Self::Redo => "edit.redo",
             Self::Format(Format::Bold) => "format.bold",
@@ -161,6 +170,12 @@ impl Command {
         document.check_selection(selection)?;
         match self {
             Self::Type(text) if !matches!(text.as_str(), "\n" | "\r" | "\r\n") => {
+                if viewpoint.mode == ViewMode::Hidden
+                    && selection.is_cursor()
+                    && indents_instead(document, viewpoint, text)?
+                {
+                    return Ok(Outcome::Done);
+                }
                 return replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing);
             }
             Self::Type(_) | Self::NewLine => return end_line(document, viewpoint, false),
@@ -175,6 +190,9 @@ impl Command {
                     document.end_run();
                 }
                 return Ok(outcome);
+            }
+            Self::Indent | Self::Outdent => {
+                return change_indents(document, viewpoint, *self == Self::Indent);
             }
             Self::Undo => {
                 let changes = document.undo()?;
@@ -328,6 +346,12 @@ fn delete_beside(
         };
         apply(document, viewpoint, cursor, edit, Origin::Deleting)?;
         return Ok(Outcome::Done);
+    } else if let Some(indent) = section(document, cursor)?
+        .indent_beside(cursor.offset)
+        .filter(|_| is_before)
+    {
+        let at = |offset| Position { offset, ..cursor };
+        (at(indent.start), at(indent.end))
     } else if mode == ViewMode::Faded {
         if is_before {
             (document.previous_character(cursor)?, cursor)
@@ -387,13 +411,24 @@ fn end_line(
         ending => ending,
     };
     let mode = viewpoint.mode;
-    let line = section.end_line(
-        cursor.offset,
-        line_ending,
-        mode,
-        viewpoint.formats,
-        is_line_break,
-    );
+    // The indent stays with the text after it.
+    let indent = section
+        .indent_before(cursor.offset)
+        .filter(|_| !is_line_break);
+    let started = || {
+        section.end_line(
+            indent.as_ref().map_or(cursor.offset, |indent| indent.start),
+            line_ending,
+            mode,
+            viewpoint.formats,
+            is_line_break,
+        )
+    };
+    let left = section
+        .leave_held_item(cursor.offset, viewpoint.formats)
+        .filter(|_| !is_line_break);
+    let mut line = left.unwrap_or_else(started);
+    line.cursor += indent.map_or(0, |indent| indent.len());
     let edit = InSections {
         line: if is_line_break {
             section.line_after(cursor.offset, &line, true)
@@ -628,6 +663,116 @@ fn toggle_format(
     })?;
     viewpoint.select(document, selection_after);
     document.finish_selection(viewpoint.selection);
+    Ok(Outcome::Done)
+}
+
+/// Types an indent in place of a tab at the start of a paragraph, or in place of the fourth space in
+/// a row there. Returns whether it did.
+fn indents_instead(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    typed: &str,
+) -> Result<bool, EditError> {
+    if !matches!(typed, " " | "\t") {
+        return Ok(false);
+    }
+    let cursor = viewpoint.selection.head;
+    let section = section_with(document, viewpoint, cursor)?;
+    let place = if typed == "\t" {
+        section.place_for_indent(cursor.offset)
+    } else {
+        section.three_spaces(cursor.offset)
+    };
+    let Some(place) = place else {
+        return Ok(false);
+    };
+    type_indent(document, viewpoint, place, Origin::Typing)?;
+    Ok(true)
+}
+
+/// The indent has no formatting, but what's typed after it still gets what was waiting.
+fn type_indent(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    place: Range<usize>,
+    origin: Origin,
+) -> Result<(), EditError> {
+    let cursor = viewpoint.selection.head;
+    let formats = viewpoint.formats;
+    let section = section_with(document, viewpoint, cursor)?;
+    let replacement = section.type_indent(place, cursor.offset, formats);
+    let edit = InSections {
+        first: replacement,
+        rest: Vec::new(),
+        line: EmptyLine::Blank,
+    };
+    apply(document, viewpoint, cursor, edit, origin)
+}
+
+/// Moves list items, and indents paragraphs or takes an indent off them. Leaves the rest as it is.
+fn change_indents(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    is_in: bool,
+) -> Result<Outcome, EditError> {
+    document.end_run();
+    let selection = viewpoint.selection;
+    let formats = viewpoint.formats;
+    let (mut start, mut end) = (selection.start(), selection.end());
+    if start.section == end.section {
+        let section = section_with(document, viewpoint, start)?;
+        let range = start.offset..end.offset;
+        if section.is_in_source(&range) {
+            if !is_in || !section.takes_tab(&range, viewpoint.mode) {
+                return Ok(Outcome::Done);
+            }
+            let tab = section.tab_in_source(&range, viewpoint.mode);
+            return replace_selection(document, viewpoint, Typed::Text(&tab), Origin::Command);
+        }
+        if let Some(place) = section
+            .place_for_indent(start.offset)
+            .filter(|_| is_in && selection.is_cursor())
+        {
+            type_indent(document, viewpoint, place, Origin::Command)?;
+            return Ok(Outcome::Done);
+        }
+    }
+    let mut edits = Vec::new();
+    for (index, section, range) in sections_in(document, (start, end))? {
+        let is_first = index == start.section;
+        let blocks = if selection.is_cursor() {
+            vec![section.block_at(range.start)]
+        } else {
+            section.touched_blocks(&range, is_first)
+        };
+        let is_beyond = start.section != end.section;
+        let Some(change) = section.change_indents(&blocks, &range, is_in, is_beyond) else {
+            continue;
+        };
+        if is_first {
+            start.offset = change.start;
+        }
+        if index == end.section {
+            end.offset = change.end;
+        }
+        edits.extend(edits_in(index, change.edits));
+    }
+    if edits.is_empty() {
+        return Ok(Outcome::Done);
+    }
+    let selection_after = with_ends(selection, start, end);
+    let change = Change {
+        edits,
+        origin: Origin::Command,
+        selection_before: selection,
+        selection_after,
+    };
+    document.apply_between(change, viewpoint.line, EmptyLine::Blank)?;
+    viewpoint.select(document, selection_after);
+    document.finish_selection(viewpoint.selection);
+    if selection.is_cursor() {
+        viewpoint.formats = formats;
+    }
     Ok(Outcome::Done)
 }
 

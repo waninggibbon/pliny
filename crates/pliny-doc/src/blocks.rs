@@ -37,6 +37,8 @@ pub(crate) struct Piece {
     pub is_old_line: bool,
     /// Whether it gets blank lines around it that markdown can do without.
     pub is_set_apart: bool,
+    /// Whether the list items it's in stay in line with others at their level.
+    pub keeps_place: bool,
 }
 
 /// What an edit should leave of some blocks.
@@ -141,6 +143,7 @@ impl Piece {
             can_leave: false,
             is_old_line: false,
             is_set_apart: false,
+            keeps_place: false,
         }
     }
 
@@ -158,6 +161,7 @@ impl Piece {
             can_leave: false,
             is_old_line: false,
             is_set_apart: false,
+            keeps_place: false,
         }
     }
 
@@ -1727,26 +1731,12 @@ impl Section {
     /// The spaces at the start of a line that changes, which could make it another kind of block or
     /// go missing.
     pub fn places_for_codes(&self, plan: &Plan) -> Vec<usize> {
-        let is_below_item = plan.region.clone().any(|index| self.is_below_item(index));
         let mut pieces = plan.pieces.iter();
         let mut is_start = true;
         let mut places = Vec::new();
         for (index, atom) in plan.wanted.atoms.iter().enumerate() {
             let is_changed = is_start && pieces.next().is_some_and(|piece| piece.is_changed);
-            // A tab typed there makes code, as in other markdown editors. Below a list, it would put
-            // the text in the last item.
-            let was_start = |source: &Range<usize>| {
-                let index = self.block_at(source.start);
-                let block = self.blocks.get(index);
-                let is_start =
-                    |block: &Block| source.start <= inline::room(&self.text, block).start;
-                let is_tab = self.text.get(source.clone()) == Some("\t");
-                is_tab && block.is_some_and(is_start) && !self.is_below_item(index)
-            };
-            let is_typed = plan.typed.contains(&index) && !is_below_item;
-            let makes_code =
-                atom.text == "\t" && (is_typed || atom.source.as_ref().is_some_and(was_start));
-            if is_changed && space_code(&atom.text).is_some() && !atom.is_code() && !makes_code {
+            if is_changed && space_code(&atom.text).is_some() && !atom.is_code() {
                 places.push(index);
             }
             is_start = atom.kind == AtomKind::BlockBreak;
@@ -1846,6 +1836,12 @@ impl Section {
             .unwrap_or("")
     }
 
+    /// Whether a piece is a heading that Tab moves with the line under it.
+    fn keeps_underline(&self, piece: &Piece) -> bool {
+        let underline = piece.after.map_or("", |after| self.symbols_after(after));
+        piece.keeps_place && underline.contains(['\n', '\r'])
+    }
+
     /// What's between two pieces that isn't a symbol of either, which is nothing between two cells
     /// of a row.
     fn separator<'a>(
@@ -1867,7 +1863,7 @@ impl Section {
     }
 
     /// The spaces before the fence of some code, past those of the list items it's in.
-    fn fence_indentation(&self, block: &Block) -> &str {
+    pub fn fence_indentation(&self, block: &Block) -> &str {
         let line = self.text.get(block.source.start..block.content.start);
         let own = line.and_then(|line| line.get(self.prefix_length(block)..));
         let own = own.unwrap_or("");
@@ -1949,6 +1945,9 @@ impl Section {
         let own = piece.after.map_or("", |after| self.symbols_after(after));
         let is_spaces = own.chars().all(|character| matches!(character, ' ' | '\t'));
         match piece.kind {
+            BlockKind::Heading(_) if self.keeps_underline(piece) => {
+                self.indented_like(layout, index, piece, own)
+            }
             BlockKind::Paragraph | BlockKind::Heading(_) if is_plain && !is_spaces => String::new(),
             // Without text, only a pipe makes the last cell of a row.
             BlockKind::TableCell { .. } if is_plain && is_last_cell && !own.contains('|') => {
@@ -2018,6 +2017,7 @@ impl Section {
         let underline = piece.after.map_or("", |after| self.symbols_after(after));
         match piece.kind {
             BlockKind::Paragraph | BlockKind::Blank => prefix,
+            BlockKind::Heading(_) if self.keeps_underline(piece) => prefix,
             BlockKind::Heading(_) if !is_plain && underline.contains(['\n', '\r']) => prefix,
             BlockKind::Heading(level) => format!("{prefix}{} ", "#".repeat(level.into())),
             _ => {
@@ -2067,13 +2067,29 @@ impl Section {
     }
 
     /// Where the marker of the list item right around another one was, if a piece leaves only that.
-    /// What was in it takes its place, so that it stays in line with the items below.
+    /// What was in it takes its place, so that it stays in line with the items below. One that Tab
+    /// moves is in line with the list that it joins.
     fn place_left(&self, piece: &Piece, container: &Container) -> Option<usize> {
         let old = &self.blocks.get(piece.before?)?.containers;
         let depth = piece
             .containers
             .iter()
             .position(|other| other == container)?;
+        let in_line = || {
+            let start = container.source.start;
+            let containers = &self.blocks.get(self.block_at(start))?.containers;
+            let own = containers.get(depth)?;
+            let outer = depth.checked_sub(1).and_then(|outer| containers.get(outer));
+            // What's below the first line of a footnote doesn't line up with that.
+            let is_after_label = outer.is_some_and(|outer| {
+                matches!(outer.kind, ContainerKind::Footnote { .. })
+                    && markdown::line_start(&self.text, start) <= outer.source.start
+            });
+            (own.source.start == start && !is_after_label).then_some(start)
+        };
+        if let Some(place) = piece.keeps_place.then(in_line).flatten() {
+            return Some(place);
+        }
         let last = old.get(depth).filter(|_| piece.is_moved)?;
         let is_item = matches!(last.kind, ContainerKind::Item { .. });
         (is_item && old.get(depth + 1) == Some(container)).then_some(last.source.start)
@@ -2356,6 +2372,10 @@ impl Section {
     fn indent_to(&self, prefix: &mut String, place: usize) {
         let column = markdown::column(&self.text, place);
         let width = markdown::column(prefix, prefix.len());
+        // Markdown would make code of it.
+        if column > width + 3 {
+            return;
+        }
         let start = markdown::line_start(&self.text, place);
         let line = self.text.get(start..place).filter(|line| {
             let rest = line.strip_prefix(prefix.trim_end_matches(' '));

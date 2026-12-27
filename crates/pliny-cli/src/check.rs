@@ -760,6 +760,14 @@ pub fn check(
             return Ok(());
         }
         Command::Block(format) => return check_block_command(*format, before, after),
+        Command::Indent | Command::Outdent => {
+            return check_indents(*command == Command::Indent, mode, before, after);
+        }
+        Command::Type(typed)
+            if typed == "\t" && mode == ViewMode::Hidden && takes_indent(before)? =>
+        {
+            return check_indents(true, mode, before, after);
+        }
         Command::Type(_)
         | Command::NewLine
         | Command::LineBreak
@@ -931,6 +939,398 @@ fn check_block_command(format: BlockFormat, before: &Draft<'_>, after: &Draft<'_
     asked.check()
 }
 
+const INDENT: char = '\u{2003}';
+
+fn indent_count(block: &ViewBlock) -> usize {
+    let text = block.text.trim_start_matches([' ', '\t']);
+    text.chars().take_while(|own| *own == INDENT).count()
+}
+
+/// Whether Tab indents a block, if the cursor is at its start.
+fn can_indent(block: &ViewBlock) -> bool {
+    block.kind == BlockKind::Paragraph && items(block).is_empty()
+}
+
+/// Whether the cursor is on a blank line or at the start of a paragraph that Tab indents.
+fn takes_indent(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.start();
+    let view = view(draft, section, ViewMode::Hidden)?;
+    let (block, (above, _)) = text_beside(&view, offset)?;
+    let is_start = above
+        .trim_start_matches(' ')
+        .trim_start_matches(INDENT)
+        .is_empty();
+    let is_blank_line = block.kind == BlockKind::Blank && !draft.is_on_line;
+    Ok(draft.selection.is_cursor() && (is_blank_line || is_start && can_indent(block)))
+}
+
+/// What Tab or Shift+Tab should do in one section.
+struct Moved<'a> {
+    is_in: bool,
+    /// Whether the selection is only part of one block, and doesn't start where its text does. It's
+    /// `None` if it starts after a space, which can be written as a character code, or goes on in a
+    /// block without selected text.
+    is_inside: Option<bool>,
+    old: &'a [ViewBlock],
+    selected: Vec<bool>,
+}
+
+impl Moved<'_> {
+    fn containers(&self, index: usize) -> &[Container] {
+        let block = self.old.get(index);
+        block.map_or(&[], |block| &block.containers)
+    }
+
+    /// How many containers the innermost list item of a selected block is in.
+    fn item(&self, index: usize) -> Option<usize> {
+        let is_selected = self.selected.get(index) == Some(&true);
+        let depth = self.containers(index).iter().rposition(is_item)?;
+        is_selected.then_some(depth)
+    }
+
+    fn is_chosen(&self, item: &Container) -> bool {
+        (0..self.old.len()).any(|index| {
+            let depth = self.item(index);
+            depth.is_some_and(|depth| self.containers(index).get(depth) == Some(item))
+        })
+    }
+
+    /// Whether an item inside the innermost one that a block is in is selected.
+    fn is_around_chosen(&self, block: &ViewBlock) -> bool {
+        let own = block.containers.iter().rfind(|own| is_item(own));
+        (0..self.old.len()).any(|index| {
+            let outside = self
+                .item(index)
+                .and_then(|depth| self.containers(index).get(..depth));
+            own.is_some_and(|own| outside.is_some_and(|outside| outside.contains(own)))
+        })
+    }
+
+    /// Whether an item has one above it to go into, or one around it to leave. The symbols of one
+    /// that starts with raw source are part of that.
+    fn can_move(&self, index: usize, depth: usize) -> bool {
+        let own = self.containers(index);
+        let outside = own.get(..depth);
+        let mut inside = self.old.iter().filter(|block| {
+            let item = own.get(depth);
+            item.is_some_and(|item| block.containers.contains(item))
+        });
+        if inside
+            .next()
+            .is_some_and(|first| first.kind == BlockKind::Source)
+        {
+            return false;
+        }
+        if !self.is_in {
+            let around = outside.and_then(|outside| outside.last());
+            return around.is_some_and(is_item);
+        }
+        let Some(item) = own.get(depth) else {
+            return false;
+        };
+        let above =
+            self.old.iter().take(index).rposition(|block| {
+                block.kind != BlockKind::Blank && !block.containers.contains(item)
+            });
+        let Some(above) = above else {
+            return false;
+        };
+        let containers = self.containers(above);
+        let beside = containers.get(depth).filter(|beside| is_item(beside));
+        beside.is_some_and(|beside| {
+            containers.get(..depth) == outside
+                && (!self.is_chosen(beside) || self.can_move(above, depth))
+        })
+    }
+
+    /// The first list that a block is in.
+    fn list(&self, index: usize) -> Option<(usize, usize)> {
+        let own = self.containers(index);
+        let depth = own.iter().position(is_item)?;
+        let is_in_list = |other: &usize| {
+            let other = self.old.get(*other);
+            other.is_some_and(|other| {
+                let containers = &other.containers;
+                other.kind == BlockKind::Blank
+                    || containers.get(..depth) == own.get(..depth)
+                        && containers.get(depth).is_some_and(is_item)
+            })
+        };
+        let blocks = (0..=index).rev().take_while(is_in_list);
+        let is_text = |index: &usize| {
+            let block = self.old.get(*index);
+            block.is_some_and(|block| block.kind != BlockKind::Blank)
+        };
+        Some((blocks.filter(is_text).last()?, depth))
+    }
+
+    /// Whether a block goes along with a selected item, and all of the ones in that list can move.
+    fn moves(&self, index: usize) -> bool {
+        let own = self.containers(index);
+        let list = self.list(index);
+        // One in another item that's selected goes along with that.
+        let outermost = |index: usize| {
+            let depth = self.item(index)?;
+            let mut outside = self.containers(index).get(..depth)?.iter();
+            (!outside.any(|own| self.is_chosen(own))).then_some(depth)
+        };
+        let mut others = (0..self.old.len()).filter(|other| self.list(*other) == list);
+        own.iter().any(|own| self.is_chosen(own))
+            && others.all(|other| outermost(other).is_none_or(|depth| self.can_move(other, depth)))
+    }
+
+    /// Compares a block with what should be left of it.
+    fn check_block(&self, index: usize, old: &ViewBlock, new: &ViewBlock) -> Result<()> {
+        ensure!(
+            old.kind == new.kind,
+            "a block became another: {:?} became {:?}",
+            old.kind,
+            new.kind
+        );
+        let level = items(old).len();
+        let wanted = match (self.moves(index), self.is_in) {
+            (false, _) => level,
+            (true, true) => level + 1,
+            (true, false) => level.saturating_sub(1),
+        };
+        ensure!(
+            items(new).len() == wanted,
+            "a block is in {} list items instead of {wanted}: {:?} became {:?}",
+            items(new).len(),
+            nesting(old),
+            nesting(new)
+        );
+        let others = |block: &ViewBlock| -> Vec<ContainerKind> {
+            let kinds = nesting(block).into_iter();
+            let is_other = |kind: &ContainerKind| !matches!(kind, ContainerKind::Item { .. });
+            kinds.filter(is_other).collect()
+        };
+        ensure!(
+            others(old) == others(new),
+            "a block left a quote, or went into one"
+        );
+        // What's below an item that moves out goes in that, and not in the one it was in.
+        let is_left = self.is_around_chosen(old);
+        ensure!(
+            is_left || check_boxes(old).last() == check_boxes(new).last(),
+            "a check box changed"
+        );
+        ensure!(
+            addresses(old) == addresses(new),
+            "a link goes somewhere else"
+        );
+        let is_indented = can_indent(old) && self.selected.get(index) == Some(&true);
+        // Without its indents, text can have spaces at the start that don't show.
+        let line = first_line(&old.text).trim_start_matches([' ', '\t']);
+        let line = line.trim_start_matches(INDENT);
+        if line.is_empty() || line.starts_with([' ', '\t']) {
+            return Ok(());
+        }
+        let count = indent_count(old);
+        let changed = if self.is_in {
+            count + 1
+        } else {
+            count.saturating_sub(1)
+        };
+        let wanted = match self.is_inside {
+            _ if !is_indented => count,
+            Some(true) => count,
+            Some(false) => changed,
+            None => indent_count(new).clamp(count.min(changed), count.max(changed)),
+        };
+        ensure!(
+            indent_count(new) == wanted,
+            "a paragraph has {} indents instead of {wanted}",
+            indent_count(new)
+        );
+        Ok(())
+    }
+}
+
+/// Tab and Shift+Tab move list items by one level and indent paragraphs, and leave all other blocks
+/// what they are and where they are. In code Tab types a tab.
+fn check_indents(is_in: bool, mode: ViewMode, before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let (start, end) = (before.selection.start(), before.selection.end());
+    let is_same = has_same_text(before.document, after.document);
+    let first = view(before, start.section, mode)?;
+    let (index, block) = block_at(&first, start.offset)?;
+    let is_one = start.section == end.section && block_at(&first, end.offset)?.0 == index;
+    let is_source =
+        is_code(block) || matches!(block.kind, BlockKind::Source | BlockKind::Properties);
+    if is_one && is_source {
+        // In front of raw source it would make code.
+        let (_, (above, _)) = text_beside(&first, start.offset)?;
+        let is_in_front = block.kind == BlockKind::Source && above.trim().is_empty();
+        if is_same && (!is_in || mode == ViewMode::Faded || is_in_front) {
+            return Ok(());
+        }
+        ensure!(is_in && !is_same, "it does the wrong thing in code");
+        return check_edit(&Command::Type("\t".into()), mode, before, after);
+    }
+    if is_one && is_same && nesting(block).contains(&ContainerKind::Table) {
+        return Ok(());
+    }
+    if before.selection.is_cursor() && block.kind == BlockKind::Blank {
+        return check_indented_line(is_in, before, after);
+    }
+    for section in 0..before.document.section_count() {
+        let (old, new) = (
+            view(before, section, ViewMode::Hidden)?,
+            view(after, section, ViewMode::Hidden)?,
+        );
+        let is_table = |block: &ViewBlock| nesting(block).contains(&ContainerKind::Table);
+        let mut selected = Vec::new();
+        for (index, block) in old.blocks().iter().enumerate() {
+            let is_text = block.kind != BlockKind::Blank;
+            selected.push(is_text && is_selected(before, &old, section, index)?);
+        }
+        let mut chosen =
+            iter::zip(old.blocks(), &selected).filter(|(_, is_selected)| **is_selected);
+        if chosen.all(|(block, _)| is_table(block) || block.kind == BlockKind::SceneBreak) {
+            selected.fill(false);
+        }
+        let above = if section == start.section {
+            text_beside(&old, start.offset)?.1.0
+        } else {
+            ""
+        };
+        let has_spaces = above.contains(' ');
+        let above = above.trim_start_matches(' ').trim_start_matches(INDENT);
+        let count = selected.iter().filter(|selected| **selected).count();
+        let is_inside = count == 1 && start.section == end.section && !above.is_empty();
+        let is_unsure = has_spaces
+            || is_inside && block_at(&old, start.offset)?.0 != block_at(&old, end.offset)?.0;
+        let moved = Moved {
+            is_in,
+            is_inside: (!is_unsure).then_some(is_inside),
+            old: old.blocks(),
+            selected,
+        };
+        let (letters, letters_after) = (screen_letters(&old), screen_letters(&new));
+        let last = letters.len();
+        let pairs = match_letters(
+            &letters,
+            &letters_after,
+            &(last..=last),
+            Compared::Characters,
+        )?;
+        check_selection(before, after, section, &letters, &letters_after)?;
+        let mut last = None;
+        for (letter, letter_after) in &pairs {
+            let (index, block) = block_at(&old, letter.source)?;
+            let (index_after, block_after) = block_at(&new, letter_after.source)?;
+            let is_new = last.is_none_or(|(last, _)| last != index);
+            let is_new_after = last.is_none_or(|(_, last)| last != index_after);
+            ensure!(
+                is_new == is_new_after,
+                "a block joined another or was split"
+            );
+            last = Some((index, index_after));
+            ensure!(
+                formats_at(block, letter.source) == formats_at(block_after, letter_after.source),
+                "the formatting of {:?} changed",
+                letter.character
+            );
+            if is_new {
+                moved.check_block(index, block, block_after)?;
+            }
+        }
+        if section == start.section && before.selection.is_cursor() {
+            let (index, block) = block_at(&old, start.offset)?;
+            let (_, block_after) = block_at(&new, after.selection.head.offset)?;
+            // Without an indent, nothing is left of a line that had only that.
+            if block_after.kind != BlockKind::Blank {
+                moved.check_block(index, block, block_after)?;
+            }
+        }
+        check_first_numbers(old.blocks(), new.blocks())?;
+        let item_count = |view: &View| {
+            let containers = view.blocks().iter().flat_map(|block| &block.containers);
+            let items = containers.filter(|own| is_item(own));
+            items
+                .map(|item| item.source.start)
+                .collect::<BTreeSet<_>>()
+                .len()
+        };
+        ensure!(
+            item_count(&new) <= item_count(&old),
+            "an item without text was added"
+        );
+    }
+    Ok(())
+}
+
+/// Tab on a blank line starts a paragraph of its own there, and Shift+Tab does nothing.
+fn check_indented_line(is_in: bool, before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    if !is_in || before.is_on_line {
+        let is_same = has_same_text(before.document, after.document);
+        ensure!(
+            is_same || is_in,
+            "Shift+Tab on a blank line changes the text"
+        );
+        if is_same {
+            return Ok(());
+        }
+    }
+    let Position { section, offset } = after.selection.head;
+    let (old, new) = (
+        view(before, section, ViewMode::Hidden)?,
+        view(after, section, ViewMode::Hidden)?,
+    );
+    let (_, (above, _)) = text_beside(&new, offset)?;
+    ensure!(above.ends_with(INDENT), "the cursor isn't after an indent");
+    if !before.is_on_line {
+        let is_blank = |block: &&ViewBlock| block.kind == BlockKind::Blank;
+        let (_, line) = block_at(&new, offset)?;
+        ensure!(
+            line.kind == BlockKind::Paragraph && line.text.trim().is_empty(),
+            "an indented line isn't a paragraph of its own"
+        );
+        let shown = |view: &View| -> Vec<ViewBlock> {
+            let blocks = view.blocks().iter();
+            let blocks = blocks.filter(|block| !is_blank(block) && block.source != line.source);
+            blocks.cloned().collect()
+        };
+        let old = old.blocks().iter().filter(|block| !is_blank(block));
+        check_same(&old.cloned().collect::<Vec<_>>(), &shown(&new))?;
+    }
+    Ok(())
+}
+
+/// A nested list that gets another first item, or gets a new one, starts at 1.
+fn check_first_numbers(old: &[ViewBlock], new: &[ViewBlock]) -> Result<()> {
+    let firsts = |blocks: &[ViewBlock]| -> Vec<(String, u64)> {
+        let mut above: &[Container] = &[];
+        let mut firsts = Vec::new();
+        for block in blocks.iter().filter(|block| block.kind != BlockKind::Blank) {
+            let own = &block.containers;
+            for (depth, item) in own.iter().enumerate().skip(1) {
+                let is_shared = above.get(..depth) == own.get(..depth);
+                let beside = above.get(depth).filter(|_| is_shared);
+                if let ContainerKind::Item {
+                    number: Some(number),
+                    ..
+                } = item.kind
+                    && !beside.is_some_and(is_item)
+                {
+                    firsts.push((block.text.trim().into(), number));
+                }
+            }
+            above = own;
+        }
+        firsts
+    };
+    let old = firsts(old);
+    for first in firsts(new) {
+        ensure!(
+            first.1 == 1 || old.contains(&first),
+            "a nested list starts at {}",
+            first.1
+        );
+    }
+    Ok(())
+}
+
 fn is_paragraph(block: &ViewBlock) -> bool {
     matches!(
         block.kind,
@@ -1056,7 +1456,7 @@ impl Asked<'_> {
             &(last..=last),
             Compared::Characters,
         )?;
-        self.check_selection(section, &letters, &letters_after)?;
+        check_selection(before, after, section, &letters, &letters_after)?;
 
         let mut edited = Vec::new();
         for (index, block) in old.blocks().iter().enumerate() {
@@ -1143,31 +1543,32 @@ impl Asked<'_> {
         );
         Ok(())
     }
+}
 
-    fn check_selection(
-        &self,
-        section: usize,
-        letters: &[Letter],
-        letters_after: &[Letter],
-    ) -> Result<()> {
-        let ends = |draft: &Draft<'_>| [draft.selection.start(), draft.selection.end()];
-        for (place, place_after) in iter::zip(ends(self.before), ends(self.after)) {
-            ensure!(
-                place.section == place_after.section,
-                "the selection moved to another section"
-            );
-            let count = |letters: &[Letter], place: Position| {
-                let before = letters.iter().filter(|letter| letter.source < place.offset);
-                before.count()
-            };
-            ensure!(
-                place.section != section
-                    || count(letters, place) == count(letters_after, place_after),
-                "the selection isn't at the same letters"
-            );
-        }
-        Ok(())
+/// The same letters are selected.
+fn check_selection(
+    before: &Draft<'_>,
+    after: &Draft<'_>,
+    section: usize,
+    letters: &[Letter],
+    letters_after: &[Letter],
+) -> Result<()> {
+    let ends = |draft: &Draft<'_>| [draft.selection.start(), draft.selection.end()];
+    for (place, place_after) in iter::zip(ends(before), ends(after)) {
+        ensure!(
+            place.section == place_after.section,
+            "the selection moved to another section"
+        );
+        let count = |letters: &[Letter], place: Position| {
+            let before = letters.iter().filter(|letter| letter.source < place.offset);
+            before.count()
+        };
+        ensure!(
+            place.section != section || count(letters, place) == count(letters_after, place_after),
+            "the selection isn't at the same letters"
+        );
     }
+    Ok(())
 }
 
 fn formats_at(block: &ViewBlock, offset: usize) -> Option<Formats> {
@@ -1487,13 +1888,18 @@ impl Edit<'_> {
         let is_plain = self.is_letter() && !is_raw(first) && has_words;
 
         // What's left of raw source can turn into text, and so can whatever refers to a footnote or
-        // a definition that goes. A tab before some text makes code of it.
+        // a definition that goes.
         let touched = before.blocks().get(start.block..=end).unwrap_or_default();
-        let is_indented = is_code(cursor) && self.typed.starts_with([' ', '\t']);
-        let becomes_source = is_raw(cursor) || is_indented;
+        let is_only_spaces = !self.typed.is_empty() && self.typed.trim().is_empty();
+        ensure!(
+            !is_only_spaces
+                || !is_code(cursor)
+                || touched.iter().any(|block| is_code(block) || is_raw(block)),
+            "a typed space made code"
+        );
         if !is_plain
             && (touched.iter().any(is_raw)
-                || was_text && becomes_source
+                || was_text && is_raw(cursor)
                 || footnotes(before) != footnotes(after))
         {
             let after = source_letters(&self.after);
@@ -1931,6 +2337,92 @@ mod tests {
             "**one⟦⟧** two\n> edit.backspace\n**on⟦⟧** two",
         ];
         check_all(ViewMode::Faded, &scripts, None);
+    }
+
+    #[test]
+    fn it_accepts_tab_and_shift_tab_that_do_what_they_should() {
+        let scripts = [
+            "- one\n- two⟦⟧\n> edit.indent\n- one\n  - two⟦⟧",
+            "- one\n- ⟦⟧\n> edit.indent\n- one\n\n  - ⟦⟧",
+            "- one⟦⟧\n- two\n> edit.indent\n- one⟦⟧\n- two",
+            "- one\n  - two⟦⟧\n  - three\n> edit.outdent\n- one\n- two⟦⟧\n  - three",
+            "- [ ] one\n  - two⟦⟧\n\n  three\n> edit.outdent\n- [ ] one\n- two⟦⟧\n\n  three",
+            "⟦⟧one\n> edit.indent\n⟨U+2003⟩⟦⟧one",
+            "⟨U+2003⟩⟦⟧one\n> edit.outdent\n⟦⟧one",
+            "on⟦⟧e\n> edit.indent\non⟦⟧e",
+            "one\n⟦⟧\ntwo\n> edit.indent\none\n\n⟨U+2003⟩⟦⟧\n\ntwo",
+            "⟦⟧one\n> edit.type \"⟨U+0009⟩\"\n⟨U+2003⟩⟦⟧one",
+            "```\n⟦⟧one\n```\n> edit.indent\n```\n⟨U+0009⟩⟦⟧one\n```",
+            "# one⟦⟧\n> edit.indent\n# one⟦⟧",
+        ];
+        check_all(ViewMode::Hidden, &scripts, None);
+        check_all(ViewMode::Faded, &scripts[..9], None);
+    }
+
+    #[test]
+    fn it_notices_tab_and_shift_tab_that_do_something_else() {
+        for (script, error) in [
+            (
+                "- one\n- two⟦⟧\n> edit.indent\n- one\n- two⟦⟧",
+                "list items instead of 2",
+            ),
+            (
+                "- one\n  - two\n- three⟦⟧\n> edit.indent\n- one\n  - two\n    - three⟦⟧",
+                "list items instead of 2",
+            ),
+            (
+                "- one\n  - two⟦⟧\n- three\n> edit.outdent\n- one\n- two⟦⟧\n  - three",
+                "list items instead of 1",
+            ),
+            (
+                "- one\n  - two⟦⟧\n  -\n> edit.outdent\n- one\n- two⟦⟧\n- -",
+                "an item without text was added",
+            ),
+            (
+                "- one\n- two⟦⟧\n> edit.indent\n- one\n  - tw⟦⟧",
+                "the words are different",
+            ),
+            (
+                "- one\n- two⟦⟧\n> edit.indent\n- one\n  - t⟦⟧wo",
+                "the selection isn't at the same letters",
+            ),
+            (
+                "- one\n- [ ] two⟦⟧\n> edit.indent\n- one\n  - two⟦⟧",
+                "a check box changed",
+            ),
+            (
+                "1. one\n   1. two⟦⟧\n   2. three\n> edit.outdent\n1. one\n2. two⟦⟧\n\n   2. three",
+                "a nested list starts at 2",
+            ),
+            (
+                "> - one\n>   - two⟦⟧\n> edit.outdent\n> - one\n\n- two⟦⟧",
+                "a block left a quote",
+            ),
+            (
+                "⟦⟧one\n> edit.indent\n⟦⟧one",
+                "a paragraph has 0 indents instead of 1",
+            ),
+            (
+                "⟦⟧one\n\ntwo\n> edit.indent\n⟨U+2003⟩⟦⟧one\n\n⟨U+2003⟩two",
+                "a paragraph has 1 indents instead of 0",
+            ),
+            (
+                "⟦⟧one\n> edit.indent\n⟨U+0009⟩⟦⟧one",
+                "a block became another",
+            ),
+            (
+                "one\n⟦⟧\ntwo\n> edit.indent\none\n⟨U+2003⟩⟦⟧\ntwo",
+                "isn't a paragraph of its own",
+            ),
+        ] {
+            check_all(ViewMode::Hidden, &[script], Some(error));
+        }
+    }
+
+    #[test]
+    fn it_notices_a_typed_space_that_makes_code() {
+        let script = "   ⟦⟧one\n> edit.type \" \"\n    ⟦⟧one";
+        check_all(ViewMode::Hidden, &[script], Some("a typed space made code"));
     }
 
     fn check_enter(script: &str) -> Result<()> {
