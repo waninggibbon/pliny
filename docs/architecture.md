@@ -442,6 +442,7 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 - Undoing formatting right after it's finished, beside a link with only a space for its text, leaves the link out until the next undo.
 - Beside a space written as `&#32;` below a list item, Backspace can bring the next paragraph into the item.
 - Tab does nothing in the last of three empty nested items whose markers are at uneven distances.
+- Tab over an empty footnote and the paragraph right below it moves the paragraph into the footnote.
 - In faded mode, Enter after an unfinished code block in frontmatter without an end adds two lines.
 - Text typed on the blank line below an unfinished HTML comment goes in the comment.
 - A paste is refused right after a check box at the end of a draft without a space after it, unless it's a paragraph. The same goes for some places in empty items with something indented below them, and in quotes in items with extra spaces. Over the end of a link whose text is on two lines, blocks are refused.

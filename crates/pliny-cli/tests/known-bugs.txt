@@ -452,6 +452,14 @@ Tab does nothing in the last of three empty nested items whose markers are at un
       -
     -⟦⟧
 ⟨script⟩
+Tab over an empty footnote and the paragraph right below it moves the paragraph into the footnote. It should stay below that.
+
+⟦[^1]:
+b⟧
+> edit.indent
+⟦[^1]:⟨U+2003⟩
+⟨U+2003⟩b⟧
+⟨script⟩
 A list can't be pasted before the text or marker that's further in than usual in a quote in an item, in faded mode. The items should go in the quote.
 
 - a
