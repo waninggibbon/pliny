@@ -39,7 +39,7 @@ impl<'a> Typed<'a> {
     }
 
     pub fn is_blank(self) -> bool {
-        self.text().chars().all(char::is_whitespace)
+        markdown::is_blank(self.text())
     }
 }
 
@@ -1333,7 +1333,7 @@ impl Section {
         let after = self.text_with(&edit.edits);
         let (before, rest) = after.split_at_checked(edit.cursor).unwrap_or_default();
         let line = rest.split(['\n', '\r']).next().unwrap_or_default();
-        if before.ends_with(char::is_alphanumeric) || !line.trim().is_empty() {
+        if before.ends_with(char::is_alphanumeric) || !markdown::is_blank(line) {
             return EmptyLine::Blank;
         }
         let after = Self::new(after);
@@ -1644,9 +1644,8 @@ impl Section {
     /// or indentation below. Out of an empty line of a list or quote, its symbols can go.
     fn keeps_source(&self, offset: usize, edits: &Edits) -> bool {
         let text = |range: Range<usize>| self.text.get(range).unwrap_or("");
-        let is_blank = |text: &str| text.trim().is_empty();
         let block = self.blocks.get(self.block_at(offset));
-        let is_empty = block.is_some_and(|block| is_blank(text(block.content.clone())));
+        let is_empty = block.is_some_and(|block| markdown::is_blank(text(block.content.clone())));
         let is_symbol = |character: char| {
             character.is_whitespace()
                 || ">-*+.)[x]".contains(character)
@@ -1735,7 +1734,7 @@ impl Section {
         let next = line_end + markdown::line_break(&self.text, line_end);
         let next = self.blocks.get(self.block_at(next));
         let is_filled = next.is_some_and(|next| next.kind != BlockKind::Blank);
-        let needs_blank = line.trim().is_empty() && line_end < self.text.len() && is_filled;
+        let needs_blank = markdown::is_blank(line) && line_end < self.text.len() && is_filled;
         if needs_blank && !containers.last().is_some_and(is_item) {
             text.push_str(line_ending);
             text.push_str(&before.blank_line(containers));

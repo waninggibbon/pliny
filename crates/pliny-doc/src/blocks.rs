@@ -1422,7 +1422,7 @@ impl Section {
     pub fn is_empty_marker(&self, index: usize) -> bool {
         let block = self.blocks.get(index);
         let text = block.and_then(|block| self.text.get(block.content.clone()));
-        text.is_some_and(|text| text.trim().is_empty())
+        text.is_some_and(markdown::is_blank)
             && block.is_some_and(can_join)
             && self.has_marker_at(index)
     }
@@ -1456,7 +1456,7 @@ impl Section {
     }
 
     pub fn is_everything(&self, range: &Range<usize>) -> bool {
-        *range == (0..self.text.len()) && self.blocks.len() > 1 && !self.text.trim().is_empty()
+        *range == (0..self.text.len()) && self.blocks.len() > 1 && !markdown::is_blank(&self.text)
     }
 
     /// Whether a block that text can't join goes away with a selection. `is_alone` is whether the
@@ -1916,7 +1916,7 @@ impl Section {
             }
             let symbols = markdown::after_quotes(line, quotes);
             let text = line.trim_start_matches([' ', '\t', '>']);
-            let is_blank = text.trim().is_empty();
+            let is_blank = markdown::is_blank(text);
             let mut column = markdown::column(line, symbols);
             let mut rest = line.get(symbols..).unwrap_or("");
             while let Some(after) = rest.strip_prefix([' ', '\t']).filter(|_| column < width) {
