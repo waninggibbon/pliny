@@ -136,6 +136,7 @@ Text typed on the blank line under a heading
 Two.
 > edit.type "Mid."
 # One
+
 Mid.⟦⟧
 
 Two.
@@ -153,6 +154,7 @@ One.
 One.
 
 Mid.⟦⟧
+
 # Two
 > edit.undo
 One.
@@ -199,6 +201,7 @@ One.
 One.
 
 Mid.⟦⟧
+
 - two
 - three
 ⟨script⟩
@@ -225,6 +228,7 @@ Text typed on the blank line between two bullets splits the list
 - one
 
 Mid.⟦⟧
+
 - two
 > edit.undo
 - one
@@ -282,6 +286,7 @@ Text typed on the blank line between two nested items stays in the item around t
   - two
 
   Mid.⟦⟧
+
   - three
 > edit.undo
 - one
@@ -354,6 +359,7 @@ One.
 One.
 
 Mid.⟦⟧
+
 > two
 ⟨script⟩
 Text typed on a blank line with the mark of the quote is a paragraph in the quote
@@ -404,6 +410,7 @@ Text typed on the blank line between two quotes
 > one
 
 Mid.⟦⟧
+
 > two
 > edit.undo
 > one
@@ -423,6 +430,7 @@ Three.
 One.
 
 a⟦⟧
+
 ```
 two
 ```
@@ -432,6 +440,7 @@ Three.
 One.
 
 a
+
 ```
 two
 ```
@@ -441,9 +450,11 @@ Three.
 One.
 
 a
+
 ```
 two
 ```
+
 b⟦⟧
 
 Three.
@@ -460,6 +471,7 @@ Three.
 One.
 
 a⟦⟧
+
 | Two |
 | - |
 
@@ -468,6 +480,7 @@ Three.
 One.
 
 a
+
 | Two |
 | - |
 ⟦⟧
@@ -476,6 +489,7 @@ Three.
 One.
 
 a
+
 | Two |
 | - |
 
@@ -512,9 +526,100 @@ One.
 a
 
 ---
+
 b⟦⟧
 
 Two.
+⟨script⟩
+Text typed on the blank line between two headings, with bold turned on
+
+# One
+⟦⟧
+# Two
+> format.bold
+# One
+⟦⟧
+# Two
+> edit.type "Mid."
+# One
+
+**Mid.⟦⟧**
+
+# Two
+> edit.undo
+# One
+⟦⟧
+# Two
+⟨script⟩
+Text typed between two headings in a draft from Windows
+
+# One⟨cr⟩
+⟦⟧⟨cr⟩
+# Two
+> edit.type "Mid."
+# One⟨cr⟩
+⟨cr⟩
+Mid.⟦⟧⟨cr⟩
+⟨cr⟩
+# Two
+⟨script⟩
+Text typed on the blank line below the frontmatter
+
+---
+title: One
+---
+⟦⟧
+# Two
+> edit.type "Mid."
+---
+title: One
+---
+
+Mid.⟦⟧
+
+# Two
+⟨script⟩
+Text typed on a blank line in a list item, between code and the next item
+
+- one
+  ```
+  two
+  ```
+  ⟦⟧
+- three
+> edit.type "Mid."
+- one
+  ```
+  two
+  ```
+
+  Mid.⟦⟧
+- three
+⟨script⟩
+Text typed on a blank line in a list item, below what's nested in it
+
+- one
+  - two
+  ⟦⟧
+- three
+> edit.type "Mid."
+- one
+  - two
+
+  Mid.⟦⟧
+- three
+⟨script⟩
+Text typed on a blank line in a footnote above another one
+
+[^1]: one
+    ⟦⟧
+[^2]: two
+> edit.type "Mid."
+[^1]: one
+
+    Mid.⟦⟧
+
+[^2]: two
 ⟨script⟩
 Text typed on the blank first line of a draft
 
@@ -597,6 +702,45 @@ One.
 > a⟦⟧
 
 Two.
+⟨script⟩
+Typing the symbols of a heading between a scene break and a list
+
+---
+⟦⟧
+- two
+> edit.type "# a"
+---
+
+# a⟦⟧
+
+- two
+⟨script⟩
+Typing > between code and a heading
+
+```
+one
+```
+⟦⟧
+# Two
+> edit.type "> a"
+```
+one
+```
+
+> a⟦⟧
+
+# Two
+⟨script⟩
+Typing a dash between a heading and a list joins the list below
+
+# One
+⟦⟧
+- two
+> edit.type "- a"
+# One
+
+- a⟦⟧
+- two
 ⟨script⟩
 Typing a dash between two bullets goes on with the list
 
@@ -995,6 +1139,35 @@ Two.
 Mid.⟦⟧
 
 Two.
+⟨script⟩
+Text typed after Shift+Enter below a heading stays right below it until the cursor moves away
+
+# One⟦⟧
+> edit.line_break
+# One
+⟦⟧
+> edit.type " a"
+# One
+ a⟦⟧
+> edit.undo
+# One
+⟦⟧
+> edit.type "x"
+# One
+x⟦⟧
+> edit.undo
+# One
+⟦⟧
+> test.select
+# ⟦⟧One
+
+> test.select
+# One
+⟦⟧
+> edit.type "x"
+# One
+
+x⟦⟧
 ⟨script⟩
 Shift+Enter on a blank line doesn't make it part of the text below
 

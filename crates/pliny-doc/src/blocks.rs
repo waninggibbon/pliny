@@ -6,6 +6,8 @@ use std::{
 
 use crate::{
     Container, ContainerKind, ViewMode,
+    arrangement::are_in_one_list,
+    document::EmptyLine,
     formatting::{Edits, Section, Typed, stop_at},
     inline::{self, Atom, AtomKind, Inline, InlineLink},
     markdown::{self, Block, BlockKind, Formats},
@@ -33,6 +35,8 @@ pub(crate) struct Piece {
     /// Whether it's a line without text that the edit doesn't change, which can keep the symbols
     /// on it.
     pub is_old_line: bool,
+    /// Whether it gets blank lines around it that markdown can do without.
+    pub is_set_apart: bool,
 }
 
 /// What an edit should leave of some blocks.
@@ -136,6 +140,7 @@ impl Piece {
             is_new: false,
             can_leave: false,
             is_old_line: false,
+            is_set_apart: false,
         }
     }
 
@@ -152,6 +157,7 @@ impl Piece {
             is_new: false,
             can_leave: false,
             is_old_line: false,
+            is_set_apart: false,
         }
     }
 
@@ -428,7 +434,7 @@ impl Section {
         let is_blank_text = typed.is_blank() && !typed.text().is_empty() && !is_enter;
         let continues_item = is_blank_text && first == last && self.is_below_item(first);
         let is_apart = above.kind == BlockKind::Blank
-            && !self.is_on_line
+            && self.line != EmptyLine::OfParagraph
             && !is_enter
             && !typed.text().is_empty();
         let enters_item = || {
@@ -456,6 +462,7 @@ impl Section {
             // Text in place of what a list item or footnote starts with keeps its marker.
             let has_marker = !main.containers.is_empty() && self.has_marker_at(first);
             main.is_new = goes_below || !has_marker && !is_apart;
+            main.is_set_apart = is_apart && !has_marker && (types_text || is_kept_out);
         }
         let mut has_symbols = is_kept_out || !main.is_new && self.has_symbols(above);
         let mut previous = None;
@@ -547,7 +554,7 @@ impl Section {
         };
         let is_joined = has_text
             && !is_apart
-            && (below.kind == BlockKind::Blank || self.is_on_line)
+            && (below.kind == BlockKind::Blank || self.line == EmptyLine::OfParagraph)
             && self.blocks.get(touched.clone())?.iter().all(can_join);
         if empties_item {
             region.end = next_shown;
@@ -1766,6 +1773,29 @@ impl Section {
             .collect()
     }
 
+    /// Which of the places for blank lines should have one even if markdown can do without. Items
+    /// of the same list have none between them, as after Enter.
+    pub fn places_set_apart(&self, plan: &Plan, places: &[usize]) -> Vec<usize> {
+        let outside = |block: Option<usize>| Some(&self.blocks.get(block?)?.containers);
+        let is_wanted = |place: &usize| {
+            let above = place
+                .checked_sub(1)
+                .and_then(|above| plan.pieces.get(above));
+            let below = plan.pieces.get(*place);
+            let first = plan.region.start.checked_sub(1);
+            let own = |piece: &Piece| piece.is_set_apart;
+            let above_containers = above.map(|above| &above.containers);
+            let below_containers = below.map(|below| &below.containers);
+            let pair = above_containers
+                .or_else(|| outside(first))
+                .zip(below_containers.or_else(|| outside(Some(plan.region.end))));
+            let is_right_below = self.line == EmptyLine::RightBelow;
+            (above.is_some_and(own) || !is_right_below && below.is_some_and(own))
+                && !pair.is_some_and(|(above, below)| are_in_one_list(above, below))
+        };
+        places.iter().copied().filter(is_wanted).collect()
+    }
+
     fn symbols_before(&self, block: usize) -> &str {
         let block = self.blocks.get(block);
         block
@@ -2194,7 +2224,7 @@ impl Section {
         text.push_str(self.text.get(end..).filter(|_| end > 0)?);
         let mut section = Self::new(text);
         section.is_selected_beyond = self.is_selected_beyond;
-        section.is_on_line = self.is_on_line;
+        section.line = self.line;
         Some((section, place))
     }
 

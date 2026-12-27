@@ -159,10 +159,10 @@ impl Section {
 struct Step {
     /// These apply from last to first.
     changes: Vec<Change>,
-    /// Whether the cursor is on an empty line of a paragraph, once this step is taken back.
-    leads_to_line: bool,
-    /// The same for the cursor before that.
-    starts_on_line: bool,
+    /// The empty line that the cursor is on once this step is taken back.
+    line_after: EmptyLine,
+    /// The one that it's on before that.
+    line_before: EmptyLine,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,11 +183,24 @@ pub struct Document {
     line_place: Option<Place>,
 }
 
-/// Where a cursor is, and whether that's an empty line of a paragraph.
+/// What an empty line with the cursor is. The text can look the same for all of these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EmptyLine {
+    /// A line between blocks, where text is a paragraph of its own. Also stands for any line with
+    /// text.
+    #[default]
+    Blank,
+    /// A line of a paragraph, where text goes on in that.
+    OfParagraph,
+    /// A line that a line break started right below a heading or another block that can't have
+    /// lines. Text is a paragraph there without a blank line above it.
+    RightBelow,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Place {
     pub position: Position,
-    pub is_on_line: bool,
+    pub line: EmptyLine,
 }
 
 /// A document before a line break or a new paragraph is added.
@@ -230,16 +243,16 @@ impl Document {
 
     /// Makes every edit in the change, or none of them if it returns an error.
     pub fn apply(&mut self, change: Change) -> Result<(), EditError> {
-        self.apply_between(change, false, false)
+        self.apply_between(change, EmptyLine::Blank, EmptyLine::Blank)
     }
 
-    /// Does the same, and remembers for undo and redo whether the cursor is on an empty line of a
-    /// paragraph, before the change and after it.
+    /// Does the same, and remembers for undo and redo which empty line the cursor is on before the
+    /// change and after it.
     pub(crate) fn apply_between(
         &mut self,
         change: Change,
-        was_on_line: bool,
-        is_on_line: bool,
+        line_before: EmptyLine,
+        line_after: EmptyLine,
     ) -> Result<(), EditError> {
         let mut sections = self.sections.clone();
         let inverse = write(&mut sections, &change)?;
@@ -265,12 +278,12 @@ impl Document {
                     }) =>
             {
                 step.changes.push(inverse);
-                step.starts_on_line = is_on_line;
+                step.line_before = line_after;
             }
             _ => self.undo.push(Step {
                 changes: vec![inverse],
-                leads_to_line: was_on_line,
-                starts_on_line: is_on_line,
+                line_after: line_before,
+                line_before: line_after,
             }),
         }
         self.run = run;
@@ -294,8 +307,8 @@ impl Document {
             self.redo = start.redo;
         } else {
             let (first, last) = (steps.first(), steps.last());
-            let leads_to_line = first.is_some_and(|step| step.leads_to_line);
-            let starts_on_line = last.is_some_and(|step| step.starts_on_line);
+            let line_after = first.map_or(EmptyLine::Blank, |step| step.line_after);
+            let line_before = last.map_or(EmptyLine::Blank, |step| step.line_before);
             let changes = steps.into_iter().flat_map(|step| step.changes);
             let mut changes: Vec<Change> = changes.collect();
             if let Some(first) = changes.first_mut() {
@@ -303,8 +316,8 @@ impl Document {
             }
             self.undo.push(Step {
                 changes,
-                leads_to_line,
-                starts_on_line,
+                line_after,
+                line_before,
             });
             self.line_place = Some(place);
         }
@@ -352,10 +365,11 @@ impl Document {
         Ok(changes)
     }
 
-    /// Whether the last undo, or the last redo, put the cursor on an empty line of a paragraph.
-    pub(crate) fn is_back_on_line(&self, is_undo: bool) -> bool {
+    /// The empty line that the last undo, or the last redo, put the cursor on.
+    pub(crate) fn line_after_revert(&self, is_undo: bool) -> EmptyLine {
         let reverted = if is_undo { &self.redo } else { &self.undo };
-        reverted.last().is_some_and(|step| step.starts_on_line)
+        let step = reverted.last();
+        step.map_or(EmptyLine::Blank, |step| step.line_before)
     }
 
     /// The start of the character before a position, or the same position at the start of a
@@ -515,8 +529,8 @@ fn revert(
     *sections = reverted;
     to.push(Step {
         changes: inverse,
-        leads_to_line: step.starts_on_line,
-        starts_on_line: step.leads_to_line,
+        line_after: step.line_before,
+        line_before: step.line_after,
     });
     let mut changes = from.pop().map_or(Vec::new(), |step| step.changes);
     changes.reverse();

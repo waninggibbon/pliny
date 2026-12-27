@@ -1618,6 +1618,7 @@ The garden is quiet.
 The garden is quiet.
 > edit.undo
 # Garden
+
 \## ⟦⟧
 
 The garden is quiet.
