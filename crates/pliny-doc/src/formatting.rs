@@ -1453,7 +1453,8 @@ impl Section {
         }
         let place = self.on_screen(offset);
         let is_new_line = !is_line_break || self.is_empty_item(place);
-        let started = is_new_line.then(|| self.start_line(place, line_ending, mode, formats));
+        let start = self.after_spaces_in_item(place);
+        let started = is_new_line.then(|| self.start_line(start, line_ending, mode, formats));
         started
             .flatten()
             .unwrap_or_else(|| self.replace(offset..offset, line_break, mode, formats))
@@ -1593,23 +1594,26 @@ impl Section {
     /// The place after the spaces that follow a place in the text of a list item. At the start of
     /// the next item they would move its text, and what's nested in it would no longer be in line.
     fn after_spaces_in_item(&self, offset: usize) -> usize {
-        let Some(block) = self.blocks.get(self.block_at(offset)) else {
-            return offset;
+        let index = self.block_at(offset);
+        let block = self.blocks.get(index);
+        let is_in_item = block.is_some_and(|block| block.containers.last().is_some_and(is_item));
+        let after_spaces = || {
+            let inline = self.inline(&(index..index + 1))?;
+            let (before, after) = inline.atoms.split_at_checked(inline.index_at(offset))?;
+            let beside = before.last()?;
+            let is_space = |atom: &&Atom| {
+                // Alone, a space would be all the text of its link or inline code.
+                let is_first = atom.is_code() && !beside.is_code()
+                    || atom.link.is_some() && atom.link != beside.link;
+                matches!(atom.text.as_str(), " " | "\t") && !is_first
+            };
+            let spaces = after.iter().take_while(is_space).count();
+            let next = after.get(spaces).filter(|next| !next.is_break());
+            let is_between = !before.iter().all(Atom::is_space) && next.is_some();
+            let last = after.get(..spaces)?.last().filter(|_| is_between)?;
+            Some(last.source.as_ref()?.end)
         };
-        let place = self.outside_symbols(offset);
-        let end = markdown::line_end(&self.text, place);
-        let is_blank = |range| {
-            self.text
-                .get(range)
-                .is_none_or(|text: &str| text.trim().is_empty())
-        };
-        let after = markdown::skip_spaces(&self.text, place);
-        let is_between = !is_blank(block.content.start..offset) && !is_blank(place..end);
-        if block.containers.last().is_some_and(is_item) && is_between && place < after {
-            after
-        } else {
-            offset
-        }
+        after_spaces().filter(|_| is_in_item).unwrap_or(offset)
     }
 
     /// Starts a line above or below a table where hidden mode does, but doesn't write the row again.

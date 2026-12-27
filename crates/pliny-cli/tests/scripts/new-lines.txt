@@ -273,6 +273,211 @@ Enter in the middle of a finished task
 - [x] on
 - [ ] ⟦⟧e
 ⟨script⟩
+Enter before a space in a list item leaves the space on the line above
+
+- pack⟦⟧ bags
+  - socks
+- go
+> edit.new_line
+- pack⟨U+0020⟩
+- ⟦⟧bags
+  - socks
+- go
+> edit.backspace
+- pack⟦⟧ bags
+  - socks
+- go
+> edit.new_line
+- pack⟨U+0020⟩
+- ⟦⟧bags
+  - socks
+- go
+> edit.undo
+- pack⟦⟧ bags
+  - socks
+- go
+> edit.redo
+- pack⟨U+0020⟩
+- ⟦⟧bags
+  - socks
+- go
+> edit.type "x"
+- pack⟨U+0020⟩
+- x⟦⟧bags
+  - socks
+- go
+⟨script⟩
+Enter before a space in an item with nothing nested in it
+
+- pack⟦⟧ bags
+- go
+> edit.new_line
+- pack⟨U+0020⟩
+- ⟦⟧bags
+- go
+> edit.backspace
+- pack⟦⟧ bags
+- go
+⟨script⟩
+Enter before several spaces in a nested item
+
+- pack
+  - warm ⟦⟧  socks
+    - two
+> edit.new_line
+- pack
+  - warm  ⟨U+0020⟩
+  - ⟦⟧socks
+    - two
+> edit.backspace
+- pack
+  - warm ⟦⟧  socks
+    - two
+⟨script⟩
+Enter before a space in a step with another paragraph
+
+9. pack⟦⟧ bags
+
+   and socks
+10. go
+> edit.new_line
+9. pack⟨U+0020⟩
+10. ⟦⟧bags
+
+    and socks
+10. go
+⟨script⟩
+Enter before a space in the second paragraph of an item
+
+- pack
+
+  warm⟦⟧ socks
+  - two
+> edit.new_line
+- pack
+
+  warm⟨U+0020⟩
+- ⟦⟧socks
+  - two
+⟨script⟩
+Enter before a space in an item with a picture
+
+- pack⟦⟧ bags
+
+  ![a map](map.png)
+> edit.new_line
+- pack⟨U+0020⟩
+- ⟦⟧bags
+
+  ![a map](map.png)
+⟨script⟩
+Enter before a space in an item with code
+
+- pack⟦⟧ bags
+
+  ```
+  a b
+  ```
+> edit.new_line
+- pack⟨U+0020⟩
+- ⟦⟧bags
+
+  ```
+  a b
+  ```
+⟨script⟩
+Enter before a space in a finished task in a quote in a draft from Windows
+
+> - one⟨cr⟩
+>   - [x] pack⟦⟧ bags⟨cr⟩
+>     - socks⟨cr⟩
+
+> edit.new_line
+> - one⟨cr⟩
+>   - [x] pack⟨U+0020⟩⟨cr⟩
+>   - [ ] ⟦⟧bags⟨cr⟩
+>     - socks⟨cr⟩
+
+> edit.undo
+> - one⟨cr⟩
+>   - [x] pack⟦⟧ bags⟨cr⟩
+>     - socks⟨cr⟩
+
+⟨script⟩
+Enter before a space in bold text in an item
+
+- **pack⟦⟧ bags**
+  - socks
+> edit.new_line
+- **pack**⟨U+0020⟩
+- ⟦⟧**bags**
+  - socks
+> edit.backspace
+- **pack⟦⟧ bags**
+  - socks
+⟨script⟩
+Enter before a space after bold text in an item
+
+- **pack⟦⟧** bags
+  - socks
+> edit.new_line
+- **pack**⟨U+0020⟩
+- ⟦⟧bags
+  - socks
+⟨script⟩
+Enter before a space in a link in an item
+
+- [pack⟦⟧ bags](bags.md)
+  - socks
+> edit.new_line
+- [pack ](bags.md)
+- ⟦⟧[bags](bags.md)
+  - socks
+> edit.backspace
+- [pack⟦⟧ bags](bags.md)
+  - socks
+⟨script⟩
+Enter before a space in inline code in an item
+
+- `pack⟦⟧ bags`
+  - socks
+> edit.new_line
+- `pack `
+- ⟦⟧`bags`
+  - socks
+> edit.backspace
+- `pack⟦⟧ bags`
+  - socks
+⟨script⟩
+Enter in place of the first word of a link in an item keeps its space in the link
+
+- see [⟦the⟧ map](map.md)
+  - socks
+> edit.new_line
+- see⟨U+0020⟩
+- ⟦⟧[ map](map.md)
+  - socks
+⟨script⟩
+Enter after hiding the symbols around the cursor, before a space in an item
+
+- see [the map](map⟦⟧.md) now
+  - socks
+> view.hidden
+- see [the map](map⟦⟧.md) now
+  - socks
+> edit.new_line
+- see [the map](map.md)⟨U+0020⟩
+- ⟦⟧now
+  - socks
+⟨script⟩
+Enter before a space in a paragraph leaves it with the text
+
+one⟦⟧ two
+> edit.new_line
+one
+
+⟦⟧ two
+⟨script⟩
 Enter on an empty item leaves the list, and Backspace goes back to it
 
 - one
