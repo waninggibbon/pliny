@@ -1192,10 +1192,20 @@ impl Section {
     }
 
     /// Takes an empty item out of the one it's in, if it has a blank line above it only until it has
-    /// text.
+    /// text, and nothing else is in it.
     pub fn leave_held_item(&self, offset: usize, formats: Option<Formats>) -> Option<Replacement> {
         let index = self.block_at(offset);
         self.held_line(index)?;
+        let item = self
+            .blocks
+            .get(index)?
+            .containers
+            .iter()
+            .rfind(|own| is_item(own))?;
+        let below = self.blocks.get(self.next_shown(index + 1));
+        if below.is_some_and(|below| below.containers.contains(item)) {
+            return None;
+        }
         let change = self.move_items(&[index], false)?;
         Some(Replacement {
             cursor: change.place(offset),

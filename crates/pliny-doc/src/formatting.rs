@@ -324,6 +324,9 @@ impl Section {
         let mut replacement = self.find_replacement(range.clone(), typed, mode, formats);
         if mode == ViewMode::Faded {
             replacement.edits.extend(self.joined_indent(&range, typed));
+            if let Some(held) = self.with_held_line(&range, typed, &replacement) {
+                replacement = held;
+            }
         }
         if let Some(without_line) = self.without_held_line(&range, typed, &replacement) {
             replacement = without_line;
@@ -362,7 +365,10 @@ impl Section {
         if mode == ViewMode::Faded {
             let place = range.start;
             let mut replacement = self.replace_in_source(range, typed, formats);
-            if !typed.is_blank() && self.is_right_above_rest_of_item(place) {
+            if !typed.is_blank()
+                && self.is_right_above_rest_of_item(place)
+                && self.takes_in_next_line(place, &replacement)
+            {
                 self.end_paragraph(place, &mut replacement);
             }
             return replacement;
@@ -424,6 +430,64 @@ impl Section {
             substitution: None,
             formats: replacement.formats,
         })
+    }
+
+    /// The same deletion with a blank line above a nested item that it leaves without text, if
+    /// markdown would read its marker as more of the text right above.
+    fn with_held_line(
+        &self,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+        replacement: &Replacement,
+    ) -> Option<Replacement> {
+        let index = self.block_at(range.start);
+        let above = self.blocks.get(index.checked_sub(1)?)?;
+        let block = self.blocks.get(index)?;
+        let is_nested = block.containers.starts_with(&above.containers)
+            && above.containers.last().is_some_and(is_item);
+        if !matches!(typed, Typed::Nothing)
+            || range.start < block.content.start
+            || !is_nested
+            || is_blank(above)
+            || !self.has_marker_at(index)
+            || self.is_empty_marker(index)
+        {
+            return None;
+        }
+        let keeps_item = |section: &Self, cursor: usize| {
+            let own = section.block_at(cursor);
+            let block_after = section.blocks.get(own);
+            section.is_empty_marker(own)
+                && block_after.is_some_and(|own| own.containers.len() == block.containers.len())
+        };
+        let start = block.source.start;
+        let line = [
+            &self.blank_line(&above.containers),
+            self.line_ending_beside(index),
+        ]
+        .concat();
+        let cursor = replacement.cursor + line.len();
+        let after = self.with_edits(&replacement.edits);
+        let held = after.with_edits(&vec![(start..start, line.clone())]);
+        let is_held = !keeps_item(&after, replacement.cursor) && keeps_item(&held, cursor);
+        is_held.then(|| Replacement {
+            edits: std::iter::once((start..start, line))
+                .chain(replacement.edits.iter().cloned())
+                .collect(),
+            cursor,
+            substitution: None,
+            formats: replacement.formats,
+        })
+    }
+
+    /// Whether an edit in an empty first line makes one block of that and the next line.
+    fn takes_in_next_line(&self, offset: usize, replacement: &Replacement) -> bool {
+        let after = self.with_edits(&replacement.edits);
+        let below = |section: &Self, index: usize| -> Vec<_> {
+            let blocks = section.blocks.iter().skip(index + 1);
+            blocks.map(shape).collect()
+        };
+        below(self, self.block_at(offset)) != below(&after, after.block_at(replacement.cursor))
     }
 
     /// Whether a place is in an empty list item with other text of that on the next line.

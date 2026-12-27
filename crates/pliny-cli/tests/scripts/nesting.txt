@@ -921,6 +921,109 @@ Shift+Tab moves a quote in a quote further down along
       > >
       > > six
 ⟨script⟩
+In faded mode, deleting the text of a nested item right below text keeps the item
+
+- a⟦⟧
+> view.faded
+- a⟦⟧
+> edit.new_line
+- a
+- ⟦⟧
+> edit.indent
+- a
+
+  - ⟦⟧
+> edit.type "b"
+- a
+  - b⟦⟧
+> edit.backspace
+- a
+
+  - ⟦⟧
+> edit.type "c"
+- a
+  - c⟦⟧
+> edit.backspace
+- a
+
+  - ⟦⟧
+> edit.outdent
+- a
+- ⟦⟧
+⟨script⟩
+In faded mode, Delete and a deleted selection keep a nested item right below text too
+
+> - a
+>   - ⟦⟧b
+> view.faded
+> - a
+>   - ⟦⟧b
+> edit.delete
+> - a
+>
+>   - ⟦⟧
+> edit.undo
+> - a
+>   - ⟦⟧b
+> test.select
+> - a
+>   - ⟦b⟧
+> edit.delete
+> - a
+>
+>   - ⟦⟧
+⟨script⟩
+Shift+Enter on an empty nested item takes it out without leaving a blank line, as Enter does
+
+- a⟦⟧
+- c
+> edit.new_line
+- a
+- ⟦⟧
+- c
+> edit.indent
+- a
+
+  - ⟦⟧
+- c
+> edit.line_break
+- a
+- ⟦⟧
+- c
+> edit.type "b"
+- a
+- b⟦⟧
+- c
+⟨script⟩
+Enter on an empty nested item with a list in it adds another item, and doesn't take it out
+
+- a
+
+  - ⟦⟧
+    - b
+> edit.new_line
+- a
+
+  -⟨U+0020⟩
+  - ⟦⟧
+    - b
+⟨script⟩
+Enter in faded mode takes the empty first item out of a nested numbered list, which starts at 1 again
+
+1. one
+
+   1. ⟦⟧
+   2. two
+> view.faded
+1. one
+
+   1. ⟦⟧
+   2. two
+> edit.new_line
+1. one
+2. ⟦⟧
+   1. two
+⟨script⟩
 Shift+Tab keeps a symbol that's text because of its indentation as text
 
 - one

@@ -424,7 +424,7 @@ fn end_line(
     };
     let left = section
         .leave_held_item(cursor.offset, viewpoint.formats)
-        .filter(|_| !is_line_break);
+        .filter(|_| !is_line_break || mode == ViewMode::Hidden);
     let mut line = left.unwrap_or_else(started);
     line.cursor += indent.map_or(0, |indent| indent.len());
     let edit = InSections {

@@ -238,7 +238,13 @@ fn check_added(before: &Draft<'_>, after: &Draft<'_>, old: &str, new: &str) -> R
             .split_once(['\n', '\r'])
             .map_or("", |(_, below)| below);
         let is_kept = |character: &char| !is_mark(*character);
-        [above, below].map(|text| text.chars().filter(is_kept).collect())
+        // A nested list whose first item goes out starts at 1 again.
+        let is_number = |character| is_mark(character) || "0123456789.)".contains(character);
+        [above, below].map(|text| {
+            let lines = text.split_inclusive(['\n', '\r']);
+            let lines = lines.map(|line| line.trim_start_matches(is_number));
+            lines.flat_map(str::chars).filter(is_kept).collect()
+        })
     };
     ensure!(
         is_empty && around(old, offset) == around(new, after.selection.head.offset),
