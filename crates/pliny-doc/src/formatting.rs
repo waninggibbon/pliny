@@ -993,21 +993,21 @@ impl Section {
         }
         let end = range.end.max(line_end);
         let rest_end = markdown::line_end(&self.text, end);
-        let lead = if end < rest_end {
-            self.line_prefix(rest_end)
-        } else if matches!(typed, Typed::Text(_)) {
-            self.line_prefix(markdown::line_end(&self.text, block.source.start))
-        } else {
+        let has_rest = end < rest_end;
+        if !has_rest && !matches!(typed, Typed::Text(_)) {
             return None;
-        };
+        }
+        let first = self.line_prefix(markdown::line_end(&self.text, block.source.start));
+        let rest = has_rest.then(|| self.line_prefix(rest_end));
+        let lead = rest.as_ref().unwrap_or(&first);
+        let missing = lead.strip_prefix(line).map(String::from);
         let width = |text: &str| {
             let quotes = text.rfind('>').map_or(0, |mark| mark + 1);
             markdown::column(text, text.len()) - markdown::column(text, quotes)
         };
-        let missing = lead.strip_prefix(line).map(String::from);
-        // One of them can have tabs where the other has spaces.
+        // One line can have tabs where another has spaces. What the first line has is enough.
         let missing =
-            missing.unwrap_or_else(|| " ".repeat(width(&lead).saturating_sub(width(line))));
+            missing.unwrap_or_else(|| " ".repeat(width(&first).saturating_sub(width(line))));
         (!missing.is_empty()).then_some((line_end, missing))
     }
 

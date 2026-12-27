@@ -2587,3 +2587,71 @@ Typing in a line of code with a `>` that's indented less than the symbols of the
   ```
 <p>ox⟦⟧ne</p>
   ```
+⟨script⟩
+Delete on a blank line of spaces above a line of code with a tab in a list item
+
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩⟦⟧
+⟨U+0009⟩go build
+  ```
+> edit.delete
+- Build:
+  ```make
+  all:
+  ⟦⟧go build
+  ```
+> edit.undo
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩⟦⟧
+⟨U+0009⟩go build
+  ```
+⟨script⟩
+Backspace at the start of a line of code with a tab, below a blank line of spaces in a numbered step
+
+1. Build:
+   ```make
+   all:
+  ⟨U+0020⟩
+⟨U+0009⟩⟦⟧go build
+   ```
+> edit.backspace
+1. Build:
+   ```make
+   all:
+   ⟦⟧go build
+   ```
+⟨script⟩
+Typing over a selection from a blank line of spaces to a line of code with a tab
+
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩⟦
+⟨U+0009⟩go ⟧build
+  ```
+> edit.type "x"
+- Build:
+  ```make
+  all:
+  x⟦⟧build
+  ```
+⟨script⟩
+Enter over a selection from a blank line of spaces to a line of code with a tab
+
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩⟦
+⟨U+0009⟩go ⟧build
+  ```
+> edit.new_line
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩
+  ⟦⟧build
+  ```
