@@ -2380,7 +2380,10 @@ fn check_paste(
         view.context("the paste has no view")
     };
     let mut alone = own_view(&without_shared_indentation(pasted))?;
-    let is_empty = |block: &ViewBlock| !is_code(block) && block.text.trim().is_empty();
+    let is_empty = |block: &ViewBlock| {
+        let is_text = is_paragraph_or_heading(block) || is_blank(block);
+        is_text && block.text.trim().is_empty()
+    };
     if pasted.is_empty() {
         let is_same = has_same_text(before.document, after.document);
         ensure!(is_same, "an empty paste changed the text");
@@ -3909,6 +3912,7 @@ mod tests {
             "- one⟦⟧two\n> edit.paste \"> x\"\n- one\n\n  > x⟦⟧\n\n  two",
             "one⟦two⟧\n> edit.paste \"x\"\nonex⟦⟧",
             "```\n⟦⟧\n```\n> edit.paste \"- x\"\n```\n- x⟦⟧\n```",
+            "one⟦⟧\n> edit.paste \"---\"\none\n\n---⟦⟧",
             "one⟦⟧two\n> edit.paste \"⟨U+000A⟩⟨U+000A⟩x⟨U+000A⟩\"\none\n\nx\n⟦⟧two",
             "one⟦⟧two\n> edit.paste \"⟨U+000A⟩⟨U+000A⟩\"\none\n\n⟦⟧two",
             "one⟦⟧\n> edit.paste \"⟨U+000A⟩⟨U+000A⟩\"\none⟦⟧",

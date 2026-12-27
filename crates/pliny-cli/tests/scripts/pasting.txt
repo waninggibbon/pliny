@@ -1856,3 +1856,43 @@ the same in faded mode
 2. one
 3. two⟦⟧
 4. b
+⟨script⟩
+a scene break pasted after some text
+
+One.⟦⟧
+> edit.paste "---"
+One.
+
+---⟦⟧
+⟨script⟩
+the same in faded mode
+
+One.⟦⟧
+> view.faded
+One.⟦⟧
+> edit.paste "---"
+One.
+
+---⟦⟧
+⟨script⟩
+a scene break with other symbols pasted in some text
+
+One.⟦⟧ Two.
+> edit.paste "* * *"
+One.
+
+* * *⟦⟧
+
+ Two.
+⟨script⟩
+the same in faded mode
+
+One.⟦⟧ Two.
+> view.faded
+One.⟦⟧ Two.
+> edit.paste "* * *"
+One.
+
+* * *⟦⟧
+
+ Two.
