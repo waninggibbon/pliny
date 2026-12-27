@@ -348,7 +348,7 @@ fn is_only_spaces(text: &str) -> bool {
     text.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
 }
 
-pub(crate) fn is_indented(containers: &[Container]) -> bool {
+fn is_indented(containers: &[Container]) -> bool {
     containers
         .iter()
         .any(|container| !matches!(container.kind, ContainerKind::Quote | ContainerKind::Table))

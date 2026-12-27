@@ -894,10 +894,17 @@ impl Section {
             let line_break = self.line_ending_beside(index);
             text = [line_break, &self.line_prefix(range.start), &text].concat();
         }
+        let rest = self.text.get(range.end..).filter(|_| !range.is_empty());
+        let after = if text.is_empty() {
+            rest
+        } else {
+            Some(text.as_str())
+        };
+        let starts_with_space = after.is_some_and(|after| after.starts_with([' ', '\t']));
         if let Some((line_end, indentation)) = self.missing_indentation(&range, typed) {
             range = line_end..range.end.max(line_end);
             text = [indentation, text].concat();
-        } else if text.starts_with([' ', '\t']) && self.is_after_quote_marker(range.start) {
+        } else if starts_with_space && self.is_after_quote_marker(range.start) {
             // The first space after the marker is part of it.
             text = [" ", &text].concat();
         }
@@ -968,8 +975,8 @@ impl Section {
     }
 
     /// Where an empty line of code ends, and what it needs there before what's typed or before the
-    /// rest of the line that a range ends in, if it doesn't have the indentation that the list item or
-    /// footnote around it needs. The rest of a line keeps the indentation of that line.
+    /// rest of the line that a range ends in, if it doesn't have the symbols and indentation that the
+    /// code around it needs. The rest of a line keeps those of that line.
     fn missing_indentation(
         &self,
         range: &Range<usize>,
@@ -980,9 +987,8 @@ impl Section {
         let line = self
             .text
             .get(markdown::line_start(&self.text, range.start)..line_end)?;
-        if !matches!(block.kind, BlockKind::Code { .. })
-            || !markdown::is_indented(&block.containers)
-        {
+        let is_empty = self.line_prefix(line_end).len() == line.len();
+        if !matches!(block.kind, BlockKind::Code { .. }) || !is_empty {
             return None;
         }
         let end = range.end.max(line_end);
@@ -994,8 +1000,15 @@ impl Section {
         } else {
             return None;
         };
-        let missing = lead.strip_prefix(line).filter(|rest| !rest.is_empty())?;
-        Some((line_end, missing.into()))
+        let width = |text: &str| {
+            let quotes = text.rfind('>').map_or(0, |mark| mark + 1);
+            markdown::column(text, text.len()) - markdown::column(text, quotes)
+        };
+        let missing = lead.strip_prefix(line).map(String::from);
+        // One of them can have tabs where the other has spaces.
+        let missing =
+            missing.unwrap_or_else(|| " ".repeat(width(&lead).saturating_sub(width(line))));
+        (!missing.is_empty()).then_some((line_end, missing))
     }
 
     /// What a new line in the same quotes and list items starts with.

@@ -80,7 +80,7 @@ Rules that hidden mode needs:
 - Typing takes the formatting of the character before the cursor. Links and inline code are exceptions, and typing at either end goes outside them. Typing over a selection takes the formatting of its first letter.
 - Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\**`. A `*` that formats nothing stays as typed. The same goes for italic, strikethrough, inline code, links, images and character codes such as `&amp;`.
 - **Code that an edit changes has fences.** If only indentation marked it, the edit writes the block with ``` around it, or with a longer fence if the code has one in it. The same goes for an edit that joins, splits or deletes part of such a block. Undo brings the indentation back. Code that no edit changes keeps its bytes. A line typed in code that would close the block stays text, because the block's own fence gets longer. In faded mode the indentation shows, so it stays.
-- **Code in a list item or footnote stays in it, and every line keeps the indentation it shows.** Many apps strip the spaces from blank lines, so when an edit joins a line to a blank one, the indentation that keeps it in the item goes in too. Other blank lines stay as they are in the file.
+- **Code stays in its list item, footnote or quote, and every line keeps the indentation it shows.** Many apps strip the spaces from blank lines, so when an edit joins a line to a blank one, the spaces that don't show go in too. Other blank lines stay as they are in the file.
 - **Inline code ends at every line break and starts again after it.** Code in a draft can go on over one, until an edit changes that paragraph. A backtick typed on another line than its pair stays text.
 - **Typing the symbols of a heading, list or quote and then a space at the start of a paragraph starts one.** The space does it, and one undo brings the symbols back as text. Anywhere else they stay text, and get a backslash where markdown needs one. Faded mode takes them as they are.
 - Markdown doesn't allow bold to end in a space. When you type a space in bold text, the space goes after the closing symbols until the next letter arrives.
@@ -353,8 +353,7 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 
 **Some edits still go wrong.** The ones that the check finds are listed in `crates/pliny-cli/tests/known-bugs.txt`. Each is a short script whose title says what goes wrong and what should happen, and whose last text is what the editor gives now. The sweep and the random edits that `cargo xtask check` runs pass only if every failure comes down to a script on the list, and every script on it still fails the same way. So a new bug fails the check, and so does a fixed one that's still listed. `pliny-cli sweep --known <file>` goes over the whole sweep the same way.
 
-- In code in a quote, taking out a blank line with only a `>` on it takes a space from the indentation of the line below.
-- In code outside a list item whose symbols are indented, an edit at a blank line, or Enter before a space, can take out spaces. Taking the marker off an item with code in it leaves such code.
+- In code whose lines are indented less than its symbols, Enter before a space takes out the space.
 - Deleting what's between two pieces of code that are marked only by indentation can indent the lower one further.
 - A tab typed at the start of a formatted paragraph shows the symbols of the formatting.
 - Editing the line that closes a code block can open the block again when that line has spaces before its symbols.

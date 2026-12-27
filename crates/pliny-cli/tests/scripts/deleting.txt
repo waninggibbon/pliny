@@ -2422,3 +2422,168 @@ One[^1]
 
 [^1]: ```
     x⟦⟧
+⟨script⟩
+Backspace in code in a quote, below a blank line with only a `>`
+
+> ```
+> def add(x, y):
+>
+> ⟦⟧    return x + y
+> ```
+> edit.backspace
+> ```
+> def add(x, y):
+> ⟦⟧    return x + y
+> ```
+> edit.undo
+> ```
+> def add(x, y):
+>
+> ⟦⟧    return x + y
+> ```
+⟨script⟩
+Backspace before the `>` of a line of code in a quote, below a blank line
+
+>```
+>
+⟦⟧>  a
+> edit.backspace
+>```
+> ⟦⟧ a
+⟨script⟩
+Deleting the `>` that a line of code in a quote starts with keeps the space after it
+
+>```
+⟦⟧>> a
+> edit.delete
+>```
+> ⟦⟧ a
+⟨script⟩
+Backspace below a blank line in code whose symbols are indented
+
+ ```
+
+⟦⟧  a
+> edit.backspace
+ ```
+ ⟦⟧ a
+⟨script⟩
+Delete on a blank line in code whose symbols are indented
+
+ ```
+⟦⟧
+  a
+> edit.delete
+ ```
+ ⟦⟧ a
+⟨script⟩
+A space typed on a blank line in code whose symbols are indented
+
+ ```
+⟦⟧
+
+> edit.type " "
+ ```
+ ⟨U+0020⟩⟦⟧
+
+⟨script⟩
+Taking the bullet off an item with code in it, then a blank line out of the code
+
+- ⟦⟧Add the function:
+  ```
+  def add(x, y):
+
+      return x + y
+  ```
+> edit.backspace
+⟦⟧Add the function:
+  ```
+  def add(x, y):
+
+      return x + y
+  ```
+> test.select
+Add the function:
+  ```
+  def add(x, y):
+
+  ⟦⟧    return x + y
+  ```
+> edit.backspace
+Add the function:
+  ```
+  def add(x, y):
+  ⟦⟧    return x + y
+  ```
+⟨script⟩
+Taking out a blank line of two spaces in code in a numbered step that's indented with tabs
+
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+ ⟨U+0020⟩
+⟨U+0009⟩⟦⟧npm run build
+⟨U+0009⟩```
+2. Open the page
+> edit.backspace
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+    ⟦⟧npm run build
+⟨U+0009⟩```
+2. Open the page
+> edit.undo
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+ ⟨U+0020⟩
+⟨U+0009⟩⟦⟧npm run build
+⟨U+0009⟩```
+2. Open the page
+⟨script⟩
+Typing on a blank line of two spaces in code in a numbered step that's indented with tabs
+
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+ ⟨U+0020⟩⟦⟧
+⟨U+0009⟩npm run build
+⟨U+0009⟩```
+> edit.type "x"
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+    x⟦⟧
+⟨U+0009⟩npm run build
+⟨U+0009⟩```
+⟨script⟩
+Typing in a line of code with a `>` in a numbered step
+
+1. Add the link:
+
+   ```html
+   <a href="b.md">b⟦⟧</a>
+   <p>
+   ```
+> edit.type "x"
+1. Add the link:
+
+   ```html
+   <a href="b.md">bx⟦⟧</a>
+   <p>
+   ```
+⟨script⟩
+Typing in a line of code with a `>` that's indented less than the symbols of the code
+
+  ```
+<p>o⟦⟧ne</p>
+  ```
+> edit.type "x"
+  ```
+<p>ox⟦⟧ne</p>
+  ```

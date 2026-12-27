@@ -4,6 +4,6 @@
 
     three
 
-  four
+  <four>
   ```
 - five
