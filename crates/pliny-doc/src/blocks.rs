@@ -1989,7 +1989,7 @@ impl Section {
         }
         let has_spaces = piece.is_blank() && layout.atoms_of(index).next().is_some();
         if piece.is_blank() && (piece.is_new || has_spaces && is_plain) {
-            return self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
+            return self.indentation(&piece.containers);
         }
         if let Some(own) = own.filter(|_| !is_plain) {
             return own.into();
@@ -2267,9 +2267,12 @@ impl Section {
 
     /// A blank line needs the symbols of the quotes it's in, but no indentation at its end.
     pub fn blank_line(&self, containers: &[Container]) -> String {
+        self.indentation(containers).trim_end().into()
+    }
+
+    /// What a later line in some containers starts with.
+    pub fn indentation(&self, containers: &[Container]) -> String {
         self.prefix(containers, |_| Marker::Old, Symbols::Plain)
-            .trim_end()
-            .into()
     }
 
     /// What a line in some containers starts with.

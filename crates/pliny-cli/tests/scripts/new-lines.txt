@@ -2757,14 +2757,13 @@ Enter inside a line between pipes in faded mode starts a paragraph
 
 ⟦⟧two |
 ⟨script⟩
-Enter after a pipe with a backslash in faded mode starts a paragraph
+Enter after a pipe with a backslash in faded mode starts a line if the line starts with a pipe
 
 | one \|⟦⟧
 > view.faded
 | one \|⟦⟧
 > edit.new_line
 | one \|
-
 ⟦⟧
 ⟨script⟩
 Enter after a line between pipes in hidden mode starts a paragraph
@@ -2845,3 +2844,756 @@ Enter after the headings of a table in a quote in a list item in faded mode
 - > | one |⟦⟧
   > | - |
   > | two |
+⟨script⟩
+Enter after text typed in front of a heading in faded mode
+
+One.
+
+⟦⟧## Two
+> view.faded
+One.
+
+⟦⟧## Two
+> edit.type "New."
+One.
+
+New.⟦⟧## Two
+> edit.new_line
+One.
+
+New.
+
+⟦⟧## Two
+> edit.undo
+One.
+
+New.⟦⟧## Two
+⟨script⟩
+Enter after text typed in front of a bulleted list in faded mode
+
+⟦⟧- one
+- two
+> view.faded
+⟦⟧- one
+- two
+> edit.type "Intro:"
+Intro:⟦⟧- one
+- two
+> edit.new_line
+Intro:
+
+⟦⟧- one
+- two
+> edit.backspace
+Intro:⟦⟧- one
+- two
+⟨script⟩
+Enter after text typed in front of a numbered list in faded mode
+
+⟦⟧1. one
+2. two
+> view.faded
+⟦⟧1. one
+2. two
+> edit.type "Steps:"
+Steps:⟦⟧1. one
+2. two
+> edit.new_line
+Steps:
+
+⟦⟧1. one
+2. two
+⟨script⟩
+Enter after text typed in front of a numbered list in faded mode in a draft from Windows
+
+One.⟨cr⟩
+⟨cr⟩
+⟦⟧1. one⟨cr⟩
+2. two⟨cr⟩
+
+> view.faded
+One.⟨cr⟩
+⟨cr⟩
+⟦⟧1. one⟨cr⟩
+2. two⟨cr⟩
+
+> edit.type "Steps:"
+One.⟨cr⟩
+⟨cr⟩
+Steps:⟦⟧1. one⟨cr⟩
+2. two⟨cr⟩
+
+> edit.new_line
+One.⟨cr⟩
+⟨cr⟩
+Steps:⟨cr⟩
+⟨cr⟩
+⟦⟧1. one⟨cr⟩
+2. two⟨cr⟩
+
+⟨script⟩
+Enter after an item typed in front of another one in faded mode adds no second marker
+
+- one
+⟦⟧- two
+> view.faded
+- one
+⟦⟧- two
+> edit.type "- new"
+- one
+- new⟦⟧- two
+> edit.new_line
+- one
+- new
+⟦⟧- two
+⟨script⟩
+Enter after an item typed in front of a nested one in faded mode adds no second marker
+
+- one
+  - two
+⟦⟧  - three
+- four
+> view.faded
+- one
+  - two
+⟦⟧  - three
+- four
+> edit.type "  - new"
+- one
+  - two
+  - new⟦⟧  - three
+- four
+> edit.new_line
+- one
+  - two
+  - new
+⟦⟧  - three
+- four
+⟨script⟩
+Enter after a line typed in front of another one in a quote in faded mode
+
+> one
+>
+⟦⟧> two
+> view.faded
+> one
+>
+⟦⟧> two
+> edit.type "> new"
+> one
+>
+> new⟦⟧> two
+> edit.new_line
+> one
+>
+> new
+>
+⟦⟧> two
+⟨script⟩
+Enter after text typed in front of some code in faded mode
+
+⟦⟧```
+one
+```
+
+Two.
+> view.faded
+⟦⟧```
+one
+```
+
+Two.
+> edit.type "Run this:"
+Run this:⟦⟧```
+one
+```
+
+Two.
+> edit.new_line
+Run this:
+
+⟦⟧```
+one
+```
+
+Two.
+⟨script⟩
+Enter after text typed in front of a table in faded mode
+
+⟦⟧| one | two |
+| --- | --- |
+| three | four |
+
+Five.
+> view.faded
+⟦⟧| one | two |
+| --- | --- |
+| three | four |
+
+Five.
+> edit.type "Intro."
+Intro.⟦⟧| one | two |
+| --- | --- |
+| three | four |
+
+Five.
+> edit.new_line
+Intro.
+
+⟦⟧| one | two |
+| --- | --- |
+| three | four |
+
+Five.
+⟨script⟩
+Enter after text typed in front of a quote in faded mode
+
+⟦⟧> one
+> two
+
+Three.
+> view.faded
+⟦⟧> one
+> two
+
+Three.
+> edit.type "Intro."
+Intro.⟦⟧> one
+> two
+
+Three.
+> edit.new_line
+Intro.
+
+⟦⟧> one
+> two
+
+Three.
+⟨script⟩
+Enter after a scene break typed in front of a paragraph in faded mode
+
+One.
+
+⟦⟧Two.
+> view.faded
+One.
+
+⟦⟧Two.
+> edit.type "---"
+One.
+
+---⟦⟧Two.
+> edit.new_line
+One.
+
+---
+
+⟦⟧Two.
+⟨script⟩
+Code typed in front of a paragraph in faded mode
+
+One.
+
+⟦⟧Two.
+> view.faded
+One.
+
+⟦⟧Two.
+> edit.type "```"
+One.
+
+```⟦⟧Two.
+> edit.new_line
+One.
+
+```
+⟦⟧Two.
+> edit.type "three"
+One.
+
+```
+three⟦⟧Two.
+> edit.new_line
+One.
+
+```
+three
+⟦⟧Two.
+> edit.type "```"
+One.
+
+```
+three
+```⟦⟧Two.
+> edit.new_line
+One.
+
+```
+three
+```
+
+⟦⟧Two.
+⟨script⟩
+Code typed in front of a paragraph in a quote in faded mode
+
+> One.
+>
+> ⟦⟧Two.
+> view.faded
+> One.
+>
+> ⟦⟧Two.
+> edit.type "```"
+> One.
+>
+> ```⟦⟧Two.
+> edit.new_line
+> One.
+>
+> ```
+> ⟦⟧Two.
+> edit.type "three"
+> One.
+>
+> ```
+> three⟦⟧Two.
+> edit.new_line
+> One.
+>
+> ```
+> three
+> ⟦⟧Two.
+> edit.type "```"
+> One.
+>
+> ```
+> three
+> ```⟦⟧Two.
+> edit.new_line
+> One.
+>
+> ```
+> three
+> ```
+>
+> ⟦⟧Two.
+⟨script⟩
+Frontmatter typed in front of a heading in faded mode
+
+⟦⟧# Title
+
+One.
+> view.faded
+⟦⟧# Title
+
+One.
+> edit.type "---"
+---⟦⟧# Title
+
+One.
+> edit.new_line
+---
+⟦⟧# Title
+
+One.
+> edit.type "title: x"
+---
+title: x⟦⟧# Title
+
+One.
+> edit.new_line
+---
+title: x
+⟦⟧# Title
+
+One.
+> edit.type "---"
+---
+title: x
+---⟦⟧# Title
+
+One.
+> edit.new_line
+---
+title: x
+---
+
+⟦⟧# Title
+
+One.
+⟨script⟩
+Frontmatter typed in front of a heading in faded mode in a draft from Windows
+
+⟦⟧# Title⟨cr⟩
+⟨cr⟩
+One.⟨cr⟩
+
+> view.faded
+⟦⟧# Title⟨cr⟩
+⟨cr⟩
+One.⟨cr⟩
+
+> edit.type "---"
+---⟦⟧# Title⟨cr⟩
+⟨cr⟩
+One.⟨cr⟩
+
+> edit.new_line
+---⟨cr⟩
+⟦⟧# Title⟨cr⟩
+⟨cr⟩
+One.⟨cr⟩
+
+> edit.type "title: x"
+---⟨cr⟩
+title: x⟦⟧# Title⟨cr⟩
+⟨cr⟩
+One.⟨cr⟩
+
+> edit.new_line
+---⟨cr⟩
+title: x⟨cr⟩
+⟦⟧# Title⟨cr⟩
+⟨cr⟩
+One.⟨cr⟩
+
+> edit.type "---"
+---⟨cr⟩
+title: x⟨cr⟩
+---⟦⟧# Title⟨cr⟩
+⟨cr⟩
+One.⟨cr⟩
+
+> edit.new_line
+---⟨cr⟩
+title: x⟨cr⟩
+---⟨cr⟩
+⟨cr⟩
+⟦⟧# Title⟨cr⟩
+⟨cr⟩
+One.⟨cr⟩
+
+⟨script⟩
+Enter between a paragraph and the heading that Delete joined to it in faded mode
+
+One.⟦⟧
+
+## Two
+> view.faded
+One.⟦⟧
+
+## Two
+> edit.delete
+One.⟦⟧
+## Two
+> edit.delete
+One.⟦⟧## Two
+> edit.new_line
+One.
+
+⟦⟧## Two
+⟨script⟩
+Enter at the end of a line in faded mode leaves the line below as it is
+
+One.⟦⟧
+1986. Two.
+> view.faded
+One.⟦⟧
+1986. Two.
+> edit.new_line
+One.
+
+⟦⟧
+
+1986. Two.
+> edit.type "x"
+One.
+
+x⟦⟧
+
+1986. Two.
+⟨script⟩
+Enter in text with underscores around it in faded mode keeps them
+
+One _two⟦⟧ three_ four.
+
+__fivesix__
+> view.faded
+One _two⟦⟧ three_ four.
+
+__fivesix__
+> edit.new_line
+One _two_
+
+⟦⟧ _three_ four.
+
+__fivesix__
+> edit.undo
+One _two⟦⟧ three_ four.
+
+__fivesix__
+> test.select
+One _two three_ four.
+
+__five⟦⟧six__
+> edit.new_line
+One _two three_ four.
+
+__five__
+
+⟦⟧__six__
+⟨script⟩
+Enter twice before a space in an item in faded mode
+
+1. one⟦⟧ two three
+2. four
+> view.faded
+1. one⟦⟧ two three
+2. four
+> edit.new_line
+1. one
+2. ⟦⟧ two three
+2. four
+> edit.new_line
+1. one
+2.⟨U+0020⟩
+2.  ⟦⟧two three
+2. four
+> edit.type "x"
+1. one
+2.⟨U+0020⟩
+2.  x⟦⟧two three
+2. four
+⟨script⟩
+Enter twice before a space in a quote in faded mode
+
+> one⟦⟧ two three
+> view.faded
+> one⟦⟧ two three
+> edit.new_line
+> one
+>
+> ⟦⟧ two three
+> edit.new_line
+> one
+>
+>⟨U+0020⟩
+>
+> ⟦⟧ two three
+⟨script⟩
+Enter twice before a space in a footnote in faded mode
+
+One.[^1]
+
+[^1]: one⟦⟧ two three
+> view.faded
+One.[^1]
+
+[^1]: one⟦⟧ two three
+> edit.new_line
+One.[^1]
+
+[^1]: one
+
+    ⟦⟧ two three
+> edit.new_line
+One.[^1]
+
+[^1]: one
+
+   ⟨U+0020⟩
+
+     ⟦⟧two three
+⟨script⟩
+Enter after a line that only starts with a pipe in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "| one | two"
+| one | two⟦⟧
+> edit.new_line
+| one | two
+⟦⟧
+> edit.type "| --- | ---"
+| one | two
+| --- | ---⟦⟧
+> edit.new_line
+| one | two
+| --- | ---
+⟦⟧
+> edit.type "| three | four"
+| one | two
+| --- | ---
+| three | four⟦⟧
+> edit.new_line
+| one | two
+| --- | ---
+| three | four
+⟦⟧
+⟨script⟩
+Enter at the end of the rows of a table without pipes around it in faded mode
+
+one | two⟦⟧
+--- | ---
+three | four
+> view.faded
+one | two⟦⟧
+--- | ---
+three | four
+> edit.new_line
+one | two
+⟦⟧
+--- | ---
+three | four
+> edit.undo
+one | two⟦⟧
+--- | ---
+three | four
+> test.select
+one | two
+--- | ---⟦⟧
+three | four
+> edit.new_line
+one | two
+--- | ---
+⟦⟧
+three | four
+> edit.undo
+one | two
+--- | ---⟦⟧
+three | four
+> test.select
+one | two
+--- | ---
+three | four⟦⟧
+> edit.new_line
+one | two
+--- | ---
+three | four
+⟦⟧
+> edit.type "five | six"
+one | two
+--- | ---
+three | four
+five | six⟦⟧
+⟨script⟩
+Enter at the end of a table without pipes around it in a quote in faded mode
+
+> one | two
+> --- | ---
+> three | four⟦⟧
+> view.faded
+> one | two
+> --- | ---
+> three | four⟦⟧
+> edit.new_line
+> one | two
+> --- | ---
+> three | four
+>⟨U+0020⟩⟦⟧
+⟨script⟩
+Enter at the start of a table without spaces beside its pipes in faded mode
+
+|⟦⟧one|two|
+|-|-|
+|three|four|
+> view.faded
+|⟦⟧one|two|
+|-|-|
+|three|four|
+> edit.new_line
+
+|⟦⟧one|two|
+|-|-|
+|three|four|
+⟨script⟩
+Enter in code that only has indentation in faded mode
+
+One.
+
+    two⟦⟧ three
+      four
+
+Five.
+> view.faded
+One.
+
+    two⟦⟧ three
+      four
+
+Five.
+> edit.new_line
+One.
+
+    two
+    ⟦⟧ three
+      four
+
+Five.
+> edit.undo
+One.
+
+    two⟦⟧ three
+      four
+
+Five.
+> test.select
+One.
+
+    two three
+      four⟦⟧
+
+Five.
+> edit.new_line
+One.
+
+    two three
+      four
+   ⟨U+0020⟩⟦⟧
+
+Five.
+> edit.type "x"
+One.
+
+    two three
+      four
+    x⟦⟧
+
+Five.
+⟨script⟩
+Enter in code that only has indentation in an item in faded mode in a draft from Windows
+
+- one⟨cr⟩
+⟨cr⟩
+      two⟦⟧⟨cr⟩
+
+> view.faded
+- one⟨cr⟩
+⟨cr⟩
+      two⟦⟧⟨cr⟩
+
+> edit.new_line
+- one⟨cr⟩
+⟨cr⟩
+      two⟨cr⟩
+     ⟨U+0020⟩⟦⟧⟨cr⟩
+
+⟨script⟩
+Enter in code below a line with only spaces in a quote in faded mode
+
+> ```
+> ⟨U+0020⟩⟦⟧
+> one
+> ```
+> view.faded
+> ```
+> ⟨U+0020⟩⟦⟧
+> one
+> ```
+> edit.new_line
+> ```
+> ⟨U+0020⟩
+>⟨U+0020⟩⟦⟧
+> one
+> ```

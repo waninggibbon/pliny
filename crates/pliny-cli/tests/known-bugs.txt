@@ -105,44 +105,6 @@ In code in a quote without a space after its `>`, Enter before a space takes out
 >a
 >⟦⟧ b
 ⟨script⟩
-Enter in an item whose text goes on with a tag, above ``` that nothing closes, makes raw HTML of the tag and the ```. They should stay what they are.
-
-- a⟦⟧
- <a>
-```
-> view.faded
-- a⟦⟧
- <a>
-```
-> test.select
-- a⟦⟧
- <a>
-```
-> edit.new_line
-- a
-⟦⟧
- <a>
-```
-⟨script⟩
-Enter after a backtick in an item, above a tag and ``` that nothing closes, makes raw HTML of the tag and the ```. They should stay what they are.
-
-- `⟦⟧
- <a>
-```
-> view.faded
-- `⟦⟧
- <a>
-```
-> test.select
-- `⟦⟧
- <a>
-```
-> edit.new_line
-- `
-⟦⟧
- <a>
-```
-⟨script⟩
 Enter in an item, below inline code that starts with a line break, only splits the line. A symbol that's left alone there becomes an item. The text should start another item.
 
 - `
@@ -162,3 +124,70 @@ Enter in an item, in the text after inline code that starts with a line break, o
 - `
 `a
 ⟦⟧*
+⟨script⟩
+Enter in faded mode, in a bullet with more spaces after its marker than the code below is indented, puts that code in the new bullet. It should stay outside.
+
+-  a⟦⟧a
+  ```
+ a
+> view.faded
+-  a⟦⟧a
+  ```
+ a
+> edit.new_line
+-  a
+- ⟦⟧a
+  ```
+ a
+⟨script⟩
+Enter in faded mode, in a step with more spaces after its marker than the code below is indented, puts that code in the new step. It should stay outside.
+
+1.  a⟦⟧a
+   ```
+ a
+> view.faded
+1.  a⟦⟧a
+   ```
+ a
+> edit.new_line
+1.  a
+2. ⟦⟧a
+   ```
+ a
+⟨script⟩
+Enter in faded mode before a tag that starts a line of an item, above code, makes raw HTML of the tag and takes it out of the item. It should start another item.
+
+- a
+⟦⟧<a>
+  ```
+> view.faded
+- a
+⟦⟧<a>
+  ```
+> test.select
+- a
+⟦⟧<a>
+  ```
+> edit.new_line
+- a
+
+⟦⟧<a>
+  ```
+⟨script⟩
+Enter in faded mode in a link that starts with a line break, where the text is also the link's label, adds one blank line above. It should add two at the start of a draft.
+
+[
+⟦⟧aaa]
+
+[aaa]:a
+> view.faded
+[
+⟦⟧aaa]
+
+[aaa]:a
+> edit.new_line
+
+⟦⟧[
+aaa]
+
+[aaa]:a
