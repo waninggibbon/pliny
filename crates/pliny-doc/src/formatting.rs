@@ -894,9 +894,7 @@ impl Section {
             let line_break = self.line_ending_beside(index);
             text = [line_break, &self.line_prefix(range.start), &text].concat();
         }
-        if matches!(typed, Typed::Text(_))
-            && let Some((line_end, indentation)) = self.missing_indentation(range.start)
-        {
+        if let Some((line_end, indentation)) = self.missing_indentation(&range, typed) {
             range = line_end..range.end.max(line_end);
             text = [indentation, text].concat();
         } else if text.starts_with([' ', '\t']) && self.is_after_quote_marker(range.start) {
@@ -969,20 +967,33 @@ impl Section {
         span.is_some_and(|span| span.shown == Shown::Symbol)
     }
 
-    /// Where an empty line of code ends, and what it needs there before any text, if it doesn't have
-    /// the indentation that the list item around it needs.
-    fn missing_indentation(&self, offset: usize) -> Option<(usize, String)> {
-        let block = self.blocks.get(self.block_at(offset))?;
-        let line_end = markdown::line_end(&self.text, offset);
+    /// Where an empty line of code ends, and what it needs there before what's typed or before the
+    /// rest of the line that a range ends in, if it doesn't have the indentation that the list item or
+    /// footnote around it needs. The rest of a line keeps the indentation of that line.
+    fn missing_indentation(
+        &self,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+    ) -> Option<(usize, String)> {
+        let block = self.blocks.get(self.block_at(range.start))?;
+        let line_end = markdown::line_end(&self.text, range.start);
         let line = self
             .text
-            .get(markdown::line_start(&self.text, offset)..line_end)?;
+            .get(markdown::line_start(&self.text, range.start)..line_end)?;
         if !matches!(block.kind, BlockKind::Code { .. })
             || !markdown::is_indented(&block.containers)
         {
             return None;
         }
-        let lead = self.line_prefix(markdown::line_end(&self.text, block.source.start));
+        let end = range.end.max(line_end);
+        let rest_end = markdown::line_end(&self.text, end);
+        let lead = if end < rest_end {
+            self.line_prefix(rest_end)
+        } else if matches!(typed, Typed::Text(_)) {
+            self.line_prefix(markdown::line_end(&self.text, block.source.start))
+        } else {
+            return None;
+        };
         let missing = lead.strip_prefix(line).filter(|rest| !rest.is_empty())?;
         Some((line_end, missing.into()))
     }

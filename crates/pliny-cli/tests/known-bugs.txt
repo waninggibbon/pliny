@@ -9,28 +9,6 @@ a
 &#32;⟦⟧
 a
 ⟨script⟩
-Backspace or Delete at a blank line in code in a list item takes the lines below it out of the item. They should stay in the code.
-
--
-  ```
-
-  ⟦⟧*a*
-> edit.backspace
--
-  ```
-⟦⟧*a*
-⟨script⟩
-Backspace or Delete at a blank line in code in a list item takes the lines below it out of the item. They should stay in the code.
-
--
-  ```
-⟦⟧
-  *a*
-> edit.delete
--
-  ```
-⟦⟧*a*
-⟨script⟩
 A tab typed at the start of formatted text that starts a paragraph makes code of it, and its symbols show. The text should stay formatted.
 
 **⟦⟧a**
