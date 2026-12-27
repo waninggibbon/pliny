@@ -159,10 +159,10 @@ impl Section {
 struct Step {
     /// These apply from last to first.
     changes: Vec<Change>,
-    /// The empty line that the cursor is on once this step is taken back.
-    line_after: EmptyLine,
-    /// The one that it's on before that.
-    line_before: EmptyLine,
+    /// The empty line that the cursor is on once this is taken back.
+    restored_line: EmptyLine,
+    /// The one that the step itself left the cursor on.
+    left_line: EmptyLine,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +181,8 @@ pub struct Document {
     run: Option<Run>,
     /// Where the last change to the text added a line break or a new paragraph, if it did.
     line_place: Option<Place>,
+    /// The empty line that the last change, undo or redo left the cursor on.
+    line: EmptyLine,
 }
 
 /// What an empty line with the cursor is. The text can look the same for all of these.
@@ -218,6 +220,7 @@ impl Document {
             redo: Vec::new(),
             run: None,
             line_place: None,
+            line: EmptyLine::Blank,
         }
     }
 
@@ -268,6 +271,7 @@ impl Document {
         self.sections = sections;
         self.redo.clear();
         self.line_place = None;
+        self.line = line_after;
 
         let joins_run = run.is_some() && run == self.run;
         match self.undo.last_mut() {
@@ -278,12 +282,12 @@ impl Document {
                     }) =>
             {
                 step.changes.push(inverse);
-                step.line_before = line_after;
+                step.left_line = line_after;
             }
             _ => self.undo.push(Step {
                 changes: vec![inverse],
-                line_after: line_before,
-                line_before: line_after,
+                restored_line: line_before,
+                left_line: line_after,
             }),
         }
         self.run = run;
@@ -307,8 +311,8 @@ impl Document {
             self.redo = start.redo;
         } else {
             let (first, last) = (steps.first(), steps.last());
-            let line_after = first.map_or(EmptyLine::Blank, |step| step.line_after);
-            let line_before = last.map_or(EmptyLine::Blank, |step| step.line_before);
+            let restored_line = first.map_or(EmptyLine::Blank, |step| step.restored_line);
+            let left_line = last.map_or(EmptyLine::Blank, |step| step.left_line);
             let changes = steps.into_iter().flat_map(|step| step.changes);
             let mut changes: Vec<Change> = changes.collect();
             if let Some(first) = changes.first_mut() {
@@ -316,8 +320,8 @@ impl Document {
             }
             self.undo.push(Step {
                 changes,
-                line_after,
-                line_before,
+                restored_line,
+                left_line,
             });
             self.line_place = Some(place);
         }
@@ -352,7 +356,10 @@ impl Document {
     /// Returns the changes it made, in order. There are none if there was nothing to undo.
     pub fn undo(&mut self) -> Result<Vec<Change>, EditError> {
         self.end_run();
+        let step = self.undo.last();
+        let line = step.map_or(self.line, |step| step.restored_line);
         let changes = revert(&mut self.sections, &mut self.undo, &mut self.redo)?;
+        self.line = line;
         self.line_place = self.line_place.filter(|_| changes.is_empty());
         Ok(changes)
     }
@@ -360,16 +367,18 @@ impl Document {
     /// Returns the changes it made, in order. There are none if there was nothing to redo.
     pub fn redo(&mut self) -> Result<Vec<Change>, EditError> {
         self.end_run();
+        let step = self.redo.last();
+        let line = step.map_or(self.line, |step| step.restored_line);
         let changes = revert(&mut self.sections, &mut self.redo, &mut self.undo)?;
+        self.line = line;
         self.line_place = self.line_place.filter(|_| changes.is_empty());
         Ok(changes)
     }
 
-    /// The empty line that the last undo, or the last redo, put the cursor on.
-    pub(crate) fn line_after_revert(&self, is_undo: bool) -> EmptyLine {
-        let reverted = if is_undo { &self.redo } else { &self.undo };
-        let step = reverted.last();
-        step.map_or(EmptyLine::Blank, |step| step.line_before)
+    /// The empty line that the last change, undo or redo left the cursor on. The cursor can have
+    /// moved since.
+    pub(crate) fn line(&self) -> EmptyLine {
+        self.line
     }
 
     /// The start of the character before a position, or the same position at the start of a
@@ -529,8 +538,8 @@ fn revert(
     *sections = reverted;
     to.push(Step {
         changes: inverse,
-        line_after: step.line_before,
-        line_before: step.line_after,
+        restored_line: step.left_line,
+        left_line: step.restored_line,
     });
     let mut changes = from.pop().map_or(Vec::new(), |step| step.changes);
     changes.reverse();

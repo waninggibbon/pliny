@@ -964,6 +964,82 @@ x⟦⟧
 
 Two.
 ⟨script⟩
+Selecting the place where the cursor already is keeps the line that Shift+Enter made
+
+One.⟦⟧
+> edit.line_break
+One.
+⟦⟧
+> test.select
+One.
+⟦⟧
+> edit.type "x"
+One.
+x⟦⟧
+> edit.undo
+One.
+⟦⟧
+> test.select
+One.
+⟦⟧
+> edit.type "x"
+One.
+x⟦⟧
+⟨script⟩
+Selecting the place where the cursor already is keeps a line right below a heading
+
+# One⟦⟧
+> edit.line_break
+# One
+⟦⟧
+> test.select
+# One
+⟦⟧
+> edit.type "x"
+# One
+x⟦⟧
+⟨script⟩
+Selecting the place where the cursor already is cancels bold and keeps the line
+
+One.⟦⟧
+Two.
+> edit.line_break
+One.
+⟦⟧
+Two.
+> format.bold
+One.
+⟦⟧
+Two.
+> test.select
+One.
+⟦⟧
+Two.
+> edit.type "x"
+One.
+x⟦⟧
+Two.
+⟨script⟩
+Selecting the same place twice after moving away and back leaves a blank line
+
+One.⟦⟧
+> edit.line_break
+One.
+⟦⟧
+> test.select
+⟦⟧One.
+
+> test.select
+One.
+⟦⟧
+> test.select
+One.
+⟦⟧
+> edit.type "x"
+One.
+
+x⟦⟧
+⟨script⟩
 A change from outside ends the paragraph that Shift+Enter went on with
 
 One.⟦⟧
@@ -1016,6 +1092,78 @@ Two.
 One.
 y⟦⟧
 Two.
+⟨script⟩
+Undoing a heading started on a line whose text was deleted brings back the line of the paragraph
+
+One.
+⟦Mid.⟧
+Three.
+> edit.backspace
+One.
+⟦⟧
+Three.
+> block.heading_1
+One.
+
+# ⟦⟧
+
+Three.
+> edit.undo
+One.
+⟦⟧
+Three.
+> edit.type "x"
+One.
+x⟦⟧
+Three.
+⟨script⟩
+Undoing a list started on a line whose text was deleted brings back the line of the paragraph
+
+One.
+⟦Mid.⟧
+Three.
+> edit.backspace
+One.
+⟦⟧
+Three.
+> block.bulleted_list
+One.
+
+- ⟦⟧
+
+Three.
+> edit.undo
+One.
+⟦⟧
+Three.
+> edit.type "x"
+One.
+x⟦⟧
+Three.
+⟨script⟩
+Undoing a quote started on a line whose text was deleted brings back the line of the paragraph
+
+One.
+⟦Mid.⟧
+Three.
+> edit.backspace
+One.
+⟦⟧
+Three.
+> block.quote
+One.
+
+> ⟦⟧
+
+Three.
+> edit.undo
+One.
+⟦⟧
+Three.
+> edit.type "x"
+One.
+x⟦⟧
+Three.
 ⟨script⟩
 Deleting the selected text of a line, then typing again
 

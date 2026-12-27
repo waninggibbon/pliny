@@ -178,11 +178,11 @@ impl Command {
             }
             Self::Undo => {
                 let changes = document.undo()?;
-                viewpoint.follow(document, &changes, true);
+                viewpoint.follow(document, &changes);
             }
             Self::Redo => {
                 let changes = document.redo()?;
-                viewpoint.follow(document, &changes, false);
+                viewpoint.follow(document, &changes);
             }
             Self::Format(format) => return toggle_format(document, viewpoint, *format),
             Self::Block(format) => return change_blocks(document, viewpoint, *format),
@@ -224,15 +224,19 @@ impl Viewpoint {
         self.line == EmptyLine::OfParagraph
     }
 
-    /// Moves the cursor or selection, which cancels formatting that waits for the next letter and
-    /// makes a blank line of an empty line of a paragraph. In hidden mode, a selection with only one
-    /// end in a code block or table takes in all of it.
+    /// Moves the cursor or selection, which cancels formatting that waits for the next letter. It
+    /// also makes a blank line of an empty line of a paragraph, unless the cursor stays there and
+    /// the document hasn't changed. In hidden mode, a selection with only one end in a code block or
+    /// table takes in all of it.
     ///
     /// Call [`Document::end_run`] too if the writer moved it.
     pub fn select(&mut self, document: &Document, selection: Selection) {
+        let before = self.selection;
         self.place(document, selection);
         self.formats = None;
-        self.line = EmptyLine::Blank;
+        if self.selection != before || self.line != document.line() {
+            self.line = EmptyLine::Blank;
+        }
     }
 
     fn place(&mut self, document: &Document, selection: Selection) {
@@ -242,10 +246,10 @@ impl Viewpoint {
         };
     }
 
-    fn follow(&mut self, document: &Document, changes: &[Change], is_undo: bool) {
+    fn follow(&mut self, document: &Document, changes: &[Change]) {
         if let Some(change) = changes.last() {
             self.select(document, change.selection_after);
-            self.line = document.line_after_revert(is_undo);
+            self.line = document.line();
         }
     }
 }
@@ -679,12 +683,13 @@ fn change_blocks(
         return Ok(Outcome::Done);
     }
     let selection_after = with_ends(selection, start, end);
-    document.apply(Change {
+    let change = Change {
         edits,
         origin: Origin::Command,
         selection_before: selection,
         selection_after,
-    })?;
+    };
+    document.apply_between(change, viewpoint.line, EmptyLine::Blank)?;
     viewpoint.select(document, selection_after);
     document.finish_selection(viewpoint.selection);
     if selection.is_cursor() {
