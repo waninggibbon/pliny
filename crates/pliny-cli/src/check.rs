@@ -2564,8 +2564,10 @@ fn check_next_letters(
     let count = |text: &str| text.matches(['*', '_', '~', '`']).count();
     let shown = View::new(&Document::new([exact.as_str()]), 0, ViewMode::Hidden);
     let shown = shown.context("the section has no view")?;
-    let is_enough =
-        around.is_some() && formats_of_letters(&shown, head.offset + LETTERS.len())? == around;
+    let end = head.offset + LETTERS.len();
+    let put_there = formats_of_letters(&shown, end)?;
+    check_own_symbols(pasted, around, below, &shown, end)?;
+    let is_enough = around.is_some() && put_there == around;
     if let Some((typed, viewpoint)) = with_letters(after.document, viewpoint)?.filter(|_| is_enough)
     {
         let typed = text(&Draft::new(&typed, &viewpoint), head.section)?;
@@ -2574,6 +2576,51 @@ fn check_next_letters(
             "what's typed after the paste brings symbols that it doesn't need"
         );
     }
+    Ok(())
+}
+
+/// In faded mode, the cursor goes after the symbols that end the paste's own formatting and link.
+/// Letters right before those have what the end of the paste has, and wouldn't without it.
+///
+/// `shown` is the draft with some letters put in at the cursor, up to `end`, and nothing else.
+fn check_own_symbols(
+    pasted: &str,
+    around: Option<Formats>,
+    below: &str,
+    shown: &View,
+    end: usize,
+) -> Result<()> {
+    if !below.starts_with(['*', '_', '~', '`', ']', '>']) {
+        return Ok(());
+    }
+    let last_run = |block: &ViewBlock, offset: usize| {
+        let mut runs = block.runs.iter();
+        let run = runs.rfind(|run| run.source.start < offset && !run.screen.is_empty())?;
+        let link = run.link.and_then(|link| block.links.get(link));
+        Some((run.formats, link.map(|link| link.address.clone())))
+    };
+    let alone = Document::new([without_shared_indentation(pasted).as_str()]);
+    let alone = View::new(&alone, 0, ViewMode::Hidden).context("the paste has no view")?;
+    let own = alone
+        .blocks()
+        .last()
+        .and_then(|block| last_run(block, block.source.end));
+    let put_there = last_run(block_at(shown, end)?.1, end);
+    let Some(((own, own_link), (formats, link))) = own.zip(put_there) else {
+        return Ok(());
+    };
+    let around = around.unwrap_or_default();
+    let mut all = Format::ALL.into_iter();
+    let is_inside = all
+        .any(|format| own.contains(format) && formats.contains(format) && !around.contains(format));
+    // Between `<` and `>`, letters are part of the address.
+    let is_in_link = own_link
+        .zip(link)
+        .is_some_and(|(own, link)| own == link || below.starts_with('>') && link.starts_with(&own));
+    ensure!(
+        !is_inside && !is_in_link,
+        "the cursor is before symbols that end the paste's own formatting or link"
+    );
     Ok(())
 }
 
@@ -4099,7 +4146,23 @@ mod tests {
             assert!(result(list, mode, Some(Format::Bold)).is_err());
         }
         assert!(result(space, ViewMode::Faded, Some(Format::Bold)).is_err());
-        result(space, ViewMode::Faded, None)
+        result(space, ViewMode::Faded, None)?;
+        let own_symbols = [
+            ("**b⟦⟧**", "**b**⟦⟧"),
+            ("`c⟦⟧`", "`c`⟦⟧"),
+            ("[l⟦⟧](a.md)", "[l](a.md)⟦⟧"),
+            ("<http://a.md⟦⟧>", "<http://a.md>⟦⟧"),
+        ];
+        let own_symbols = own_symbols.map(|(inside, outside)| {
+            let pasted = outside.replace("⟦⟧", "");
+            let start = format!("one\n\n⟦⟧\n> edit.paste \"{pasted}\"\none\n\n");
+            [inside, outside].map(|after| [start.as_str(), after].concat())
+        });
+        for [inside, outside] in &own_symbols {
+            assert!(result(inside, ViewMode::Faded, None).is_err());
+            result(outside, ViewMode::Faded, None)?;
+        }
+        Ok(())
     }
 
     #[test]
