@@ -118,6 +118,17 @@ struct Attempt {
     blocks: Vec<(BlockKind, Vec<ContainerKind>)>,
 }
 
+/// Blocks as a plan says.
+pub(crate) struct WrittenBlocks {
+    pub edits: Edits,
+    /// All of the section's text.
+    pub text: String,
+    /// Where the text of each piece starts.
+    pub starts: Vec<usize>,
+    /// Where each wanted atom is.
+    pub atoms: Vec<Range<usize>>,
+}
+
 impl Section {
     pub fn new(text: String) -> Self {
         let blocks = markdown::parse(&text);
@@ -2090,7 +2101,9 @@ impl Section {
             let mut pairs = containers.iter().zip(&block.containers).enumerate();
             containers.len() >= block.containers.len()
                 && pairs.all(|(depth, (first, second))| {
-                    let has_same_number = has_same_number && !is_counted(depth, second);
+                    let has_same_number = has_same_number
+                        && !is_counted(depth, second)
+                        && plan.sets_number(self, first);
                     is_container(&first.kind, &second.kind, has_same_number)
                 })
         };
@@ -2144,6 +2157,41 @@ impl Section {
                 let inline = self.inline(&(index..index + 1))?;
                 let atoms = inline.index_at(range.start)..inline.index_at(range.end);
                 (!atoms.is_empty()).then_some((index, inline, atoms))
+            })
+    }
+
+    /// Makes some blocks what a plan says. `gaps` has the symbols before each wanted atom, and after
+    /// the last.
+    pub fn write_blocks(&self, plan: &Plan, gaps: &[String]) -> Option<WrittenBlocks> {
+        let layout = Layout::new(plan);
+        [Symbols::Plain, Symbols::Apart]
+            .into_iter()
+            .find_map(|symbols| {
+                let frame = self.frame(&layout, symbols, &[], &[]);
+                let needs_leeway = Cell::new(false);
+                let rewrite = self.rewrite_in(plan, &frame, Leeway::None, &needs_leeway);
+                let written = rewrite.write(gaps, &BTreeSet::new());
+                let attempt = match self.attempt(&rewrite, &rewrite.wanted, written, false) {
+                    Ok(attempt) => attempt,
+                    Err(_) => self.rewrite(&rewrite, gaps, true)?.0,
+                };
+                let written = attempt.written;
+                let edits = rewrite.edits(&self.text, &written)?;
+                let atoms = written.atoms.iter().flatten();
+                let atoms = atoms.map(|atom| rewrite.in_section(atom));
+                let atoms: Vec<Range<usize>> = atoms.collect::<Option<_>>()?;
+                let breaks = plan.wanted.atoms.iter().zip(&atoms);
+                let breaks = breaks.filter(|(atom, _)| atom.kind == AtomKind::BlockBreak);
+                let first = rewrite.source.start + frame.lead.len();
+                let starts = [first]
+                    .into_iter()
+                    .chain(breaks.map(|(_, place)| place.end));
+                Some(WrittenBlocks {
+                    edits,
+                    text: self.with_region(&rewrite, &written).text.clone(),
+                    starts: starts.collect(),
+                    atoms,
+                })
             })
     }
 
@@ -2238,14 +2286,7 @@ impl Rewrite<'_> {
     /// New atoms go at `place`. What was around the removed ones stays.
     fn gaps(&self, text: &str, removed: &Range<usize>, place: usize) -> Vec<String> {
         let draft = &self.plan.draft;
-        let source = &draft.source;
-        let sources = draft.atoms.iter().filter_map(|atom| atom.source.clone());
-        let mut end = source.start;
-        let mut gaps: Vec<Range<usize>> = Vec::new();
-        for source in sources.chain(std::iter::once(source.end..source.end)) {
-            gaps.push(end..source.start);
-            end = source.end;
-        }
+        let gaps = draft.gaps();
         let part = |range: Range<usize>| text.get(range).unwrap_or("");
         let own = |gap: &Range<usize>| part(gap.clone()).to_string();
         let changed = gaps.get(removed.start..=removed.end).unwrap_or(&[]);
@@ -2354,7 +2395,7 @@ fn edits(old: &Written, new: &Written, start: usize) -> Edits {
     edits
 }
 
-fn smallest_edit(start: usize, before: &str, after: &str) -> (Range<usize>, String) {
+pub(crate) fn smallest_edit(start: usize, before: &str, after: &str) -> (Range<usize>, String) {
     let prefix = shared_length(before.chars(), after.chars());
     let before = before.get(prefix..).unwrap_or("");
     let after = after.get(prefix..).unwrap_or("");

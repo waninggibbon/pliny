@@ -6,7 +6,8 @@ use std::{
 use anyhow::{Error, Result, bail, ensure};
 use fastrand::Rng;
 use pliny_doc::{
-    Command, Document, Format, Origin, Outcome, Position, Selection, View, ViewMode, Viewpoint,
+    BlockFormat, BlockKind, Command, Document, Format, Origin, Outcome, Position, Selection, View,
+    ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -197,6 +198,9 @@ const TYPED_JAPANESE: &[&str] = &[
     "*強調*",
     "\u{3000}",
 ];
+
+/// What starts a heading, list or quote when it's typed at the start of a paragraph.
+const BLOCK_SYMBOLS: &[&str] = &["# ", "### ", "- ", "* ", "1. ", "1) ", "> "];
 
 const LINE_BREAKS: &[&str] = &["\n", "\n", "\r\n", "\r\n", "\r", "\u{2028}"];
 
@@ -408,7 +412,12 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
     let mode = model.viewpoint.mode();
     Some(match rng.u8(0..100) {
         0..27 => {
-            let typed = text.typed(rng);
+            let starts_text = rng.bool() && starts_text(model);
+            let typed = if starts_text {
+                rng.choice(BLOCK_SYMBOLS)?.to_string()
+            } else {
+                text.typed(rng)
+            };
             if typed.is_empty() {
                 return None;
             }
@@ -418,7 +427,17 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
         38..45 => RandomCommand::Run(Command::Delete),
         45..51 => RandomCommand::Run(Command::NewLine),
         51..54 => RandomCommand::Run(Command::LineBreak),
-        54..66 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
+        54..62 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
+        62..66 => {
+            let heading = BlockFormat::Heading(rng.u8(1..=6));
+            RandomCommand::Run(Command::Block(rng.choice([
+                heading,
+                BlockFormat::BulletedList,
+                BlockFormat::NumberedList,
+                BlockFormat::Quote,
+                BlockFormat::Paragraph,
+            ])?))
+        }
         66..69 => RandomCommand::Run(Command::View(rng.choice([
             ViewMode::Hidden,
             ViewMode::Hidden,
@@ -448,6 +467,18 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
             ])?;
             RandomCommand::Change(origin, after)
         }
+    })
+}
+
+/// Whether the cursor is at the start of a paragraph or on an empty line.
+fn starts_text(model: &Model) -> bool {
+    let cursor = model.viewpoint.selection().head;
+    let view = View::new(&model.document, cursor.section, ViewMode::Hidden);
+    view.is_some_and(|view| {
+        let place = view.screen_position(cursor.offset);
+        let block = view.blocks().get(place.block);
+        let kind = block.map(|block| &block.kind);
+        place.offset == 0 && matches!(kind, Some(BlockKind::Paragraph | BlockKind::Blank))
     })
 }
 

@@ -24,7 +24,23 @@ pub enum Command {
     /// Turns a format on for all of the selection, or off if all of it has the format already.
     /// With nothing selected, it applies to what the writer types next.
     Format(Format),
+    /// Gives the paragraph with the cursor, or each one in the selection, a block format. If all of
+    /// them have it already, it takes it off.
+    Block(BlockFormat),
     View(ViewMode),
+}
+
+/// What a paragraph can be, or be in. It has at most one of a heading and a list, and can be in a
+/// quote either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockFormat {
+    /// The level is from 1 to 6.
+    Heading(u8),
+    BulletedList,
+    NumberedList,
+    Quote,
+    /// No heading or list. This leaves quotes alone.
+    Paragraph,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +100,16 @@ impl Command {
             "format.italic" => Self::Format(Format::Italic),
             "format.strikethrough" => Self::Format(Format::Strikethrough),
             "format.code" => Self::Format(Format::Code),
+            "block.heading_1" => Self::Block(BlockFormat::Heading(1)),
+            "block.heading_2" => Self::Block(BlockFormat::Heading(2)),
+            "block.heading_3" => Self::Block(BlockFormat::Heading(3)),
+            "block.heading_4" => Self::Block(BlockFormat::Heading(4)),
+            "block.heading_5" => Self::Block(BlockFormat::Heading(5)),
+            "block.heading_6" => Self::Block(BlockFormat::Heading(6)),
+            "block.bulleted_list" => Self::Block(BlockFormat::BulletedList),
+            "block.numbered_list" => Self::Block(BlockFormat::NumberedList),
+            "block.quote" => Self::Block(BlockFormat::Quote),
+            "block.paragraph" => Self::Block(BlockFormat::Paragraph),
             "view.hidden" => Self::View(ViewMode::Hidden),
             "view.faded" => Self::View(ViewMode::Faded),
             _ => return Err(CommandError::Unknown),
@@ -107,6 +133,16 @@ impl Command {
             Self::Format(Format::Italic) => "format.italic",
             Self::Format(Format::Strikethrough) => "format.strikethrough",
             Self::Format(Format::Code) => "format.code",
+            Self::Block(BlockFormat::Heading(0 | 1)) => "block.heading_1",
+            Self::Block(BlockFormat::Heading(2)) => "block.heading_2",
+            Self::Block(BlockFormat::Heading(3)) => "block.heading_3",
+            Self::Block(BlockFormat::Heading(4)) => "block.heading_4",
+            Self::Block(BlockFormat::Heading(5)) => "block.heading_5",
+            Self::Block(BlockFormat::Heading(_)) => "block.heading_6",
+            Self::Block(BlockFormat::BulletedList) => "block.bulleted_list",
+            Self::Block(BlockFormat::NumberedList) => "block.numbered_list",
+            Self::Block(BlockFormat::Quote) => "block.quote",
+            Self::Block(BlockFormat::Paragraph) => "block.paragraph",
             Self::View(ViewMode::Hidden) => "view.hidden",
             Self::View(ViewMode::Faded) => "view.faded",
         }
@@ -147,6 +183,7 @@ impl Command {
                 viewpoint.follow(document, &changes);
             }
             Self::Format(format) => return toggle_format(document, viewpoint, *format),
+            Self::Block(format) => return change_blocks(document, viewpoint, *format),
             Self::View(mode) => {
                 viewpoint.mode = *mode;
                 viewpoint.place(document, selection);
@@ -223,17 +260,17 @@ fn with_whole_blocks(document: &Document, selection: Selection) -> Selection {
     if let Some(text) = last.filter(|text| is_cut(text, end)) {
         end.offset = text.end;
     }
-    if selection.anchor <= selection.head {
-        Selection {
-            anchor: start,
-            head: end,
-        }
+    with_ends(selection, start, end)
+}
+
+/// A selection in the same direction as another one.
+fn with_ends(selection: Selection, start: Position, end: Position) -> Selection {
+    let (anchor, head) = if selection.anchor <= selection.head {
+        (start, end)
     } else {
-        Selection {
-            anchor: end,
-            head: start,
-        }
-    }
+        (end, start)
+    };
+    Selection { anchor, head }
 }
 
 fn section(document: &Document, position: Position) -> Result<Section, EditError> {
@@ -364,7 +401,12 @@ fn replace(
         };
         let mut section = section(document, position)?;
         section.is_selected_beyond = start.section != end.section;
-        let replacement = section.replace(range.clone(), typed, mode, formats);
+        let mut replacement = section.replace(range.clone(), typed, mode, formats);
+        let is_space = matches!(typed, Typed::Text(" ")) && range.is_empty();
+        if is_space && mode == ViewMode::Hidden && !section.is_selected_beyond {
+            let started = section.start_block(range.start, &replacement);
+            replacement.substitution = replacement.substitution.or(started);
+        }
         is_stuck &= replacement.edits.is_empty();
         shows_text |= section.shows_text(&range, mode);
         Ok(replacement)
@@ -454,6 +496,22 @@ fn offsets_in_section(
     Ok(from..to)
 }
 
+/// The sections that a selection touches, with the part of it in each.
+fn sections_in(
+    document: &Document,
+    (start, end): (Position, Position),
+) -> Result<Vec<(usize, Section, Range<usize>)>, EditError> {
+    let sections = (start.section..=end.section).map(|index| {
+        let position = Position {
+            section: index,
+            offset: 0,
+        };
+        let range = offsets_in_section(document, (start, end), index)?;
+        Ok((index, section(document, position)?, range))
+    });
+    sections.collect()
+}
+
 fn toggle_format(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
@@ -478,15 +536,7 @@ fn toggle_format(
         return Ok(Outcome::Done);
     }
 
-    let mut sections = Vec::new();
-    for index in start.section..=end.section {
-        let position = Position {
-            section: index,
-            offset: 0,
-        };
-        let range = offsets_in_section(document, (start, end), index)?;
-        sections.push((index, section(document, position)?, range));
-    }
+    let sections = sections_in(document, (start, end))?;
     let has_format: Vec<bool> = sections
         .iter()
         .filter_map(|(_, section, range)| section.has_format(range, format))
@@ -513,17 +563,7 @@ fn toggle_format(
     if edits.is_empty() {
         return Ok(Outcome::CannotFormat);
     }
-    let selection_after = if selection.anchor <= selection.head {
-        Selection {
-            anchor: start,
-            head: end,
-        }
-    } else {
-        Selection {
-            anchor: end,
-            head: start,
-        }
-    };
+    let selection_after = with_ends(selection, start, end);
     document.apply(Change {
         edits,
         origin: Origin::Command,
@@ -532,5 +572,66 @@ fn toggle_format(
     })?;
     viewpoint.select(document, selection_after);
     document.finish_selection(viewpoint.selection);
+    Ok(Outcome::Done)
+}
+
+fn change_blocks(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    format: BlockFormat,
+) -> Result<Outcome, EditError> {
+    document.end_run();
+    let selection = viewpoint.selection;
+    let formats = viewpoint.formats;
+    let (mut start, mut end) = (selection.start(), selection.end());
+    let sections: Vec<_> = sections_in(document, (start, end))?
+        .into_iter()
+        .map(|(index, section, range)| {
+            let paragraphs = if selection.is_cursor() {
+                section.paragraph_at(range.start).into_iter().collect()
+            } else {
+                section.paragraphs_in(&range, index == start.section)
+            };
+            (index, section, range, paragraphs)
+        })
+        .collect();
+    if sections
+        .iter()
+        .all(|(.., paragraphs)| paragraphs.is_empty())
+    {
+        return Ok(Outcome::CannotFormat);
+    }
+    let is_on = sections.iter().any(|(_, section, _, paragraphs)| {
+        let mut paragraphs = paragraphs.iter();
+        paragraphs.any(|index| !section.has_block_format(*index, format))
+    });
+    let mut edits = Vec::new();
+    for (index, section, range, paragraphs) in &sections {
+        let Some(change) = section.change_blocks(paragraphs, format, is_on, None) else {
+            return Ok(Outcome::CannotFormat);
+        };
+        if *index == start.section {
+            start.offset = change.place(range.start);
+        }
+        if *index == end.section {
+            end.offset = change.place(range.end);
+        }
+        edits.extend(edits_in(*index, change.edits));
+    }
+    if edits.is_empty() {
+        return Ok(Outcome::Done);
+    }
+    let selection_after = with_ends(selection, start, end);
+    document.apply(Change {
+        edits,
+        origin: Origin::Command,
+        selection_before: selection,
+        selection_after,
+    })?;
+    viewpoint.select(document, selection_after);
+    document.finish_selection(viewpoint.selection);
+    if selection.is_cursor() {
+        viewpoint.formats = formats;
+    }
     Ok(Outcome::Done)
 }

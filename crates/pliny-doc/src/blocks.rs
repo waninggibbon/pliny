@@ -17,8 +17,8 @@ pub(crate) struct Piece {
     pub kind: BlockKind,
     pub containers: Vec<Container>,
     /// The blocks whose symbols go before and after its text, if it keeps any.
-    before: Option<usize>,
-    after: Option<usize>,
+    pub before: Option<usize>,
+    pub after: Option<usize>,
     pub is_changed: bool,
     /// Whether a list item, quote or footnote it was in is gone.
     pub is_moved: bool,
@@ -53,6 +53,9 @@ pub(crate) struct Plan {
     pub link: Option<usize>,
     /// Whether a line that the edit empties goes away.
     pub is_short: bool,
+    /// Whether what it writes again has one space after each marker, and the indentation of the
+    /// list items it's in on every line.
+    is_tidy: bool,
     /// The line ending to add.
     ending: String,
 }
@@ -121,7 +124,7 @@ fn decode_space(atom: &mut Atom) {
 }
 
 impl Piece {
-    fn of(block: &Block, index: usize) -> Self {
+    pub fn of(block: &Block, index: usize) -> Self {
         Self {
             kind: block.kind.clone(),
             containers: block.containers.clone(),
@@ -129,6 +132,22 @@ impl Piece {
             after: Some(index),
             is_changed: false,
             is_moved: false,
+            can_join: false,
+            is_new: false,
+            can_leave: false,
+            is_old_line: false,
+        }
+    }
+
+    /// A blank line between other blocks.
+    pub fn blank_line(containers: Vec<Container>) -> Self {
+        Self {
+            kind: BlockKind::Blank,
+            containers,
+            before: None,
+            after: None,
+            is_changed: false,
+            is_moved: true,
             can_join: false,
             is_new: false,
             can_leave: false,
@@ -183,6 +202,36 @@ fn part(atoms: &[Atom], range: Range<usize>) -> &[Atom] {
 }
 
 impl Plan {
+    /// A plan that gives some blocks other kinds and containers, and types nothing.
+    pub fn for_blocks(
+        region: Range<usize>,
+        draft: Inline,
+        wanted: Inline,
+        pieces: Vec<Piece>,
+        ending: String,
+    ) -> Self {
+        Self {
+            region,
+            draft,
+            wanted,
+            pieces,
+            removed: 0..0,
+            added: 0..0,
+            typed: 0..0,
+            spaces: 0..0,
+            link: None,
+            is_short: false,
+            is_tidy: true,
+            ending,
+        }
+    }
+
+    /// Whether a list item has to get the number that it has in the plan. After a block command, an
+    /// item that was there keeps the number in its source, which can differ from the one that shows.
+    pub fn sets_number(&self, section: &Section, item: &Container) -> bool {
+        !self.is_tidy || item.source.end > section.text.len()
+    }
+
     /// The wanted atoms of a piece, and where they are.
     pub fn atoms_of(&self, piece: usize) -> impl Iterator<Item = (usize, &Atom)> {
         let mut pieces = 0;
@@ -270,6 +319,7 @@ impl Plan {
             spaces: self.typed.start..self.typed.start,
             link: None,
             is_short: self.is_short,
+            is_tidy: self.is_tidy,
             ending: self.ending.clone(),
         })
     }
@@ -737,6 +787,7 @@ impl Section {
             spaces,
             link,
             is_short,
+            is_tidy: false,
             ending,
         };
         plan.spell_references(&self.footnotes_gone(&plan));
@@ -1092,6 +1143,7 @@ impl Section {
             typed,
             link: None,
             is_short: false,
+            is_tidy: false,
             ending: ending.into(),
         })
     }
@@ -1233,6 +1285,7 @@ impl Section {
             typed,
             link: None,
             is_short: false,
+            is_tidy: false,
             ending: ending.into(),
         };
         plan.spell_references(&self.footnotes_gone(&plan));
@@ -1278,6 +1331,7 @@ impl Section {
             typed: atoms,
             link: None,
             is_short: false,
+            is_tidy: false,
             ending: String::new(),
         })
     }
@@ -1474,11 +1528,16 @@ impl Section {
                 .and_then(|line_break| breaks.get(line_break));
             let atom = line_break.and_then(|line_break| plan.wanted.atoms.get(*line_break));
             if let Some(piece) = piece.filter(|_| is_plain && is_changed(piece)) {
+                let marker = |container: &Container| {
+                    let new = self.new_marker(layout, index + 1, container);
+                    new.filter(|_| plan.is_tidy).unwrap_or(Marker::Old)
+                };
+                let prefix = self.prefix(&piece.containers, marker, Symbols::Plain);
                 // Indentation isn't part of the line break.
-                let prefix = self.prefix(&piece.containers, |_| Marker::Old, Symbols::Plain);
                 let quotes = prefix.trim_end_matches([' ', '\t']).len();
                 let space = usize::from(quotes > 0);
-                let prefix = prefix.get(..quotes + space).unwrap_or("");
+                let quotes = prefix.get(..quotes + space).unwrap_or("");
+                let prefix = if plan.is_tidy { &prefix } else { quotes };
                 let mut is_start = false;
                 for (index, atom) in layout.atoms_of(index) {
                     if atom.kind == AtomKind::LineBreak && !plan.typed.contains(&index) {
@@ -1777,7 +1836,8 @@ impl Section {
             new.unwrap_or(Marker::Old)
         };
         let new = self.prefix(&piece.containers, marker, Symbols::Plain);
-        let lines = lines.split_inclusive('\n').enumerate();
+        let last = lines.ends_with('\n').then_some("");
+        let lines = lines.split_inclusive('\n').chain(last).enumerate();
         let lines = lines.map(|(index, line)| {
             if index == 0 {
                 return line.into();
@@ -1875,7 +1935,7 @@ impl Section {
         let marker = |container: &Container| {
             if self.starts_in_piece(plan, index, container) {
                 let place = self.place_left(piece, container).filter(|_| is_plain);
-                let is_like_old = piece.is_moved || symbols == Symbols::Spaced;
+                let is_like_old = piece.is_moved && !plan.is_tidy || symbols == Symbols::Spaced;
                 Marker::Here(place, self.marker_spaces(container, is_like_old))
             } else {
                 let new = self.new_marker(layout, index, container);
@@ -1915,7 +1975,8 @@ impl Section {
             (piece.is_changed || piece.is_moved) && self.starts_in_piece(plan, first, container);
         let atoms = layout.atoms_of(first);
         let spaces = atoms.take_while(|(_, atom)| atom.is_hidden && !piece.is_moved);
-        let spaces = spaces.count() + self.marker_spaces(container, piece.is_moved);
+        let is_like_old = piece.is_moved && !plan.is_tidy;
+        let spaces = spaces.count() + self.marker_spaces(container, is_like_old);
         let place = self.place_left(piece, container);
         is_written.then_some(Marker::New(place, spaces))
     }
@@ -1923,7 +1984,7 @@ impl Section {
     /// How many more spaces than one go after the marker of a list item that's written again.
     fn marker_spaces(&self, container: &Container, is_like_old: bool) -> usize {
         let start = container.source.start;
-        let marker = self.text.get(container.source.clone()).unwrap_or("");
+        let marker = self.text.get(start..).unwrap_or("");
         let symbol = marker.find(['-', '*', '+', '.', ')']).unwrap_or(0);
         let width = markdown::item_marker_width(&self.text, start);
         if is_like_old {
@@ -2148,16 +2209,23 @@ impl Section {
         let mut prefix = String::new();
         let outer = containers.iter().position(has_marker);
         for (index, container) in containers.iter().enumerate() {
-            let source = self.text.get(container.source.clone()).unwrap_or("");
             let marker = marker(container);
             match &container.kind {
                 ContainerKind::Quote => prefix.push_str("> "),
                 ContainerKind::Table => {}
                 ContainerKind::Item { number, done } => {
+                    let start = container.source.start;
+                    let source = self.text.get(start..).unwrap_or("");
                     let after =
                         source.trim_start_matches(|character: char| character.is_ascii_digit());
-                    let symbol = after.chars().next().unwrap_or('-');
-                    let start = container.source.start;
+                    let (symbols_of_kind, plain) = match number {
+                        Some(_) => (&['.', ')'][..], '.'),
+                        None => (&['-', '*', '+'][..], '-'),
+                    };
+                    // A new list has nothing to copy the symbol from, or one of the other kind.
+                    let symbol = after.chars().next();
+                    let symbol = symbol.filter(|symbol| symbols_of_kind.contains(symbol));
+                    let symbol = symbol.unwrap_or(plain);
                     let block = self.blocks.get(self.block_at(start));
                     let is_old = block.is_some_and(|block| block.containers.contains(container));
                     let own = source.strip_suffix(after).filter(|_| is_old);
@@ -2169,7 +2237,7 @@ impl Section {
                         Marker::Here(place, _) | Marker::New(place, _) => place,
                         Marker::Old => Some(start),
                     };
-                    if let Some(place) = place {
+                    if let Some(place) = place.filter(|place| *place < self.text.len()) {
                         self.indent_to(&mut prefix, place);
                     }
                     let spaces = match marker {

@@ -81,7 +81,7 @@ Rules that hidden mode needs:
 - Finishing `**word**` makes it bold. Undo right after brings the characters back, saved as `\*\*word\**`. A `*` that formats nothing stays as typed. The same goes for italic, strikethrough, inline code, links, images and character codes such as `&amp;`.
 - **Code that an edit changes has fences.** If only indentation marked it, the edit writes the block with ``` around it, or with a longer fence if the code has one in it. The same goes for an edit that joins, splits or deletes part of such a block. Undo brings the indentation back. Code that no edit changes keeps its bytes. A line typed in code that would close the block stays text, because the block's own fence gets longer. In faded mode the indentation shows, so it stays.
 - **Inline code ends at every line break and starts again after it.** Code in a draft can go on over one, until an edit changes that paragraph. A backtick typed on another line than its pair stays text.
-- Symbols that would start a list, heading or quote stay text when typed, and get a backslash. Faded mode takes them as they are.
+- **Typing the symbols of a heading, list or quote and then a space at the start of a paragraph starts one.** The space does it, and one undo brings the symbols back as text. Anywhere else they stay text, and get a backslash where markdown needs one. Faded mode takes them as they are.
 - Markdown doesn't allow bold to end in a space. When you type a space in bold text, the space goes after the closing symbols until the next letter arrives.
 - If you turn bold on with nothing selected, the editor remembers it and writes nothing until you type. Moving the cursor cancels it.
 - In faded mode what you type goes in where the cursor is, and nothing else in the source changes, with two exceptions. A space at the end of bold, italic or struck text goes after its symbols, as above. A letter typed after turning bold on gets symbols around it, or the ones right before the cursor move behind it. If that would take a backslash or change any other text, the letter goes in without them.
@@ -145,6 +145,31 @@ In hidden mode, Shift+Enter does this:
 | Scene break | Starts a line below, in the same list item or quote |
 | Table cell | The same as Enter |
 | Code, frontmatter, raw source | Adds a line ending |
+
+**A paragraph is plain, a heading or a list item, and any of them can be in a quote.** The commands are `block.heading_1` to `block.heading_6`, `block.bulleted_list`, `block.numbered_list`, `block.quote` and `block.paragraph`. They change the paragraph with the cursor or every one in the selection, in both modes, as one undo step. If all of them already have what the command gives, it takes that off.
+
+| Command | What it does |
+| --- | --- |
+| Heading | Makes a heading, and takes a list item out of its lists. Lines of one paragraph become one line, with a space between |
+| List | Makes an item, without the heading if it was one. Several paragraphs become one list without blank lines. An item right below or above a list of the same kind joins it. In a list of the other kind, the whole list at that level changes |
+| Quote | Puts one quote around everything selected. In a list, that's the outermost items with all that's in them. Taking it off takes off the innermost quote. From the middle of a quote, that splits the quote in two |
+| Paragraph | Takes off the heading, or takes the text out of all its lists. It leaves quotes alone |
+
+- What's nested in an item that leaves its list stays a list, and moves out with it.
+- The numbers in the source of items that were there already stay as they are.
+- On an empty paragraph, the next thing typed is the heading, item or quote.
+- Code, tables, frontmatter, raw source, scene breaks and link definitions can't change. A selection skips them. With nothing else selected, or if markdown can't write the result, the command changes nothing and says so.
+
+In hidden mode, a space typed after one of these does the same as the command:
+
+| Typed | Starts |
+| --- | --- |
+| `#` to `######` | A heading of that level |
+| `-`, `*` or `+` | A bulleted list |
+| `1.` or `1)` | A numbered list. Any other number stays text, so a paragraph can start with a year |
+| `>` | A quote |
+
+That works at the start of a paragraph that isn't a heading or in a list, with or without text after the cursor. If the symbols are alone on the paragraph's first line, only that line becomes the heading, item or quote, and the lines below stay a paragraph. That's what happens on an empty line right above some text. At the start of a later line and in a footnote, the symbols stay text. The list gets the markers of the one it joins, or `-` and `1.`.
 
 An indented empty line below a list item is part of that item, so text typed there stays in it. Without the indentation it's below the list, and spaces typed there don't move it into the item.
 
@@ -296,9 +321,10 @@ A script starts with a title and a blank line. Another command can follow the te
 
 **Every edit has to work at every place in a fixed set of drafts.** They're in `crates/pliny-cli/tests/drafts`. Each is a few lines long and has one or two features beside plain paragraphs, or something the editor itself leaves behind, such as an empty list item. A folder there is one draft of several sections. `pliny-cli sweep` goes through all of it in both view modes:
 
-- At every place where the cursor can go: a letter, a space, Enter, Shift+Enter, Backspace, Delete, and each kind of formatting followed by a letter. After each of those, each of them again.
+- At every place where the cursor can go: a letter, a space, Enter, Shift+Enter, Backspace, Delete, each kind of formatting followed by a letter, a heading, both lists, a quote and a plain paragraph. After each of those, each of them again.
+- At the start of every paragraph and on every empty line: `#`, `-`, `1.` and `>`, each typed with a space after it. After each, all of the above.
 - After each of the first six, the cursor moves to every other place in the same block and the ones right above and below, and each of the six runs there.
-- Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete and each kind of formatting. Backwards, a letter and bold.
+- Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete, each kind of formatting and each of the block commands above. Backwards, a letter, bold and a bulleted list.
 
 After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
 
@@ -311,6 +337,8 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **A letter or digit that changes more than the text it's typed in.** The kind of its block, the block's place in a list or quote, and all other blocks have to stay the same. In hidden mode so do the spaces around it. In faded mode the symbols of the other blocks have to stay too, also when a letter is deleted. That leaves out letters in symbols, code, raw source and tables, which can change what's around them there.
 - **In hidden mode, any other edit that changes a block it doesn't touch:** its kind, its place in a list, quote or footnote, or where its links and images go. What's below the edit in the same list item can move out of that item along with it. Text can't become code either, unless a tab or space typed in it explains that.
 - **Typed symbols that turn into formatting and change another block.**
+- **A block command, or a heading, list or quote started by typing, that gives something else than was asked.** Every selected paragraph with text has to become what was asked.
+- **A block command or typed symbol that changes more than blocks.** Every letter stays in order with its formatting, no block joins another or splits, and links go where they went. Items keep their check boxes and whether they're done. Blocks that aren't selected keep their kind, and their place unless a selected one is in the same list. What's nested in an item that leaves its list moves out with it. The same letters stay selected.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**
