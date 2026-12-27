@@ -322,3 +322,51 @@ Enter in faded mode, between a dash and a letter that start a line of an item's 
 
     ⟦⟧a
     - a
+⟨script⟩
+Shift+Tab on an item above one with more spaces after its marker does nothing, if that has a marker right below its text that counts as more of it. The item should move out.
+
+-
+  -⟦⟧
+  -  a
+    -
+> edit.outdent
+-
+  -⟦⟧
+  -  a
+    -
+⟨script⟩
+Shift+Tab does nothing there with the cursor before the marker's indentation either.
+
+-
+⟦⟧  -
+  -  a
+    -
+> edit.outdent
+-
+⟦⟧  -
+  -  a
+    -
+⟨script⟩
+Shift+Tab does nothing there with the cursor in the marker's indentation either.
+
+-
+ ⟦⟧ -
+  -  a
+    -
+> edit.outdent
+-
+ ⟦⟧ -
+  -  a
+    -
+⟨script⟩
+Shift+Tab does nothing there with the cursor right before the marker either.
+
+-
+  ⟦⟧-
+  -  a
+    -
+> edit.outdent
+-
+  ⟦⟧-
+  -  a
+    -

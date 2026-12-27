@@ -331,6 +331,8 @@ fn plain_edits() -> Vec<Vec<Command>> {
         Command::LineBreak,
         Command::Backspace,
         Command::Delete,
+        Command::Indent,
+        Command::Outdent,
     ];
     edits.into_iter().map(|edit| vec![edit]).collect()
 }
@@ -377,6 +379,8 @@ fn edits_of_selection(is_backwards: bool) -> Vec<Command> {
         Command::LineBreak,
         Command::Backspace,
         Command::Delete,
+        Command::Indent,
+        Command::Outdent,
     ];
     let edits = iter::once(letter).chain(others);
     edits.chain(formats()).chain(block_commands()).collect()
