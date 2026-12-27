@@ -350,7 +350,12 @@ impl Section {
         formats: Option<Formats>,
     ) -> Replacement {
         if mode == ViewMode::Faded {
-            return self.replace_in_source(range, typed, formats);
+            let place = range.start;
+            let mut replacement = self.replace_in_source(range, typed, formats);
+            if !typed.is_blank() && self.is_right_above_rest_of_item(place) {
+                self.end_paragraph(place, &mut replacement);
+            }
+            return replacement;
         }
         // The marker of a list item that starts with code goes only if the selection has that too.
         let range = if self.is_everything(&range) {
@@ -366,6 +371,30 @@ impl Section {
         Replacement {
             edits: vec![smallest_edit(0, &self.text, &after.text)],
             ..replacement
+        }
+    }
+
+    /// Whether a place is in an empty list item with other text of that on the next line.
+    fn is_right_above_rest_of_item(&self, offset: usize) -> bool {
+        let index = self.block_at(offset);
+        let own = self.blocks.get(index);
+        let below = self.blocks.get(index + 1);
+        let below = below.filter(|below| below.kind != BlockKind::Blank);
+        self.line == EmptyLine::Blank
+            && own.is_some_and(|own| own.content.start <= offset)
+            && below.is_some_and(|below| self.is_below_empty_marker(index, &below.containers))
+    }
+
+    /// Adds a blank line below the line that a place is on.
+    fn end_paragraph(&self, offset: usize, replacement: &mut Replacement) {
+        let index = self.block_at(offset);
+        let containers = self.blocks.get(index).map(|block| &block.containers);
+        let blank = containers.map_or(String::new(), |containers| self.blank_line(containers));
+        let blank = [self.line_ending_beside(index), &blank].concat();
+        let end = markdown::line_end(&self.text, offset);
+        match replacement.edits.last_mut() {
+            Some((range, text)) if range.end == end => text.push_str(&blank),
+            _ => replacement.edits.push((end..end, blank)),
         }
     }
 

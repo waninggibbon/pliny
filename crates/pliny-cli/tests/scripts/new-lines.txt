@@ -3405,6 +3405,131 @@ One.[^1]
 
      ⟦⟧two three
 ⟨script⟩
+Text typed in an empty item above a nested list in faded mode
+
+- Books
+  1. a guide⟦⟧
+  2. a novel
+  3. two maps
+> view.faded
+- Books
+  1. a guide⟦⟧
+  2. a novel
+  3. two maps
+> edit.new_line
+- Books
+  1. a guide
+  2.⟨U+0020⟩⟦⟧
+  2. a novel
+  3. two maps
+> edit.new_line
+- Books
+  1. a guide
+-⟨U+0020⟩⟦⟧
+  2. a novel
+  3. two maps
+> edit.type "P"
+- Books
+  1. a guide
+- P⟦⟧
+
+  2. a novel
+  3. two maps
+> edit.type "ens"
+- Books
+  1. a guide
+- Pens⟦⟧
+
+  2. a novel
+  3. two maps
+> edit.undo
+- Books
+  1. a guide
+-⟨U+0020⟩⟦⟧
+  2. a novel
+  3. two maps
+> edit.redo
+- Books
+  1. a guide
+- Pens⟦⟧
+
+  2. a novel
+  3. two maps
+⟨script⟩
+Text typed in an empty item above another paragraph of it in faded mode
+
+- Snacks⟦⟧
+
+  Nothing that melts.
+> view.faded
+- Snacks⟦⟧
+
+  Nothing that melts.
+> edit.new_line
+- Snacks
+-⟨U+0020⟩⟦⟧
+  Nothing that melts.
+> edit.type "Water"
+- Snacks
+- Water⟦⟧
+
+  Nothing that melts.
+> edit.undo
+- Snacks
+-⟨U+0020⟩⟦⟧
+  Nothing that melts.
+> edit.undo
+- Snacks⟦⟧
+
+  Nothing that melts.
+⟨script⟩
+Text typed in an empty item above the rest of a paragraph in faded mode
+
+- one⟦⟧
+  two
+> view.faded
+- one⟦⟧
+  two
+> edit.new_line
+- one
+-⟨U+0020⟩⟦⟧
+  two
+> edit.type "x"
+- one
+- x⟦⟧
+
+  two
+> edit.undo
+- one
+-⟨U+0020⟩⟦⟧
+  two
+⟨script⟩
+Text typed in an empty item in a quote above the rest of a paragraph in faded mode in a draft from Windows
+
+> - one⟦⟧⟨cr⟩
+>   two⟨cr⟩
+
+> view.faded
+> - one⟦⟧⟨cr⟩
+>   two⟨cr⟩
+
+> edit.new_line
+> - one⟨cr⟩
+> -⟨U+0020⟩⟦⟧⟨cr⟩
+>   two⟨cr⟩
+
+> edit.type "x"
+> - one⟨cr⟩
+> - x⟦⟧⟨cr⟩
+>⟨cr⟩
+>   two⟨cr⟩
+
+> edit.undo
+> - one⟨cr⟩
+> -⟨U+0020⟩⟦⟧⟨cr⟩
+>   two⟨cr⟩
+
+⟨script⟩
 Enter after a line that only starts with a pipe in faded mode
 
 ⟦⟧
