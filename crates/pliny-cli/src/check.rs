@@ -1,12 +1,12 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     iter,
     mem::discriminant,
     ops::{Range, RangeInclusive},
     slice,
 };
 
-use anyhow::{Context as _, Error, Result, anyhow, ensure};
+use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
     BlockFormat, BlockKind, Command, Container, ContainerKind, Document, Format, Formats, Outcome,
     Position, Run, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
@@ -52,9 +52,13 @@ pub fn run(
         check(command, from.mode(), outcome, &before, &after)?;
         if let Command::Paste(pasted) = command
             && outcome == Outcome::Done
-            && from.mode() == ViewMode::Hidden
         {
-            check_pasted_formats(pasted, &start, &from, &after)?;
+            let around = typed_formats(&start, &from)?;
+            if let Some(around) = around.filter(|_| from.mode() == ViewMode::Hidden) {
+                check_pasted_formats(pasted, around, &after)?;
+            }
+            let next = typed_formats(document, viewpoint)?;
+            check_next_formats([around, next], from.mode(), &before, &after)?;
         }
     }
     Ok(outcome)
@@ -1703,6 +1707,58 @@ fn letters(characters: impl Iterator<Item = (usize, char)>) -> Vec<Letter> {
     letters
 }
 
+/// Where the list items start that are inside so many other containers, with the numbers they show.
+fn items_at(view: &View, depth: usize) -> BTreeMap<usize, Option<u64>> {
+    let containers = view.blocks().iter();
+    let containers = containers.filter_map(|block| block.containers.get(depth));
+    let items = containers.filter_map(|own| match own.kind {
+        ContainerKind::Item { number, .. } => Some((own.source.start, number)),
+        _ => None,
+    });
+    items.collect()
+}
+
+/// Whether a place is between two symbols, or in a block with symbols that are text or with bold text
+/// right after other bold text. In faded mode, an edit there can change which ones markdown makes
+/// pairs of.
+fn has_loose_symbols(draft: &Draft<'_>, place: Position) -> Result<bool> {
+    let view = view(draft, place.section, ViewMode::Hidden)?;
+    let (_, block) = block_at(&view, place.offset)?;
+    let source = text(draft, place.section)?;
+    let own = source.get(block.source.clone()).unwrap_or("");
+    let symbols = ['*', '_', '~'];
+    let sides = source.split_at_checked(place.offset);
+    let is_between =
+        sides.is_some_and(|(above, below)| above.ends_with(symbols) && below.starts_with(symbols));
+    Ok(is_between || block.text.contains(symbols) || own.contains("****"))
+}
+
+/// How a letter or digit looks in hidden mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Look {
+    character: char,
+    formats: Formats,
+    /// Where its link goes.
+    address: Option<String>,
+}
+
+/// Every letter and digit on screen in hidden mode.
+fn looks(view: &View) -> Vec<Look> {
+    let looks = view.blocks().iter().flat_map(|block| {
+        block.runs.iter().flat_map(|run| {
+            let link = run.link.and_then(|link| block.links.get(link));
+            let text = block.text.get(run.screen.clone()).unwrap_or("");
+            let characters = text.chars().filter(|character| character.is_alphanumeric());
+            characters.map(move |character| Look {
+                character,
+                formats: run.formats,
+                address: link.map(|link| link.address.clone()),
+            })
+        })
+    });
+    looks.collect()
+}
+
 /// Leaves out everything but letters and digits.
 fn words(letters: Vec<Letter>) -> Vec<Letter> {
     let mut words = Vec::new();
@@ -2308,7 +2364,8 @@ fn shapes(blocks: &[ViewBlock]) -> Vec<Shape> {
 
 /// Looks for all of the paste, in order and in one place, with the cursor right after it. Its blocks
 /// have to be the ones that markdown makes of it alone, apart from the ones that join what's beside
-/// them, and the other blocks have to stay. Over a selection, it does what deleting that first does.
+/// them, and the other blocks have to stay. The line breaks at its ends keep it apart from the text
+/// beside it. Over a selection, it does what deleting that first does.
 ///
 /// `asked` is the draft that the paste was asked for in, with the selection.
 fn check_paste(
@@ -2318,22 +2375,20 @@ fn check_paste(
     before: &Draft<'_>,
     after: &Draft<'_>,
 ) -> Result<()> {
-    let is_nothing = pasted.trim_matches([' ', '\t', '\r', '\n']).is_empty();
-    let alone = Document::new([without_shared_indentation(pasted).as_str()]);
-    let alone = View::new(&alone, 0, ViewMode::Hidden).context("the paste has no view")?;
-    let is_empty = |block: &ViewBlock| is_paragraph_or_heading(block) && block.text.is_empty();
-    // A dash on its own is text.
-    let is_only_symbols = !pasted.contains(['\r', '\n']) && alone.blocks().iter().all(is_empty);
-    if is_nothing || is_only_symbols {
-        if has_same_text(before.document, after.document) {
-            return Ok(());
-        }
-        let typed = if pasted.contains(['\r', '\n']) {
-            Command::NewLine
-        } else {
-            Command::Type(pasted.into())
-        };
-        return check_edit(&typed, mode, before, after);
+    let own_view = |text: &str| {
+        let view = View::new(&Document::new([text]), 0, ViewMode::Hidden);
+        view.context("the paste has no view")
+    };
+    let mut alone = own_view(&without_shared_indentation(pasted))?;
+    let is_empty = |block: &ViewBlock| !is_code(block) && block.text.trim().is_empty();
+    if pasted.is_empty() {
+        let is_same = has_same_text(before.document, after.document);
+        ensure!(is_same, "an empty paste changed the text");
+        return Ok(());
+    }
+    // A dash on its own is text, and spaces are too.
+    if !pasted.contains(['\r', '\n']) && alone.blocks().iter().all(is_empty) {
+        return check_edit(&Command::Type(pasted.into()), mode, before, after);
     }
     let (start, end) = (before.selection.start(), before.selection.end());
     let old = view(before, start.section, ViewMode::Hidden)?;
@@ -2347,14 +2402,20 @@ fn check_paste(
     if !before.selection.is_cursor() && !is_in_source {
         let mut result = Ok(());
         // A letter can stay above some code or a table where the cursor would end up in that.
-        for commands in [
-            &[Command::Backspace][..],
-            &[Command::Type("x".into()), Command::Backspace],
-        ] {
+        let delete = [Command::Backspace];
+        let type_first = [Command::Type("x".into()), Command::Backspace];
+        let whole = [
+            (before.selection, &delete[..]),
+            (before.selection, &type_first),
+        ];
+        // The marker of the first of some whole items stays for pasted ones.
+        let items = without_marker(before, mode)?.map(|items| (items, &delete[..]));
+        for (selection, commands) in whole.into_iter().chain(items) {
             let mut document = before.document.clone();
-            let mut viewpoint = Viewpoint::new(&document, before.selection, mode);
+            let mut viewpoint = Viewpoint::new(&document, selection, mode);
             for command in commands {
-                if command.run(&mut document, &mut viewpoint)? != Outcome::Done {
+                let is_gone = viewpoint.selection().is_cursor() && commands.len() == 1;
+                if !is_gone && command.run(&mut document, &mut viewpoint)? != Outcome::Done {
                     return Ok(());
                 }
             }
@@ -2376,6 +2437,12 @@ fn check_paste(
             "a section away from the paste changed"
         );
     }
+    // Markdown reads frontmatter only at the start of a section.
+    let first_block = alone.blocks().first();
+    let is_at_start = first == 0 && text_beside(&own, start.offset)?.1.0.trim().is_empty();
+    if first_block.is_some_and(|first| first.kind == BlockKind::Properties) && !is_at_start {
+        alone = own_view(&["\n", &without_shared_indentation(pasted)].concat())?;
+    }
     let paste = Paste {
         pasted,
         mode,
@@ -2389,6 +2456,26 @@ fn check_paste(
     paste.check()
 }
 
+/// The same selection in faded mode without the marker of the list item that it starts with.
+fn without_marker(draft: &Draft<'_>, mode: ViewMode) -> Result<Option<Selection>> {
+    let (start, end) = (draft.selection.start(), draft.selection.end());
+    let source = text(draft, start.section)?;
+    let rest = source.get(start.offset..).unwrap_or("");
+    let marker = rest.trim_start_matches([' ', '\t']);
+    let marker = marker.trim_start_matches(|character: char| character.is_ascii_digit());
+    let is_item = mode == ViewMode::Faded && marker.starts_with(['-', '*', '+', '.', ')']);
+    let content = marker.get(1..).filter(|_| is_item);
+    let content = content.map(|content| content.strip_prefix(' ').unwrap_or(content));
+    let start = content.map(|content| Position {
+        offset: source.len() - content.len(),
+        ..start
+    });
+    Ok(start.filter(|start| *start <= end).map(|start| Selection {
+        anchor: start,
+        head: end,
+    }))
+}
+
 fn without_shared_indentation(text: &str) -> String {
     let lines = || text.lines().filter(|line| !line.trim().is_empty());
     let width = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
@@ -2399,35 +2486,19 @@ fn without_shared_indentation(text: &str) -> String {
 }
 
 /// A pasted paragraph has the formatting that a typed letter would get, and its own.
-fn check_pasted_formats(
-    pasted: &str,
-    document: &Document,
-    viewpoint: &Viewpoint,
-    after: &Draft<'_>,
-) -> Result<()> {
+fn check_pasted_formats(pasted: &str, around: Formats, after: &Draft<'_>) -> Result<()> {
     let alone = Document::new([without_shared_indentation(pasted).as_str()]);
     let alone = View::new(&alone, 0, ViewMode::Hidden).context("the paste has no view")?;
     let is_paragraph = matches!(
         shapes(alone.blocks()).as_slice(),
         [(BlockKind::Paragraph, containers)] if containers.is_empty()
     );
-    let (mut typed, mut viewpoint) = (document.clone(), viewpoint.clone());
-    let outcome = Command::Type("xyz".into()).run(&mut typed, &mut viewpoint)?;
-    if !is_paragraph || outcome != Outcome::Done {
+    if !is_paragraph || around.contains(Format::Code) {
         return Ok(());
     }
-    let Position { section, offset } = viewpoint.selection().head;
-    let typed = view(&Draft::new(&typed, &viewpoint), section, ViewMode::Hidden)?;
-    let (_, block) = block_at(&typed, offset)?;
-    let [first, last] = ["xyz".len(), 1].map(|length| {
-        let letter = offset.checked_sub(length)?;
-        formats_at(block, letter)
-    });
-    // Beside some letters and symbols, markdown can't end formatting where it should end.
-    let around = last.filter(|_| first == last && is_paragraph_or_heading(block));
-    let Some(around) = around.filter(|around| !around.contains(Format::Code)) else {
-        return Ok(());
-    };
+    // Below a blank line, it can be a paragraph of its own.
+    let is_apart = pasted.starts_with("\n\n");
+    let section = after.selection.head.section;
     let new = view(after, section, ViewMode::Hidden)?;
     let mut new_letters = screen_letters(&new);
     new_letters.retain(|letter| letter.source < after.selection.head.offset);
@@ -2440,7 +2511,8 @@ fn check_pasted_formats(
         let is_right = own.zip(new).is_none_or(|(own, new)| {
             let mut all = Format::ALL.into_iter();
             all.all(|format| {
-                new.contains(format) == (own.contains(format) || around.contains(format))
+                let is_around = around.contains(format);
+                new.contains(format) == (own.contains(format) || is_around) || is_apart && is_around
             })
         });
         ensure!(
@@ -2449,6 +2521,51 @@ fn check_pasted_formats(
         );
     }
     Ok(())
+}
+
+/// What's typed after a paste is formatted as it would be without the paste.
+fn check_next_formats(
+    [around, next]: [Option<Formats>; 2],
+    mode: ViewMode,
+    before: &Draft<'_>,
+    after: &Draft<'_>,
+) -> Result<()> {
+    let is_same = around
+        .zip(next)
+        .is_none_or(|(around, next)| around == next || around.contains(Format::Code));
+    let (start, end) = (before.selection.start(), before.selection.end());
+    let places = [
+        (before, start),
+        (before, end),
+        (after, after.selection.head),
+    ];
+    let mut has_symbols = false;
+    for (draft, place) in places {
+        has_symbols |= has_loose_symbols(draft, place)?;
+    }
+    ensure!(
+        is_same || mode == ViewMode::Faded && has_symbols,
+        "what's typed after the paste is {next:?}, and without it {around:?}"
+    );
+    Ok(())
+}
+
+/// The formatting of what's typed, unless it isn't in some text. Beside some letters and symbols,
+/// markdown can't end formatting where it should end.
+fn typed_formats(document: &Document, viewpoint: &Viewpoint) -> Result<Option<Formats>> {
+    let (mut typed, mut viewpoint) = (document.clone(), viewpoint.clone());
+    let outcome = Command::Type("xyz".into()).run(&mut typed, &mut viewpoint)?;
+    if outcome != Outcome::Done {
+        return Ok(None);
+    }
+    let Position { section, offset } = viewpoint.selection().head;
+    let typed = view(&Draft::new(&typed, &viewpoint), section, ViewMode::Hidden)?;
+    let (_, block) = block_at(&typed, offset)?;
+    let [first, last] = ["xyz".len(), 1].map(|length| {
+        let letter = offset.checked_sub(length)?;
+        formats_at(block, letter)
+    });
+    Ok(last.filter(|_| first == last && is_paragraph_or_heading(block)))
 }
 
 /// A paste at a cursor, or over a part of one block that can't hold formatting.
@@ -2468,6 +2585,14 @@ struct Paste<'a> {
 
 impl Paste<'_> {
     fn check(&self) -> Result<()> {
+        if self.alone.blocks().iter().all(is_blank) && self.line_breaks()? == [0, 0] {
+            if has_same_text(self.before.document, self.after.document) {
+                return Ok(());
+            }
+            let (_, block) = block_at(self.old, self.before.selection.head.offset)?;
+            let is_text = is_paragraph_or_heading(block) || is_blank(block);
+            ensure!(!is_text, "only line breaks changed the text");
+        }
         if self.mode == ViewMode::Faded {
             return self.check_in_source();
         }
@@ -2506,8 +2631,9 @@ impl Paste<'_> {
             let below = below.get(usize::from(is_split)..).unwrap_or_default();
             wanted.push([&above, below].concat());
         }
-        if !is_text || is_in_code || self.is_paragraph() {
-            wanted.push(self.shapes_after_typing(block)?);
+        let is_in_code = is_in_code || self.is_put_in_code()?;
+        if !is_text || is_in_code || self.is_paragraph()? {
+            wanted.push(self.shapes_after_typing(self.asked, block)?);
         }
         let own = shapes(slice::from_ref(block));
         let middles = if is_text {
@@ -2557,10 +2683,16 @@ impl Paste<'_> {
         if is_only_in_source(self.before)? {
             return Ok(());
         }
-        if self.is_paragraph() {
+        if self.is_paragraph()? {
             let mut typed = self.asked.document.clone();
             let mut viewpoint = Viewpoint::new(&typed, self.asked.selection, self.mode);
-            let outcome = Command::Type(self.pasted.into()).run(&mut typed, &mut viewpoint)?;
+            let is_line_break = self.alone.blocks().iter().all(is_blank);
+            let command = if is_line_break {
+                Command::LineBreak
+            } else {
+                Command::Type(self.pasted.into())
+            };
+            let outcome = command.run(&mut typed, &mut viewpoint)?;
             if outcome == Outcome::Done
                 && has_same_text(&typed, self.after.document)
                 && viewpoint.selection() == self.after.selection
@@ -2644,16 +2776,30 @@ impl Paste<'_> {
             );
             return Ok(());
         }
-        if is_code(block) && actual == shapes(self.old.blocks()) {
+        if (is_code(block) || self.is_put_in_code()?) && actual == shapes(self.old.blocks()) {
             return Ok(());
         }
-        if self.is_paragraph() {
-            let wanted = self.shapes_after_typing(block)?;
+        // Indented code without text is blank lines.
+        let others = self.old.blocks().iter();
+        let others = others.filter(|other| other.source != block.source);
+        let others: Vec<ViewBlock> = others.cloned().collect();
+        let is_only_spaces = is_code(block) && self.alone.blocks().iter().all(is_blank);
+        if is_only_spaces && actual == shapes(&others) {
+            return Ok(());
+        }
+        if self.is_paragraph()? {
+            let wanted = self.shapes_after_typing(self.asked, block)?;
+            if wanted == actual {
+                return Ok(());
+            }
+            // Line breaks can keep it apart from what's left of a selection.
             ensure!(
-                wanted == actual,
+                self.pasted.contains(['\r', '\n']) && !self.asked.selection.is_cursor(),
                 "the blocks should be {wanted:?} as after typing, but they are {actual:?}"
             );
-            return Ok(());
+            if self.shapes_after_typing(self.before, block)? == actual {
+                return Ok(());
+            }
         }
         let mut hidden = self.before.document.clone();
         let mut viewpoint = Viewpoint::new(&hidden, self.before.selection, ViewMode::Hidden);
@@ -2668,26 +2814,132 @@ impl Paste<'_> {
         Ok(())
     }
 
-    fn is_paragraph(&self) -> bool {
+    /// Whether all of the paste goes in the block with the cursor.
+    fn is_paragraph(&self) -> Result<bool> {
         let shapes = shapes(self.alone.blocks());
-        matches!(shapes.as_slice(), [(BlockKind::Paragraph, containers)] if containers.is_empty())
+        let is_paragraph = match shapes.as_slice() {
+            [] => true,
+            [(kind, containers)] => *kind == BlockKind::Paragraph && containers.is_empty(),
+            _ => false,
+        };
+        Ok(is_paragraph && self.line_breaks()?.iter().all(|count| *count < 2))
+    }
+
+    /// How many line breaks are at each end of the paste that has text beside it in the block with
+    /// the cursor. Only line breaks are all at one end.
+    fn line_breaks(&self) -> Result<[usize; 2]> {
+        let (block, (head, tail)) = text_beside(self.old, self.before.selection.head.offset)?;
+        if is_code(block) || matches!(block.kind, BlockKind::Properties | BlockKind::Source) {
+            return Ok([0, 0]);
+        }
+        let is_space = |character| matches!(character, ' ' | '\t');
+        let (head, tail) = (
+            head.trim_end_matches(is_space),
+            tail.trim_start_matches(is_space),
+        );
+        let pasted = self.pasted.replace("\r\n", "\n").replace('\r', "\n");
+        let text = pasted.trim_matches([' ', '\t', '\n']);
+        // One line break beside another adds nothing.
+        let count = |space: &str, beside: &str, has_break: bool| {
+            let is_empty = beside.trim_matches([' ', '\t', '\n']).is_empty();
+            let count = if is_empty {
+                0
+            } else {
+                space.matches('\n').count()
+            };
+            if has_break && count == 1 { 0 } else { count }
+        };
+        let above = |space| count(space, head, head.ends_with('\n'));
+        let below = |space| count(space, tail, tail.starts_with('\n'));
+        if text.is_empty() {
+            return Ok([above(&pasted).min(below(&pasted)), 0]);
+        }
+        let (before, after) = pasted.split_once(text).unwrap_or_default();
+        Ok([above(before), below(after)])
     }
 
     /// The blocks with a letter in place of the paste. A line without text has nothing for faded
     /// mode to leave alone, so both modes do the same there.
-    fn shapes_after_typing(&self, block: &ViewBlock) -> Result<Vec<Shape>> {
-        let mode = if has_text(block) || !self.asked.selection.is_cursor() {
+    fn shapes_after_typing(&self, draft: &Draft<'_>, block: &ViewBlock) -> Result<Vec<Shape>> {
+        let mode = if has_text(block) || !draft.selection.is_cursor() {
             self.mode
         } else {
             ViewMode::Hidden
         };
-        let mut typed = self.asked.document.clone();
-        let mut viewpoint = Viewpoint::new(&typed, self.asked.selection, mode);
+        let mut typed = draft.document.clone();
+        let mut viewpoint = Viewpoint::new(&typed, draft.selection, mode);
         let outcome = Command::Type("x".into()).run(&mut typed, &mut viewpoint)?;
         ensure!(outcome == Outcome::Done, "nothing can be typed there");
-        let section = self.asked.selection.start().section;
+        let section = draft.selection.start().section;
         let typed = view(&Draft::new(&typed, &viewpoint), section, ViewMode::Hidden)?;
         Ok(shapes(typed.blocks()))
+    }
+
+    /// Whether the paste is in inline code, which can only have one line.
+    fn is_put_in_code(&self) -> Result<bool> {
+        let offset = self.after.selection.head.offset;
+        let (_, block) = block_at(self.new, offset)?;
+        let formats = offset
+            .checked_sub(1)
+            .and_then(|last| formats_at(block, last));
+        Ok(formats.is_some_and(|formats| formats.contains(Format::Code)))
+    }
+
+    /// Whether a block is a blank line of a list item, with more of that below.
+    fn is_inside_item(&self, block: &ViewBlock) -> bool {
+        let blocks = self.old.blocks();
+        let index = blocks.partition_point(|other| other.source.start < block.source.start);
+        let (above, below) = blocks.split_at_checked(index).unwrap_or_default();
+        let has_item = |other: Option<&ViewBlock>| {
+            let item = block.containers.last();
+            other.is_some_and(|other| item.is_some_and(|item| other.containers.contains(item)))
+        };
+        let is_filled = |other: &&ViewBlock| !is_blank(other);
+        !has_text(block)
+            && has_item(above.iter().rfind(is_filled))
+            && has_item(below.iter().skip(1).find(is_filled))
+    }
+
+    /// Whether all items of a list were selected, so that only the first is left, without text.
+    fn is_whole_list(&self, block: &ViewBlock) -> Result<bool> {
+        let depth = block.containers.len().saturating_sub(1);
+        let item = block.containers.get(depth).filter(|item| is_item(item));
+        let Some(item) = item.filter(|item| block.source.start <= item.source.start) else {
+            return Ok(false);
+        };
+        let start = self.asked.selection.start();
+        let asked = view(self.asked, start.section, ViewMode::Hidden)?;
+        let end = self.asked.selection.end();
+        let is_text = |letter: &Letter| {
+            let is_before_end = start.section < end.section || letter.source < end.offset;
+            start.offset <= letter.source && is_before_end
+        };
+        let is_in_list = |other: &ViewBlock| {
+            let own = other.containers.get(depth).filter(|own| is_item(own));
+            let is_beside = other.containers.get(..depth) == block.containers.get(..depth);
+            let same_kind = nesting(other)
+                .get(depth)
+                .zip(nesting(block).get(depth))
+                .is_some_and(|pair| match pair {
+                    (
+                        ContainerKind::Item { number, .. },
+                        ContainerKind::Item { number: other, .. },
+                    ) => number == other,
+                    _ => false,
+                });
+            own.is_some() && is_beside && same_kind
+        };
+        let blocks = self.old.blocks().iter().filter(|other| !is_blank(other));
+        let is_own = |other: &&ViewBlock| other.source.start != block.source.start;
+        let blocks: Vec<&ViewBlock> = blocks.filter(is_own).collect();
+        let index = blocks.partition_point(|other| other.source.start < block.source.start);
+        let (above, below) = blocks.split_at_checked(index).unwrap_or_default();
+        let is_alone = !above.last().is_some_and(|above| is_in_list(above))
+            && !below.first().is_some_and(|below| is_in_list(below));
+        Ok(is_alone
+            && !has_text(block)
+            && !blocks.iter().any(|other| other.containers.contains(item))
+            && screen_letters(&asked).iter().any(is_text))
     }
 
     /// What can come of the block with the cursor and the pasted ones.
@@ -2695,6 +2947,7 @@ impl Paste<'_> {
         let (block, (head, tail)) = text_beside(self.old, self.before.selection.head.offset)?;
         let is_empty = |text: &str| text.trim_matches([' ', '\t', '\n']).is_empty();
         let (has_head, has_tail) = (!is_empty(head), !is_empty(tail));
+        let [starts_apart, ends_apart] = self.line_breaks()?.map(|count| count > 1);
         let nest = nesting(block);
         let within = |containers: &[ContainerKind], shape: &Shape| {
             (shape.0.clone(), [containers, &shape.1].concat())
@@ -2703,6 +2956,12 @@ impl Paste<'_> {
         let is_quote = |kind: &ContainerKind| *kind == ContainerKind::Quote;
         let mut wanted = Vec::new();
 
+        let paragraph = (BlockKind::Paragraph, nest.clone());
+        if pasted.is_empty() {
+            let mut shapes = own.to_vec();
+            shapes.extend(starts_apart.then_some(paragraph));
+            return Ok(vec![shapes]);
+        }
         let mut outer = nest.clone();
         let innermost = outer.pop();
         let starts_list = pasted
@@ -2710,14 +2969,16 @@ impl Paste<'_> {
             .is_some_and(|(_, own)| own.first().is_some_and(is_item));
         if let Some(ContainerKind::Item { number, done }) = innermost.clone()
             && starts_list
+            && !self.is_inside_item(block)
         {
+            let is_new_list = self.is_whole_list(block)?;
             let is_in_list = |shape: &&Shape| shape.1.first().is_some_and(is_item);
             let count = pasted.iter().take_while(is_in_list).count();
             let mut shapes = if has_head { own.to_vec() } else { Vec::new() };
             shapes.extend(pasted.iter().enumerate().map(|(index, (kind, own))| {
                 let mut own = own.clone();
                 if let Some(ContainerKind::Item { number: other, .. }) =
-                    own.first_mut().filter(|_| index < count)
+                    own.first_mut().filter(|_| index < count && !is_new_list)
                 {
                     *other = number;
                 }
@@ -2750,12 +3011,14 @@ impl Paste<'_> {
             *can_join &= shape.0 == BlockKind::Paragraph && shape.1.is_empty();
             *shape = within(&nest, shape);
         }
-        let paragraph = (BlockKind::Paragraph, nest.clone());
         let (first, last) = (
-            can_join.first() == Some(&true),
-            can_join.last() == Some(&true),
+            can_join.first() == Some(&true) && !starts_apart,
+            can_join.last() == Some(&true) && !ends_apart,
         );
         let is_heading = matches!(block.kind, BlockKind::Heading(_));
+        if is_heading && !has_head && ends_apart {
+            return Ok(vec![[&shapes, own].concat()]);
+        }
         let mut joined = shapes.clone();
         let own = own.first().unwrap_or(&paragraph);
         if let Some(shape) = joined.first_mut().filter(|_| first) {
@@ -2810,6 +3073,116 @@ impl Paste<'_> {
         Ok(wanted)
     }
 
+    fn looks_after_typing(&self) -> Result<Vec<Look>> {
+        let mut typed = self.before.document.clone();
+        let mut viewpoint = Viewpoint::new(&typed, self.before.selection, self.mode);
+        let outcome = Command::Type("x".into()).run(&mut typed, &mut viewpoint)?;
+        ensure!(outcome == Outcome::Done, "nothing can be typed there");
+        let section = self.before.selection.head.section;
+        let typed = view(&Draft::new(&typed, &viewpoint), section, ViewMode::Hidden)?;
+        Ok(looks(&typed))
+    }
+
+    /// The draft's own text keeps its formatting and links, and the paste brings its own.
+    fn check_looks(
+        &self,
+        [head, tail]: [usize; 2],
+        pasted: Option<&View>,
+        is_exact: bool,
+    ) -> Result<()> {
+        let (old, new) = (looks(self.old), looks(self.new));
+        let own = |looks: &[Look]| {
+            let below = looks.len().saturating_sub(tail);
+            let [above, below] = [looks.get(..head), looks.get(below..)];
+            [above.unwrap_or_default(), below.unwrap_or_default()].concat()
+        };
+        // In faded mode, symbols in the paste can go with ones in the draft that are text.
+        let pasted_symbols = ['*', '_', '`', '[', ']', '<', '~', '\\', '!'];
+        let has_symbols = self.pasted.contains(pasted_symbols)
+            || has_loose_symbols(self.before, self.before.selection.head)?;
+        if is_exact || !has_symbols {
+            let (old, new) = (own(&old), own(&new));
+            // The symbols beside the cursor can have another meaning once they're beside a letter, or
+            // apart from the text on the other side.
+            let gains = |(old, new): (&Look, &Look)| {
+                old == new || old.formats == Formats::default() && old.address.is_none()
+            };
+            let is_right = old == new
+                || !is_exact
+                    && (iter::zip(&old, &new).all(gains)
+                        || own(&self.looks_after_typing()?) == new);
+            let change = iter::zip(&old, &new).find(|(old, new)| old != new);
+            ensure!(
+                is_right,
+                "the formatting or links of the draft changed: {change:?}"
+            );
+        }
+        let Some(pasted) = pasted.filter(|_| is_exact) else {
+            return Ok(());
+        };
+        for (own, new) in iter::zip(looks(pasted), new.iter().skip(head)) {
+            let mut formats = Format::ALL.into_iter();
+            ensure!(
+                formats.all(|format| new.formats.contains(format) || !own.formats.contains(format))
+                    && (own.address.is_none() || own.address == new.address),
+                "a pasted {own:?} became {new:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// New items in a numbered list are written with the numbers that they show, and so is the item
+    /// that the text after the cursor ends up in. In place of an item, or before its text, they go
+    /// on from the number that was written there.
+    fn check_numbers(&self) -> Result<()> {
+        let cursor = self.before.selection.head;
+        let (block, (head, tail)) = text_beside(self.old, cursor.offset)?;
+        let Some(depth) = block.containers.len().checked_sub(1) else {
+            return Ok(());
+        };
+        let own = block.containers.get(depth);
+        let is_numbered = own.is_some_and(
+            |own| matches!(own.kind, ContainerKind::Item { number, .. } if number.is_some()),
+        );
+        let pasted = items_at(self.alone, 0);
+        let brings_only_items = self
+            .alone
+            .blocks()
+            .iter()
+            .all(|block| is_blank(block) || block.containers.first().is_some_and(is_item));
+        let is_apart = self.is_inside_item(block) || self.is_whole_list(block)?;
+        let is_exact = is_code(block) || block.kind == BlockKind::Source;
+        if !is_numbered || pasted.is_empty() || !brings_only_items || is_apart || is_exact {
+            return Ok(());
+        }
+        let is_above = |start: &&usize| own.is_some_and(|own| **start < own.source.start);
+        let above = items_at(self.old, depth).keys().filter(is_above).count();
+        let has_head = !head.trim().is_empty();
+        let is_split = has_head && !tail.trim().is_empty() && !tail.starts_with('\n');
+        let count = pasted.len() + usize::from(is_split);
+        let source = text(self.after, cursor.section)?;
+        let items = items_at(self.new, depth).into_iter();
+        let items = items.skip(above + usize::from(has_head)).take(count);
+        let numbers = items.map(|(start, shown)| {
+            let marker = source.get(start..).unwrap_or("");
+            let end = marker.find(|character: char| !character.is_ascii_digit());
+            let written: Option<u64> = marker.get(..end.unwrap_or(0))?.parse().ok();
+            shown.zip(written)
+        });
+        let numbers: Vec<Option<(u64, u64)>> = numbers.collect();
+        let first = numbers.first().copied().flatten();
+        let first = first.filter(|(shown, written)| !has_head || shown == written);
+        let is_right = first.is_some_and(|(first_shown, first_written)| {
+            let mut numbers = numbers.iter().flatten();
+            numbers.all(|(shown, written)| shown + first_written == written + first_shown)
+        });
+        ensure!(
+            is_right && numbers.iter().all(Option::is_some),
+            "new items show and are written with the numbers {numbers:?}"
+        );
+        Ok(())
+    }
+
     fn check_letters(&self) -> Result<()> {
         let (start, end) = (self.before.selection.start(), self.before.selection.end());
         let cursor = self.after.selection.head.offset;
@@ -2839,14 +3212,16 @@ impl Paste<'_> {
         let definitions: Vec<&str> = definitions.collect();
         let defined = format!("{}\n\n{}", self.pasted, definitions.join("\n\n"));
         let defined = View::new(&Document::new([defined.as_str()]), 0, ViewMode::Hidden);
-        let mut defined = screen_letters(&defined.context("the paste has no view")?);
-        defined.retain(|letter| letter.source < self.pasted.len());
+        let defined = defined.context("the paste has no view")?;
+        let mut defined_letters = screen_letters(&defined);
+        defined_letters.retain(|letter| letter.source < self.pasted.len());
         let ways = [
-            own(screen_letters(self.alone)),
-            own(defined),
-            own(source_letters(self.pasted)),
+            (Some(self.alone), own(screen_letters(self.alone))),
+            (Some(&defined), own(defined_letters)),
+            (None, own(source_letters(self.pasted))),
         ];
-        let found = ways.iter().any(|pasted| {
+        let found = ways.iter().find(|(_, pasted)| {
+            let pasted = pasted.as_slice();
             let wanted = [head, pasted, tail].concat();
             let edges = [head.len(), head.len() + pasted.len()];
             let is_same = |(index, (wanted, new)): (usize, (&Letter, &Letter))| {
@@ -2857,14 +3232,31 @@ impl Paste<'_> {
                 && iter::zip(&wanted, &new).enumerate().all(is_same)
                 && (is_source || place(&new, cursor) == head.len() + pasted.len())
         });
-        ensure!(
-            found,
-            "{:?} and {:?} with the paste in between became {:?}, or the cursor isn't after it",
-            shown(head),
-            shown(tail),
-            shown(&new)
-        );
-        Ok(())
+        let Some((view, pasted)) = found else {
+            bail!(
+                "{:?} and {:?} with the paste in between became {:?}, or the cursor isn't after it",
+                shown(head),
+                shown(tail),
+                shown(&new)
+            );
+        };
+        let is_space = [' ', '\t', '\r', '\n'];
+        for (is_apart, index) in [
+            (self.pasted.starts_with(is_space), head.len()),
+            (self.pasted.ends_with(is_space), head.len() + pasted.len()),
+        ] {
+            let letter = new.get(index);
+            ensure!(
+                !is_apart || letter.is_none_or(|letter| letter.is_apart),
+                "the paste joins a word that it has a space or line break beside"
+            );
+        }
+        if is_source {
+            return Ok(());
+        }
+        let count = |letters: &[Letter]| words(letters.to_vec()).len();
+        self.check_looks([count(head), count(tail)], *view, is_exact)?;
+        self.check_numbers()
     }
 }
 
@@ -3517,6 +3909,10 @@ mod tests {
             "- one⟦⟧two\n> edit.paste \"> x\"\n- one\n\n  > x⟦⟧\n\n  two",
             "one⟦two⟧\n> edit.paste \"x\"\nonex⟦⟧",
             "```\n⟦⟧\n```\n> edit.paste \"- x\"\n```\n- x⟦⟧\n```",
+            "one⟦⟧two\n> edit.paste \"⟨U+000A⟩⟨U+000A⟩x⟨U+000A⟩\"\none\n\nx\n⟦⟧two",
+            "one⟦⟧two\n> edit.paste \"⟨U+000A⟩⟨U+000A⟩\"\none\n\n⟦⟧two",
+            "one⟦⟧\n> edit.paste \"⟨U+000A⟩⟨U+000A⟩\"\none⟦⟧",
+            "2. one⟦⟧two\n> edit.paste \"- x\"\n2. one\n3. x⟦⟧\n4. two",
         ];
         check_all(ViewMode::Hidden, &scripts, None);
         check_all(ViewMode::Faded, &scripts[1..], None);
@@ -3526,6 +3922,7 @@ mod tests {
     fn it_notices_pastes_that_do_something_else() {
         let words = "with the paste in between";
         let blocks = "the blocks should be";
+        let looks = "the formatting or links of the draft changed";
         for (script, error) in [
             ("one⟦⟧ two\n> edit.paste \"x\"\none⟦⟧ two", words),
             ("one⟦⟧ two\n> edit.paste \"x\"\nonex⟦⟧", words),
@@ -3550,10 +3947,65 @@ mod tests {
                 "one⟦⟧ two\n> edit.paste \"x⟨U+000A⟩⟨U+000A⟩y\"\nonex\ny⟦⟧ two",
                 blocks,
             ),
+            (
+                "one⟦⟧two\n> edit.paste \"⟨U+000A⟩⟨U+000A⟩x\"\nonex⟦⟧two",
+                "joins a word",
+            ),
+            (
+                "one⟦⟧two\n> edit.paste \"⟨U+000A⟩⟨U+000A⟩x\"\none\nx⟦⟧two",
+                blocks,
+            ),
+            (
+                "**one⟦⟧two**\n> edit.paste \"# x\"\none\n\n# x⟦⟧\n\n**two**",
+                looks,
+            ),
+            (
+                "[one⟦⟧](a.md) two\n> edit.paste \"x\"\n[onex⟦⟧](b.md) two",
+                looks,
+            ),
+            (
+                "2. one⟦⟧two\n> edit.paste \"- x\"\n2. one\n3. x⟦⟧\n3. two",
+                "new items show",
+            ),
         ] {
             check_all(ViewMode::Hidden, &[script], Some(error));
             check_all(ViewMode::Faded, &[script], Some(error));
         }
+        // Hidden mode would show the symbols.
+        check_all(
+            ViewMode::Faded,
+            &["**one ⟦⟧two**\n> edit.paste \"# x\"\n**one **\n\n# x⟦⟧\n\n**two**"],
+            Some(looks),
+        );
+    }
+
+    #[test]
+    fn it_notices_pasted_links_that_lose_their_address() {
+        check_all(
+            ViewMode::Hidden,
+            &["one⟦⟧\n> edit.paste \"x⟨U+000A⟩⟨U+000A⟩[y](a.md)\"\nonex\n\ny⟦⟧"],
+            Some("a pasted"),
+        );
+    }
+
+    #[test]
+    fn it_notices_a_letter_after_a_paste_with_the_formatting_of_that() -> Result<()> {
+        let result = |script, mode| {
+            with_script(script, |_, before, after| {
+                let formats = [before, after].map(|draft| {
+                    let viewpoint = Viewpoint::new(draft.document, draft.selection, mode);
+                    typed_formats(draft.document, &viewpoint)
+                });
+                let [around, next] = formats;
+                check_next_formats([around?, next?], mode, before, after)
+            })
+        };
+        let bold = "one ⟦⟧\n> edit.paste \"**x**\"\none **x⟦⟧**";
+        let plain = "one ⟦⟧\n> edit.paste \"**x**\"\none **x**⟦⟧";
+
+        assert!(result(bold, ViewMode::Hidden).is_err());
+        assert!(result(bold, ViewMode::Faded).is_err());
+        result(plain, ViewMode::Faded)
     }
 
     #[test]
@@ -3565,7 +4017,8 @@ mod tests {
                 };
                 let (document, selection) = (before.document, before.selection);
                 let viewpoint = Viewpoint::new(document, selection, ViewMode::Hidden);
-                check_pasted_formats(pasted, document, &viewpoint, after)
+                let around = typed_formats(document, &viewpoint)?;
+                check_pasted_formats(pasted, around.context("nothing is typed")?, after)
             });
             result.is_ok()
         };

@@ -774,8 +774,10 @@ impl Section {
             } else {
                 first
             };
-            let is_one_line =
-                self.is_one_line(own) || own != last && matches!(main.kind, BlockKind::Heading(_));
+            // A paragraph that's pasted over a heading or table can have several lines.
+            let is_paragraph = pasted.is_some() && main.kind == BlockKind::Paragraph;
+            let is_one_line = self.is_one_line(own) && !is_paragraph
+                || own != last && matches!(main.kind, BlockKind::Heading(_));
             let outside = main.containers.iter();
             let outside = outside.filter(|container| !self.starts_at(first, container));
             let outside = outside.cloned().collect();

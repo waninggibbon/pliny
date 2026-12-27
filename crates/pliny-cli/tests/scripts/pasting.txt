@@ -251,11 +251,15 @@ bake(45);
 > It __smells__ done.⟦⟧
 
 ⟨script⟩
-blank lines around a paste go, and spaces in a line stay
+blank lines at the ends of a paste make new paragraphs, and spaces in a line stay
 
 one⟦⟧two
 > edit.paste "⟨U+000A⟩⟨U+000A⟩ and  ⟨U+000A⟩⟨U+000A⟩"
-one and  ⟦⟧two
+one
+
+ and ⟨U+0020⟩
+
+⟦⟧two
 ⟨script⟩
 indentation that all lines share goes
 
@@ -461,7 +465,7 @@ pasting code in a nested item gets its indentation
       three⟦⟧
     ```
 ⟨script⟩
-pasting a list on a blank line of an item adds items
+a list pasted on a blank line of an item goes in that item
 
 - zero
 
@@ -471,9 +475,8 @@ pasting a list on a blank line of an item adds items
 > edit.paste "- one⟨U+000A⟩- two"
 - zero
 
-- one
-
-- two⟦⟧
+  - one
+  - two⟦⟧
 
   three
 ⟨script⟩
@@ -895,17 +898,21 @@ one  ⟦⟧two
 > edit.undo
 one⟦⟧two
 ⟨script⟩
-pasting only line breaks does nothing
+pasting a blank line in some text makes two paragraphs
 
 one⟦⟧two
 > edit.paste "⟨U+000A⟩⟨U+000A⟩"
-one⟦⟧two
+one
+
+⟦⟧two
 ⟨script⟩
-pasting only line breaks over a selection is like Enter
+pasting a blank line over a selection makes two paragraphs
 
 one⟦ two ⟧three
 > edit.paste "⟨U+000A⟩⟨U+000A⟩"
-one⟦⟧three
+one
+
+⟦⟧three
 ⟨script⟩
 pasting nothing does nothing
 
@@ -1049,13 +1056,13 @@ ab⟦⟧
 > edit.undo
 ⟦⟧
 ⟨script⟩
-typing goes on after pasted formatting
+typing after pasted formatting is plain
 
 ⟦⟧
 > edit.paste "**one**"
 **one⟦⟧**
 > edit.type " two"
-**one two⟦⟧**
+**one** two⟦⟧
 ⟨script⟩
 a list pasted above an indented one gets its indentation
 
@@ -1353,3 +1360,499 @@ Day two:
 bake(45);⟦⟧
 ```
 
+⟨script⟩
+a paragraph pasted with the blank line above it
+
+One.⟦⟧
+
+Four.
+> edit.paste "⟨U+000A⟩⟨U+000A⟩Two."
+One.
+
+Two.⟦⟧
+
+Four.
+> edit.undo
+One.⟦⟧
+
+Four.
+⟨script⟩
+a paragraph pasted with the blank line below it
+
+One.
+
+⟦⟧Four.
+> edit.paste "Two.⟨U+000A⟩⟨U+000A⟩"
+One.
+
+Two.
+
+⟦⟧Four.
+> edit.type "x"
+One.
+
+Two.
+
+x⟦⟧Four.
+> edit.undo
+One.
+
+Two.
+
+⟦⟧Four.
+> edit.undo
+One.
+
+⟦⟧Four.
+⟨script⟩
+the same in faded mode
+
+One.
+
+⟦⟧Four.
+> view.faded
+One.
+
+⟦⟧Four.
+> edit.paste "Two.⟨U+000A⟩⟨U+000A⟩"
+One.
+
+Two.
+
+⟦⟧Four.
+⟨script⟩
+several blank lines at the ends of a paste are one each
+
+one⟦⟧two
+> edit.paste "⟨U+000A⟩⟨U+000A⟩⟨U+000A⟩⟨U+000A⟩and⟨U+000A⟩⟨U+000A⟩⟨U+000A⟩"
+one
+
+and
+
+⟦⟧two
+⟨script⟩
+single line breaks at the ends of a paste
+
+one⟦⟧two
+> edit.paste "⟨U+000A⟩and⟨U+000A⟩"
+one
+and
+⟦⟧two
+⟨script⟩
+the same in a quote
+
+> one⟦⟧two
+> edit.paste "⟨U+000A⟩and⟨U+000A⟩⟨U+000A⟩"
+> one
+> and
+>
+> ⟦⟧two
+⟨script⟩
+line breaks at the ends of a paste go where there is no text
+
+⟦⟧one
+> edit.paste "⟨U+000A⟩⟨U+000A⟩zero"
+zero⟦⟧one
+⟨script⟩
+line breaks beside a pasted heading add nothing
+
+one⟦⟧two
+> edit.paste "⟨U+000A⟩⟨U+000A⟩# H⟨U+000A⟩⟨U+000A⟩"
+one
+
+# H⟦⟧
+
+two
+⟨script⟩
+blank lines at the ends of a paste in a list item
+
+- one⟦⟧two
+> edit.paste "⟨U+000A⟩⟨U+000A⟩and⟨U+000A⟩⟨U+000A⟩"
+- one
+
+  and
+
+  ⟦⟧two
+⟨script⟩
+line breaks at the ends of a paste in a heading are spaces
+
+# one⟦⟧two
+> edit.paste "⟨U+000A⟩and⟨U+000A⟩"
+# one and ⟦⟧two
+⟨script⟩
+blank lines at the ends of a paste split a heading
+
+# one⟦⟧two
+> edit.paste "⟨U+000A⟩⟨U+000A⟩and⟨U+000A⟩⟨U+000A⟩"
+# one
+
+and
+
+⟦⟧two
+⟨script⟩
+blank lines at the ends of a paste in a table are spaces
+
+| a |
+| - |
+| b⟦⟧c |
+> edit.paste "⟨U+000A⟩⟨U+000A⟩and⟨U+000A⟩⟨U+000A⟩"
+| a |
+| - |
+| b and ⟦⟧c |
+⟨script⟩
+blank lines at the ends of a paste over a selection
+
+one⟦ two ⟧three
+> edit.paste "⟨U+000A⟩⟨U+000A⟩2⟨U+000A⟩⟨U+000A⟩"
+one
+
+2
+
+⟦⟧three
+> edit.undo
+one⟦ two ⟧three
+⟨script⟩
+pasting a line break in some text
+
+one⟦⟧two
+> edit.paste "⟨U+000A⟩"
+one
+⟦⟧two
+⟨script⟩
+pasting a line break in a heading
+
+# one⟦⟧two
+> edit.paste "⟨U+000A⟩"
+# one ⟦⟧two
+⟨script⟩
+pasting a line break over a selection
+
+one⟦ two ⟧three
+> edit.paste "⟨U+000A⟩"
+one
+⟦⟧three
+⟨script⟩
+pasting line breaks at the end of some text does nothing
+
+one⟦⟧
+> edit.paste "⟨U+000A⟩⟨U+000A⟩"
+one⟦⟧
+⟨script⟩
+typing after pasted formatting in some text
+
+a ⟦⟧
+> edit.paste "one **two**"
+a one **two⟦⟧**
+> edit.type "x"
+a one **two**x⟦⟧
+> edit.new_line
+a one **two**x
+
+⟦⟧
+> edit.type "y"
+a one **two**x
+
+y⟦⟧
+⟨script⟩
+typing after pasted formatting in a list item
+
+- a
+- ⟦⟧
+> edit.paste "one **two**"
+- a
+- one **two⟦⟧**
+> edit.type "x"
+- a
+- one **two**x⟦⟧
+⟨script⟩
+typing after several pasted blocks
+
+a⟦⟧
+> edit.paste "- one⟨U+000A⟩- **two**"
+a
+
+- one
+- **two⟦⟧**
+> edit.type "x"
+a
+
+- one
+- **two**x⟦⟧
+⟨script⟩
+the same in faded mode
+
+a⟦⟧
+> view.faded
+a⟦⟧
+> edit.paste "- one⟨U+000A⟩- **two**"
+a
+
+- one
+- **two**⟦⟧
+> edit.type "x"
+a
+
+- one
+- **two**x⟦⟧
+⟨script⟩
+typing after a paste in bold text is bold
+
+**a⟦⟧ b**
+> edit.paste "*c*"
+**a*c⟦⟧* b**
+> edit.type "x"
+**a*c*x⟦⟧ b**
+⟨script⟩
+two lines at the end of a heading keep the space before them
+
+# Title⟦⟧
+> edit.paste " two⟨U+000A⟩three"
+# Title two three⟦⟧
+⟨script⟩
+two lines in a heading keep the spaces around them
+
+# Ti⟦⟧tle
+> edit.paste " a⟨U+000A⟩b "
+# Ti a b ⟦⟧tle
+⟨script⟩
+two lines in a table keep the spaces around them
+
+| a |
+| - |
+| b⟦⟧c |
+> edit.paste " a⟨U+000A⟩b "
+| a |
+| - |
+| b a b ⟦⟧c |
+⟨script⟩
+two lines over a selection that ends in a heading
+
+⟦x
+
+# H⟧
+> edit.paste "line one⟨U+000A⟩line two"
+line one
+line two⟦⟧
+⟨script⟩
+two lines over a table
+
+a
+
+⟦| a |
+| - |
+| b |⟧
+
+b
+> edit.paste "line one⟨U+000A⟩line two"
+a
+
+line one
+line two⟦⟧
+
+b
+⟨script⟩
+a heading pasted after a space in bold text in faded mode
+
+**all ⟦⟧bold para**
+> view.faded
+**all ⟦⟧bold para**
+> edit.paste "# H"
+**all**⟨U+0020⟩
+
+# H⟦⟧
+
+**bold para**
+⟨script⟩
+a list pasted after a space in italic text in faded mode
+
+*all ⟦⟧bold para*
+> view.faded
+*all ⟦⟧bold para*
+> edit.paste "- a⟨U+000A⟩- b"
+*all*⟨U+0020⟩
+
+- a
+- b⟦⟧
+
+*bold para*
+⟨script⟩
+two paragraphs pasted in bold text in faded mode
+
+**bold⟦⟧ text**
+> view.faded
+**bold⟦⟧ text**
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+**boldone**
+
+**two⟦⟧ text**
+⟨script⟩
+items pasted over whole items in faded mode
+
+- a
+⟦- c
+- d⟧
+- e
+> view.faded
+- a
+⟦- c
+- d⟧
+- e
+> edit.paste "- 1⟨U+000A⟩- 2"
+- a
+- 1
+- 2⟦⟧
+- e
+⟨script⟩
+the same with numbers
+
+1. a
+⟦2. c
+3. d⟧
+4. e
+> view.faded
+1. a
+⟦2. c
+3. d⟧
+4. e
+> edit.paste "1. x⟨U+000A⟩2. y"
+1. a
+2. x
+3. y⟦⟧
+4. e
+⟨script⟩
+a list pasted over every item of another keeps its own markers
+
+Intro
+
+⟦- one
+- two⟧
+
+End
+> edit.paste "1. a⟨U+000A⟩2. b"
+Intro
+
+1. a
+2. b⟦⟧
+
+End
+⟨script⟩
+the same in faded mode
+
+Intro
+
+⟦- one
+- two⟧
+
+End
+> view.faded
+Intro
+
+⟦- one
+- two⟧
+
+End
+> edit.paste "1. a⟨U+000A⟩2. b"
+Intro
+
+1. a
+2. b⟦⟧
+
+End
+⟨script⟩
+a list pasted over some items of another gets the markers of that
+
+Intro
+
+⟦- one
+- two⟧
+- three
+
+End
+> edit.paste "1. a⟨U+000A⟩2. b"
+Intro
+
+- a
+- b⟦⟧
+- three
+
+End
+⟨script⟩
+a lone dash in an empty draft is text
+
+⟦⟧
+> edit.paste "-"
+\-⟦⟧
+⟨script⟩
+a lone number in an empty draft is text
+
+⟦⟧
+> edit.paste "1."
+1\.⟦⟧
+⟨script⟩
+a lone dash in an empty draft in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.paste "-"
+-⟦⟧
+⟨script⟩
+frontmatter pasted after some text is read as markdown there
+
+one⟦⟧
+> edit.paste "---⟨U+000A⟩a: b⟨U+000A⟩---"
+one
+
+---
+a: b⟦⟧
+---
+⟨script⟩
+the same in faded mode
+
+one⟦⟧
+> view.faded
+one⟦⟧
+> edit.paste "---⟨U+000A⟩a: b⟨U+000A⟩---"
+one
+
+---
+a: b
+---⟦⟧
+⟨script⟩
+a link in the last of two pasted paragraphs
+
+a⟦⟧b
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩see [two](https://example.com) x"
+aone
+
+see [two](https://example.com) x⟦⟧b
+⟨script⟩
+the same in faded mode
+
+a⟦⟧b
+> view.faded
+a⟦⟧b
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩see [two](https://example.com) x"
+aone
+
+see [two](https://example.com) x⟦⟧b
+⟨script⟩
+items pasted in the text of a numbered item
+
+1. a⟦⟧b
+> edit.paste "- one⟨U+000A⟩- two"
+1. a
+2. one
+3. two⟦⟧
+4. b
+⟨script⟩
+the same in faded mode
+
+1. a⟦⟧b
+> view.faded
+1. a⟦⟧b
+> edit.paste "- one⟨U+000A⟩- two"
+1. a
+2. one
+3. two⟦⟧
+4. b

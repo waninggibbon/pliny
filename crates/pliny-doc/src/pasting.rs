@@ -9,6 +9,48 @@ use crate::{
     markdown::{self, Block, BlockKind, Format, Formats, Shown, Span},
 };
 
+/// What's pasted, with line feeds, and how to write it.
+#[derive(Clone, Copy)]
+struct Paste<'a> {
+    text: &'a str,
+    ending: &'a str,
+    mode: ViewMode,
+    formats: Option<Formats>,
+    /// The formatting that a letter would have in place of it.
+    around: Formats,
+    /// Whether it takes the place of a whole list, so that items keep their own markers.
+    is_new_list: bool,
+}
+
+impl Paste<'_> {
+    fn in_hidden_mode(self) -> Self {
+        Self {
+            mode: ViewMode::Hidden,
+            ..self
+        }
+    }
+}
+
+/// What a paste has at one of its ends, for the text beside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Nothing,
+    Space,
+    Line,
+    Paragraph,
+}
+
+impl Edge {
+    fn of(space: &str) -> Self {
+        match space.matches('\n').count() {
+            0 if space.is_empty() => Self::Nothing,
+            0 => Self::Space,
+            1 => Self::Line,
+            _ => Self::Paragraph,
+        }
+    }
+}
+
 /// Some pasted text for one block.
 pub(crate) struct Pasted {
     /// The markdown, with the symbols of the quotes and list items around it on each line.
@@ -98,6 +140,40 @@ impl Pasted {
         })
     }
 
+    /// The same with a space or line break at its ends. Line breaks have `lead` after them.
+    fn with_edges(mut self, [start, end]: [Edge; 2], lead: &str) -> Self {
+        let line_break = Atom {
+            shown: "\n".into(),
+            ..Atom::new(
+                AtomKind::LineBreak,
+                [&self.ending, lead].concat(),
+                Formats::default(),
+                None,
+            )
+        };
+        let space = Atom::new(AtomKind::Text, " ".into(), Formats::default(), None);
+        let atom = |edge, has_space: bool| match edge {
+            Edge::Line => Some(line_break.clone()),
+            Edge::Space if !has_space => Some(space.clone()),
+            _ => None,
+        };
+        if let Some(atom) = atom(start, self.text.starts_with([' ', '\t'])) {
+            self.text = [atom.text.as_str(), &self.text].concat();
+            self.atoms.insert(0, atom);
+            self.gaps.insert(0, String::new());
+        }
+        if let Some(atom) = atom(end, self.text.ends_with([' ', '\t'])) {
+            self.text.push_str(&atom.text);
+            self.atoms.push(atom);
+            self.gaps.push(String::new());
+        }
+        self
+    }
+
+    fn has_links(&self) -> bool {
+        !self.links.is_empty()
+    }
+
     pub fn shown(&self) -> String {
         self.atoms.iter().map(|atom| atom.shown.as_str()).collect()
     }
@@ -129,7 +205,8 @@ impl Pasted {
 /// What a paste holds, without the blank lines around it.
 struct Blocks {
     section: Section,
-    /// The first and the last block, if they're paragraphs that can join other text.
+    /// The first and the last block, if they're paragraphs that can join other text. They can be
+    /// the same one.
     first: Option<Range<usize>>,
     last: Option<Range<usize>>,
 }
@@ -156,7 +233,7 @@ impl Blocks {
             block.filter(is_text).map(|block| block.source.clone())
         };
         let first = own(section.blocks.first());
-        let last = own(section.blocks.last()).filter(|last| Some(last) != first.as_ref());
+        let last = own(section.blocks.last());
         Self {
             section,
             first,
@@ -340,22 +417,27 @@ fn with_lead(text: &str, lead: &str, ending: &str) -> String {
 
 /// The text of all lines that have any, on one line. With `is_markdown`, a backslash that ends a
 /// line isn't text.
-fn one_line(text: &str, is_markdown: bool) -> String {
-    if !text.contains('\n') {
-        return text.into();
+fn one_line(text: &str, [start, end]: [Edge; 2], is_markdown: bool) -> String {
+    let mut line = String::from(text);
+    if text.contains('\n') {
+        let lines = text.split('\n').filter(|line| !markdown::is_blank(line));
+        let lines: Vec<&str> = lines.collect();
+        let last = lines.len().saturating_sub(1);
+        let lines = lines.into_iter().enumerate().map(|(index, line)| {
+            let backslashes = line.len() - line.trim_end_matches('\\').len();
+            let is_break = is_markdown && index < last && backslashes % 2 == 1;
+            let line = line.strip_suffix('\\').filter(|_| is_break).unwrap_or(line);
+            line.trim_matches([' ', '\t'])
+        });
+        line = lines.collect::<Vec<_>>().join(" ");
     }
-    let lines: Vec<&str> = text
-        .split('\n')
-        .filter(|line| !markdown::is_blank(line))
-        .collect();
-    let last = lines.len().saturating_sub(1);
-    let lines = lines.into_iter().enumerate().map(|(index, line)| {
-        let backslashes = line.len() - line.trim_end_matches('\\').len();
-        let is_break = is_markdown && index < last && backslashes % 2 == 1;
-        let line = line.strip_suffix('\\').filter(|_| is_break).unwrap_or(line);
-        line.trim_matches([' ', '\t'])
-    });
-    lines.collect::<Vec<_>>().join(" ")
+    if start != Edge::Nothing && !line.starts_with([' ', '\t']) {
+        line = [" ", &line].concat();
+    }
+    if end != Edge::Nothing && !line.ends_with([' ', '\t']) {
+        line.push(' ');
+    }
+    line
 }
 
 /// Text with a backslash before each pipe, which would end a table cell.
@@ -418,6 +500,65 @@ enum Side {
     Alone,
 }
 
+/// The marker of a list item, without the space after it.
+struct ListMarker {
+    number: Option<u64>,
+    symbol: char,
+    length: usize,
+}
+
+impl ListMarker {
+    /// The marker that some markdown starts with.
+    fn of(text: &str) -> Option<Self> {
+        let digits = text.len()
+            - text
+                .trim_start_matches(|own: char| own.is_ascii_digit())
+                .len();
+        let symbol = text.get(digits..)?.chars().next()?;
+        Some(Self {
+            number: text.get(..digits)?.parse().ok(),
+            symbol,
+            length: digits + symbol.len_utf8(),
+        })
+    }
+
+    /// The marker so many items further on in the list.
+    fn text(&self, items: u64) -> String {
+        let number = self.number.map(|number| number.saturating_add(items));
+        let number = number.map_or(String::new(), |number| number.to_string());
+        number + &self.symbol.to_string()
+    }
+}
+
+/// The shapes of pasted blocks whose first ones are items for another list.
+fn pasted_items(
+    blocks: &Blocks,
+    items: &[Item],
+    list: &ListMarker,
+    outer: &[Container],
+) -> Vec<Shape> {
+    let outer: Vec<_> = outer.iter().map(|own| (false, own.clone())).collect();
+    let shapes = shapes(&blocks.section.blocks, true).map(|(kind, mut own)| {
+        if let Some((_, first)) = own.first_mut()
+            && items.iter().any(|item| item.container == *first)
+            && let ContainerKind::Item { number, .. } = &mut first.kind
+        {
+            *number = list.number.map(|_| 0);
+        }
+        (kind, outer.iter().cloned().chain(own).collect())
+    });
+    shapes.collect()
+}
+
+/// What's on one side of a place in its block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Nothing,
+    Text,
+    /// A line break, with text past it.
+    LineBreak,
+}
+
 /// Where new blocks go.
 struct Spot {
     /// What they take the place of, and the blocks that go with that.
@@ -427,30 +568,47 @@ struct Spot {
     side: Side,
 }
 
+/// What a paste is made of where it goes in some text.
+struct Parts<'a> {
+    /// What joins the text before the place, and the text after it.
+    first: Option<Pasted>,
+    last: Option<Pasted>,
+    blocks: &'a str,
+    /// Whether the text after the place starts a paragraph, with the cursor before it.
+    is_apart: bool,
+}
+
 /// A section with some of a paste in it, and where that ends.
 struct Placed {
     section: Section,
     cursor: usize,
-    formats: Option<Formats>,
 }
 
 impl Placed {
-    fn with(&self, typed: Typed<'_>, mode: ViewMode) -> Self {
+    fn with(&self, typed: Typed<'_>, mode: ViewMode, formats: Option<Formats>) -> Self {
         let place = self.cursor..self.cursor;
-        let typed = self.section.replace(place, typed, mode, self.formats);
+        let typed = self.section.replace(place, typed, mode, formats);
         Self {
             section: self.section.with_edits(&typed.edits),
             cursor: typed.cursor,
-            formats: typed.formats,
         }
+    }
+
+    /// The same with the cursor where a place in a shorter section is now, after what was added.
+    fn with_cursor_after(self, shorter: &Section, cursor: usize) -> Option<Self> {
+        let added = self.section.text.len().checked_sub(shorter.text.len())?;
+        Some(Self {
+            cursor: cursor + added,
+            ..self
+        })
     }
 }
 
 impl Section {
     /// Puts pasted markdown in place of a range. What it's made of is what markdown would read it
-    /// as on its own, and `docs/architecture.md` says how that joins the blocks around it.
+    /// as on its own. What's typed next has the formatting that it would have had without the paste.
     ///
-    /// Returns `None` if that can't be written.
+    /// Returns `None` if no way to write it keeps all of the draft's words and blocks.
     pub fn paste(
         &self,
         range: Range<usize>,
@@ -461,93 +619,152 @@ impl Section {
     ) -> Option<Replacement> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let text = &text.replace("\r\n", "\n").replace('\r', "\n");
-        let is_blank = markdown::is_blank(text);
-        let is_formatted = formats.is_some_and(|formats| formats != Formats::default());
-        let is_formatted_paragraph = is_formatted && as_paragraph(text).is_some();
-        if self.text.is_empty() && !is_blank && !is_formatted_paragraph {
-            // A whole post stays as it is, but text that was copied with its indentation isn't code.
-            let is_indented = text
-                .lines()
-                .all(|line| line.starts_with([' ', '\t']) || markdown::is_blank(line));
-            let text = if is_indented { &trimmed(text) } else { text };
-            let after = Self::new(text.replace('\n', ending));
-            let end = after.text.trim_end_matches(['\r', '\n']).len();
-            return Some(self.with_section(&Placed {
-                cursor: after.end_of_text(end, mode),
-                section: after,
-                formats: None,
-            }));
+        // Symbols around the cursor can format a letter and not the place without it.
+        let typed = self.replace(range.clone(), Typed::Text("x"), mode, formats);
+        let around = typed
+            .formats
+            .unwrap_or_else(|| self.with_edits(&typed.edits).formats_at(typed.cursor, mode));
+        let paste = Paste {
+            text,
+            ending,
+            mode,
+            formats,
+            around,
+            is_new_list: false,
+        };
+        let pasted = self.paste_over(&range, paste)?;
+        let after = self.with_edits(&pasted.edits);
+        let own = after.formats_at(pasted.cursor, mode);
+        let formats = if own.contains(Format::Code) {
+            around
+        } else {
+            around.without(Format::Code)
+        };
+        let is_other = formats != own && after.can_format_at(pasted.cursor);
+        Some(Replacement {
+            formats: is_other.then_some(formats),
+            ..pasted
+        })
+    }
+
+    fn paste_over(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Replacement> {
+        if let Some(placed) = self.paste_whole(paste) {
+            return Some(self.with_section(&placed));
         }
-        let place = match mode {
-            ViewMode::Hidden if !self.is_everything(&range) => {
+        let place = match paste.mode {
+            ViewMode::Hidden if !self.is_everything(range) => {
                 self.on_screen(range.start)..self.on_screen(range.end)
             }
             _ => range.clone(),
         };
         if self.blocks_in(&place).len() == 1 && !self.is_selected_beyond {
-            let pasted = self.paste_in_block(&place, text, ending, mode, formats);
+            let pasted = self.paste_in_block(&place, paste);
             if pasted.is_some() {
                 return pasted;
             }
         }
         if range.is_empty() && !self.is_selected_beyond {
-            let placed = if is_blank {
-                None
-            } else {
-                let block = self.blocks.get(self.block_at(place.start));
-                let block = block.filter(|block| mode == ViewMode::Hidden && can_join(block));
-                let start = block.map_or(0, |block| block.content.start);
-                let placed = self.paste_blocks(place.start.max(start), text, ending, mode, formats);
-                // Some symbols can need a backslash, which only hidden mode adds.
-                let hidden = || {
-                    let place = self.on_screen(place.start);
-                    self.paste_blocks(place, text, ending, ViewMode::Hidden, formats)
-                };
-                Some(placed.or_else(hidden)?)
-            };
-            return Some(placed.map_or(
-                Replacement {
-                    edits: Vec::new(),
-                    cursor: range.start,
-                    substitution: None,
-                    formats,
-                },
-                |placed| self.with_section(&placed),
-            ));
+            let placed = self.paste_at_cursor(place.start, paste)?;
+            return Some(self.with_section(&placed));
         }
-        if let Some(paragraph) = as_paragraph(text) {
-            // The quote or list item around the selection can go with it.
-            let letter = self.replace(range.clone(), Typed::Text("x"), mode, None);
-            let typed = self.with_edits(&letter.edits);
-            let block = typed
-                .blocks
-                .get(typed.block_at(letter.cursor.checked_sub(1)?))?;
-            let pasted = if is_cell(block) {
-                let line = with_escaped_pipes(&one_line(&paragraph, true));
-                Some(Pasted::inline(&line, true, "", ending, &self.text)?)
-            } else if can_join(block) {
-                Some(typed.pasted_text(block, &paragraph, ending)?)
-            } else if !paragraph.contains('\n') {
-                Some(Pasted::plain(&paragraph, ending))
-            } else {
-                None
-            };
-            if let Some(pasted) = pasted {
-                return Some(self.replace(range, Typed::Pasted(&pasted), mode, formats));
-            }
+        self.paste_over_blocks(range, paste)
+    }
+
+    /// Makes a draft of a paste. A whole post stays as it is.
+    fn paste_whole(&self, paste: Paste<'_>) -> Option<Placed> {
+        let text = paste.text;
+        if !self.text.is_empty() || markdown::is_blank(text) {
+            return None;
         }
-        let deletion = self.replace(range.clone(), Typed::Nothing, mode, formats);
-        if deletion.edits.is_empty() && self.shows_text(&range, mode) {
+        let formats = paste.formats.unwrap_or_default();
+        let is_formatted = formats != Formats::default() && as_paragraph(text).is_some();
+        // Hidden mode would show nothing of a lone dash.
+        let is_symbols =
+            paste.mode == ViewMode::Hidden && is_only_symbols(&Self::new(trimmed(text)));
+        if is_formatted || is_symbols {
+            return None;
+        }
+        // Text that was copied with its indentation isn't code.
+        let is_indented = text
+            .lines()
+            .all(|line| line.starts_with([' ', '\t']) || markdown::is_blank(line));
+        let text = if is_indented {
+            trimmed(text)
+        } else {
+            text.into()
+        };
+        let section = Self::new(text.replace('\n', paste.ending));
+        let end = section.text.trim_end_matches(['\r', '\n']).len();
+        Some(Placed {
+            cursor: section.end_of_text(end, paste.mode),
+            section,
+        })
+    }
+
+    /// Pastes at a place that isn't in a block that can hold all of it.
+    fn paste_at_cursor(&self, offset: usize, paste: Paste<'_>) -> Option<Placed> {
+        let block = self.blocks.get(self.block_at(offset))?;
+        let is_apart = || {
+            let edges = self.edges_beside(&(offset..offset), paste.text);
+            can_join(block) && edges.is_some_and(|edges| edges.contains(&Edge::Paragraph))
+        };
+        if markdown::is_blank(paste.text) && !is_apart() {
+            return Some(Placed {
+                section: Self::new(self.text.clone()),
+                cursor: offset,
+            });
+        }
+        let is_shown = paste.mode == ViewMode::Hidden && can_join(block);
+        let start = if is_shown { block.content.start } else { 0 };
+        let placed = self.paste_blocks(offset.max(start), paste);
+        // Some symbols can need a backslash, which only hidden mode adds.
+        placed.or_else(|| self.paste_blocks(self.on_screen(offset), paste.in_hidden_mode()))
+    }
+
+    /// Pastes over a selection that isn't in one block, or that what's pasted splits the block of.
+    fn paste_over_blocks(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Replacement> {
+        let pasted = self.paste_paragraph_over(range, paste);
+        if pasted.is_some() {
+            return pasted;
+        }
+        let items = self.items_selected(range, paste);
+        let items = items.and_then(|items| self.without(&items, paste));
+        let items = items.filter(|(left, cursor, _)| left.is_bare_item(left.block_at(*cursor)));
+        let has_items = match paste.mode {
+            ViewMode::Hidden => self.formats_replaced(range).is_some(),
+            ViewMode::Faded => items.is_some(),
+        };
+        let (left, cursor, formats) = items.or_else(|| self.without(range, paste))?;
+        let paste = Paste {
+            formats,
+            is_new_list: has_items && left.is_only_item(left.block_at(cursor)),
+            ..paste
+        };
+        let pasted = left.paste_over(&(cursor..cursor), paste)?;
+        Some(self.with_section(&Placed {
+            section: left.with_edits(&pasted.edits),
+            cursor: pasted.cursor,
+        }))
+    }
+
+    /// The section without a selection, the place for the paste, and the formatting there.
+    fn without(
+        &self,
+        range: &Range<usize>,
+        paste: Paste<'_>,
+    ) -> Option<(Self, usize, Option<Formats>)> {
+        let deletion = self.replace(range.clone(), Typed::Nothing, paste.mode, paste.formats);
+        if deletion.edits.is_empty() && self.shows_text(range, paste.mode) {
             return None;
         }
         let mut left = self.with_edits(&deletion.edits);
         left.line = self.line_after(range.start, &deletion, false);
         let mut cursor = deletion.cursor;
         let below = left.blocks.get(left.block_at(cursor))?;
-        if !is_blank && !below.holds_formatting() || is_cell(below) {
+        if !markdown::is_blank(paste.text) && !below.holds_formatting() || is_cell(below) {
             // The selection can end where some code or a table starts, and then a letter typed over it
             // goes above that.
-            let typed = self.replace(range, Typed::Text("x"), mode, None);
+            let typed = self.replace(range.clone(), Typed::Text("x"), paste.mode, None);
             let start = typed.cursor.checked_sub(1)?;
             let held = self.with_edits(&typed.edits);
             if can_join(held.blocks.get(held.block_at(start))?) {
@@ -555,50 +772,118 @@ impl Section {
                 cursor = start;
             }
         }
-        if markdown::is_blank(&left.text) {
+        if markdown::is_blank(&left.text) && !markdown::is_blank(paste.text) {
             left = Self::new(String::new());
         }
         let cursor = cursor.min(left.text.len());
-        let pasted = if is_blank && text.contains('\n') {
-            left.end_line(cursor, ending, mode, deletion.formats, false)
-        } else {
-            left.paste(cursor..cursor, text, ending, mode, deletion.formats)?
+        let formats = match paste.mode {
+            ViewMode::Hidden => Some(paste.around),
+            ViewMode::Faded => deletion.formats,
         };
-        Some(self.with_section(&Placed {
-            section: left.with_edits(&pasted.edits),
-            cursor: pasted.cursor,
-            formats: pasted.formats,
-        }))
+        Some((left, cursor, formats))
+    }
+
+    /// Pastes one paragraph over a selection, in the block that a letter typed there would be in.
+    /// The quote or list item around the selection can go with it.
+    fn paste_paragraph_over(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Replacement> {
+        let Paste { ending, mode, .. } = paste;
+        let is_line_break = markdown::is_blank(paste.text) && paste.text.contains('\n');
+        let paragraph = as_paragraph(paste.text).filter(|_| !is_line_break)?;
+        let letter = self.replace(range.clone(), Typed::Text("x"), mode, None);
+        let typed = self.with_edits(&letter.edits);
+        let start = letter.cursor.checked_sub(1)?;
+        let block = typed.blocks.get(typed.block_at(start))?;
+        let place = start..letter.cursor;
+        let edges = typed.edges_beside(&place, paste.text)?;
+        let formats = typed.formats_replaced(&place).unwrap_or_default();
+        if can_join(block) && formats.contains(Format::Code) {
+            let text = trimmed(&one_line(paste.text, edges, false));
+            let pasted = Pasted::plain(&text, ending);
+            let typed = Typed::Pasted(&pasted);
+            return Some(self.replace(range.clone(), typed, mode, paste.formats));
+        }
+        if can_join(block) && edges.contains(&Edge::Paragraph) {
+            return None;
+        }
+        let pasted = if is_cell(block) {
+            let line = with_escaped_pipes(&one_line(&paragraph, edges, true));
+            Pasted::inline(&line, true, "", ending, &self.text)?
+        } else if can_join(block) {
+            typed.pasted_text(block, &paragraph, edges, ending)?
+        } else if !paste.text.contains('\n') {
+            Pasted::plain(&paragraph, ending)
+        } else {
+            return None;
+        };
+        Some(self.replace(range.clone(), Typed::Pasted(&pasted), mode, paste.formats))
+    }
+
+    /// The part of a selection of whole list items after the marker of the first, which stays for
+    /// pasted ones.
+    fn items_selected(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Range<usize>> {
+        let start = markdown::skip_spaces(&self.text, range.start);
+        let block = self.blocks.get(self.block_at(start))?;
+        let mut containers = block.containers.iter();
+        let item = containers.rfind(|own| is_item(own) && own.source.start == start)?;
+        let marker = markdown::skip_item_marker(&self.text, start, &item.kind);
+        let line_end = markdown::line_end(&self.text, range.end);
+        let is_whole = marker <= range.end && self.is_blank_between(range.end..line_end);
+        let pasted = Blocks::new(trimmed(paste.text), false);
+        let first = pasted.section.blocks.first()?.containers.first();
+        (is_whole && first.is_some_and(is_item)).then_some(marker..range.end)
+    }
+
+    /// Whether a block is all of a list item, without text.
+    fn is_bare_item(&self, index: usize) -> bool {
+        let block = self.blocks.get(index);
+        let item = block.and_then(|block| block.containers.last());
+        let mut below = self.blocks.iter().skip(index + 1);
+        item.is_some_and(|item| {
+            is_item(item) && !below.any(|below| below.containers.contains(item))
+        }) && self.is_empty_marker(index)
+    }
+
+    /// Whether a block is all of a list, without text.
+    fn is_only_item(&self, index: usize) -> bool {
+        let own = self.blocks.get(index).map(|block| &block.containers);
+        let Some((own, outer)) = own.and_then(|own| Some((own, own.split_last()?.1))) else {
+            return false;
+        };
+        let is_other =
+            |other: &&Block| other.kind != BlockKind::Blank && other.containers.starts_with(outer);
+        let above = self.blocks.iter().take(index).rfind(is_other);
+        let below = self.blocks.iter().skip(index + 1).find(is_other);
+        self.is_bare_item(index)
+            && !above.is_some_and(|above| are_in_one_list(&above.containers, own))
+            && !below.is_some_and(|below| are_in_one_list(own, &below.containers))
     }
 
     /// The edit that leaves some other text.
     fn with_section(&self, placed: &Placed) -> Replacement {
+        let is_same = placed.section.text == self.text;
+        let edit = || smallest_edit(0, &self.text, &placed.section.text);
         Replacement {
-            edits: vec![smallest_edit(0, &self.text, &placed.section.text)],
+            edits: (!is_same).then(edit).into_iter().collect(),
             cursor: placed.cursor,
             substitution: None,
-            formats: placed.formats,
+            formats: None,
         }
     }
 
     /// Pastes in one block, if that can hold all of it.
-    fn paste_in_block(
-        &self,
-        range: &Range<usize>,
-        text: &str,
-        ending: &str,
-        mode: ViewMode,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
+    fn paste_in_block(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Replacement> {
+        let Paste {
+            text, ending, mode, ..
+        } = paste;
         let index = self.block_at(range.start);
         let block = self.blocks.get(index)?;
-        let paste = |pasted: &Pasted, mode| {
-            self.replace(range.clone(), Typed::Pasted(pasted), mode, formats)
-        };
+        let write =
+            |typed: Typed<'_>, mode| self.replace(range.clone(), typed, mode, paste.formats);
         if is_cell(block) || block.kind == BlockKind::TableRule && range.is_empty() {
-            let text = with_escaped_pipes(&one_line(text, true));
+            let edges = self.edges_beside(range, text)?;
+            let text = with_escaped_pipes(&one_line(text, edges, true));
             let pasted = Pasted::inline(&text, true, "", ending, &self.text)?;
-            let replacement = paste(&pasted, mode);
+            let replacement = write(Typed::Pasted(&pasted), mode);
             let after = self.with_edits(&replacement.edits);
             let outline = |section: &Self| {
                 let shapes: Vec<Shape> = shapes(&section.blocks, false).collect();
@@ -609,57 +894,77 @@ impl Section {
             return Some(if is_same {
                 replacement
             } else {
-                paste(&pasted, ViewMode::Hidden)
+                write(Typed::Pasted(&pasted), ViewMode::Hidden)
             });
         }
         if !block.holds_formatting()
             && !matches!(block.kind, BlockKind::SceneBreak | BlockKind::TableRule)
         {
-            let fence = self.fence(block);
-            let is_before = range.end < block.content.start && fence.is_some();
-            let is_above = fence.is_some_and(|fence| range.end <= fence.start);
-            if is_above || range.is_empty() && self.is_after_fence(range.start) {
-                return None;
-            }
-            let pasted = Pasted::plain(text, ending);
-            if mode == ViewMode::Hidden {
-                return Some(paste(&pasted, mode));
-            }
-            // The opening fence can have one line of text after it.
-            let is_info = is_before && !text.contains('\n');
-            let range = if is_info {
-                range.clone()
-            } else {
-                self.on_screen(range.start)..self.on_screen(range.end)
-            };
-            let replacement = self.replace_source(range, Typed::Pasted(&pasted));
-            return Some(self.with_longer_fence(index, replacement));
+            return self.paste_in_source(range, paste);
         }
-        if markdown::is_blank(text) {
-            let is_spaces = !text.is_empty() && !text.contains('\n');
-            return is_spaces.then(|| paste(&Pasted::plain(text, ending), mode));
+        let is_line_break = markdown::is_blank(text) && text.contains('\n');
+        if markdown::is_blank(text) && !is_line_break {
+            return (!text.is_empty())
+                .then(|| write(Typed::Pasted(&Pasted::plain(text, ending)), mode));
         }
+        let edges = self.edges_beside(range, text)?;
         let paragraph = as_paragraph(text);
         let is_line = paragraph.as_ref().is_some_and(|own| !own.contains('\n'));
-        if self.is_in_code(range, formats, mode, is_line) {
-            let text = one_line(&trimmed(text), false);
+        if self.is_in_code(range, paste.formats, mode, is_line) {
+            let text = trimmed(&one_line(text, edges, false));
             // The symbols around the code may have to change.
             let mode = if text.contains('`') {
                 ViewMode::Hidden
             } else {
                 mode
             };
-            return Some(paste(&Pasted::plain(&text, ending), mode));
+            return Some(write(Typed::Pasted(&Pasted::plain(&text, ending)), mode));
         }
-        let paragraph = paragraph.filter(|_| can_join(block) && range.is_empty())?;
-        let pasted = self.pasted_text(block, &paragraph, ending)?;
+        let is_joined = can_join(block) && range.is_empty() && !edges.contains(&Edge::Paragraph);
+        let paragraph = paragraph.filter(|_| is_joined)?;
+        if is_line_break {
+            let is_heading = matches!(block.kind, BlockKind::Heading(_));
+            return match edges {
+                [Edge::Line, _] if is_heading => Some(write(Typed::Text(" "), mode)),
+                [Edge::Line, _] => Some(write(Typed::LineBreak(ending), mode)),
+                _ => None,
+            };
+        }
+        let pasted = self.pasted_text(block, &paragraph, edges, ending)?;
         let stop = stop_at(&self.inline(&(index..index + 1))?, range.start, mode)?;
-        let splits_link = stop.link.is_some() && !pasted.links.is_empty();
-        let mode = self.mode_for(block, mode);
-        Some(paste(
-            &pasted,
-            if splits_link { ViewMode::Hidden } else { mode },
-        ))
+        let splits_link = stop.link.is_some() && pasted.has_links();
+        let mode = if splits_link {
+            ViewMode::Hidden
+        } else {
+            self.mode_for(block, mode)
+        };
+        Some(write(Typed::Pasted(&pasted), mode))
+    }
+
+    /// Pastes text as it is in some code, frontmatter or raw source.
+    fn paste_in_source(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Replacement> {
+        let index = self.block_at(range.start);
+        let block = self.blocks.get(index)?;
+        let fence = self.fence(block);
+        let is_before = range.end < block.content.start && fence.is_some();
+        let is_above = fence.is_some_and(|fence| range.end <= fence.start);
+        if is_above || range.is_empty() && self.is_after_fence(range.start) {
+            return None;
+        }
+        let pasted = Pasted::plain(paste.text, paste.ending);
+        let typed = Typed::Pasted(&pasted);
+        if paste.mode == ViewMode::Hidden {
+            return Some(self.replace(range.clone(), typed, paste.mode, paste.formats));
+        }
+        // The opening fence can have one line of text after it.
+        let is_info = is_before && !paste.text.contains('\n');
+        let range = if is_info {
+            range.clone()
+        } else {
+            self.on_screen(range.start)..self.on_screen(range.end)
+        };
+        let replacement = self.replace_source(range, typed);
+        Some(self.with_longer_fence(index, replacement))
     }
 
     /// Whether what goes in a place is text of the inline code there. At the edges of the code that's
@@ -671,9 +976,16 @@ impl Section {
         mode: ViewMode,
         is_typed: bool,
     ) -> bool {
-        let around = self.formats_replaced(range).filter(|_| !range.is_empty());
-        let around = around.or(formats);
-        let around = around.unwrap_or_else(|| self.formats_at(range.start, mode));
+        let around = if range.is_empty() {
+            formats.unwrap_or_else(|| self.formats_at(range.start, mode))
+        } else {
+            let letter = self.replace(range.clone(), Typed::Text("x"), mode, formats);
+            let typed = self.with_edits(&letter.edits);
+            let start = letter.cursor.saturating_sub(1);
+            typed
+                .formats_replaced(&(start..letter.cursor))
+                .unwrap_or_default()
+        };
         let index = self.block_at(range.end);
         let is_inside = self.inline(&(index..index + 1)).is_some_and(|inline| {
             let is_code = |index: Option<usize>| {
@@ -697,21 +1009,82 @@ impl Section {
         }
     }
 
-    /// A pasted paragraph that joins the text of a block.
-    fn pasted_text(&self, block: &Block, text: &str, ending: &str) -> Option<Pasted> {
+    /// A pasted paragraph that joins the text of a block, and what it has at its ends.
+    fn pasted_text(
+        &self,
+        block: &Block,
+        text: &str,
+        edges: [Edge; 2],
+        ending: &str,
+    ) -> Option<Pasted> {
         let is_heading = matches!(block.kind, BlockKind::Heading(_));
-        let line = is_heading.then(|| one_line(text, true));
+        let line = is_heading.then(|| one_line(text, edges, true));
+        let edges = if is_heading {
+            [Edge::Nothing; 2]
+        } else {
+            edges
+        };
         let lead = self.indentation(&block.containers);
         let text = line.as_deref().unwrap_or(text);
-        if is_only_symbols(&Self::new(text.into())) {
-            return Some(Pasted::plain(text, ending));
+        let pasted = if is_only_symbols(&Self::new(text.into())) {
+            Pasted::plain(text, ending)
+        } else {
+            Pasted::inline(text, false, &lead, ending, &self.text)?
+        };
+        Some(pasted.with_edges(edges, &lead))
+    }
+
+    /// What the blocks that a range starts and ends in have before and after it. Spaces don't count.
+    fn beside(&self, range: &Range<usize>) -> Option<[Beside; 2]> {
+        let [first, last] = [range.start, range.end].map(|offset| self.block_at(offset));
+        let above = self.inline(&(first..first + 1))?;
+        let below = self.inline(&(last..last + 1))?;
+        let before = above.atoms.get(..above.index_at(range.start))?;
+        let after = below.atoms.get(below.index_at(range.end)..)?;
+        let is_text = |atom: &&Atom| !markdown::is_blank(&atom.shown);
+        let is_beside = |atom: &&Atom| is_text(atom) || atom.is_break();
+        let beside = |has_text, nearest: Option<&Atom>| match nearest {
+            Some(nearest) if has_text && nearest.is_break() => Beside::LineBreak,
+            _ if has_text => Beside::Text,
+            _ => Beside::Nothing,
+        };
+        Some([
+            beside(
+                before.iter().any(|atom| is_text(&atom)),
+                before.iter().rfind(is_beside),
+            ),
+            beside(
+                after.iter().any(|atom| is_text(&atom)),
+                after.iter().find(is_beside),
+            ),
+        ])
+    }
+
+    /// What a paste has at its ends that have text beside them. Only line breaks are one end.
+    fn edges_beside(&self, range: &Range<usize>, text: &str) -> Option<[Edge; 2]> {
+        let is_space = |character: char| matches!(character, ' ' | '\t' | '\n');
+        let start = text.len() - text.trim_start_matches(is_space).len();
+        let (before, rest) = text.split_at_checked(start)?;
+        let after = rest.get(rest.trim_end_matches(is_space).len()..)?;
+        let edge = |space, beside: Beside| match (Edge::of(space), beside) {
+            (_, Beside::Nothing) | (Edge::Line, Beside::LineBreak) => Edge::Nothing,
+            (edge, _) => edge,
+        };
+        let [above, below] = self.beside(range)?;
+        if rest.is_empty() {
+            let is_between = edge(before, below) != Edge::Nothing;
+            let edge = if is_between {
+                edge(before, above)
+            } else {
+                Edge::Nothing
+            };
+            return Some([edge, Edge::Nothing]);
         }
-        Pasted::inline(text, false, &lead, ending, &self.text)
+        Some([edge(before, above), edge(after, below)])
     }
 
     fn side_of(&self, offset: usize, mode: ViewMode) -> Option<Side> {
-        let index = self.block_at(offset);
-        let block = self.blocks.get(index)?;
+        let block = self.blocks.get(self.block_at(offset))?;
         if !can_join(block) {
             let start = self
                 .fence(block)
@@ -719,43 +1092,32 @@ impl Section {
             let is_before = mode == ViewMode::Faded && offset <= start;
             return Some(if is_before { Side::Before } else { Side::After });
         }
-        let inline = self.inline(&(index..index + 1))?;
-        let (before, after) = inline.atoms.split_at_checked(inline.index_at(offset))?;
-        let is_text = |atom: &Atom| !markdown::is_blank(&atom.shown);
-        Some(
-            match (before.iter().any(is_text), after.iter().any(is_text)) {
-                (true, true) => Side::Between,
-                (true, false) => Side::After,
-                (false, true) => Side::Before,
-                (false, false) => Side::Alone,
-            },
-        )
+        let beside = self.beside(&(offset..offset))?;
+        Some(match beside.map(|beside| beside != Beside::Nothing) {
+            [true, true] => Side::Between,
+            [true, false] => Side::After,
+            [false, true] => Side::Before,
+            [false, false] => Side::Alone,
+        })
     }
 
     /// Pastes blocks at a place that isn't in some code or a table.
-    fn paste_blocks(
-        &self,
-        offset: usize,
-        text: &str,
-        ending: &str,
-        mode: ViewMode,
-        formats: Option<Formats>,
-    ) -> Option<Placed> {
-        let text = trimmed(text);
+    fn paste_blocks(&self, offset: usize, paste: Paste<'_>) -> Option<Placed> {
         // The references in the first and last paragraph can have their definitions in between.
-        let has_references = text.contains('[') && text.contains("]:");
+        let has_references = paste.text.contains('[') && paste.text.contains("]:");
         let below = if has_references {
-            [ending, ending, &text.replace('\n', ending)].concat()
+            let text = trimmed(paste.text).replace('\n', paste.ending);
+            [paste.ending, paste.ending, &text].concat()
         } else {
             String::new()
         };
         let mut section = Self::new([self.text.as_str(), &below].concat());
         section.line = self.line;
-        let placed = section.place_blocks(offset, &text, ending, mode, formats);
+        let placed = section.place_blocks(offset, paste);
         // Code that has only indentation could end up in a list above it.
         let placed = placed.or_else(|| {
             let (section, offset) = section.with_fences_beside(offset)?;
-            section.place_blocks(offset, &text, ending, mode, formats)
+            section.place_blocks(offset, paste)
         })?;
         let own = placed.section.text.strip_suffix(&below)?;
         Some(Placed {
@@ -775,14 +1137,9 @@ impl Section {
         Some((section, offset))
     }
 
-    fn place_blocks(
-        &self,
-        offset: usize,
-        text: &str,
-        ending: &str,
-        mode: ViewMode,
-        formats: Option<Formats>,
-    ) -> Option<Placed> {
+    /// Where blocks go when they're pasted at a place, and whether that's above the marker of the
+    /// item or footnote there.
+    fn place_for_blocks(&self, offset: usize, mode: ViewMode) -> Option<(usize, bool)> {
         let offset = self.outside_symbol(offset, mode);
         let block = self.blocks.get(self.block_at(offset))?;
         let is_text = can_join(block);
@@ -795,135 +1152,219 @@ impl Section {
         };
         // The indentation of a line doesn't show, and goes with the line.
         let line_start = self.after_lead(offset, &block.containers);
-        let offset = if is_text && line_start < offset && self.is_blank_between(line_start..offset)
-        {
+        let is_indented = is_text && line_start < offset;
+        let offset = if is_indented && self.is_blank_between(line_start..offset) {
             line_start
         } else {
             offset
         };
-        let side = self.side_of(offset, mode)?;
+        Some((offset, is_above_marker))
+    }
+
+    fn place_blocks(&self, offset: usize, paste: Paste<'_>) -> Option<Placed> {
+        let (offset, is_above_marker) = self.place_for_blocks(offset, paste.mode)?;
+        let index = self.block_at(offset);
+        let block = self.blocks.get(index)?;
+        let side = self.side_of(offset, paste.mode)?;
         let is_at_start = block.source.start == 0 && matches!(side, Side::Before | Side::Alone);
-        let mut paste = Blocks::new(text.into(), is_at_start);
-        let innermost = block.containers.last().filter(|_| is_text);
-        let first = paste.section.blocks.first()?;
-        if innermost.is_some_and(is_item) && first.containers.first().is_some_and(is_item) {
-            let items = self.paste_items(offset, side, &paste, ending, mode, formats);
-            let items = items.or_else(|| {
-                let (section, offset) = self.with_fences_beside(offset)?;
-                section.paste_items(offset, side, &paste, ending, mode, formats)
-            });
-            // Some symbols can need a backslash, which only hidden mode adds.
-            let hidden = ViewMode::Hidden;
-            let items =
-                items.or_else(|| self.paste_items(offset, side, &paste, ending, hidden, formats));
+        let mut blocks = Blocks::new(trimmed(paste.text), is_at_start);
+        let innermost = block.containers.last().filter(|_| can_join(block));
+        let first = blocks.section.blocks.first()?;
+        let brings_items = first.containers.first().is_some_and(is_item);
+        // On a blank line, what's below in the item stays in it.
+        let holds_more = |item: &Container| {
+            let below = self.blocks.get(self.next_shown(index + 1));
+            side == Side::Alone
+                && !self.starts_item(index, item)
+                && below.is_some_and(|below| below.containers.contains(item))
+        };
+        if brings_items && innermost.is_some_and(|own| is_item(own) && !holds_more(own)) {
+            let items = self.paste_among_items(offset, side, &blocks, paste);
             if items.is_some() {
                 return items;
             }
         }
         if innermost.is_some_and(|innermost| innermost.kind == ContainerKind::Quote) {
-            paste = paste.without_quotes();
+            blocks = blocks.without_quotes();
         }
-        let is_heading = matches!(block.kind, BlockKind::Heading(_));
-        let end = paste.section.text.len();
-        if !is_text
-            || is_above_marker && side == Side::Before
-            || side == Side::Before && paste.first.is_none() && is_heading
-        {
+        let edges = self.edges_beside(&(offset..offset), paste.text)?;
+        let edges = if can_join(block) {
+            edges
+        } else {
+            [Edge::Nothing; 2]
+        };
+        let is_apart = edges[1] == Edge::Paragraph && blocks.last.is_some();
+        // The text of a heading stays one, below what's pasted before it.
+        let is_above_heading =
+            matches!(block.kind, BlockKind::Heading(_)) && (blocks.first.is_none() || is_apart);
+        if !can_join(block) || side == Side::Before && (is_above_marker || is_above_heading) {
             let spot = self.spot_beside(offset, side)?;
-            return self.with_blocks(&spot, paste.text(0..end), ending, mode);
+            let text = blocks.text(0..blocks.section.text.len());
+            let placed = self.with_blocks(&spot, text, paste.ending, paste.mode)?;
+            return if is_apart {
+                placed.with_cursor_after(self, offset)
+            } else {
+                Some(placed)
+            };
         }
-
-        let mode_here = self.mode_for(block, mode);
-        let around = formats.unwrap_or_else(|| self.formats_at(offset, mode_here));
+        let mode = self.mode_for(block, paste.mode);
+        let around = paste.formats;
+        let around = around.unwrap_or_else(|| self.formats_at(offset, mode));
         // Only one line can be in the code there.
         let around = around.without(Format::Code);
-        let formats =
-            (formats.is_some() || around != self.formats_at(offset, mode_here)).then_some(around);
-        let joined = |range: &Option<Range<usize>>, block: &Block| -> Option<Option<Pasted>> {
-            let Some(range) = range.clone() else {
-                return Some(None);
-            };
-            let text = paste.text(range);
-            self.pasted_text(block, text.trim_end_matches([' ', '\t']), ending)
-                .map(Some)
+        let parts = self.parts(block, side, &blocks, edges, paste.ending)?;
+        match side {
+            Side::Between => self.paste_between(offset, &parts, paste, around),
+            Side::Before if parts.first.is_some() => {
+                self.paste_between(offset, &parts, paste, around)
+            }
+            Side::Before => self.paste_above(offset, &parts, paste, around),
+            Side::After | Side::Alone => self.paste_below(offset, side, &parts, paste, around),
+        }
+    }
+
+    /// Works out which of some blocks join the text of a block.
+    fn parts<'a>(
+        &self,
+        block: &Block,
+        side: Side,
+        blocks: &'a Blocks,
+        [start, end]: [Edge; 2],
+        ending: &str,
+    ) -> Option<Parts<'a>> {
+        let first = blocks.first.as_ref();
+        let last = blocks.last.as_ref();
+        let first = first.filter(|_| start != Edge::Paragraph);
+        let has_text_after = matches!(side, Side::Between | Side::Before);
+        let last = last.filter(|_| has_text_after && end != Edge::Paragraph);
+        let is_one = first.is_some() && first == last;
+        let last = last.filter(|_| !is_one);
+        let joined = |range: &Range<usize>, block: &Block, edges| {
+            let text = blocks.text(range.clone()).trim_end_matches([' ', '\t']);
+            self.pasted_text(block, text, edges, ending)
         };
         let paragraph = Block {
             kind: BlockKind::Paragraph,
             ..block.clone()
         };
-        let first = joined(&paste.first, block)?;
-        let last = joined(&paste.last, &paragraph)?;
-        let after_first = paste.first.as_ref().map_or(0, |first| first.end);
-        let before_last = paste.last.as_ref().map_or(end, |last| last.start);
+        let after_first = first.map_or(0, |first| first.end);
+        let before_last = last.map_or(blocks.section.text.len(), |last| last.start);
+        let end_of_first = if is_one { end } else { Edge::Nothing };
+        let first = first.map(|first| joined(first, block, [start, end_of_first]));
+        let last = last.map(|last| joined(last, &paragraph, [Edge::Nothing, end]));
+        Some(Parts {
+            first: if let Some(first) = first {
+                Some(first?)
+            } else {
+                None
+            },
+            last: if let Some(last) = last {
+                Some(last?)
+            } else {
+                None
+            },
+            blocks: blocks.text(after_first..before_last).trim_matches('\n'),
+            is_apart: end == Edge::Paragraph && blocks.last.is_some(),
+        })
+    }
 
-        if side == Side::Between || side == Side::Before && first.is_some() {
-            let parts = [first.as_ref(), last.as_ref()];
-            let (split, place) = self.split(offset, parts, ending, mode, around)?;
-            let blocks = paste.text(after_first..before_last).trim_matches('\n');
-            if blocks.is_empty() {
-                return Some(split);
-            }
-            let below = split.section.block_at(place);
-            // In faded mode, what's left of the second paragraph can be in other containers.
-            let above = split.section.blocks.get(..below)?.iter();
-            let above = above.rev().find(|above| above.kind != BlockKind::Blank)?;
-            let spot = Spot {
-                range: place..place,
-                gone: below..below,
-                containers: above.containers.get(..block.containers.len())?.to_vec(),
-                side: Side::Before,
-            };
-            let mut placed = split.section.with_blocks(&spot, blocks, ending, mode)?;
-            if last.is_some() {
-                let added = placed
-                    .section
-                    .text
-                    .len()
-                    .checked_sub(split.section.text.len())?;
-                placed.cursor = split.cursor + added;
-                placed.formats = split.formats;
-            }
-            return Some(placed);
+    /// Splits a paragraph around some blocks.
+    fn paste_between(
+        &self,
+        offset: usize,
+        parts: &Parts<'_>,
+        paste: Paste<'_>,
+        formats: Formats,
+    ) -> Option<Placed> {
+        let index = self.block_at(offset);
+        let own = self.blocks.get(index)?;
+        let has_links = |part: &Option<Pasted>| part.as_ref().is_some_and(Pasted::has_links);
+        let stop = stop_at(&self.inline(&(index..index + 1))?, offset, paste.mode)?;
+        let splits_link =
+            stop.link.is_some() && (has_links(&parts.first) || has_links(&parts.last));
+        let paste = if splits_link {
+            paste.in_hidden_mode()
+        } else {
+            paste
+        };
+        let (split, place) = self.split(offset, parts, paste, formats)?;
+        if parts.blocks.is_empty() {
+            return Some(split);
         }
-        // Blocks don't go on in a paragraph, so the line that the cursor is on is a blank one.
+        let below = split.section.block_at(place);
+        // In faded mode, what's left of the second paragraph can be in other containers.
+        let above = split.section.blocks.get(..below)?.iter();
+        let above = above.rev().find(|above| above.kind != BlockKind::Blank)?;
+        let spot = Spot {
+            range: place..place,
+            gone: below..below,
+            containers: above.containers.get(..own.containers.len())?.to_vec(),
+            side: Side::Before,
+        };
+        let section = &split.section;
+        let placed = section.with_blocks(&spot, parts.blocks, paste.ending, paste.mode)?;
+        if parts.last.is_some() || parts.is_apart {
+            placed.with_cursor_after(section, split.cursor)
+        } else {
+            Some(placed)
+        }
+    }
+
+    /// Pastes blocks before the first text of a block, which the last of them can join.
+    fn paste_above(
+        &self,
+        offset: usize,
+        parts: &Parts<'_>,
+        paste: Paste<'_>,
+        formats: Formats,
+    ) -> Option<Placed> {
+        let own = self.blocks.get(self.block_at(offset))?;
         let mut placed = Placed {
             section: Self::new(self.text.clone()),
             cursor: offset,
-            formats,
         };
-        if side == Side::Before {
-            if let Some(last) = &last {
-                placed = placed.with(Typed::Pasted(last), mode_here);
-            }
-            let blocks = paste.text(0..before_last).trim_matches('\n');
-            let start = placed.section.blocks.get(placed.section.block_at(offset))?;
-            // Only text can come right after the check box of a task, so other blocks go above that.
-            let mut spots = [offset, start.source.start].into_iter();
-            let with_blocks = spots.find_map(|place| {
-                let spot = placed.section.spot_beside(place, Side::Before)?;
-                let section = &placed.section;
-                section.with_blocks(&spot, blocks, ending, mode)
-            })?;
-            if last.is_none() {
-                return Some(with_blocks);
-            }
-            let added = with_blocks.section.text.len();
-            let added = added.checked_sub(placed.section.text.len())?;
-            return Some(Placed {
-                cursor: placed.cursor + added,
-                formats: placed.formats,
-                ..with_blocks
-            });
+        if let Some(last) = &parts.last {
+            let mode = self.mode_for(own, paste.mode);
+            placed = placed.with(Typed::Pasted(last), mode, Some(formats));
         }
+        let section = &placed.section;
+        let start = section.blocks.get(section.block_at(offset))?.source.start;
+        // Only text can come right after the check box of a task, so other blocks go above that.
+        let with_blocks = [offset, start].into_iter().find_map(|place| {
+            let spot = section.spot_beside(place, Side::Before)?;
+            section.with_blocks(&spot, parts.blocks, paste.ending, paste.mode)
+        })?;
+        if parts.last.is_some() || parts.is_apart {
+            with_blocks.with_cursor_after(section, placed.cursor)
+        } else {
+            Some(with_blocks)
+        }
+    }
+
+    /// Pastes blocks after the last text of a block, which the first of them can join, or in place
+    /// of one without text.
+    fn paste_below(
+        &self,
+        offset: usize,
+        side: Side,
+        parts: &Parts<'_>,
+        paste: Paste<'_>,
+        formats: Formats,
+    ) -> Option<Placed> {
+        let own = self.blocks.get(self.block_at(offset))?;
+        let mode = self.mode_for(own, paste.mode);
+        let mut placed = Placed {
+            section: Self::new(self.text.clone()),
+            cursor: offset,
+        };
         let mut side = side;
-        if let Some(first) = &first {
-            placed = placed.with(Typed::Pasted(first), mode_here);
+        if let Some(first) = &parts.first {
+            placed = placed.with(Typed::Pasted(first), mode, Some(formats));
             side = Side::After;
         } else if side == Side::Alone {
-            placed.formats = None;
-            let letter = placed.with(Typed::Text("x"), mode_here);
+            let letter = placed.with(Typed::Text("x"), mode, None);
             let sides = [letter.cursor.checked_sub(1)?, letter.cursor]
-                .map(|place| letter.section.side_of(place, mode_here));
+                .map(|place| letter.section.side_of(place, mode));
             // A letter can join text that a blank line seems to be apart from.
             if sides == [Some(Side::Before), Some(Side::After)] {
                 placed = letter;
@@ -931,19 +1372,18 @@ impl Section {
                 side = Side::After;
             }
         }
-        let mut spot = placed.section.spot_beside(placed.cursor, side)?;
-        let blocks = paste.text(after_first..end).trim_matches('\n');
         let section = &placed.section;
-        section
-            .with_blocks(&spot, blocks, ending, mode)
-            .or_else(|| {
-                // A scene break right after a dash would be one with that, so it can't start an item.
-                let item = spot
-                    .containers
-                    .pop_if(|own| side == Side::Alone && is_item(own))?;
-                spot.range.start = item.source.start;
-                section.with_blocks(&spot, blocks, ending, mode)
-            })
+        let mut spot = section.spot_beside(placed.cursor, side)?;
+        let with_blocks =
+            |spot: &Spot| section.with_blocks(spot, parts.blocks, paste.ending, paste.mode);
+        with_blocks(&spot).or_else(|| {
+            // A scene break right after a dash would be one with that, so it can't start an item.
+            let item = spot
+                .containers
+                .pop_if(|own| side == Side::Alone && is_item(own))?;
+            spot.range.start = item.source.start;
+            with_blocks(&spot)
+        })
     }
 
     /// The end of the symbols that a place is inside, which hidden mode has no place in.
@@ -1047,11 +1487,16 @@ impl Section {
         let is_first =
             containers.any(|own| has_marker(own) && self.starts_item(spot.gone.start, own));
         let mut range = spot.range.clone();
+        let line_start = markdown::line_start(&self.text, range.start);
         let before = if spot.side == Side::After {
             apart.clone()
         } else if is_filled(spot.gone.start.checked_sub(1)) && !is_first {
-            range.start = markdown::line_start(&self.text, range.start);
+            range.start = line_start;
             [&blank, ending, &lead].concat()
+        } else if self.is_blank_between(line_start..range.start) && !is_first {
+            // A tab can be wider than the indentation that the other lines get.
+            range.start = line_start;
+            lead.clone()
         } else {
             String::new()
         };
@@ -1134,7 +1579,6 @@ impl Section {
         (outline(&blocks) == outline(wanted)).then(|| Placed {
             cursor: section.end_of_text(cursor, mode),
             section,
-            formats: None,
         })
     }
 
@@ -1165,16 +1609,16 @@ impl Section {
     fn split(
         &self,
         offset: usize,
-        [first, last]: [Option<&Pasted>; 2],
-        ending: &str,
-        mode: ViewMode,
+        parts: &Parts<'_>,
+        paste: Paste<'_>,
         formats: Formats,
     ) -> Option<(Placed, usize)> {
-        if mode == ViewMode::Faded {
-            return self.split_in_source(offset, [first, last], ending, formats);
+        if paste.mode == ViewMode::Faded {
+            return self.split_in_source(offset, parts, paste.ending, formats);
         }
         let plan = |section: &Self, range: &Range<usize>| {
-            section.plan_to_split(range.start, [first, last], formats, ending)
+            let parts = [parts.first.as_ref(), parts.last.as_ref()];
+            section.plan_to_split(range.start, parts, formats, paste.ending)
         };
         let split = self.write_plan(plan, &(offset..offset), Typed::Nothing, formats)?;
         let section = self.with_edits(&split.edits);
@@ -1182,7 +1626,6 @@ impl Section {
         let place = section.after_lead(below.source.start, &below.containers);
         let placed = Placed {
             cursor: split.cursor,
-            formats: Some(formats),
             section,
         };
         Some((placed, place))
@@ -1192,28 +1635,26 @@ impl Section {
     fn split_in_source(
         &self,
         offset: usize,
-        [first, last]: [Option<&Pasted>; 2],
+        parts: &Parts<'_>,
         ending: &str,
         formats: Formats,
     ) -> Option<(Placed, usize)> {
+        let (first, last) = (parts.first.as_ref(), parts.last.as_ref());
         let index = self.block_at(offset);
         let block = self.blocks.get(index)?;
         let containers = &block.containers;
         let mut placed = Placed {
             section: Self::new(self.text.clone()),
             cursor: offset,
-            formats: Some(formats),
         };
         if let Some(first) = first {
-            placed = placed.with(Typed::Pasted(first), ViewMode::Faded);
+            placed = placed.with(Typed::Pasted(first), ViewMode::Faded, Some(formats));
         }
-        let Placed {
-            section, cursor, ..
-        } = placed;
+        let Placed { section, cursor } = placed;
         let outside = section.outside_symbols(cursor);
         let is_kept = if outside < cursor { first } else { last };
         let place = if is_kept.is_some() { cursor } else { outside };
-        let (close, open) = section.split_symbols(place);
+        let (close, open) = section.split_symbols(place, last.map_or("", |last| &last.text));
         let mut range = place..place;
         let line_start = markdown::line_start(&section.text, place);
         let line_end = markdown::line_end(&section.text, place);
@@ -1228,6 +1669,15 @@ impl Section {
             let next = line_end + markdown::line_break(&section.text, line_end);
             range.end = markdown::skip_line_prefix(&section.text, next, containers);
         }
+        // Markdown doesn't end formatting right after a space, so the space goes after the symbols.
+        let text_end = section.text.get(..range.start)?;
+        let text_end = text_end.trim_end_matches([' ', '\t']).len();
+        let spaces_before = section
+            .text
+            .get(text_end..range.start)
+            .filter(|_| !close.is_empty())
+            .unwrap_or("");
+        range.start -= spaces_before.len();
         let text_start = markdown::skip_spaces(&section.text, range.end);
         let mut spaces = section.text.get(range.end..text_start)?;
         if last.is_some() {
@@ -1240,10 +1690,10 @@ impl Section {
         }
         let blank = self.blank_line(containers);
         let lead = self.indentation(containers);
-        let above = [&close, ending, &blank, ending, &lead].concat();
+        let above = [&close, spaces_before, ending, &blank, ending, &lead].concat();
         let below = range.start + above.len();
         let start = below + spaces.len() + open.len();
-        let mut edits = vec![(range, [&above, spaces, &open].concat())];
+        let mut edits = Vec::new();
         let next = self.blocks.get(index + 1);
         let is_below = next.is_some_and(|next| next.kind != BlockKind::Blank);
         if matches!(block.kind, BlockKind::Heading(_)) && is_below && line_end < section.text.len()
@@ -1251,153 +1701,184 @@ impl Section {
             // The text of a heading would go on in the line below it once it's a paragraph.
             edits.push((line_end..line_end, [ending, &blank].concat()));
         }
-        let section = section.with_edits(&edits);
-        let mut placed = Placed {
-            section,
-            cursor: start + cursor.saturating_sub(place),
-            formats: Some(formats),
+        let cursor = start + cursor.saturating_sub(place);
+        let split = |last: &str| {
+            let text = [&above, spaces, &open, last].concat();
+            let edits = [vec![(range.clone(), text)], edits.clone()].concat();
+            Placed {
+                section: section.with_edits(&edits),
+                cursor: cursor + last.len(),
+            }
         };
-        if let Some(last) = last {
-            placed = placed.with(Typed::Pasted(last), ViewMode::Faded);
-        }
-        Some((placed, below))
+        let Some(last) = last else {
+            return Some((split(""), below));
+        };
+        // Beside a space, the symbols start nothing without the text after them.
+        let whole = Some(split(&last.text)).filter(|whole| {
+            let formats_at = |offset| whole.section.formats_at(offset, ViewMode::Faded);
+            !open.is_empty() && cursor == start && formats_at(whole.cursor) == formats
+        });
+        let typed = || split("").with(Typed::Pasted(last), ViewMode::Faded, Some(formats));
+        Some((whole.unwrap_or_else(typed), below))
     }
 
-    /// Pastes list items among the ones of the list that a place is in. What comes after them goes
-    /// right below, in what the list is in.
+    /// Pastes list items among the ones of the list that a place is in.
+    fn paste_among_items(
+        &self,
+        offset: usize,
+        side: Side,
+        blocks: &Blocks,
+        paste: Paste<'_>,
+    ) -> Option<Placed> {
+        let items = self.paste_items(offset, side, blocks, paste);
+        let items = items.or_else(|| {
+            let (section, offset) = self.with_fences_beside(offset)?;
+            section.paste_items(offset, side, blocks, paste)
+        });
+        // Some symbols can need a backslash, which only hidden mode adds.
+        items.or_else(|| self.paste_items(offset, side, blocks, paste.in_hidden_mode()))
+    }
+
+    /// Pastes list items before the item that the text after a place is in, or in place of that if
+    /// it's empty. What comes after them goes right below, in what the list is in.
     fn paste_items(
         &self,
         offset: usize,
         side: Side,
-        paste: &Blocks,
-        ending: &str,
-        mode: ViewMode,
-        formats: Option<Formats>,
+        blocks: &Blocks,
+        paste: Paste<'_>,
     ) -> Option<Placed> {
-        let own = self.blocks.get(self.block_at(offset))?.containers.last()?;
-        let is_first = self.starts_item(self.block_at(offset), own);
-        let stays = is_first && matches!(side, Side::Before | Side::Alone);
-        let mut section = Self::new(self.text.clone());
-        let mut cursor = offset;
-        if !stays {
-            section.line = self.line;
-            let line = section.end_line(offset, ending, mode, formats, false);
-            section = section.with_edits(&line.edits);
-            cursor = line.cursor;
-        }
-        let index = section.block_at(cursor);
+        let (section, index, is_new) = self.item_after(offset, side, paste)?;
         let block = section.blocks.get(index)?;
         let (item, outer) = block.containers.split_last()?;
-        if !is_item(item) || !section.starts_item(index, item) {
-            return None;
-        }
-        let (items, rest) = paste.items();
+        let (items, rest) = blocks.items();
         let rest = rest.trim_matches('\n');
-        let below = section.blocks.get(section.next_shown(index + 1));
-        let holds_more = below.is_some_and(|below| below.containers.contains(item));
-        // What's below in the item can't stay in one that's above the rest of the paste.
-        let stays_below = !rest.is_empty() && holds_more && section.is_empty_marker(index);
-        let is_empty = section.is_empty_marker(index) && !stays_below;
         let marker = item.source.start;
-        let source = section.text.get(marker..)?;
-        let digits = source.len()
-            - source
-                .trim_start_matches(|own: char| own.is_ascii_digit())
-                .len();
-        let number: Option<u64> = source.get(..digits)?.parse().ok();
-        let symbol = source.get(digits..)?.chars().next()?;
+        let list = ListMarker::of(section.text.get(marker..)?)?;
+        let new_list = blocks.section.text.trim_start_matches([' ', '\t']);
+        let new_list = ListMarker::of(new_list).filter(|_| paste.is_new_list);
+        let list = new_list.unwrap_or(list);
+        let apart = [paste.ending, &section.blank_line(outer), paste.ending].concat();
+        let between = if section.is_loose_at(index) {
+            &apart
+        } else {
+            paste.ending
+        };
         let lead = section.item_lead(marker, outer);
-        let blank = section.blank_line(outer);
-        let is_loose = section.is_loose_at(index);
-        let apart = [ending, &blank, ending].concat();
-        let between = if is_loose { &apart } else { ending };
-
-        let count = u64::try_from(items.len()).ok()?;
-        let texts = (0..).zip(&items).map(|(index, item): (u64, &Item)| {
-            let number = number.map(|number| number.saturating_add(index).to_string());
-            let marker = format!("{}{symbol} ", number.unwrap_or_default());
+        let texts = (0..).zip(&items).map(|(place, item): (u64, &Item)| {
+            let marker = list.text(place) + " ";
             let lead = [lead.as_str(), &" ".repeat(marker.len())].concat();
-            marker + &with_lead(&item.lines.join("\n"), &lead, ending)
+            marker + &with_lead(&item.lines.join("\n"), &lead, paste.ending)
         });
         let texts: Vec<String> = texts.collect();
         let mut text = texts.join(&[between, &lead].concat());
         if !rest.is_empty() {
             let lead = section.indentation(outer);
             text.extend([apart.as_str(), &lead]);
-            text.push_str(&with_lead(rest, &lead, ending));
+            text.push_str(&with_lead(rest, &lead, paste.ending));
         }
-        let end = marker + text.len();
-        let below = section.blocks.get(index + 1);
-        let blank_line = [ending, &blank].concat();
-        let mut blank_lines = vec![""];
-        let range = if is_empty {
-            let is_blank = below.is_none_or(|below| below.kind == BlockKind::Blank);
-            if !is_blank {
-                // Symbols right below text can make a heading of it.
-                blank_lines.push(&blank_line);
-            }
-            let joins_text = below.is_some_and(|below| below.kind == BlockKind::Paragraph)
-                && !section.has_marker_at(index + 1);
-            if !is_blank && (joins_text || !rest.is_empty()) {
-                blank_lines.remove(0);
-            }
-            marker..block.source.end
-        } else {
-            text.push_str(if rest.is_empty() { between } else { &apart });
-            text.push_str(&lead);
-            text.push_str(&match number {
-                Some(number) if !stays => number.saturating_add(count).to_string(),
-                _ => source.get(..digits)?.to_string(),
-            });
-            if stays_below {
-                text.extend([symbol, ' ']);
-                marker..markdown::skip_spaces(&section.text, section.start_of_next(index + 1))
-            } else {
-                marker..marker + digits
-            }
-        };
 
-        let outer_shape: Vec<_> = outer.iter().map(|own| (false, own.clone())).collect();
-        let list_number = number.map(|_| 0);
-        let as_items = |(kind, mut own): Shape| {
-            if let Some((_, first)) = own.first_mut()
-                && items.iter().any(|item| item.container == *first)
-                && let ContainerKind::Item { number, .. } = &mut first.kind
-            {
-                *number = list_number;
-            }
-            (kind, outer_shape.iter().cloned().chain(own).collect())
-        };
-        let pasted: Vec<Shape> = shapes(&paste.section.blocks, true).map(as_items).collect();
+        let below = section.blocks.get(section.next_shown(index + 1));
+        let holds_more = below.is_some_and(|below| below.containers.contains(item));
+        // What's below in the item can't stay in one that's above the rest of the paste.
+        let stays_below = !rest.is_empty() && holds_more && section.is_empty_marker(index);
+        let is_gone = section.is_empty_marker(index) && !stays_below;
+        let pasted = pasted_items(blocks, &items, &list, outer);
+        let first_below = index + usize::from(is_gone || stays_below);
+        let above = shapes(section.blocks.get(..index)?, false);
+        let below = shapes(section.blocks.get(first_below..)?, false);
         // What was nested in the empty item is in the last new one.
         let last = pasted.iter().rev().find_map(|(_, own)| {
             let own = own.get(outer.len())?;
             is_item(&own.1).then(|| own.clone())
         });
         let gone = (false, item.clone());
-        let first_below = index + usize::from(is_empty || stays_below);
-        let below = shapes(section.blocks.get(first_below..)?, false);
         let below = below.map(|(kind, own)| {
             let own = own.into_iter().map(|own| match &last {
-                Some(last) if is_empty && own == gone => last.clone(),
+                Some(last) if is_gone && own == gone => last.clone(),
                 _ => own,
             });
             (kind, own.collect())
         });
-        let above = shapes(section.blocks.get(..index)?, false);
-        let wanted: Vec<Shape> = above.chain(pasted).chain(below).collect();
-        let next = if is_empty {
-            section.start_of_next(index + 1)
+        let wanted: Vec<Shape> = above.chain(pasted.iter().cloned()).chain(below).collect();
+
+        let cursor = marker + text.len();
+        let place =
+            |range, text: &str| section.placed(range, text.into(), cursor, &wanted, paste.mode);
+        if is_gone {
+            let end = block.source.end;
+            let ends = section.ends_above(end, section.start_of_next(index + 1))?;
+            let blank_lines = section.blank_lines_below(index, !rest.is_empty(), paste.ending);
+            let mut ways = ends
+                .iter()
+                .flat_map(|end| blank_lines.iter().map(move |blank| (end, blank)));
+            return ways.find_map(|((end, between), blank)| {
+                place(marker..*end, &[text.as_str(), blank, between].concat())
+            });
+        }
+        let next = section.text.get(marker..)?;
+        let next_marker = ListMarker::of(next)?;
+        let marker_end = marker + next_marker.length;
+        let next_marker = if is_new {
+            next_marker.text(u64::try_from(items.len()).ok()?)
         } else {
-            range.end
+            next.get(..next_marker.length)?.into()
         };
-        let ends = section.ends_above(range.end, next)?;
-        let ends = ends.get(..if is_empty { 2 } else { 1 })?.iter();
-        let mut ways = ends.flat_map(|end| blank_lines.iter().map(move |blank| (end, blank)));
-        ways.find_map(|((range_end, between), blank)| {
-            let text = [text.as_str(), blank, between].concat();
-            section.placed(range.start..*range_end, text, end, &wanted, mode)
-        })
+        text.push_str(if rest.is_empty() { between } else { &apart });
+        text.extend([lead, next_marker]);
+        let end = if stays_below {
+            text.push(' ');
+            markdown::skip_spaces(&section.text, section.start_of_next(index + 1))
+        } else {
+            marker_end
+        };
+        place(marker..end, &text)
+    }
+
+    /// The section with the text after a place in an item of its own, which block that is, and
+    /// whether the item is a new one.
+    fn item_after(
+        &self,
+        offset: usize,
+        side: Side,
+        paste: Paste<'_>,
+    ) -> Option<(Self, usize, bool)> {
+        let own = self.blocks.get(self.block_at(offset))?.containers.last()?;
+        let is_first = self.starts_item(self.block_at(offset), own);
+        let is_new = !is_first || !matches!(side, Side::Before | Side::Alone);
+        let mut section = Self::new(self.text.clone());
+        let mut cursor = offset;
+        if is_new {
+            section.line = self.line;
+            let line = section.end_line(offset, paste.ending, paste.mode, paste.formats, false);
+            section = section.with_edits(&line.edits);
+            cursor = line.cursor;
+        }
+        let index = section.block_at(cursor);
+        let item = section.blocks.get(index)?.containers.last()?;
+        let is_start = is_item(item) && section.starts_item(index, item);
+        is_start.then_some((section, index, is_new))
+    }
+
+    /// The blank lines to try below items that take the place of an empty one.
+    fn blank_lines_below(&self, index: usize, has_rest: bool, ending: &str) -> Vec<String> {
+        let below = self.blocks.get(index + 1);
+        let Some(below) = below.filter(|below| below.kind != BlockKind::Blank) else {
+            return vec![String::new()];
+        };
+        let outer = self
+            .blocks
+            .get(index)
+            .map_or(&[][..], |block| &block.containers);
+        let outer = outer.split_last().map_or(&[][..], |(_, outer)| outer);
+        let blank_line = [ending, &self.blank_line(outer)].concat();
+        let joins_text = below.kind == BlockKind::Paragraph && !self.has_marker_at(index + 1);
+        if joins_text || has_rest {
+            vec![blank_line]
+        } else {
+            // Symbols right below text can make a heading of it.
+            vec![String::new(), blank_line]
+        }
     }
 
     /// What comes before the marker of an item that starts a line.

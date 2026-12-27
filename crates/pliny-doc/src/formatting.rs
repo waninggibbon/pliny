@@ -1736,7 +1736,7 @@ impl Section {
         let is_in_quote = || self.marks_before_block(place).is_none();
         let is_marked =
             brings_item(rest, containers) || brings_quote(rest, containers) && is_in_quote();
-        let (_, open) = self.split_symbols(place);
+        let (_, open) = self.split_symbols(place, "");
         is_marked && !is_first && open.is_empty()
     }
 
@@ -1841,7 +1841,7 @@ impl Section {
         let around = |mode| formats.unwrap_or_else(|| self.formats_at(offset, mode));
         let formats = around(ViewMode::Hidden).intersection(around(ViewMode::Faded));
         let offset = self.outside_symbols(offset);
-        let (close, open) = self.split_symbols(offset);
+        let (close, open) = self.split_symbols(offset, "");
         let (above, below) = self.text.split_at_checked(offset).unwrap_or_default();
         let line = below.split(['\n', '\r']).next().unwrap_or("");
         let before = Self::new(above.into());
@@ -1938,8 +1938,8 @@ impl Section {
     }
 
     /// The symbols that end the formatting and links around a place, and the ones that start them
-    /// again.
-    pub fn split_symbols(&self, place: usize) -> (String, String) {
+    /// again. `typed` is what goes right after those.
+    pub fn split_symbols(&self, place: usize, typed: &str) -> (String, String) {
         let block = self.blocks.get(self.block_at(place));
         let spans = block.map_or(&[][..], |block| &block.spans);
         let (mut close, mut open) = (String::new(), String::new());
@@ -1959,7 +1959,7 @@ impl Section {
             .get(place..)
             .unwrap_or("")
             .trim_start_matches([' ', '\t']);
-        let start = [&open, rest].concat();
+        let start = [&open, typed, rest].concat();
         // At the start of a line these would open a code block.
         if !open.is_empty() && (start.starts_with("```") || start.starts_with("~~~")) {
             return (String::new(), String::new());
