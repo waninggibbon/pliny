@@ -622,6 +622,8 @@ fn shown(letters: &[Letter]) -> String {
 struct Edit<'a> {
     command: &'a Command,
     selected: Range<usize>,
+    /// Whether anything is selected, in this section or another one.
+    has_selection: bool,
     typed: &'a str,
     /// What goes in place of the selection in code.
     typed_in_code: &'a str,
@@ -656,6 +658,7 @@ fn check_edit(
         let edit = Edit {
             command,
             selected: offset(start, 0)..offset(end, old.len()),
+            has_selection: !before.selection.is_cursor(),
             typed: match command {
                 Command::Type(typed) if section == start.section => typed,
                 _ => "",
@@ -862,8 +865,19 @@ impl Edit<'_> {
             );
         }
         let (_, cursor) = block_at(after, self.cursor)?;
-        let is_in_code = is_code(first) && first.source == last.source && is_code(cursor);
-        if !is_in_code || cursor.text.is_empty() {
+        if !is_code(first) || first.source != last.source {
+            return Ok(());
+        }
+        // Code without any text left can go, unless something is typed at a cursor in it.
+        let is_replaced =
+            above.is_empty() && below.is_empty() && (self.is_deletion() || self.has_selection);
+        // An empty line below code that nothing closes isn't always part of it.
+        let is_below = cursor.kind == BlockKind::Blank && below.trim().is_empty();
+        ensure!(
+            is_code(cursor) || is_replaced || is_below,
+            "an edit in some code took the cursor out of it"
+        );
+        if !is_code(cursor) || cursor.text.is_empty() {
             return Ok(());
         }
         let mut wanted = vec![[above, self.typed_in_code, below].concat()];
@@ -876,6 +890,20 @@ impl Edit<'_> {
             }
             wanted.push([above.as_str(), below.as_str()].concat());
         }
+        // If nothing closes the code, spaces that are alone on its last line don't always show.
+        let ends_in_spaces = |text: &str, block: &ViewBlock| {
+            let last = text.get(..block.source.end).unwrap_or("");
+            let last = last.rsplit(['\n', '\r']).next().unwrap_or("");
+            !last.is_empty() && last.trim().is_empty()
+        };
+        let has_spaces = ends_in_spaces(&self.before, first) || ends_in_spaces(&self.after, cursor);
+        let is_same = |old: &str, new: &str| {
+            let without_spaces = |text: &str| {
+                let (above, last) = text.trim_end().rsplit_once('\n').unwrap_or(("", text));
+                (above.to_string(), last.trim().to_string())
+            };
+            is_same(old, new) || has_spaces && without_spaces(old) == without_spaces(new)
+        };
         ensure!(
             wanted.iter().any(|wanted| is_same(wanted, &cursor.text)),
             "the code around the edit changed: {:?} became {:?}",
@@ -1351,6 +1379,23 @@ mod tests {
         let away = "one⟦⟧\n\n```\n  two\n```\n> edit.type \"x\"\nonex⟦⟧\n\n```\n two\n```";
         let error = Some("some code away from the edit changed");
         check_all(ViewMode::Hidden, &[away], error);
+    }
+
+    #[test]
+    fn it_notices_code_that_loses_the_cursor() {
+        let scripts = [
+            "- ```\n  one\n⟦⟧\n  two\n  ```\n> edit.delete\n- ```\n  one\n⟦⟧two\n\n  ```\n  ```",
+            "- ```\n⟦⟧\n  ```\n> edit.type \"x\"\n- ```\n\nx⟦⟧",
+        ];
+        let error = Some("an edit in some code took the cursor out of it");
+        check_all(ViewMode::Hidden, &scripts, error);
+        let scripts = [
+            "one ⟦two\n\n```\nthree⟧\n```\n> edit.type \"x\"\none x⟦⟧",
+            "```\n⟦one⟧\n```\n> edit.backspace\n⟦⟧",
+            "- ```\n  one\n    ⟦⟧\n> edit.type \"x\"\n- ```\n  one\n    x⟦⟧",
+            "- ```\n  one\n    x⟦⟧\n> edit.backspace\n- ```\n  one\n  ⟨U+0020⟩ ⟦⟧",
+        ];
+        check_all(ViewMode::Hidden, &scripts, None);
     }
 
     #[test]

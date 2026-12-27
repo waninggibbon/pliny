@@ -87,7 +87,7 @@ Deleting what's between two pieces of code that are marked only by indentation, 
 a⟦⟧
       a
 ⟨script⟩
-Enter before a space takes out that space in code whose lines are indented less than its symbols. It should stay.
+In code whose lines are indented less than its symbols, Enter before a space takes out that space, and so does deleting what's before it at the start of a line. It should stay.
 
  ```
 a⟦⟧ b
@@ -95,3 +95,12 @@ a⟦⟧ b
  ```
 a
 ⟦⟧ b
+⟨script⟩
+In code in a quote without a space after its `>`, Enter before a space takes out that space. It should stay.
+
+>```
+>a⟦⟧ b
+> edit.new_line
+>```
+>a
+>⟦⟧ b
