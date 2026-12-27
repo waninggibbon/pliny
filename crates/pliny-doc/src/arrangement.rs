@@ -230,6 +230,20 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         start.unwrap_or(index)..end.unwrap_or(index) + 1
     }
 
+    /// The blocks of the list that a block is in. `depth` is how many containers that list is in.
+    fn list_around(&self, index: usize, depth: usize) -> Range<usize> {
+        let outside = self.containers(index).get(..depth);
+        self.stretch(index, |containers| {
+            containers.get(..depth) == outside && containers.get(depth).is_some_and(is_item)
+        })
+    }
+
+    fn outermost_list(&self, index: usize) -> Range<usize> {
+        let mut own = self.containers(index).iter();
+        let depth = own.position(is_item);
+        depth.map_or(index..index + 1, |depth| self.list_around(index, depth))
+    }
+
     /// Takes a paragraph out of all the list items it's in. What's below it in those moves out of
     /// them too.
     fn leave_lists(&mut self, index: usize) {
@@ -496,18 +510,9 @@ impl<'a, 'b> Arrangement<'a, 'b> {
     /// how many containers the item is in. Where one of them can't move, all of that list stays.
     fn move_items(&mut self, items: &[(usize, usize)], is_in: bool) {
         self.moves_items = true;
-        let list = |arrangement: &Self, index: usize| {
-            let own = arrangement.containers(index);
-            let depth = own.iter().position(is_item).unwrap_or(own.len());
-            let outside = own.get(..depth);
-            let list = arrangement.stretch(index, |containers| {
-                containers.get(..depth) == outside && containers.get(depth).is_some_and(is_item)
-            });
-            list.start
-        };
         let lists: Vec<_> = items
             .iter()
-            .map(|(index, depth)| (list(self, *index), *index, *depth))
+            .map(|(index, depth)| (self.outermost_list(*index).start, *index, *depth))
             .collect();
         for items in lists.chunk_by(|(first, ..), (second, ..)| first == second) {
             let before = self.containers.clone();
@@ -1310,16 +1315,9 @@ impl Section {
     /// The blocks from the first of the lists that some items are in to the one below the last.
     fn lists_around(&self, items: &[usize]) -> Option<Range<usize>> {
         let arrangement = Arrangement::new(self, &[]);
-        let list = |index: &usize| {
-            let own = arrangement.containers(*index);
-            let depth = own.iter().position(is_item)?;
-            Some(arrangement.stretch(*index, |containers| {
-                containers.get(..depth) == own.get(..depth)
-                    && containers.get(depth).is_some_and(is_item)
-            }))
-        };
-        let end = self.next_shown(list(items.last()?)?.end) + 1;
-        Some(list(items.first()?)?.start..end.min(self.blocks.len()))
+        let list = |index: &usize| arrangement.outermost_list(*index);
+        let end = self.next_shown(list(items.last()?).end) + 1;
+        Some(list(items.first()?).start..end.min(self.blocks.len()))
     }
 
     /// Takes one indent off a paragraph. Without it, the text after it could start another block, and
@@ -1357,11 +1355,8 @@ impl Section {
         {
             return None;
         }
-        let list = Arrangement::new(self, &[]).stretch(index, |containers| {
-            let depth = above.containers.len() - 1;
-            containers.get(..depth) == own.get(..depth)
-                && containers.get(depth).is_some_and(is_item)
-        });
+        let depth = above.containers.len().checked_sub(1)?;
+        let list = Arrangement::new(self, &[]).list_around(index, depth);
         let is_loose = list.clone().any(|other| {
             let next = self
                 .blocks
