@@ -138,7 +138,7 @@ fn shared_depth(above: &[Container], below: &[Container]) -> usize {
 }
 
 /// Whether two blocks are in items of the same list, one after the other.
-fn are_in_one_list(above: &[Container], below: &[Container]) -> bool {
+pub(crate) fn are_in_one_list(above: &[Container], below: &[Container]) -> bool {
     let depth = shared_depth(above, below);
     above.get(depth).zip(below.get(depth)).is_some_and(|pair| {
         let (above, below) = pair;

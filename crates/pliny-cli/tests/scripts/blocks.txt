@@ -355,6 +355,7 @@ The end of the scene.
 Next.
 > edit.type "x"
 The end of the scene.
+
 x⟦⟧
 
 ---
@@ -397,6 +398,7 @@ one [two][a]
 [a]: b.md
 > edit.type "x"
 one [two][a]
+
 x⟦⟧
 
 [a]: b.md
@@ -1040,7 +1042,8 @@ Typing on a blank line above a list item without text
    2.
 > edit.type "x"
 1. one
-x⟦⟧
+
+   x⟦⟧
 
    2.
 ⟨script⟩
@@ -1340,6 +1343,7 @@ Text after a space on an empty line right below the text of a list item
   ⟨U+0020⟩⟦⟧
 > edit.type "x"
 - one
+
    x⟦⟧
 ⟨script⟩
 Text in the new item stays apart from the next paragraph

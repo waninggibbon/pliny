@@ -6,6 +6,8 @@ use std::{
 
 use crate::{
     Container, ContainerKind, ViewMode,
+    arrangement::are_in_one_list,
+    document::EmptyLine,
     formatting::{Edits, Section, Typed, stop_at},
     inline::{self, Atom, AtomKind, Inline, InlineLink},
     markdown::{self, Block, BlockKind, Formats},
@@ -33,6 +35,8 @@ pub(crate) struct Piece {
     /// Whether it's a line without text that the edit doesn't change, which can keep the symbols
     /// on it.
     pub is_old_line: bool,
+    /// Whether it gets blank lines around it that markdown can do without.
+    pub is_set_apart: bool,
 }
 
 /// What an edit should leave of some blocks.
@@ -136,6 +140,7 @@ impl Piece {
             is_new: false,
             can_leave: false,
             is_old_line: false,
+            is_set_apart: false,
         }
     }
 
@@ -152,6 +157,7 @@ impl Piece {
             is_new: false,
             can_leave: false,
             is_old_line: false,
+            is_set_apart: false,
         }
     }
 
@@ -187,7 +193,7 @@ pub(crate) fn footnotes<'a>(
     containers.flatten().filter_map(label).collect()
 }
 
-fn starts_in(container: &Container, block: &Block) -> bool {
+pub(crate) fn starts_in(container: &Container, block: &Block) -> bool {
     block.source.start <= container.source.start
 }
 
@@ -427,6 +433,16 @@ impl Section {
         // makes them text.
         let is_blank_text = typed.is_blank() && !typed.text().is_empty() && !is_enter;
         let continues_item = is_blank_text && first == last && self.is_below_item(first);
+        let is_apart = above.kind == BlockKind::Blank
+            && self.line != EmptyLine::OfParagraph
+            && !is_enter
+            && !typed.text().is_empty();
+        let enters_item = || {
+            let after = self.with_edits(&vec![(range.clone(), typed.text().into())]);
+            let line = after.blocks.get(after.block_at(range.start));
+            line.is_some_and(|line| line.containers.len() > above.containers.len())
+        };
+        let is_kept_out = is_apart && continues_item && enters_item();
 
         let mut main = Piece {
             is_changed: true,
@@ -444,9 +460,11 @@ impl Section {
         if main.is_blank() || above_goes || goes_below {
             main.kind = BlockKind::Paragraph;
             // Text in place of what a list item or footnote starts with keeps its marker.
-            main.is_new = goes_below || main.containers.is_empty() || !self.has_marker_at(first);
+            let has_marker = !main.containers.is_empty() && self.has_marker_at(first);
+            main.is_new = goes_below || !has_marker && !is_apart;
+            main.is_set_apart = is_apart && !has_marker && (types_text || is_kept_out);
         }
-        let mut has_symbols = !main.is_new && self.has_symbols(above);
+        let mut has_symbols = is_kept_out || !main.is_new && self.has_symbols(above);
         let mut previous = None;
         if takes_last {
             let first_line = Piece {
@@ -535,7 +553,8 @@ impl Section {
             block.is_some_and(|block| can_join(block) && block.kind != BlockKind::Blank)
         };
         let is_joined = has_text
-            && below.kind == BlockKind::Blank
+            && !is_apart
+            && (below.kind == BlockKind::Blank || self.line == EmptyLine::OfParagraph)
             && self.blocks.get(touched.clone())?.iter().all(can_join);
         if empties_item {
             region.end = next_shown;
@@ -613,8 +632,8 @@ impl Section {
         }
         let before = first.checked_sub(1).filter(|before| {
             let is_line_gone = takes_last && above.kind == BlockKind::Blank;
-            let has_text = has_text || continues_item;
-            (above.kind == BlockKind::Blank && has_text || is_line_gone) && next_can_join(*before)
+            let is_joined = !is_apart && (has_text || continues_item);
+            (above.kind == BlockKind::Blank && is_joined || is_line_gone) && next_can_join(*before)
         });
         let mut pieces = Vec::new();
         if let Some(before) = before {
@@ -1754,6 +1773,29 @@ impl Section {
             .collect()
     }
 
+    /// Which of the places for blank lines should have one even if markdown can do without. Items
+    /// of the same list have none between them, as after Enter.
+    pub fn places_set_apart(&self, plan: &Plan, places: &[usize]) -> Vec<usize> {
+        let outside = |block: Option<usize>| Some(&self.blocks.get(block?)?.containers);
+        let is_wanted = |place: &usize| {
+            let above = place
+                .checked_sub(1)
+                .and_then(|above| plan.pieces.get(above));
+            let below = plan.pieces.get(*place);
+            let first = plan.region.start.checked_sub(1);
+            let own = |piece: &Piece| piece.is_set_apart;
+            let above_containers = above.map(|above| &above.containers);
+            let below_containers = below.map(|below| &below.containers);
+            let pair = above_containers
+                .or_else(|| outside(first))
+                .zip(below_containers.or_else(|| outside(Some(plan.region.end))));
+            let is_right_below = self.line == EmptyLine::RightBelow;
+            (above.is_some_and(own) || !is_right_below && below.is_some_and(own))
+                && !pair.is_some_and(|(above, below)| are_in_one_list(above, below))
+        };
+        places.iter().copied().filter(is_wanted).collect()
+    }
+
     fn symbols_before(&self, block: usize) -> &str {
         let block = self.blocks.get(block);
         block
@@ -2182,6 +2224,7 @@ impl Section {
         text.push_str(self.text.get(end..).filter(|_| end > 0)?);
         let mut section = Self::new(text);
         section.is_selected_beyond = self.is_selected_beyond;
+        section.line = self.line;
         Some((section, place))
     }
 

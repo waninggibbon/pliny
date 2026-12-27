@@ -154,8 +154,16 @@ impl Section {
     }
 }
 
-/// The changes that take back one undo step. They apply from last to first.
-type Step = Vec<Change>;
+/// What takes back one undo step.
+#[derive(Clone, Debug)]
+struct Step {
+    /// These apply from last to first.
+    changes: Vec<Change>,
+    /// The empty line that the cursor is on once this is taken back.
+    restored_line: EmptyLine,
+    /// The one that the step itself left the cursor on.
+    left_line: EmptyLine,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Run {
@@ -172,7 +180,29 @@ pub struct Document {
     /// Set while the next key press can still join the last undo step.
     run: Option<Run>,
     /// Where the last change to the text added a line break or a new paragraph, if it did.
-    line_place: Option<Position>,
+    line_place: Option<Place>,
+    /// The empty line that the last change, undo or redo left the cursor on.
+    line: EmptyLine,
+}
+
+/// What an empty line with the cursor is. The text can look the same for all of these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EmptyLine {
+    /// A line between blocks, where text is a paragraph of its own. Also stands for any line with
+    /// text.
+    #[default]
+    Blank,
+    /// A line of a paragraph, where text goes on in that.
+    OfParagraph,
+    /// A line that a line break started right below a heading or another block that can't have
+    /// lines. Text is a paragraph there without a blank line above it.
+    RightBelow,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    pub position: Position,
+    pub line: EmptyLine,
 }
 
 /// A document before a line break or a new paragraph is added.
@@ -190,6 +220,7 @@ impl Document {
             redo: Vec::new(),
             run: None,
             line_place: None,
+            line: EmptyLine::Blank,
         }
     }
 
@@ -215,6 +246,17 @@ impl Document {
 
     /// Makes every edit in the change, or none of them if it returns an error.
     pub fn apply(&mut self, change: Change) -> Result<(), EditError> {
+        self.apply_between(change, EmptyLine::Blank, EmptyLine::Blank)
+    }
+
+    /// Does the same, and remembers for undo and redo which empty line the cursor is on before the
+    /// change and after it.
+    pub(crate) fn apply_between(
+        &mut self,
+        change: Change,
+        line_before: EmptyLine,
+        line_after: EmptyLine,
+    ) -> Result<(), EditError> {
         let mut sections = self.sections.clone();
         let inverse = write(&mut sections, &change)?;
         if change.edits.iter().all(Edit::does_nothing) {
@@ -229,18 +271,24 @@ impl Document {
         self.sections = sections;
         self.redo.clear();
         self.line_place = None;
+        self.line = line_after;
 
         let joins_run = run.is_some() && run == self.run;
         match self.undo.last_mut() {
             Some(step)
                 if joins_run
-                    && step.last().is_some_and(|latest| {
+                    && step.changes.last().is_some_and(|latest| {
                         latest.selection_before == change.selection_before
                     }) =>
             {
-                step.push(inverse);
+                step.changes.push(inverse);
+                step.left_line = line_after;
             }
-            _ => self.undo.push(vec![inverse]),
+            _ => self.undo.push(Step {
+                changes: vec![inverse],
+                restored_line: line_before,
+                left_line: line_after,
+            }),
         }
         self.run = run;
         Ok(())
@@ -257,16 +305,24 @@ impl Document {
 
     /// Makes one undo step of the changes since `start`, the last of which added a line break or a
     /// new paragraph at `place`. Undoing it selects what was selected before.
-    pub(crate) fn finish_line(&mut self, start: LineStart, selection: Selection, place: Position) {
+    pub(crate) fn finish_line(&mut self, start: LineStart, selection: Selection, place: Place) {
         let steps = self.undo.split_off(start.step_count.min(self.undo.len()));
         if self.sections == start.sections {
             self.redo = start.redo;
         } else {
-            let mut step = steps.concat();
-            if let Some(first) = step.first_mut() {
+            let (first, last) = (steps.first(), steps.last());
+            let restored_line = first.map_or(EmptyLine::Blank, |step| step.restored_line);
+            let left_line = last.map_or(EmptyLine::Blank, |step| step.left_line);
+            let changes = steps.into_iter().flat_map(|step| step.changes);
+            let mut changes: Vec<Change> = changes.collect();
+            if let Some(first) = changes.first_mut() {
                 first.selection_after = selection;
             }
-            self.undo.push(step);
+            self.undo.push(Step {
+                changes,
+                restored_line,
+                left_line,
+            });
             self.line_place = Some(place);
         }
         self.end_run();
@@ -275,7 +331,8 @@ impl Document {
     /// Sets what redoing the last change selects. The place can depend on the text after the change.
     pub(crate) fn finish_selection(&mut self, selection: Selection) {
         // The history holds the reverse of each change.
-        let last = self.undo.last_mut().and_then(|step| step.last_mut());
+        let last = self.undo.last_mut();
+        let last = last.and_then(|step| step.changes.last_mut());
         if let Some(last) = last {
             last.selection_before = selection;
         }
@@ -283,8 +340,8 @@ impl Document {
 
     /// The change that takes back a line break or a new paragraph and where the cursor was before
     /// it, if nothing has changed since and the cursor is still after it.
-    pub(crate) fn line_before(&self, cursor: Position) -> Option<(&Change, Position)> {
-        let change = self.undo.last()?.last()?;
+    pub(crate) fn line_before(&self, cursor: Position) -> Option<(&Change, Place)> {
+        let change = self.undo.last()?.changes.last()?;
         (change.selection_before == Selection::cursor(cursor)).then_some((change, self.line_place?))
     }
 
@@ -299,7 +356,10 @@ impl Document {
     /// Returns the changes it made, in order. There are none if there was nothing to undo.
     pub fn undo(&mut self) -> Result<Vec<Change>, EditError> {
         self.end_run();
+        let step = self.undo.last();
+        let line = step.map_or(self.line, |step| step.restored_line);
         let changes = revert(&mut self.sections, &mut self.undo, &mut self.redo)?;
+        self.line = line;
         self.line_place = self.line_place.filter(|_| changes.is_empty());
         Ok(changes)
     }
@@ -307,9 +367,18 @@ impl Document {
     /// Returns the changes it made, in order. There are none if there was nothing to redo.
     pub fn redo(&mut self) -> Result<Vec<Change>, EditError> {
         self.end_run();
+        let step = self.redo.last();
+        let line = step.map_or(self.line, |step| step.restored_line);
         let changes = revert(&mut self.sections, &mut self.redo, &mut self.undo)?;
+        self.line = line;
         self.line_place = self.line_place.filter(|_| changes.is_empty());
         Ok(changes)
+    }
+
+    /// The empty line that the last change, undo or redo left the cursor on. The cursor can have
+    /// moved since.
+    pub(crate) fn line(&self) -> EmptyLine {
+        self.line
     }
 
     /// The start of the character before a position, or the same position at the start of a
@@ -461,13 +530,18 @@ fn revert(
     };
     let mut reverted = sections.clone();
     let inverse = step
+        .changes
         .iter()
         .rev()
         .map(|change| write(&mut reverted, change))
-        .collect::<Result<Step, _>>()?;
+        .collect::<Result<_, _>>()?;
     *sections = reverted;
-    to.push(inverse);
-    let mut changes = from.pop().unwrap_or_default();
+    to.push(Step {
+        changes: inverse,
+        restored_line: step.left_line,
+        left_line: step.restored_line,
+    });
+    let mut changes = from.pop().map_or(Vec::new(), |step| step.changes);
     changes.reverse();
     Ok(changes)
 }

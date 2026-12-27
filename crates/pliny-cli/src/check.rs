@@ -16,14 +16,16 @@ use unicode_segmentation::UnicodeSegmentation as _;
 pub struct Draft<'a> {
     pub document: &'a Document,
     pub selection: Selection,
+    /// Whether the cursor is on an empty line of a paragraph, and not on a blank line.
+    pub is_on_line: bool,
 }
 
 impl<'a> Draft<'a> {
     fn new(document: &'a Document, viewpoint: &Viewpoint) -> Self {
-        let selection = viewpoint.selection();
         Self {
             document,
-            selection,
+            selection: viewpoint.selection(),
+            is_on_line: viewpoint.is_on_line_of_paragraph(),
         }
     }
 }
@@ -90,6 +92,7 @@ pub fn check(
         let typed = Draft {
             document: &typed,
             selection,
+            is_on_line: false,
         };
         check_edit(command, mode, before, &typed)?;
         if *command == Command::Type(" ".into()) {
@@ -114,6 +117,7 @@ fn takes_back_line(mode: ViewMode, before: &Draft<'_>, after: &Draft<'_>) -> Res
     let earlier = Draft {
         document: &document,
         selection: change.selection_after,
+        is_on_line: false,
     };
     let is_taken_back = if earlier.selection.is_cursor() {
         has_same_text(&document, after.document)
@@ -619,6 +623,8 @@ struct Edit<'a> {
     command: &'a Command,
     selected: Range<usize>,
     typed: &'a str,
+    /// Whether the cursor is on an empty line of a paragraph, and not on a blank line.
+    is_on_line: bool,
     /// Where the cursor is afterwards.
     cursor: usize,
     before: String,
@@ -652,6 +658,7 @@ fn check_edit(
                 Command::Type(typed) if section == start.section => typed,
                 _ => "",
             },
+            is_on_line: before.is_on_line,
             cursor: offset(after.selection.head, 0),
             before: old,
             after: new,
@@ -752,12 +759,28 @@ impl Edit<'_> {
         Ok(())
     }
 
+    /// A letter typed on a blank line is a paragraph of its own, in what the line is in.
+    fn check_own_paragraph(&self, before: &ViewBlock, after: &ViewBlock) -> Result<()> {
+        ensure!(
+            after.text.trim() == self.typed,
+            "a letter typed on a blank line joined the text beside it"
+        );
+        ensure!(
+            after.kind == BlockKind::Paragraph && nesting(before) == nesting(after),
+            "a letter typed on a blank line isn't in a paragraph there"
+        );
+        Ok(())
+    }
+
     fn check_hidden(&self, before: &View, after: &View) -> Result<()> {
         let start = before.screen_position(self.selected.start);
         let mut end = before.screen_position(self.selected.end).block;
         let (first, beside) = text_beside(before, self.selected.start)?;
         let (_, cursor) = block_at(after, self.cursor)?;
         let kept = self.kept(&screen_letters(before), &self.selected, beside);
+        if self.is_letter() && first.kind == BlockKind::Blank && !self.is_on_line {
+            self.check_own_paragraph(first, cursor)?;
+        }
 
         let is_raw =
             |block: &ViewBlock| matches!(block.kind, BlockKind::Source | BlockKind::Properties);
@@ -1214,6 +1237,37 @@ mod tests {
             &scripts,
             Some("away from the edit changed"),
         );
+    }
+
+    #[test]
+    fn it_notices_a_letter_on_a_blank_line_that_joins_the_text_beside_it() -> Result<()> {
+        let above = "one\n⟦⟧\n\ntwo\n> edit.type \"x\"\none\nx⟦⟧\n\ntwo";
+        let scripts = [
+            above,
+            "one\n⟦⟧\ntwo\n> edit.type \"x\"\none\nx⟦⟧\ntwo",
+            "one\n⟦⟧\ntwo\n> edit.type \"x\"\none\n\nx⟦⟧\ntwo",
+            "- one\n⟦⟧\n- two\n> edit.type \"x\"\n- one\nx⟦⟧\n- two",
+            "> one\n> ⟦⟧\n> two\n> edit.type \"x\"\n> one\n> x⟦⟧\n> two",
+        ];
+        check_all(ViewMode::Hidden, &scripts, Some("joined the text beside"));
+        let moved = [
+            "- one\n⟦⟧\ntwo\n> edit.type \"x\"\n- one\n\n  x⟦⟧\n\ntwo",
+            "> one\n> ⟦⟧\n> edit.type \"x\"\n> one\n\nx⟦⟧",
+            "one\n⟦⟧\ntwo\n> edit.type \"x\"\none\n\n# x⟦⟧\n\ntwo",
+        ];
+        check_all(ViewMode::Hidden, &moved, Some("isn't in a paragraph there"));
+
+        let own = "one\n⟦⟧\ntwo\n> edit.type \"x\"\none\n\nx⟦⟧\n\ntwo";
+        check_all(ViewMode::Hidden, &[own], None);
+        check_all(ViewMode::Faded, &scripts, None);
+        with_script(above, |letter, before, after| {
+            let on_line = Draft {
+                document: before.document,
+                selection: before.selection,
+                is_on_line: true,
+            };
+            check(letter, ViewMode::Hidden, Outcome::Done, &on_line, after)
+        })
     }
 
     #[test]

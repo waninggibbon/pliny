@@ -1618,7 +1618,9 @@ The garden is quiet.
 The garden is quiet.
 > edit.undo
 # Garden
+
 \## ⟦⟧
+
 The garden is quiet.
 > edit.undo
 # Garden
@@ -1637,10 +1639,12 @@ One
 **two**
 > edit.undo
 \- ⟦⟧
+
 One
 **two**
 > edit.type "a"
 \- a⟦⟧
+
 One
 **two**
 ⟨script⟩
@@ -1712,6 +1716,7 @@ Three
 One **two**
 
 **>** ⟦⟧
+
 Three
 ⟨script⟩
 Typing a dash before some bold text
