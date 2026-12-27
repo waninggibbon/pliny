@@ -734,6 +734,112 @@ Shift+Tab leaves text that looks like a list a paragraph
 > edit.outdent
 \⟦⟧- one
 ⟨script⟩
+In faded mode, Backspace after the symbols that start bold text takes one of them and leaves the indent
+
+⟨U+2003⟩**⟦⟧bold** two
+> view.faded
+⟨U+2003⟩**⟦⟧bold** two
+> edit.backspace
+⟨U+2003⟩*⟦⟧bold** two
+⟨script⟩
+In faded mode, Backspace after the symbols that start struck text takes one of them and leaves the indent
+
+⟨U+2003⟩~~⟦⟧bold~~ two
+> view.faded
+⟨U+2003⟩~~⟦⟧bold~~ two
+> edit.backspace
+⟨U+2003⟩~⟦⟧bold~~ two
+⟨script⟩
+In faded mode, Backspace after the bracket of a link takes that and leaves the indent
+
+⟨U+2003⟩[⟦⟧one](a.md) two
+> view.faded
+⟨U+2003⟩[⟦⟧one](a.md) two
+> edit.backspace
+⟨U+2003⟩⟦⟧one](a.md) two
+⟨script⟩
+In faded mode, Enter between the symbols of bold text after an indent only adds a line ending
+
+⟨U+2003⟩*⟦⟧*bold** two
+> view.faded
+⟨U+2003⟩*⟦⟧*bold** two
+> edit.new_line
+⟨U+2003⟩*
+⟦⟧*bold** two
+⟨script⟩
+Typing - and a space after an indent starts a bulleted list
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type "-"
+⟨U+2003⟩-⟦⟧
+> edit.type " "
+- ⟦⟧
+> edit.undo
+⟨U+2003⟩- ⟦⟧
+⟨script⟩
+Typing 1. and a space after an indent starts a numbered list
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type "1."
+⟨U+2003⟩1.⟦⟧
+> edit.type " "
+1. ⟦⟧
+> edit.undo
+⟨U+2003⟩1. ⟦⟧
+⟨script⟩
+Typing # and a space after an indent starts a heading
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type "#"
+⟨U+2003⟩#⟦⟧
+> edit.type " "
+# ⟦⟧
+> edit.undo
+⟨U+2003⟩# ⟦⟧
+⟨script⟩
+Typing > and a space after an indent starts a quote, which keeps the indent
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type ">"
+⟨U+2003⟩>⟦⟧
+> edit.type " "
+> ⟨U+2003⟩⟦⟧
+> edit.undo
+⟨U+2003⟩> ⟦⟧
+⟨script⟩
+Typing a list's symbol between an indent and its text starts a list
+
+one
+
+⟨U+2003⟩⟦⟧two
+three
+> edit.type "-"
+one
+
+⟨U+2003⟩-⟦⟧two
+three
+> edit.type " "
+one
+
+- ⟦⟧two
+  three
+⟨script⟩
+In faded mode, a list's symbol typed after an indent stays text
+
+⟨U+2003⟩⟦⟧
+> view.faded
+⟨U+2003⟩⟦⟧
+> edit.type "- "
+⟨U+2003⟩- ⟦⟧
+⟨script⟩
 A post with indented paragraphs, typed from an empty draft
 
 ⟦⟧

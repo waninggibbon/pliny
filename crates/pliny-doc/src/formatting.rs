@@ -1148,7 +1148,7 @@ impl Section {
         })
     }
 
-    fn is_inside_symbol(&self, offset: usize) -> bool {
+    pub fn is_inside_symbol(&self, offset: usize) -> bool {
         self.span_at(offset).is_some_and(|span| {
             let is_shown = matches!(span.shown, Shown::Text | Shown::Replaced(_));
             !is_shown && span.source.start < offset

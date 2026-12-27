@@ -338,7 +338,7 @@ fn delete_beside(
     let formats = viewpoint.formats;
     let mode = viewpoint.mode;
     let line = document.line_before(cursor).filter(|_| is_before);
-    let range = if let Some((change, place)) = line {
+    if let Some((change, place)) = line {
         let edit = InSections {
             first: Section::take_back(change, place.position.offset, formats),
             rest: Vec::new(),
@@ -346,11 +346,11 @@ fn delete_beside(
         };
         apply(document, viewpoint, cursor, edit, Origin::Deleting)?;
         return Ok(Outcome::Done);
-    } else if let Some(indent) = section(document, cursor)?
-        .indent_beside(cursor.offset)
-        .filter(|_| is_before)
-    {
-        let at = |offset| Position { offset, ..cursor };
+    }
+    let section = section_with(document, viewpoint, cursor)?;
+    let at = |offset| Position { offset, ..cursor };
+    let indent = section.indent_beside(cursor.offset, mode);
+    let range = if let Some(indent) = indent.filter(|_| is_before) {
         (at(indent.start), at(indent.end))
     } else if mode == ViewMode::Faded {
         if is_before {
@@ -359,8 +359,6 @@ fn delete_beside(
             (cursor, document.next_character(cursor)?)
         }
     } else {
-        let section = section_with(document, viewpoint, cursor)?;
-        let at = |offset| Position { offset, ..cursor };
         if let Some(character) = section.character_beside(cursor.offset, is_before) {
             (at(character.start), at(character.end))
         } else {
@@ -413,7 +411,7 @@ fn end_line(
     let mode = viewpoint.mode;
     // The indent stays with the text after it.
     let indent = section
-        .indent_before(cursor.offset)
+        .indent_before(cursor.offset, mode)
         .filter(|_| !is_line_break);
     let started = || {
         section.end_line(

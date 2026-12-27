@@ -1129,15 +1129,22 @@ impl Section {
     }
 
     /// The indent that Backspace takes off with the cursor at a place, which can be after it.
-    pub fn indent_beside(&self, offset: usize) -> Option<Range<usize>> {
+    pub fn indent_beside(&self, offset: usize, mode: ViewMode) -> Option<Range<usize>> {
         let indent = self.indent_at(offset).filter(|indent| !indent.is_empty())?;
+        // The symbols after it are characters of their own there.
+        if mode == ViewMode::Faded && indent.end < offset {
+            return None;
+        }
         let end = offset.clamp(indent.start + INDENT.len(), indent.end);
         Some(end - INDENT.len()..end)
     }
 
     /// The indents between the start of a paragraph and the cursor, if there's text after them on
     /// the same line.
-    pub fn indent_before(&self, offset: usize) -> Option<Range<usize>> {
+    pub fn indent_before(&self, offset: usize, mode: ViewMode) -> Option<Range<usize>> {
+        if mode == ViewMode::Faded && self.is_inside_symbol(offset) {
+            return None;
+        }
         let indent = self.indent_at(offset).filter(|indent| !indent.is_empty())?;
         let line = self
             .text
@@ -1371,7 +1378,8 @@ impl Section {
     }
 
     /// The block format that a space typed at a place gives the paragraph there, because the only
-    /// thing before it is a symbol for that. Also returns how long the symbol is.
+    /// thing before it is a symbol for that. Also returns how long the symbol is, with the indents in
+    /// front of it.
     fn typed_symbol(&self, offset: usize) -> Option<(BlockFormat, usize)> {
         let index = self.block_at(offset);
         let block = self.blocks.get(index)?;
@@ -1380,6 +1388,9 @@ impl Section {
         }
         let inline = self.inline(&(index..index + 1))?;
         let before = inline.atoms.get(..inline.index_at(offset))?;
+        let indents = before.iter().take_while(|atom| atom.shown == INDENT);
+        let indents = indents.count();
+        let before = before.get(indents..)?;
         let is_text = |atom: &Atom| !atom.is_code() && atom.link.is_none();
         if before.len() > 6 || !before.iter().all(is_text) {
             return None;
@@ -1397,7 +1408,7 @@ impl Section {
             "######" => BlockFormat::Heading(6),
             _ => return None,
         };
-        Some((format, before.len()))
+        Some((format, indents + before.len()))
     }
 
     /// What a space typed at a place turns the symbol before it into, once it's there as text. Also
@@ -1408,6 +1419,10 @@ impl Section {
         let (format, length) = self.typed_symbol(offset)?;
         let after = self.with_edits(&typed.edits);
         let index = after.paragraph_at(typed.cursor)?;
+        let indent = after.indent(index).filter(|_| format == BlockFormat::Quote);
+        let indent = indent
+            .and_then(|indent| after.text.get(indent))
+            .unwrap_or("");
         let start = |section: &Self, symbol: usize| {
             let change = section.change_blocks(&[index], format, true, Some(symbol))?;
             let cursor = change.place(section.blocks.get(index)?.source.start);
@@ -1417,13 +1432,21 @@ impl Section {
         let rest = inline.atoms.get(length..)?;
         let is_space = |atom: &&Atom| atom.is_space() && !atom.is_break();
         let line_break = length + rest.iter().take_while(is_space).count();
-        if !inline.atoms.get(line_break).is_some_and(Atom::is_break) {
-            return start(&after, length + 1);
+        let (edits, cursor) = if inline.atoms.get(line_break).is_some_and(Atom::is_break) {
+            let without_symbol = after.with_empty_line(index, &inline, line_break)?;
+            let (edits, cursor) = start(&without_symbol, 0)?;
+            let text = without_symbol.with_edits(&edits).text;
+            (vec![smallest_edit(0, &after.text, &text)], cursor)
+        } else {
+            start(&after, length + 1)?
+        };
+        if indent.is_empty() {
+            return Some((edits, cursor));
         }
-        let without_symbol = after.with_empty_line(index, &inline, line_break)?;
-        let (edits, cursor) = start(&without_symbol, 0)?;
-        let text = without_symbol.with_edits(&edits).text;
-        Some((vec![smallest_edit(0, &after.text, &text)], cursor))
+        let started = after.with_edits(&edits);
+        let indented = started.with_edits(&vec![(cursor..cursor, indent.into())]);
+        let edits = vec![smallest_edit(0, &after.text, &indented.text)];
+        Some((edits, cursor + indent.len()))
     }
 
     /// The same draft with an empty line in place of the first line of a paragraph. Returns `None`
