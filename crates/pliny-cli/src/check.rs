@@ -226,7 +226,7 @@ fn check_added(before: &Draft<'_>, after: &Draft<'_>, old: &str, new: &str) -> R
     if is_kept && !runs.any(is_text) {
         return Ok(());
     }
-    let (_, block) = block_at(&view, offset)?;
+    let (index, block) = block_at(&view, offset)?;
     let mut shown = block.runs.iter().filter(|run| run.kind != RunKind::Symbol);
     let is_empty = shown.all(|run| old.get(run.source.clone()).unwrap_or("").trim().is_empty());
     let around = |text: &str, offset: usize| -> [String; 2] {
@@ -238,16 +238,22 @@ fn check_added(before: &Draft<'_>, after: &Draft<'_>, old: &str, new: &str) -> R
             .split_once(['\n', '\r'])
             .map_or("", |(_, below)| below);
         let is_kept = |character: &char| !is_mark(*character);
-        // A nested list whose first item goes out starts at 1 again.
-        let is_number = |character| is_mark(character) || "0123456789.)".contains(character);
-        [above, below].map(|text| {
-            let lines = text.split_inclusive(['\n', '\r']);
-            let lines = lines.map(|line| line.trim_start_matches(is_number));
-            lines.flat_map(str::chars).filter(is_kept).collect()
-        })
+        [above, below].map(|text| text.chars().filter(is_kept).collect())
     };
+    let [above, below] = around(old, offset);
+    let found = around(new, after.selection.head.offset);
+    // A nested list whose first item goes out starts at 1 again.
+    let is_item = |own: &&Container| matches!(own.kind, ContainerKind::Item { .. });
+    let depth = block.containers.iter().filter(is_item).count();
+    let mut blocks_above = view.blocks().iter().take(index);
+    let is_first = blocks_above
+        .rfind(|above| above.kind != BlockKind::Blank)
+        .is_some_and(|above| above.containers.iter().filter(is_item).count() < depth);
+    let rest = below.trim_start_matches(|character: char| character.is_ascii_digit());
+    let is_same = found == [above.as_str(), &below]
+        || is_first && depth > 1 && found == [above, format!("1{rest}")];
     ensure!(
-        is_empty && around(old, offset) == around(new, after.selection.head.offset),
+        is_empty && is_same,
         "Enter in faded mode changes more than the line at the cursor"
     );
     Ok(())
