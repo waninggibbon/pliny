@@ -1,12 +1,16 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use crate::{
-    BlockFormat, Container, ContainerKind,
-    blocks::{Piece, Plan, can_join, has_marker},
-    formatting::{Edits, Replacement, Section, smallest_edit},
+    BlockFormat, Container, ContainerKind, ViewMode,
+    blocks::{Piece, Plan, can_join, has_marker, table_in},
+    document::EmptyLine,
+    formatting::{Edits, Replacement, Section, Typed, smallest_edit},
     inline::{Atom, AtomKind, Inline},
-    markdown::{BlockKind, Formats},
+    markdown::{self, BlockKind, Formats},
 };
+
+/// An em space at the start of a paragraph. Markdown reads it as text.
+const INDENT: &str = "\u{2003}";
 
 /// The edits that give some paragraphs another block format.
 pub(crate) struct BlockChange<'a> {
@@ -21,6 +25,13 @@ pub(crate) struct BlockChange<'a> {
     places: Vec<(usize, usize)>,
 }
 
+/// The edits that indent paragraphs or move list items, and where the selection is afterwards.
+pub(crate) struct IndentChange {
+    pub edits: Edits,
+    pub start: usize,
+    pub end: usize,
+}
+
 /// What each block of a section should be, and what it should be in.
 struct Arrangement<'a, 'b> {
     section: &'a Section,
@@ -28,6 +39,8 @@ struct Arrangement<'a, 'b> {
     chosen: &'b [usize],
     kinds: Vec<BlockKind>,
     containers: Vec<Vec<Container>>,
+    /// Whether list items move in or out, which keeps the blank lines between them.
+    moves_items: bool,
 }
 
 /// The blank lines between two blocks, or between one and an end of the draft.
@@ -162,6 +175,7 @@ impl<'a, 'b> Arrangement<'a, 'b> {
             chosen,
             kinds: blocks.clone().map(|block| block.kind.clone()).collect(),
             containers: blocks.map(|block| block.containers.clone()).collect(),
+            moves_items: false,
         }
     }
 
@@ -214,6 +228,20 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         let below = (index + 1..self.kinds.len()).take_while(goes_on);
         let end = below.filter(|below| !self.is_blank(*below)).last();
         start.unwrap_or(index)..end.unwrap_or(index) + 1
+    }
+
+    /// The blocks of the list that a block is in. `depth` is how many containers that list is in.
+    fn list_around(&self, index: usize, depth: usize) -> Range<usize> {
+        let outside = self.containers(index).get(..depth);
+        self.stretch(index, |containers| {
+            containers.get(..depth) == outside && containers.get(depth).is_some_and(is_item)
+        })
+    }
+
+    fn outermost_list(&self, index: usize) -> Range<usize> {
+        let mut own = self.containers(index).iter();
+        let depth = own.position(is_item);
+        depth.map_or(index..index + 1, |depth| self.list_around(index, depth))
     }
 
     /// Takes a paragraph out of all the list items it's in. What's below it in those moves out of
@@ -478,6 +506,135 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         }
     }
 
+    /// Moves some list items a level in or out, with everything in them. Each is the first block and
+    /// how many containers the item is in. Where one of them can't move, all of that list stays.
+    fn move_items(&mut self, items: &[(usize, usize)], is_in: bool) {
+        self.moves_items = true;
+        let lists: Vec<_> = items
+            .iter()
+            .map(|(index, depth)| (self.outermost_list(*index).start, *index, *depth))
+            .collect();
+        for items in lists.chunk_by(|(first, ..), (second, ..)| first == second) {
+            let before = self.containers.clone();
+            let mut items = items.iter();
+            let moves = items.all(|(_, index, depth)| {
+                let moved = if is_in {
+                    self.move_in(*index, *depth)
+                } else {
+                    self.move_out(*index, *depth)
+                };
+                moved.is_some()
+            });
+            if !moves {
+                self.containers = before;
+            }
+        }
+        self.count_items();
+    }
+
+    /// Makes an item the last one in the item above it. Returns `None` if there's none at its level.
+    fn move_in(&mut self, index: usize, depth: usize) -> Option<()> {
+        let own = self.containers(index);
+        let item = own.get(depth)?;
+        let above = self.containers(self.above(index)?);
+        let is_beside = above.get(..depth) == own.get(..depth);
+        let parent = above
+            .get(depth)
+            .filter(|above| is_beside && is_item(above))?;
+        let list = above.get(depth + 1).filter(|list| is_item(list));
+        let is_numbered = number_of(list.unwrap_or(item)).is_some();
+        let new = self.moved_item(index, item, list.unwrap_or(item), is_numbered.then_some(1));
+        let new = [parent.clone(), new];
+        for index in self.blocks_like(index, depth + 1) {
+            self.replace_containers(index, depth..depth + 1, &new);
+        }
+        Some(())
+    }
+
+    /// Puts an item right after the one it's in. The rest of that one goes in it. Returns `None` if
+    /// it isn't right inside another.
+    fn move_out(&mut self, index: usize, depth: usize) -> Option<()> {
+        let own = self.containers(index);
+        let item = own.get(depth)?;
+        let outer = depth.checked_sub(1)?;
+        let parent = own.get(outer).filter(|parent| is_item(parent))?;
+        let new = self.moved_item(index, item, parent, number_of(parent));
+        let (inside, all) = (
+            self.blocks_like(index, depth + 1),
+            self.blocks_like(index, depth),
+        );
+        for index in inside.clone() {
+            self.replace_containers(index, outer..depth + 1, std::slice::from_ref(&new));
+        }
+        for index in inside.end..all.end {
+            self.replace_containers(index, outer..depth, std::slice::from_ref(&new));
+        }
+        let next = self.below(inside.end).filter(|next| *next < all.end);
+        if let Some(next) = next {
+            self.start_count(next, depth);
+        }
+        Some(())
+    }
+
+    /// Gives an item the number 1 if it's the first of a numbered list.
+    fn start_count(&mut self, index: usize, depth: usize) {
+        let own = self.containers(index);
+        let above = self.above(index).map(|above| self.containers(above));
+        let is_first = !above.is_some_and(|above| are_in_one_list(above, own));
+        let item = own.get(depth).filter(|item| number_of(item).is_some());
+        if let Some(item) = item.filter(|_| is_first) {
+            let new = self.moved_item(index, item, item, Some(1));
+            for index in self.blocks_like(index, depth + 1) {
+                self.replace_containers(index, depth..depth + 1, std::slice::from_ref(&new));
+            }
+        }
+    }
+
+    /// The same item in another list, with a marker like another one's.
+    fn moved_item(
+        &self,
+        index: usize,
+        item: &Container,
+        like: &Container,
+        number: Option<u64>,
+    ) -> Container {
+        let done = match item.kind {
+            ContainerKind::Item { done, .. } => done,
+            _ => None,
+        };
+        Container {
+            kind: ContainerKind::Item { number, done },
+            source: like.source.start..self.section.text.len() + 1 + index,
+        }
+    }
+
+    fn replace_containers(&mut self, index: usize, range: Range<usize>, new: &[Container]) {
+        let is_blank = self.is_blank(index);
+        let containers = self.containers.get_mut(index).filter(|_| !is_blank);
+        if let Some(containers) = containers.filter(|containers| range.end <= containers.len()) {
+            containers.splice(range, new.iter().cloned());
+        }
+    }
+
+    /// Whether an item without text would be right below the text of the item it's in. Markdown
+    /// reads its marker as more of that text, or as the line under a heading.
+    fn needs_held_line(&self, above: usize, below: usize) -> bool {
+        let (outer, own) = (self.containers(above), self.containers(below));
+        let is_plain = matches!(
+            own.get(outer.len()).map(|item| &item.kind),
+            Some(ContainerKind::Item { done: None, .. })
+        );
+        is_plain
+            && own.starts_with(outer)
+            && outer.last().is_some_and(is_item)
+            && matches!(
+                self.kinds.get(above),
+                Some(BlockKind::Paragraph | BlockKind::Source)
+            )
+            && !self.section.is_empty_marker(above)
+            && self.section.is_empty_marker(below)
+    }
+
     fn is_changed(&self, index: usize) -> bool {
         let block = self.section.blocks.get(index);
         block.is_some_and(|block| {
@@ -492,6 +649,18 @@ impl<'a, 'b> Arrangement<'a, 'b> {
             return count;
         };
         let new = (self.containers(above), self.containers(below));
+        if self.moves_items {
+            let is_held = self.section.held_line(below).is_some();
+            // Markdown ends an item at a blank line right below its empty first line.
+            let is_split = self.section.is_empty_marker(above) && new.1.starts_with(new.0);
+            return if self.needs_held_line(above, below) {
+                count.max(1)
+            } else if is_held || is_split {
+                0
+            } else {
+                count
+            };
+        }
         let old = (self.old_containers(above), self.old_containers(below));
         let joins = are_in_one_list(new.0, new.1) && !are_in_one_list(old.0, old.1);
         if joins && (count == 1 || self.is_chosen(above) && self.is_chosen(below)) {
@@ -544,10 +713,22 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         if can_join(block) && !keeps_spaces {
             atoms = atoms.into_iter().skip_while(is_space).collect();
         }
+        let is_in_item = |containers: &[Container]| containers.iter().any(is_item);
+        if matches!(self.kinds.get(index), Some(BlockKind::Heading(_)))
+            || is_in_item(&containers) && !is_in_item(&block.containers)
+        {
+            let is_indent = |(_, atom): &Placed| atom.shown == INDENT;
+            atoms = atoms.into_iter().skip_while(is_indent).collect();
+        }
+        // A tab is another width in another place.
+        if self.moves_items && self.section.text.contains('\t') {
+            leave_indentation(&mut atoms);
+        }
         if !is_chosen {
             let moved = Piece {
                 containers,
                 is_moved: true,
+                keeps_place: self.moves_items,
                 ..old
             };
             return Some((moved, atoms));
@@ -622,9 +803,16 @@ impl<'a, 'b> Arrangement<'a, 'b> {
                 break;
             };
             let (piece, atoms) = self.piece(index, atoms, skipped)?;
-            if piece.is_changed {
-                let line = section.blocks.get(index)?.source.start;
-                pieces.changed.push((pieces.pieces.len(), line));
+            let block = section.blocks.get(index)?;
+            if piece.is_changed || piece.keeps_place {
+                pieces
+                    .changed
+                    .push((pieces.pieces.len(), block.source.start));
+            }
+            if piece.keeps_place {
+                pieces
+                    .changed
+                    .push((pieces.pieces.len(), block.content.start));
             }
             pieces.push(piece, &mut breaks, atoms);
             above = Some(index);
@@ -636,6 +824,13 @@ impl<'a, 'b> Arrangement<'a, 'b> {
     /// Finds the edits that make the section as it should be. Returns `None` if markdown can't say
     /// it. `skipped` is how many characters go from the start of each paragraph.
     fn write(&self, skipped: usize) -> Option<BlockChange<'a>> {
+        let written = self.write_with(skipped, false);
+        written.or_else(|| self.moves_items.then(|| self.write_with(skipped, true))?)
+    }
+
+    /// With `takes_next`, it also writes the indentation of what's below again, which could put
+    /// that in an item that moves.
+    fn write_with(&self, skipped: usize, takes_next: bool) -> Option<BlockChange<'a>> {
         let section = self.section;
         let mut blocks = 0..self.kinds.len();
         let Some(first) = blocks.find(|index| self.is_changed(*index)) else {
@@ -651,10 +846,28 @@ impl<'a, 'b> Arrangement<'a, 'b> {
             .rfind(|index| self.is_changed(*index))
             .unwrap_or(first);
         let start = self.above(first).map_or(0, |above| above + 1);
-        let end = self.below(last + 1).unwrap_or(self.kinds.len());
+        let mut end = self.below(last + 1).unwrap_or(self.kinds.len());
+        let mut next = end..end;
+        if takes_next {
+            let outer = self
+                .containers(end)
+                .first()
+                .filter(|_| end < self.kinds.len());
+            let is_in_same = |containers: &[Container]| {
+                let first = containers.first().zip(outer);
+                first.is_some_and(|(first, outer)| {
+                    first == outer || is_item(first) && is_item(outer)
+                })
+            };
+            next.end = self.stretch(end, is_in_same).end.min(self.kinds.len());
+            end = next.end;
+        }
         let draft = section.inline(&(start..end))?;
 
-        let pieces = self.pieces(start..end, &draft, skipped)?;
+        let mut pieces = self.pieces(start..end, &draft, skipped)?;
+        for piece in &mut pieces.pieces {
+            piece.is_moved |= piece.before.is_some_and(|before| next.contains(&before));
+        }
         let gaps = pieces.gaps(&section.text, &draft.gaps());
         let mut wanted = draft.clone();
         wanted.atoms = pieces.atoms.into_iter().map(|(_, atom)| atom).collect();
@@ -689,6 +902,16 @@ impl<'a, 'b> Arrangement<'a, 'b> {
     }
 }
 
+/// Leaves out the spaces that don't show at the start of each line but the first.
+fn leave_indentation(atoms: &mut Vec<Placed>) {
+    let mut is_start = false;
+    atoms.retain(|(_, atom)| {
+        let is_indentation = is_start && atom.is_hidden && !atom.is_break();
+        is_start = atom.is_break() || is_indentation;
+        !is_indentation
+    });
+}
+
 /// Puts one space in place of each line break and the spaces around it.
 fn join_lines(atoms: &mut Vec<Placed>) {
     let mut line: Vec<Placed> = Vec::new();
@@ -721,6 +944,13 @@ impl Section {
     /// ends right before isn't in it, also if the selection has symbols that its text starts with.
     /// `is_start` is whether the selection starts in this section.
     pub fn paragraphs_in(&self, range: &Range<usize>, is_start: bool) -> Vec<usize> {
+        let mut blocks = self.touched_blocks(range, is_start);
+        blocks.retain(|index| self.blocks.get(*index).is_some_and(can_join));
+        blocks
+    }
+
+    /// The same for blocks of any kind, except blank lines.
+    pub fn touched_blocks(&self, range: &Range<usize>, is_start: bool) -> Vec<usize> {
         let blocks = self.blocks_in(range);
         let first = blocks.start;
         let is_reached = |index: usize| {
@@ -732,8 +962,7 @@ impl Section {
         let is_chosen = |index: &usize| {
             self.blocks.get(*index).is_some_and(|block| {
                 let is_first = is_start && *index == first;
-                can_join(block)
-                    && block.kind != BlockKind::Blank
+                block.kind != BlockKind::Blank
                     && (is_first
                         || block.source.end < range.end
                         || is_reached(*index).unwrap_or(false))
@@ -790,8 +1019,446 @@ impl Section {
         arrangement.write(symbol.unwrap_or(0))
     }
 
+    /// Moves the list items that some blocks are in a level in or out. An item inside another one
+    /// that moves goes along with that.
+    ///
+    /// Returns `None` if markdown can't say it.
+    pub fn move_items(&self, blocks: &[usize], is_in: bool) -> Option<BlockChange<'_>> {
+        let mut arrangement = Arrangement::new(self, &[]);
+        let item = |index: &usize| {
+            let own = arrangement.containers(*index);
+            let depth = own.iter().rposition(is_item)?;
+            Some((*index, depth, own.get(depth)?))
+        };
+        let touched: Vec<_> = blocks.iter().filter_map(item).collect();
+        let is_touched = |own: &Container| touched.iter().any(|(.., item)| *item == own);
+        let mut items: Vec<(usize, usize)> = Vec::new();
+        for (index, depth, _) in &touched {
+            let outer = arrangement.containers(*index).get(..*depth);
+            if !outer.is_some_and(|outer| outer.iter().any(is_touched)) {
+                let first = arrangement.blocks_like(*index, depth + 1).start;
+                items.push((first, *depth));
+            }
+        }
+        items.dedup();
+        arrangement.move_items(&items, is_in);
+        arrangement.write(0)
+    }
+
+    /// The indents that a paragraph starts with, or where the first one goes. Returns `None` in a
+    /// list item, where Tab moves that instead.
+    fn indent(&self, index: usize) -> Option<Range<usize>> {
+        let block = self.blocks.get(index)?;
+        let start = markdown::skip_spaces(&self.text, block.content.start);
+        let rest = self.text.get(start..block.source.end)?;
+        let length = rest.len() - rest.trim_start_matches(INDENT).len();
+        let is_paragraph =
+            block.kind == BlockKind::Paragraph && !block.containers.iter().any(is_item);
+        is_paragraph.then_some(start..start + length)
+    }
+
+    /// The indents of a paragraph, if a place is before any of its other text.
+    fn indent_at(&self, offset: usize) -> Option<Range<usize>> {
+        let index = self.block_at(offset);
+        let indent = self.indent(index)?;
+        let inline = self.inline(&(index..index + 1))?;
+        (inline.index_at(offset) <= inline.index_at(indent.end)).then_some(indent)
+    }
+
+    /// Where Tab puts an indent with the cursor at a place, if it does. A line of a paragraph
+    /// can't have one, unless that's the first.
+    pub fn place_for_indent(&self, offset: usize) -> Option<Range<usize>> {
+        let index = self.block_at(offset);
+        let block = self.blocks.get(index)?;
+        if block.kind == BlockKind::Blank {
+            let is_later_line =
+                self.line == EmptyLine::OfParagraph && self.text_beside(index).0.is_some();
+            let can_start = !is_later_line && table_in(&block.containers).is_none();
+            return can_start.then_some(offset..offset);
+        }
+        let start = self.indent_at(offset)?.start;
+        Some(start..start)
+    }
+
+    /// Three spaces in a row around a place at the start of a paragraph. Markdown would make code of
+    /// one more.
+    pub fn three_spaces(&self, offset: usize) -> Option<Range<usize>> {
+        let index = self.block_at(offset);
+        self.indent(index)
+            .or_else(|| self.place_for_indent(offset))?;
+        let inline = self.inline(&(index..index + 1))?;
+        let atoms = inline.atoms.iter();
+        let first = atoms.take_while(|atom| atom.shown == INDENT).count();
+        let atoms = inline.atoms.iter().skip(first);
+        let count = atoms.take_while(|atom| atom.shown == " ").count();
+        let is_inside = (first..=first + count).contains(&inline.index_at(offset));
+        let end = first + 2;
+        let spaces = inline.source_of(first)?.start..inline.source_of(end)?.end;
+        (is_inside && count > 2).then_some(spaces)
+    }
+
+    /// Puts an indent in place of a range, and leaves the cursor before the same text.
+    pub fn type_indent(
+        &self,
+        place: Range<usize>,
+        cursor: usize,
+        formats: Option<Formats>,
+    ) -> Replacement {
+        let plain = Replacement {
+            cursor: cursor.max(place.start) + INDENT.len(),
+            edits: vec![(place.clone(), INDENT.into())],
+            substitution: None,
+            formats,
+        };
+        let block = self.blocks.get(self.block_at(place.start));
+        let is_text = block.is_some_and(|block| block.kind != BlockKind::Blank);
+        let kinds = |section: &Self| -> Vec<BlockKind> {
+            let blocks = section.blocks.iter();
+            blocks.map(|block| block.kind.clone()).collect()
+        };
+        if is_text && place.is_empty() && kinds(self) == kinds(&self.with_edits(&plain.edits)) {
+            return plain;
+        }
+        let typed = self.replace(
+            place,
+            Typed::Text(INDENT),
+            ViewMode::Hidden,
+            Some(Formats::default()),
+        );
+        Replacement { formats, ..typed }
+    }
+
+    /// The indent that Backspace takes off with the cursor at a place, which can be after it.
+    pub fn indent_beside(&self, offset: usize, mode: ViewMode) -> Option<Range<usize>> {
+        let indent = self.indent_at(offset).filter(|indent| !indent.is_empty())?;
+        // The symbols after it are characters of their own there.
+        if mode == ViewMode::Faded && indent.end < offset {
+            return None;
+        }
+        let end = offset.clamp(indent.start + INDENT.len(), indent.end);
+        Some(end - INDENT.len()..end)
+    }
+
+    /// The indents between the start of a paragraph and the cursor, if there's text after them on
+    /// the same line.
+    pub fn indent_before(&self, offset: usize, mode: ViewMode) -> Option<Range<usize>> {
+        if mode == ViewMode::Faded && self.is_inside_symbol(offset) {
+            return None;
+        }
+        let indent = self.indent_at(offset).filter(|indent| !indent.is_empty())?;
+        let line = self
+            .text
+            .get(indent.end..markdown::line_end(&self.text, indent.end))?;
+        (indent.start < offset && !markdown::is_blank(line)).then_some(indent.start..offset)
+    }
+
+    /// A selection with the indents right below it, if the text after them joins the text above.
+    pub fn with_indent_below(&self, range: Range<usize>) -> Range<usize> {
+        let blocks = self.blocks_in(&range);
+        let indent = || {
+            let above = self.blocks.get(blocks.start)?;
+            let inline = self.inline(&(blocks.start..blocks.start + 1))?;
+            let mut head = inline.atoms.get(..inline.index_at(range.start))?.iter();
+            let joins = can_join(above) && head.any(|atom| !atom.is_hidden);
+            let indent = self.indent_at(range.end)?;
+            (joins && !indent.is_empty()).then_some(indent)
+        };
+        match (blocks.len() > 1).then(indent).flatten() {
+            Some(indent) => range.start..range.end.max(indent.end),
+            None => range,
+        }
+    }
+
+    /// Takes the indents off a paragraph in faded mode if deleting a range joins it to text above.
+    pub fn joined_indent(
+        &self,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+    ) -> Option<(Range<usize>, String)> {
+        if range.is_empty() || matches!(typed, Typed::LineBreak(_)) {
+            return None;
+        }
+        let next = self.next_shown(self.block_at(range.end));
+        let indent = self.indent(next)?;
+        if indent.is_empty() || indent.end < range.end {
+            return None;
+        }
+        let after = self.with_edits(&vec![(range.clone(), typed.text().into())]);
+        let place = indent.start.max(range.end) + typed.text().len() - range.len();
+        let block = after.blocks.get(after.block_at(place))?;
+        let head = after.text.get(block.content.start..place)?;
+        let joins = can_join(block) && !markdown::is_blank(head);
+        joins.then(|| (indent.start.max(range.end)..indent.end, String::new()))
+    }
+
+    /// Takes an empty item out of the one it's in, if it has a blank line above it only until it has
+    /// text, and nothing else is in it.
+    pub fn leave_held_item(&self, offset: usize, formats: Option<Formats>) -> Option<Replacement> {
+        let index = self.block_at(offset);
+        self.held_line(index)?;
+        let item = self
+            .blocks
+            .get(index)?
+            .containers
+            .iter()
+            .rfind(|own| is_item(own))?;
+        let below = self.blocks.get(self.next_shown(index + 1));
+        if below.is_some_and(|below| below.containers.contains(item)) {
+            return None;
+        }
+        let change = self.move_items(&[index], false)?;
+        Some(Replacement {
+            cursor: change.place(offset),
+            edits: change.edits,
+            substitution: None,
+            formats,
+        })
+    }
+
+    /// Whether a selection is only in code, frontmatter, raw source or something else that can't
+    /// have formatting.
+    pub fn is_in_source(&self, range: &Range<usize>) -> bool {
+        let blocks = self.blocks.get(self.blocks_in(range));
+        matches!(blocks, Some([block]) if !block.holds_formatting())
+    }
+
+    /// Whether Tab types a tab over a selection that's only in source. In front of raw source it
+    /// would make code of that.
+    pub fn takes_tab(&self, range: &Range<usize>, mode: ViewMode) -> bool {
+        let block = self.blocks.get(self.block_at(range.start));
+        block.is_some_and(|block| {
+            let above = self.text.get(block.content.start..range.start);
+            let is_in_front = above.is_none_or(markdown::is_blank);
+            let is_inside = block.content.start <= range.start && range.end <= block.content.end;
+            match block.kind {
+                BlockKind::SceneBreak | BlockKind::TableRule => false,
+                BlockKind::Source if is_in_front => false,
+                _ => mode == ViewMode::Hidden || is_inside,
+            }
+        })
+    }
+
+    /// What Tab types in source. Markdown leaves as much indentation out of a line of code as its
+    /// fence has, and all of a tab that's partly in that.
+    pub fn tab_in_source(&self, range: &Range<usize>, mode: ViewMode) -> String {
+        let index = self.block_at(range.start);
+        let shown = |section: &Self| -> Option<String> {
+            let atoms = section.inline(&(index..index + 1))?.atoms;
+            Some(atoms.into_iter().map(|atom| atom.shown).collect())
+        };
+        let block = self.blocks.get(index);
+        let spaces = block.map_or("", |block| self.fence_indentation(block));
+        let typed = self.replace(range.clone(), Typed::Text("\t"), mode, None);
+        let after = self.with_edits(&typed.edits);
+        let is_left_out = range.is_empty() && !spaces.is_empty() && shown(&after) == shown(self);
+        [if is_left_out { spaces } else { "" }, "\t"].concat()
+    }
+
+    /// Moves the list items among some blocks a level in or out, and adds an indent to the
+    /// paragraphs or takes one off. One that's selected alone has to be selected from its start.
+    ///
+    /// `range` is the selection, and `is_beyond` whether it goes on in another section. Returns
+    /// `None` if markdown can't say it.
+    pub fn change_indents(
+        &self,
+        blocks: &[usize],
+        range: &Range<usize>,
+        is_in: bool,
+        is_beyond: bool,
+    ) -> Option<IndentChange> {
+        let block = |index: &usize| self.blocks.get(*index);
+        let mut tables = blocks.iter().filter_map(block);
+        if tables.all(|block| table_in(&block.containers).is_some()) {
+            return None;
+        }
+        let first = blocks.first().and_then(block)?;
+        if first.kind == BlockKind::Blank {
+            return None;
+        }
+        let is_whole = blocks.len() > 1
+            || is_beyond
+            || range.start < first.source.start
+            || self.indent_at(range.start).is_some();
+        let indents = blocks.iter().filter_map(|index| self.indent(*index));
+        let edits: Edits = indents
+            .filter(|_| is_whole)
+            .flat_map(|indent| {
+                if is_in {
+                    vec![(indent.start..indent.start, INDENT.into())]
+                } else {
+                    self.take_indent(&indent)
+                }
+            })
+            .collect();
+        let place = |offset: usize| {
+            edits.iter().fold(offset, |place, (range, text)| {
+                if range.end <= offset {
+                    place + text.len() - range.len()
+                } else {
+                    place - offset.saturating_sub(range.start)
+                }
+            })
+        };
+        let (start, end) = (place(range.start), place(range.end));
+        let is_moved =
+            |index: &&usize| block(index).is_some_and(|block| block.containers.iter().any(is_item));
+        let items: Vec<usize> = blocks.iter().filter(is_moved).copied().collect();
+        if items.is_empty() {
+            return Some(IndentChange { edits, start, end });
+        }
+        let indented = (!edits.is_empty()).then(|| self.with_edits(&edits));
+        let section = indented.as_ref().unwrap_or(self);
+        if let Some(moved) = section.move_items(&items, is_in) {
+            return Some(IndentChange {
+                start: moved.place(start),
+                end: moved.place(end),
+                edits: if edits.is_empty() {
+                    moved.edits
+                } else {
+                    vec![smallest_edit(0, &self.text, &moved.after)]
+                },
+            });
+        }
+        let lists = section.lists_around(&items)?;
+        let (fenced, place) = section.with_fences(lists, true)?;
+        let moved = fenced.move_items(&items, is_in)?;
+        Some(IndentChange {
+            start: moved.place(place(start)),
+            end: moved.place(place(end)),
+            edits: vec![smallest_edit(0, &self.text, &moved.after)],
+        })
+    }
+
+    /// The blocks from the first of the lists that some items are in to the one below the last.
+    fn lists_around(&self, items: &[usize]) -> Option<Range<usize>> {
+        let arrangement = Arrangement::new(self, &[]);
+        let list = |index: &usize| arrangement.outermost_list(*index);
+        let end = self.next_shown(list(items.last()?).end) + 1;
+        Some(list(items.first()?).start..end.min(self.blocks.len()))
+    }
+
+    /// Takes one indent off a paragraph. Without it, the text after it could start another block, and
+    /// then it needs a backslash.
+    fn take_indent(&self, indent: &Range<usize>) -> Edits {
+        if indent.is_empty() {
+            return Vec::new();
+        }
+        let first = indent.end - INDENT.len()..indent.end;
+        let rest = self.text.get(first.end..).unwrap_or("");
+        if rest.starts_with(char::is_alphabetic) || indent.len() > INDENT.len() {
+            return vec![(first, String::new())];
+        }
+        self.replace(first, Typed::Nothing, ViewMode::Hidden, None)
+            .edits
+    }
+
+    /// The blank line above the first item in another one, if it's only there because that item has
+    /// no text yet. The other items around it have none between them.
+    pub fn held_line(&self, index: usize) -> Option<usize> {
+        let line = index.checked_sub(1)?;
+        let above = self.blocks.get(line.checked_sub(1)?)?;
+        let own = &self.blocks.get(index)?.containers;
+        let is_blank = |index: usize| {
+            let block = self.blocks.get(index);
+            block.is_some_and(|block| block.kind == BlockKind::Blank)
+        };
+        let is_first = own.starts_with(&above.containers)
+            && own.get(above.containers.len()).is_some_and(is_item)
+            && above.containers.last().is_some_and(is_item);
+        if !is_first
+            || !is_blank(line)
+            || !matches!(above.kind, BlockKind::Paragraph | BlockKind::Source)
+            || !self.is_empty_marker(index)
+        {
+            return None;
+        }
+        let depth = above.containers.len().checked_sub(1)?;
+        let list = Arrangement::new(self, &[]).list_around(index, depth);
+        let is_loose = list.clone().any(|other| {
+            let next = self
+                .blocks
+                .get(other + 1)
+                .filter(|_| list.contains(&(other + 1)));
+            let is_item = self.has_marker_at(other + 1) && !self.is_empty_marker(other + 1);
+            let is_rest =
+                other > index && next.is_some_and(|next| next.containers == above.containers);
+            is_blank(other) && next.is_some() && (is_item || is_rest)
+        });
+        (!is_loose).then_some(line)
+    }
+
+    /// Whether a place is in an empty item, and what's above and below that is in two items of one
+    /// list, which has no blank lines between its items. The empty item can be in a nested list.
+    pub fn is_empty_item_in_tight_list(&self, offset: usize) -> bool {
+        let index = self.block_at(offset);
+        let arrangement = Arrangement::new(self, &[]);
+        let shown_above = |index: usize| (0..index).rfind(|above| !arrangement.is_blank(*above));
+        let Some(above) = shown_above(index) else {
+            return false;
+        };
+        let containers = arrangement.containers(above);
+        let below = arrangement.containers(self.next_shown(index + 1));
+        let depth = shared_depth(containers, below);
+        let is_numbered = containers.get(depth).and_then(number_of).is_some();
+        let mut list = arrangement.stretch(above, |own| {
+            own.get(..depth) == containers.get(..depth)
+                && own
+                    .get(depth)
+                    .is_some_and(|own| is_item_of(own, is_numbered))
+        });
+        let is_between_items = |line: usize| {
+            let above = shown_above(line).map_or(&[][..], |above| arrangement.containers(above));
+            let below = arrangement.containers(line + 1);
+            shared_depth(above, below) == depth && are_in_one_list(above, below)
+        };
+        self.is_empty_marker(index)
+            && are_in_one_list(containers, below)
+            && !list.any(|line| arrangement.is_blank(line) && is_between_items(line))
+    }
+
+    /// The same deletion without the blank line that it leaves between two items of one list.
+    pub fn without_line_between_items(
+        &self,
+        deletion: Replacement,
+        is_before: bool,
+    ) -> Replacement {
+        let after = self.with_edits(&deletion.edits);
+        let arrangement = Arrangement::new(&after, &[]);
+        let own = after.block_at(deletion.cursor);
+        let is_between = |line: &usize| {
+            let beside = line.checked_sub(1).zip(Some(line + 1));
+            arrangement.is_blank(*line)
+                && beside.is_some_and(|(above, below)| {
+                    let (above, below) = (after.blocks.get(above), after.blocks.get(below));
+                    above.zip(below).is_some_and(|(above, below)| {
+                        are_in_one_list(&above.containers, &below.containers)
+                    })
+                })
+        };
+        let line = if is_before {
+            Some(own + 1)
+        } else {
+            own.checked_sub(1)
+        };
+        let gone = line.filter(is_between).and_then(|line| {
+            Some(after.blocks.get(line)?.source.start..after.blocks.get(line + 1)?.source.start)
+        });
+        let Some(gone) = gone else {
+            return deletion;
+        };
+        let is_above = gone.end <= deletion.cursor;
+        let cursor = deletion.cursor - if is_above { gone.len() } else { 0 };
+        let text = after.with_edits(&vec![(gone, String::new())]).text;
+        Replacement {
+            edits: vec![smallest_edit(0, &self.text, &text)],
+            cursor,
+            ..deletion
+        }
+    }
+
     /// The block format that a space typed at a place gives the paragraph there, because the only
-    /// thing before it is a symbol for that. Also returns how long the symbol is.
+    /// thing before it is a symbol for that. Also returns how long the symbol is, with the indents in
+    /// front of it.
     fn typed_symbol(&self, offset: usize) -> Option<(BlockFormat, usize)> {
         let index = self.block_at(offset);
         let block = self.blocks.get(index)?;
@@ -800,6 +1467,9 @@ impl Section {
         }
         let inline = self.inline(&(index..index + 1))?;
         let before = inline.atoms.get(..inline.index_at(offset))?;
+        let indents = before.iter().take_while(|atom| atom.shown == INDENT);
+        let indents = indents.count();
+        let before = before.get(indents..)?;
         let is_text = |atom: &Atom| !atom.is_code() && atom.link.is_none();
         if before.len() > 6 || !before.iter().all(is_text) {
             return None;
@@ -817,7 +1487,7 @@ impl Section {
             "######" => BlockFormat::Heading(6),
             _ => return None,
         };
-        Some((format, before.len()))
+        Some((format, indents + before.len()))
     }
 
     /// What a space typed at a place turns the symbol before it into, once it's there as text. Also
@@ -828,6 +1498,10 @@ impl Section {
         let (format, length) = self.typed_symbol(offset)?;
         let after = self.with_edits(&typed.edits);
         let index = after.paragraph_at(typed.cursor)?;
+        let indent = after.indent(index).filter(|_| format == BlockFormat::Quote);
+        let indent = indent
+            .and_then(|indent| after.text.get(indent))
+            .unwrap_or("");
         let start = |section: &Self, symbol: usize| {
             let change = section.change_blocks(&[index], format, true, Some(symbol))?;
             let cursor = change.place(section.blocks.get(index)?.source.start);
@@ -837,13 +1511,21 @@ impl Section {
         let rest = inline.atoms.get(length..)?;
         let is_space = |atom: &&Atom| atom.is_space() && !atom.is_break();
         let line_break = length + rest.iter().take_while(is_space).count();
-        if !inline.atoms.get(line_break).is_some_and(Atom::is_break) {
-            return start(&after, length + 1);
+        let (edits, cursor) = if inline.atoms.get(line_break).is_some_and(Atom::is_break) {
+            let without_symbol = after.with_empty_line(index, &inline, line_break)?;
+            let (edits, cursor) = start(&without_symbol, 0)?;
+            let text = without_symbol.with_edits(&edits).text;
+            (vec![smallest_edit(0, &after.text, &text)], cursor)
+        } else {
+            start(&after, length + 1)?
+        };
+        if indent.is_empty() {
+            return Some((edits, cursor));
         }
-        let without_symbol = after.with_empty_line(index, &inline, line_break)?;
-        let (edits, cursor) = start(&without_symbol, 0)?;
-        let text = without_symbol.with_edits(&edits).text;
-        Some((vec![smallest_edit(0, &after.text, &text)], cursor))
+        let started = after.with_edits(&edits);
+        let indented = started.with_edits(&vec![(cursor..cursor, indent.into())]);
+        let edits = vec![smallest_edit(0, &after.text, &indented.text)];
+        Some((edits, cursor + indent.len()))
     }
 
     /// The same draft with an empty line in place of the first line of a paragraph. Returns `None`

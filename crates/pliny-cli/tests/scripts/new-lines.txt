@@ -1519,7 +1519,7 @@ Tab on an empty line below a list doesn't put the text in the list
 > edit.type "⟨U+0009⟩two"
 - one
 
-&#9;two⟦⟧
+⟨U+2003⟩two⟦⟧
 ⟨script⟩
 Shift+Enter in a quote starts a line in the quote
 
@@ -4328,3 +4328,70 @@ Enter after an item typed in front of one with four spaces in faded mode
     - two
     - new
 ⟦⟧    - three
+⟨script⟩
+In faded mode, text in a new item above a nested list doesn't space out the list
+
+- one⟦⟧
+  - two
+> view.faded
+- one⟦⟧
+  - two
+> edit.new_line
+- one
+- ⟦⟧
+  - two
+> edit.type "x"
+- one
+- x⟦⟧
+  - two
+⟨script⟩
+In faded mode, text in a new item above a nested task list doesn't space out the list
+
+- one⟦⟧
+  - [ ] two
+> view.faded
+- one⟦⟧
+  - [ ] two
+> edit.new_line
+- one
+- ⟦⟧
+  - [ ] two
+> edit.type "x"
+- one
+- x⟦⟧
+  - [ ] two
+⟨script⟩
+In faded mode, text in a new item above a numbered list that starts at 1 doesn't space out the list
+
+1. one⟦⟧
+   1. two
+> view.faded
+1. one⟦⟧
+   1. two
+> edit.new_line
+1. one
+2. ⟦⟧
+   1. two
+> edit.type "x"
+1. one
+2. x⟦⟧
+   1. two
+⟨script⟩
+In faded mode, text in a new item above a numbered list that starts at 2 keeps that a list
+
+- one⟦⟧
+
+  2. two
+> view.faded
+- one⟦⟧
+
+  2. two
+> edit.new_line
+- one
+- ⟦⟧
+  2. two
+> edit.type "x"
+- one
+- x⟦⟧
+
+  2. two

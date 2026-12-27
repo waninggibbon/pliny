@@ -427,7 +427,9 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
         38..45 => RandomCommand::Run(Command::Delete),
         45..51 => RandomCommand::Run(Command::NewLine),
         51..54 => RandomCommand::Run(Command::LineBreak),
-        54..62 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
+        54..56 => RandomCommand::Run(Command::Indent),
+        56..58 => RandomCommand::Run(Command::Outdent),
+        58..62 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
         62..66 => {
             let heading = BlockFormat::Heading(rng.u8(1..=6));
             RandomCommand::Run(Command::Block(rng.choice([

@@ -9,18 +9,6 @@ a
 &#32;⟦⟧
 a
 ⟨script⟩
-A tab typed at the start of formatted text that starts a paragraph makes code of it, and its symbols show. The text should stay formatted.
-
-**⟦⟧a**
-> edit.type "⟨U+0009⟩"
-**⟨U+0009⟩⟦⟧a**
-⟨script⟩
-A tab typed after a backslash at the start of a paragraph shows another backslash. It should show only the tab.
-
-\⟦⟧*
-> edit.type "⟨U+0009⟩"
-\⟨U+0009⟩⟦⟧*
-⟨script⟩
 Deleting the text of a line that also closes some code takes that line's symbols, and the text below becomes code. The code should stay closed.
 
 ```
@@ -48,12 +36,6 @@ Undoing formatting that was just finished right before a link with only a space 
 - ⟦[⟧ ](a)
 > edit.type " — (*word* "
 -  — (*word*⟦⟧[ ](a)
-⟨script⟩
-Typing after a tab above a lone carriage return makes code of the line below too. That should stay a paragraph.
-
-⟨U+0009⟩⟦⟧⟨U+000D⟩👨⟨U+200D⟩👩⟨U+200D⟩👧
-> edit.type "> - ```⟨U+000A⟩"
-⟨U+0009⟩>⟦⟧⟨U+000D⟩👨⟨U+200D⟩👩⟨U+200D⟩👧
 ⟨script⟩
 Deleting up to the first item of a list in a quote moves what's in that item one level out. That should stay where it is.
 
@@ -340,3 +322,100 @@ Enter in faded mode, between a dash and a letter that start a line of an item's 
 
     ⟦⟧a
     - a
+⟨script⟩
+Shift+Tab on an item above one with more spaces after its marker does nothing, if that has a marker right below its text that counts as more of it. The item should move out.
+
+-
+  -⟦⟧
+  -  a
+    -
+> edit.outdent
+-
+  -⟦⟧
+  -  a
+    -
+⟨script⟩
+Shift+Tab does nothing there with the cursor before the marker's indentation either.
+
+-
+⟦⟧  -
+  -  a
+    -
+> edit.outdent
+-
+⟦⟧  -
+  -  a
+    -
+⟨script⟩
+Shift+Tab does nothing there with the cursor in the marker's indentation either.
+
+-
+ ⟦⟧ -
+  -  a
+    -
+> edit.outdent
+-
+ ⟦⟧ -
+  -  a
+    -
+⟨script⟩
+Shift+Tab does nothing there with the cursor right before the marker either.
+
+-
+  ⟦⟧-
+  -  a
+    -
+> edit.outdent
+-
+  ⟦⟧-
+  -  a
+    -
+⟨script⟩
+Deleting from above a list item to the empty first line of a quote in it takes the rest of the quote out of the list. That should stay where it is.
+
+⟦
+-
+⟧  >
+  >a
+> edit.backspace
+⟦⟧
+  >a
+⟨script⟩
+The same happens if the selection ends after the symbol of the quote's empty line.
+
+⟦
+-
+  >⟧
+  >a
+> edit.backspace
+⟦⟧
+  >a
+⟨script⟩
+Typing over a selection from above a list item to the empty first line of a quote in it takes the rest of the quote out of the list too.
+
+⟦
+-
+⟧  >
+  >a
+> edit.type "x"
+x⟦⟧
+
+  >a
+⟨script⟩
+Enter in faded mode on an empty item right above an empty line of a quote takes that line out. It should only start another item.
+
+-⟦⟧
+  >
+  a
+> view.faded
+-⟦⟧
+  >
+  a
+> test.select
+-⟦⟧
+  >
+  a
+> edit.new_line
+-
+-⟨U+0020⟩⟦⟧
+  a

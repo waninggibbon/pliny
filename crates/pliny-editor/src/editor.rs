@@ -149,6 +149,8 @@ pub fn bind_keys(cx: &mut App) {
         run("shift-enter", Command::LineBreak),
         run("backspace", Command::Backspace),
         run("delete", Command::Delete),
+        run("tab", Command::Indent),
+        run("shift-tab", Command::Outdent),
         run("cmd-z", Command::Undo),
         run("cmd-shift-z", Command::Redo),
         run("cmd-b", Command::Format(Format::Bold)),

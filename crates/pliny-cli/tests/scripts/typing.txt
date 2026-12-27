@@ -108,11 +108,11 @@ a
 
 ⟦⟧
 ⟨script⟩
-a tab at the start of a paragraph makes it code, as in other markdown editors
+a tab at the start of a paragraph indents it
 
 ⟦⟧one **two**
 > edit.type "⟨U+0009⟩"
-⟨U+0009⟩⟦⟧one **two**
+⟨U+2003⟩⟦⟧one **two**
 ⟨script⟩
 typing a table keeps the text as it was typed
 

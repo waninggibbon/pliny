@@ -39,7 +39,7 @@ impl<'a> Typed<'a> {
     }
 
     pub fn is_blank(self) -> bool {
-        self.text().chars().all(char::is_whitespace)
+        markdown::is_blank(self.text())
     }
 }
 
@@ -233,6 +233,10 @@ impl Section {
             Some(index)
         };
         let deletion = above.and_then(|above| self.delete_line_break(above, is_before, formats));
+        let deletion = deletion.map(|deletion| match self.line {
+            EmptyLine::OfItem => self.without_line_between_items(deletion, is_before),
+            _ => deletion,
+        });
         deletion.unwrap_or(Replacement {
             formats,
             ..plain(offset..offset, Typed::Nothing)
@@ -256,7 +260,7 @@ impl Section {
             return None;
         }
         let delete = |above: &Block, below: &Block| {
-            let range = above.source.end..below.source.start;
+            let range = self.with_indent_below(above.source.end..below.source.start);
             let deletion = self.replace_formatted(&range, Typed::Nothing, formats)?;
             Some(self.finished(&range, Typed::Nothing, ViewMode::Hidden, formats, deletion))
         };
@@ -317,7 +321,20 @@ impl Section {
         mode: ViewMode,
         formats: Option<Formats>,
     ) -> Replacement {
-        let replacement = self.find_replacement(range.clone(), typed, mode, formats);
+        let range = match mode {
+            ViewMode::Hidden => self.with_indent_below(range),
+            ViewMode::Faded => range,
+        };
+        let mut replacement = self.find_replacement(range.clone(), typed, mode, formats);
+        if mode == ViewMode::Faded {
+            replacement.edits.extend(self.joined_indent(&range, typed));
+            if let Some(held) = self.with_held_line(&range, typed, &replacement) {
+                replacement = held;
+            }
+        }
+        if let Some(without_line) = self.without_held_line(&range, typed, &replacement) {
+            replacement = without_line;
+        }
         self.finished(&range, typed, mode, formats, replacement)
     }
 
@@ -352,7 +369,10 @@ impl Section {
         if mode == ViewMode::Faded {
             let place = range.start;
             let mut replacement = self.replace_in_source(range, typed, formats);
-            if !typed.is_blank() && self.is_right_above_rest_of_item(place) {
+            if !typed.is_blank()
+                && self.is_right_above_rest_of_item(place)
+                && self.takes_in_next_line(place, &replacement)
+            {
                 self.end_paragraph(place, &mut replacement);
             }
             return replacement;
@@ -372,6 +392,106 @@ impl Section {
             edits: vec![smallest_edit(0, &self.text, &after.text)],
             ..replacement
         }
+    }
+
+    /// The same first edit in an empty list item without the blank line that it had above it only
+    /// until it had text.
+    fn without_held_line(
+        &self,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+        replacement: &Replacement,
+    ) -> Option<Replacement> {
+        if !matches!(typed, Typed::Text(text) if !markdown::is_blank(text))
+            || !range.is_empty()
+            || replacement.substitution.is_some()
+        {
+            return None;
+        }
+        let index = self.block_at(range.start);
+        let line = self.blocks.get(self.held_line(index)?)?.source.start;
+        let gone = line..self.blocks.get(index)?.source.start;
+        let after = self.with_edits(&replacement.edits);
+        let without_line = after.with_edits(&vec![(gone.clone(), String::new())]);
+        let cursor = replacement.cursor.checked_sub(gone.len())?;
+        let block =
+            |section: &Self, offset| section.blocks.get(section.block_at(offset)).map(shape);
+        let is_same = without_line.blocks.len() + 1 == after.blocks.len()
+            && block(&without_line, cursor) == block(&after, replacement.cursor);
+        let mut edits = vec![(gone.clone(), String::new())];
+        if replacement
+            .edits
+            .iter()
+            .all(|(range, _)| gone.end <= range.start)
+        {
+            edits.extend(replacement.edits.iter().cloned());
+        } else {
+            edits = vec![smallest_edit(0, &self.text, &without_line.text)];
+        }
+        is_same.then_some(Replacement {
+            edits,
+            cursor,
+            substitution: None,
+            formats: replacement.formats,
+        })
+    }
+
+    /// The same deletion with a blank line above a nested item that it leaves without text, if
+    /// markdown would read its marker as more of the text right above.
+    fn with_held_line(
+        &self,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+        replacement: &Replacement,
+    ) -> Option<Replacement> {
+        let index = self.block_at(range.start);
+        let above = self.blocks.get(index.checked_sub(1)?)?;
+        let block = self.blocks.get(index)?;
+        let is_nested = block.containers.starts_with(&above.containers)
+            && above.containers.last().is_some_and(is_item);
+        if !matches!(typed, Typed::Nothing)
+            || range.start < block.content.start
+            || !is_nested
+            || is_blank(above)
+            || !self.has_marker_at(index)
+            || self.is_empty_marker(index)
+        {
+            return None;
+        }
+        let keeps_item = |section: &Self, cursor: usize| {
+            let own = section.block_at(cursor);
+            let block_after = section.blocks.get(own);
+            section.is_empty_marker(own)
+                && block_after.is_some_and(|own| own.containers.len() == block.containers.len())
+        };
+        let start = block.source.start;
+        let line = [
+            &self.blank_line(&above.containers),
+            self.line_ending_beside(index),
+        ]
+        .concat();
+        let cursor = replacement.cursor + line.len();
+        let after = self.with_edits(&replacement.edits);
+        let held = after.with_edits(&vec![(start..start, line.clone())]);
+        let is_held = !keeps_item(&after, replacement.cursor) && keeps_item(&held, cursor);
+        is_held.then(|| Replacement {
+            edits: std::iter::once((start..start, line))
+                .chain(replacement.edits.iter().cloned())
+                .collect(),
+            cursor,
+            substitution: None,
+            formats: replacement.formats,
+        })
+    }
+
+    /// Whether an edit in an empty first line makes one block of that and the next line.
+    fn takes_in_next_line(&self, offset: usize, replacement: &Replacement) -> bool {
+        let after = self.with_edits(&replacement.edits);
+        let below = |section: &Self, index: usize| -> Vec<_> {
+            let blocks = section.blocks.iter().skip(index + 1);
+            blocks.map(shape).collect()
+        };
+        below(self, self.block_at(offset)) != below(&after, after.block_at(replacement.cursor))
     }
 
     /// Whether a place is in an empty list item with other text of that on the next line.
@@ -1096,7 +1216,7 @@ impl Section {
         })
     }
 
-    fn is_inside_symbol(&self, offset: usize) -> bool {
+    pub fn is_inside_symbol(&self, offset: usize) -> bool {
         self.span_at(offset).is_some_and(|span| {
             let is_shown = matches!(span.shown, Shown::Text | Shown::Replaced(_));
             !is_shown && span.source.start < offset
@@ -1333,7 +1453,7 @@ impl Section {
         let after = self.text_with(&edit.edits);
         let (before, rest) = after.split_at_checked(edit.cursor).unwrap_or_default();
         let line = rest.split(['\n', '\r']).next().unwrap_or_default();
-        if before.ends_with(char::is_alphanumeric) || !line.trim().is_empty() {
+        if before.ends_with(char::is_alphanumeric) || !markdown::is_blank(line) {
             return EmptyLine::Blank;
         }
         let after = Self::new(after);
@@ -1382,7 +1502,7 @@ impl Section {
     }
 
     /// The text right above and below a line that would be one paragraph with text on that line.
-    fn text_beside(&self, line: usize) -> (Option<&Block>, Option<&Block>) {
+    pub fn text_beside(&self, line: usize) -> (Option<&Block>, Option<&Block>) {
         let goes_on = |index: usize| {
             let block = self.blocks.get(index)?;
             let mut containers = block.containers.iter();
@@ -1644,9 +1764,8 @@ impl Section {
     /// or indentation below. Out of an empty line of a list or quote, its symbols can go.
     fn keeps_source(&self, offset: usize, edits: &Edits) -> bool {
         let text = |range: Range<usize>| self.text.get(range).unwrap_or("");
-        let is_blank = |text: &str| text.trim().is_empty();
         let block = self.blocks.get(self.block_at(offset));
-        let is_empty = block.is_some_and(|block| is_blank(text(block.content.clone())));
+        let is_empty = block.is_some_and(|block| markdown::is_blank(text(block.content.clone())));
         let is_symbol = |character: char| {
             character.is_whitespace()
                 || ">-*+.)[x]".contains(character)
@@ -1735,7 +1854,7 @@ impl Section {
         let next = line_end + markdown::line_break(&self.text, line_end);
         let next = self.blocks.get(self.block_at(next));
         let is_filled = next.is_some_and(|next| next.kind != BlockKind::Blank);
-        let needs_blank = line.trim().is_empty() && line_end < self.text.len() && is_filled;
+        let needs_blank = markdown::is_blank(line) && line_end < self.text.len() && is_filled;
         if needs_blank && !containers.last().is_some_and(is_item) {
             text.push_str(line_ending);
             text.push_str(&before.blank_line(containers));
@@ -2196,8 +2315,11 @@ impl Section {
         is_exact: bool,
     ) -> Option<(Attempt, Loss)> {
         let stretch = rewrite.wanted.formatted_stretch(&rewrite.plan.added);
-        let mut stretches = [stretch, rewrite.plan.changed_atoms()].into_iter();
-        stretches.find_map(|stretch| self.rewrite_stretch(rewrite, gaps, stretch, is_exact))
+        let count = if rewrite.plan.only_moves() { 1 } else { 2 };
+        let stretches = [stretch, rewrite.plan.changed_atoms()].into_iter();
+        stretches
+            .take(count)
+            .find_map(|stretch| self.rewrite_stretch(rewrite, gaps, stretch, is_exact))
     }
 
     /// The parser has the last word. Where it reads some of the writer's own characters as
@@ -3121,8 +3243,7 @@ fn can_escape(atom: &Atom) -> bool {
         && matches!(atom.text.as_bytes(), [character] if character.is_ascii_punctuation())
 }
 
-/// Some text as markdown that can't be a symbol or make a block. A tab still can, because typing one
-/// makes code.
+/// Some text as markdown that can't be a symbol or make a block, unless it starts with a tab.
 fn escaped(text: &str) -> String {
     let characters = text.chars().map(|character| match character {
         ' ' => "&#32;".into(),

@@ -340,6 +340,12 @@ pub(crate) fn skip_spaces(text: &str, offset: usize) -> usize {
     offset + (after.len() - after.trim_start_matches([' ', '\t']).len())
 }
 
+/// Whether markdown reads some text as nothing. Other spaces, such as an em space, are text.
+pub(crate) fn is_blank(text: &str) -> bool {
+    text.chars()
+        .all(|character| matches!(character, ' ' | '\t' | '\n' | '\r'))
+}
+
 fn byte(text: &str, offset: usize) -> Option<u8> {
     text.as_bytes().get(offset).copied()
 }
@@ -1151,7 +1157,7 @@ fn can_go_on(text: &str, container: &Container) -> bool {
         ContainerKind::Footnote { .. } => true,
         ContainerKind::Item { .. } => {
             let content = text.get(start..container.source.end).unwrap_or("");
-            !content.trim().is_empty()
+            !is_blank(content)
         }
         ContainerKind::Quote | ContainerKind::Table => false,
     }

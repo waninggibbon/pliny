@@ -1,0 +1,917 @@
+Tab at the start of a paragraph indents it, and Shift+Tab takes one indent off
+
+⟦⟧one
+> edit.indent
+⟨U+2003⟩⟦⟧one
+> edit.indent
+⟨U+2003⟩⟨U+2003⟩⟦⟧one
+> edit.outdent
+⟨U+2003⟩⟦⟧one
+> edit.outdent
+⟦⟧one
+> edit.outdent
+⟦⟧one
+> edit.undo
+⟨U+2003⟩⟦⟧one
+> edit.undo
+⟨U+2003⟩⟨U+2003⟩⟦⟧one
+> edit.undo
+⟨U+2003⟩⟦⟧one
+> edit.undo
+⟦⟧one
+⟨script⟩
+Tab in front of an indent and between two adds another
+
+⟦⟧⟨U+2003⟩⟨U+2003⟩one
+> edit.indent
+⟨U+2003⟩⟦⟧⟨U+2003⟩⟨U+2003⟩one
+> edit.indent
+⟨U+2003⟩⟨U+2003⟩⟦⟧⟨U+2003⟩⟨U+2003⟩one
+⟨script⟩
+Shift+Tab in front of an indent takes it off
+
+⟦⟧⟨U+2003⟩⟨U+2003⟩one
+> edit.outdent
+⟦⟧⟨U+2003⟩one
+> edit.outdent
+⟦⟧one
+⟨script⟩
+Tab and Shift+Tab at the start of a paragraph in faded mode
+
+⟦⟧one
+> view.faded
+⟦⟧one
+> edit.indent
+⟨U+2003⟩⟦⟧one
+> edit.outdent
+⟦⟧one
+> edit.outdent
+⟦⟧one
+⟨script⟩
+Tab on an empty draft starts an indented paragraph
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type "One"
+⟨U+2003⟩One⟦⟧
+> edit.undo
+⟨U+2003⟩⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+Tab right after Enter, and the paragraph after that isn't indented
+
+One.⟦⟧
+> edit.new_line
+One.
+
+⟦⟧
+> edit.indent
+One.
+
+⟨U+2003⟩⟦⟧
+> edit.type "Two."
+One.
+
+⟨U+2003⟩Two.⟦⟧
+> edit.new_line
+One.
+
+⟨U+2003⟩Two.
+
+⟦⟧
+> edit.type "Three."
+One.
+
+⟨U+2003⟩Two.
+
+Three.⟦⟧
+⟨script⟩
+Tab in front of a word in the middle of a paragraph does nothing
+
+one ⟦⟧two
+three
+> edit.indent
+one ⟦⟧two
+three
+> test.select
+one two
+⟦⟧three
+> edit.indent
+one two
+⟦⟧three
+> edit.outdent
+one two
+⟦⟧three
+> view.faded
+one two
+⟦⟧three
+> edit.indent
+one two
+⟦⟧three
+⟨script⟩
+Tab in a quote indents the paragraph in it
+
+> one
+>
+> ⟦⟧two
+> edit.indent
+> one
+>
+> ⟨U+2003⟩⟦⟧two
+> edit.outdent
+> one
+>
+> ⟦⟧two
+⟨script⟩
+Tab in front of bold keeps the indent outside its symbols
+
+**⟦⟧one** two
+> edit.indent
+⟨U+2003⟩**⟦⟧one** two
+> edit.outdent
+**⟦⟧one** two
+⟨script⟩
+Tab in front of a link
+
+[⟦⟧one](https://example.com) two
+> edit.indent
+⟨U+2003⟩[⟦⟧one](https://example.com) two
+> edit.backspace
+⟦⟧[one](https://example.com) two
+⟨script⟩
+Tab in front of a picture
+
+⟦⟧![a boat](boat.png)
+> edit.indent
+⟨U+2003⟩⟦⟧![a boat](boat.png)
+> edit.outdent
+⟦⟧![a boat](boat.png)
+⟨script⟩
+Tab in front of bold in faded mode
+
+⟦⟧**one**
+> view.faded
+⟦⟧**one**
+> edit.indent
+⟨U+2003⟩⟦⟧**one**
+⟨script⟩
+Backspace takes one indent off at a time, and then joins the paragraph to the one above
+
+one
+
+⟨U+2003⟩⟨U+2003⟩⟦⟧two
+> edit.backspace
+one
+
+⟨U+2003⟩⟦⟧two
+> edit.backspace
+one
+
+⟦⟧two
+> edit.backspace
+one⟦⟧two
+⟨script⟩
+Backspace in front of an indent takes it off
+
+one
+
+⟦⟧⟨U+2003⟩two
+> edit.backspace
+one
+
+⟦⟧two
+> edit.undo
+one
+
+⟦⟧⟨U+2003⟩two
+⟨script⟩
+Backspace takes an indent off in faded mode
+
+one
+
+⟦⟧⟨U+2003⟩two
+> view.faded
+one
+
+⟦⟧⟨U+2003⟩two
+> edit.backspace
+one
+
+⟦⟧two
+⟨script⟩
+Backspace after an indent with no text takes it off
+
+one
+
+⟨U+2003⟩⟦⟧
+> edit.backspace
+one
+
+⟦⟧
+⟨script⟩
+Tab on the only blank line between two paragraphs starts a paragraph of its own
+
+one
+⟦⟧
+two
+> edit.indent
+one
+
+⟨U+2003⟩⟦⟧
+
+two
+> edit.type "x"
+one
+
+⟨U+2003⟩x⟦⟧
+
+two
+> edit.undo
+one
+
+⟨U+2003⟩⟦⟧
+
+two
+> edit.undo
+one
+⟦⟧
+two
+⟨script⟩
+Tab on the only blank line between two paragraphs in faded mode
+
+one
+⟦⟧
+two
+> view.faded
+one
+⟦⟧
+two
+> edit.indent
+one
+
+⟨U+2003⟩⟦⟧
+
+two
+⟨script⟩
+Tab on the only blank line with Windows line endings
+
+one⟨cr⟩
+⟦⟧⟨cr⟩
+two
+> edit.indent
+one⟨cr⟩
+⟨cr⟩
+⟨U+2003⟩⟦⟧⟨cr⟩
+⟨cr⟩
+two
+⟨script⟩
+Tab right under a heading
+
+# One
+⟦⟧
+two
+> edit.indent
+# One
+
+⟨U+2003⟩⟦⟧
+
+two
+⟨script⟩
+Tab on an empty line below a list starts a paragraph below it
+
+- one
+⟦⟧
+> edit.indent
+- one
+
+⟨U+2003⟩⟦⟧
+> edit.type "two"
+- one
+
+⟨U+2003⟩two⟦⟧
+⟨script⟩
+A selection over several paragraphs indents each of them
+
+o⟦ne
+
+two
+
+⟨U+2003⟩th⟧ree
+> edit.indent
+⟨U+2003⟩o⟦ne
+
+⟨U+2003⟩two
+
+⟨U+2003⟩⟨U+2003⟩th⟧ree
+> edit.outdent
+o⟦ne
+
+two
+
+⟨U+2003⟩th⟧ree
+> edit.outdent
+o⟦ne
+
+two
+
+th⟧ree
+> edit.undo
+o⟦ne
+
+two
+
+⟨U+2003⟩th⟧ree
+⟨script⟩
+A selection from the start of a paragraph indents it and keeps the text
+
+⟦one⟧ two
+> edit.indent
+⟨U+2003⟩⟦one⟧ two
+> edit.outdent
+⟦one⟧ two
+⟨script⟩
+A selection from the blank line above a paragraph indents it
+
+one
+⟦
+two⟧
+> edit.indent
+one
+⟦
+⟨U+2003⟩two⟧
+⟨script⟩
+Tab over a selection in the middle of a paragraph does nothing
+
+one ⟦two⟧ three
+> edit.indent
+one ⟦two⟧ three
+> edit.outdent
+one ⟦two⟧ three
+> view.faded
+one ⟦two⟧ three
+> edit.indent
+one ⟦two⟧ three
+⟨script⟩
+In a mixed selection items move, paragraphs are indented and the rest stays
+
+# He⟦ading
+
+one
+
+- two
+- three
+
+1. four
+2. five
+
+```
+six
+```
+
+sev⟧en
+> edit.outdent
+# He⟦ading
+
+one
+
+- two
+- three
+
+1. four
+2. five
+
+```
+six
+```
+
+sev⟧en
+> test.select
+# He⟦ading
+
+one
+
+- two
+- three
+
+1. four
+2. five
+
+```
+six
+```
+
+sev⟧en
+> edit.indent
+# He⟦ading
+
+⟨U+2003⟩one
+
+- two
+- three
+
+1. four
+2. five
+
+```
+six
+```
+
+⟨U+2003⟩sev⟧en
+⟨script⟩
+A selection of some items and a paragraph moves the one and indents the other
+
+- one
+- t⟦wo
+
+thr⟧ee
+> edit.indent
+- one
+  - t⟦wo
+
+⟨U+2003⟩thr⟧ee
+> edit.outdent
+- one
+- t⟦wo
+
+thr⟧ee
+⟨script⟩
+A selection over two sections indents the paragraphs in both
+
+o⟦ne
+⟨section⟩
+two
+
+thr⟧ee
+> edit.indent
+⟨U+2003⟩o⟦ne
+⟨section⟩
+⟨U+2003⟩two
+
+⟨U+2003⟩thr⟧ee
+> edit.undo
+o⟦ne
+⟨section⟩
+two
+
+thr⟧ee
+⟨script⟩
+Enter between an indent and its text moves both down
+
+⟨U+2003⟩⟦⟧one
+> edit.new_line
+
+
+⟨U+2003⟩⟦⟧one
+⟨script⟩
+Enter in the middle of an indented paragraph doesn't indent the rest
+
+⟨U+2003⟩one⟦⟧ two
+> edit.new_line
+⟨U+2003⟩one
+
+⟦⟧ two
+⟨script⟩
+Backspace joins a paragraph to an indented one, which keeps its indent
+
+⟨U+2003⟩one
+
+⟦⟧two
+> edit.backspace
+⟨U+2003⟩one⟦⟧two
+⟨script⟩
+Delete at the end of a paragraph takes the indent of the next one along
+
+one⟦⟧
+
+⟨U+2003⟩⟨U+2003⟩two
+> edit.delete
+one⟦⟧two
+> edit.undo
+one⟦⟧
+
+⟨U+2003⟩⟨U+2003⟩two
+⟨script⟩
+Deleting a selection up to an indent takes that along
+
+on⟦e
+
+⟧⟨U+2003⟩two
+> edit.backspace
+on⟦⟧two
+⟨script⟩
+Typing over a selection up to an indent takes that along
+
+on⟦e
+
+⟧⟨U+2003⟩two
+> edit.type "x"
+onx⟦⟧two
+⟨script⟩
+Delete in faded mode takes the indent off once the text is right below other text
+
+one⟦⟧
+
+⟨U+2003⟩two
+> view.faded
+one⟦⟧
+
+⟨U+2003⟩two
+> edit.delete
+one⟦⟧
+two
+> edit.delete
+one⟦⟧two
+⟨script⟩
+An indented paragraph that becomes a heading loses its indent
+
+⟨U+2003⟩on⟦⟧e
+> block.heading_2
+## on⟦⟧e
+⟨script⟩
+An indented paragraph that becomes an item loses its indent
+
+⟨U+2003⟩on⟦⟧e
+> block.bulleted_list
+- on⟦⟧e
+⟨script⟩
+Bold on a selection with the indent leaves the indent out
+
+⟦⟨U+2003⟩one⟧ two
+> format.bold
+⟦⟨U+2003⟩**one⟧** two
+⟨script⟩
+A tab typed at the start of a paragraph or on a blank line does the same as Tab
+
+one
+⟦⟧
+**two**
+> edit.type "⟨U+0009⟩"
+one
+
+⟨U+2003⟩⟦⟧
+
+**two**
+> test.select
+one
+
+⟨U+2003⟩
+
+**⟦⟧two**
+> edit.type "⟨U+0009⟩"
+one
+
+⟨U+2003⟩
+
+⟨U+2003⟩**⟦⟧two**
+⟨script⟩
+A tab typed in the middle of a paragraph is a tab
+
+one⟦⟧ two
+> edit.type "⟨U+0009⟩"
+one⟨U+0009⟩⟦⟧ two
+⟨script⟩
+A tab typed at the start of a paragraph in faded mode is a tab
+
+⟦⟧one
+> view.faded
+⟦⟧one
+> edit.type "⟨U+0009⟩"
+⟨U+0009⟩⟦⟧one
+⟨script⟩
+The fourth space at the start of a paragraph makes an indent of the four
+
+⟦⟧one
+> edit.type " "
+ ⟦⟧one
+> edit.type " "
+  ⟦⟧one
+> edit.type " "
+   ⟦⟧one
+> edit.type " "
+⟨U+2003⟩⟦⟧one
+⟨script⟩
+Eight spaces on an empty draft make two indents
+
+⟦⟧
+> edit.type "        One"
+⟨U+2003⟩⟨U+2003⟩One⟦⟧
+⟨script⟩
+Spaces at the start of a paragraph in faded mode stay as typed
+
+⟦⟧one
+> view.faded
+⟦⟧one
+> edit.type "    "
+    ⟦⟧one
+⟨script⟩
+Tab in code types a tab, also over a selection, and Shift+Tab does nothing
+
+```
+o⟦n⟧e
+```
+> edit.indent
+```
+o⟨U+0009⟩⟦⟧e
+```
+> edit.outdent
+```
+o⟨U+0009⟩⟦⟧e
+```
+> edit.undo
+```
+o⟦n⟧e
+```
+⟨script⟩
+Tab in code in faded mode
+
+```
+⟦⟧one
+```
+> view.faded
+```
+⟦⟧one
+```
+> edit.indent
+```
+⟨U+0009⟩⟦⟧one
+```
+⟨script⟩
+Tab in frontmatter types a tab
+
+---
+title:⟦⟧ One
+---
+> edit.indent
+---
+title:⟨U+0009⟩⟦⟧ One
+---
+> edit.outdent
+---
+title:⟨U+0009⟩⟦⟧ One
+---
+⟨script⟩
+Tab in raw HTML types a tab
+
+<div>
+on⟦⟧e
+</div>
+> edit.indent
+<div>
+on⟨U+0009⟩⟦⟧e
+</div>
+> edit.outdent
+<div>
+on⟨U+0009⟩⟦⟧e
+</div>
+⟨script⟩
+Tab in front of raw HTML does nothing, because a tab there makes code
+
+⟦⟧<div>
+one
+</div>
+> edit.indent
+⟦⟧<div>
+one
+</div>
+⟨script⟩
+Tab in a heading does nothing
+
+## ⟦⟧One
+> edit.indent
+## ⟦⟧One
+> edit.outdent
+## ⟦⟧One
+> view.faded
+## ⟦⟧One
+> edit.indent
+## ⟦⟧One
+⟨script⟩
+Tab in a table does nothing
+
+| a | b |
+| - | - |
+| ⟦⟧c | d |
+> edit.indent
+| a | b |
+| - | - |
+| ⟦⟧c | d |
+> edit.outdent
+| a | b |
+| - | - |
+| ⟦⟧c | d |
+⟨script⟩
+Tab in code that's marked by indentation types a tab, and the code stays
+
+one
+
+    two⟦⟧
+> edit.indent
+one
+
+```
+two⟨U+0009⟩⟦⟧
+```
+⟨script⟩
+Code that's marked by indentation stays as it is after an edit beside it
+
+one⟦⟧
+
+    two
+
+⟨U+0009⟩three
+> edit.type "x"
+onex⟦⟧
+
+    two
+
+⟨U+0009⟩three
+⟨script⟩
+Shift+Tab leaves text that looks like a list a paragraph
+
+⟨U+2003⟩⟦⟧- one
+> edit.outdent
+\⟦⟧- one
+⟨script⟩
+In faded mode, Backspace after the symbols that start bold text takes one of them and leaves the indent
+
+⟨U+2003⟩**⟦⟧bold** two
+> view.faded
+⟨U+2003⟩**⟦⟧bold** two
+> edit.backspace
+⟨U+2003⟩*⟦⟧bold** two
+⟨script⟩
+In faded mode, Backspace after the symbols that start struck text takes one of them and leaves the indent
+
+⟨U+2003⟩~~⟦⟧bold~~ two
+> view.faded
+⟨U+2003⟩~~⟦⟧bold~~ two
+> edit.backspace
+⟨U+2003⟩~⟦⟧bold~~ two
+⟨script⟩
+In faded mode, Backspace after the bracket of a link takes that and leaves the indent
+
+⟨U+2003⟩[⟦⟧one](a.md) two
+> view.faded
+⟨U+2003⟩[⟦⟧one](a.md) two
+> edit.backspace
+⟨U+2003⟩⟦⟧one](a.md) two
+⟨script⟩
+In faded mode, Enter between the symbols of bold text after an indent only adds a line ending
+
+⟨U+2003⟩*⟦⟧*bold** two
+> view.faded
+⟨U+2003⟩*⟦⟧*bold** two
+> edit.new_line
+⟨U+2003⟩*
+⟦⟧*bold** two
+⟨script⟩
+Typing - and a space after an indent starts a bulleted list
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type "-"
+⟨U+2003⟩-⟦⟧
+> edit.type " "
+- ⟦⟧
+> edit.undo
+⟨U+2003⟩- ⟦⟧
+⟨script⟩
+Typing 1. and a space after an indent starts a numbered list
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type "1."
+⟨U+2003⟩1.⟦⟧
+> edit.type " "
+1. ⟦⟧
+> edit.undo
+⟨U+2003⟩1. ⟦⟧
+⟨script⟩
+Typing # and a space after an indent starts a heading
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type "#"
+⟨U+2003⟩#⟦⟧
+> edit.type " "
+# ⟦⟧
+> edit.undo
+⟨U+2003⟩# ⟦⟧
+⟨script⟩
+Typing > and a space after an indent starts a quote, which keeps the indent
+
+⟦⟧
+> edit.indent
+⟨U+2003⟩⟦⟧
+> edit.type ">"
+⟨U+2003⟩>⟦⟧
+> edit.type " "
+> ⟨U+2003⟩⟦⟧
+> edit.undo
+⟨U+2003⟩> ⟦⟧
+⟨script⟩
+Typing a list's symbol between an indent and its text starts a list
+
+one
+
+⟨U+2003⟩⟦⟧two
+three
+> edit.type "-"
+one
+
+⟨U+2003⟩-⟦⟧two
+three
+> edit.type " "
+one
+
+- ⟦⟧two
+  three
+⟨script⟩
+In faded mode, a list's symbol typed after an indent stays text
+
+⟨U+2003⟩⟦⟧
+> view.faded
+⟨U+2003⟩⟦⟧
+> edit.type "- "
+⟨U+2003⟩- ⟦⟧
+⟨script⟩
+A post with indented paragraphs, typed from an empty draft
+
+⟦⟧
+> edit.type "# The ferry"
+# The ferry⟦⟧
+> edit.new_line
+# The ferry
+
+⟦⟧
+> edit.type "It left at noon."
+# The ferry
+
+It left at noon.⟦⟧
+> edit.new_line
+# The ferry
+
+It left at noon.
+
+⟦⟧
+> edit.indent
+# The ferry
+
+It left at noon.
+
+⟨U+2003⟩⟦⟧
+> edit.type "Nobody waved."
+# The ferry
+
+It left at noon.
+
+⟨U+2003⟩Nobody waved.⟦⟧
+> edit.new_line
+# The ferry
+
+It left at noon.
+
+⟨U+2003⟩Nobody waved.
+
+⟦⟧
+> edit.indent
+# The ferry
+
+It left at noon.
+
+⟨U+2003⟩Nobody waved.
+
+⟨U+2003⟩⟦⟧
+> edit.type "Two gulls did."
+# The ferry
+
+It left at noon.
+
+⟨U+2003⟩Nobody waved.
+
+⟨U+2003⟩Two gulls did.⟦⟧
+> edit.new_line
+# The ferry
+
+It left at noon.
+
+⟨U+2003⟩Nobody waved.
+
+⟨U+2003⟩Two gulls did.
+
+⟦⟧
+> edit.type "The end."
+# The ferry
+
+It left at noon.
+
+⟨U+2003⟩Nobody waved.
+
+⟨U+2003⟩Two gulls did.
+
+The end.⟦⟧

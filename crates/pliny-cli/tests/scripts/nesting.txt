@@ -1,0 +1,1160 @@
+Tab moves an item into the one above it, and Shift+Tab takes it out again
+
+- one
+- two⟦⟧
+> edit.indent
+- one
+  - two⟦⟧
+> edit.outdent
+- one
+- two⟦⟧
+> edit.undo
+- one
+  - two⟦⟧
+> edit.undo
+- one
+- two⟦⟧
+> edit.redo
+- one
+  - two⟦⟧
+⟨script⟩
+Tab right after Enter nests the empty item, and the text goes right below the item above
+
+- a⟦⟧
+> edit.new_line
+- a
+- ⟦⟧
+> edit.indent
+- a
+
+  - ⟦⟧
+> edit.type "b"
+- a
+  - b⟦⟧
+> edit.new_line
+- a
+  - b
+  - ⟦⟧
+> edit.outdent
+- a
+  - b
+- ⟦⟧
+> edit.type "c"
+- a
+  - b
+- c⟦⟧
+⟨script⟩
+Tab right after Enter in faded mode
+
+- a⟦⟧
+> view.faded
+- a⟦⟧
+> edit.new_line
+- a
+- ⟦⟧
+> edit.indent
+- a
+
+  - ⟦⟧
+> edit.type "b"
+- a
+  - b⟦⟧
+> edit.new_line
+- a
+  - b
+  - ⟦⟧
+> edit.outdent
+- a
+  - b
+- ⟦⟧
+> edit.type "c"
+- a
+  - b
+- c⟦⟧
+⟨script⟩
+Tab right after Enter in a numbered list
+
+1. a⟦⟧
+> edit.new_line
+1. a
+2. ⟦⟧
+> edit.indent
+1. a
+
+   1. ⟦⟧
+> edit.type "b"
+1. a
+   1. b⟦⟧
+> edit.new_line
+1. a
+   1. b
+   2. ⟦⟧
+> edit.outdent
+1. a
+   1. b
+2. ⟦⟧
+> edit.type "c"
+1. a
+   1. b
+2. c⟦⟧
+⟨script⟩
+Tab right after Enter in a task list
+
+- [x] a⟦⟧
+> edit.new_line
+- [x] a
+- [ ] ⟦⟧
+> edit.indent
+- [x] a
+  - [ ] ⟦⟧
+> edit.type "b"
+- [x] a
+  - [ ] b⟦⟧
+> edit.new_line
+- [x] a
+  - [ ] b
+  - [ ] ⟦⟧
+> edit.outdent
+- [x] a
+  - [ ] b
+- [ ] ⟦⟧
+⟨script⟩
+Tab right after Enter with Windows line endings
+
+- a⟦⟧⟨cr⟩
+- z
+> edit.new_line
+- a⟨cr⟩
+- ⟦⟧⟨cr⟩
+- z
+> edit.indent
+- a⟨cr⟩
+⟨cr⟩
+  - ⟦⟧⟨cr⟩
+- z
+> edit.type "b"
+- a⟨cr⟩
+  - b⟦⟧⟨cr⟩
+- z
+> edit.outdent
+- a⟨cr⟩
+- b⟦⟧⟨cr⟩
+- z
+⟨script⟩
+Shift+Tab on an empty nested item gives back the item from before Tab
+
+- a
+- ⟦⟧
+> edit.indent
+- a
+
+  - ⟦⟧
+> edit.outdent
+- a
+- ⟦⟧
+> edit.undo
+- a
+
+  - ⟦⟧
+> edit.undo
+- a
+- ⟦⟧
+⟨script⟩
+Enter on an empty nested item takes it out too, without leaving a blank line
+
+1. a
+
+   1. ⟦⟧
+2. c
+> edit.new_line
+1. a
+2. ⟦⟧
+2. c
+⟨script⟩
+The blank line above an empty nested item stays in a list with blank lines between its items
+
+- a
+
+- b
+
+- ⟦⟧
+> edit.indent
+- a
+
+- b
+
+  - ⟦⟧
+> edit.type "c"
+- a
+
+- b
+
+  - c⟦⟧
+⟨script⟩
+Tab on the first item at its level does nothing
+
+- one⟦⟧
+  - two
+- three
+> edit.indent
+- one⟦⟧
+  - two
+- three
+⟨script⟩
+Tab on the first item of a nested list does nothing
+
+1. one
+   1. two⟦⟧
+> edit.indent
+1. one
+   1. two⟦⟧
+> view.faded
+1. one
+   1. two⟦⟧
+> edit.indent
+1. one
+   1. two⟦⟧
+⟨script⟩
+Shift+Tab on an item that isn't nested does nothing
+
+- one
+- two⟦⟧
+> edit.outdent
+- one
+- two⟦⟧
+> view.faded
+- one
+- two⟦⟧
+> edit.outdent
+- one
+- two⟦⟧
+⟨script⟩
+Tab takes along everything in the item
+
+- one
+- two⟦⟧
+
+  more
+  - three
+    - four
+- five
+> edit.indent
+- one
+  - two⟦⟧
+
+    more
+    - three
+      - four
+- five
+> edit.outdent
+- one
+- two⟦⟧
+
+  more
+  - three
+    - four
+- five
+⟨script⟩
+Tab with the cursor in the second paragraph of an item moves the item
+
+- one
+- two
+
+  mo⟦⟧re
+> edit.indent
+- one
+  - two
+
+    mo⟦⟧re
+⟨script⟩
+Tab puts an item at the end of the list in the item above
+
+- one
+  - two
+- three⟦⟧
+> edit.indent
+- one
+  - two
+  - three⟦⟧
+> edit.indent
+- one
+  - two
+    - three⟦⟧
+⟨script⟩
+Shift+Tab takes the items below at its old level into the item
+
+- one
+  - two
+  - three⟦⟧
+  - four
+    - five
+- six
+> edit.outdent
+- one
+  - two
+- three⟦⟧
+  - four
+    - five
+- six
+⟨script⟩
+Shift+Tab on an item with a list in it puts the items below after that list
+
+- one
+  - two⟦⟧
+    - three
+  - four
+> edit.outdent
+- one
+- two⟦⟧
+  - three
+  - four
+⟨script⟩
+Shift+Tab on the first item of a numbered list, which starts at 1 again below it
+
+1. one
+   1. two⟦⟧
+   2. three
+   3. four
+2. five
+> edit.outdent
+1. one
+2. two⟦⟧
+   1. three
+   3. four
+2. five
+⟨script⟩
+Tab gives an item the marker of the list that it joins
+
+- one
+  1. two
+- three⟦⟧
+> edit.indent
+- one
+  1. two
+  2. three⟦⟧
+> edit.outdent
+- one
+  1. two
+- three⟦⟧
+⟨script⟩
+Tab gives a numbered item the bullet of the list that it joins
+
+1. one
+   * two
+2. three⟦⟧
+> edit.indent
+1. one
+   * two
+   * three⟦⟧
+> edit.outdent
+1. one
+   * two
+2. three⟦⟧
+⟨script⟩
+A numbered item that starts a nested list starts it at 1
+
+1. one
+2. two
+3. three⟦⟧
+> edit.indent
+1. one
+2. two
+   1. three⟦⟧
+> view.faded
+1. one
+2. two
+   1. three⟦⟧
+> edit.outdent
+1. one
+2. two
+3. three⟦⟧
+⟨script⟩
+A nested list whose first item goes out still starts at 1
+
+- one
+  1. two⟦⟧
+  2. three
+  3. four
+> edit.outdent
+- one
+- two⟦⟧
+  1. three
+  3. four
+⟨script⟩
+A task keeps its check box, and a plain item doesn't get one
+
+- [x] one
+- [x] two⟦⟧
+- three
+> edit.indent
+- [x] one
+  - [x] two⟦⟧
+- three
+> test.select
+- [x] one
+  - [x] two
+- three⟦⟧
+> edit.indent
+- [x] one
+  - [x] two
+  - three⟦⟧
+> edit.outdent
+- [x] one
+  - [x] two
+- three⟦⟧
+⟨script⟩
+A task in a numbered list keeps its check box
+
+1. one
+   - two
+2. [ ] three⟦⟧
+> edit.indent
+1. one
+   - two
+   - [ ] three⟦⟧
+⟨script⟩
+A selection moves every item it touches
+
+- one
+- t⟦wo
+- three
+- fo⟧ur
+- five
+> edit.indent
+- one
+  - t⟦wo
+  - three
+  - fo⟧ur
+- five
+> edit.outdent
+- one
+- t⟦wo
+- three
+- fo⟧ur
+- five
+> edit.undo
+- one
+  - t⟦wo
+  - three
+  - fo⟧ur
+- five
+⟨script⟩
+A selected item goes along once with the one it's in
+
+1. one
+2. t⟦wo
+   1. three
+      - four
+3. fi⟧ve
+> edit.indent
+1. one
+   1. t⟦wo
+      1. three
+         - four
+   2. fi⟧ve
+> view.faded
+1. one
+   1. t⟦wo
+      1. three
+         - four
+   2. fi⟧ve
+> edit.outdent
+1. one
+2. t⟦wo
+   1. three
+      - four
+3. fi⟧ve
+⟨script⟩
+Nothing in the list moves if the topmost selected item can't
+
+- o⟦ne
+- two
+- th⟧ree
+> edit.indent
+- o⟦ne
+- two
+- th⟧ree
+⟨script⟩
+A selection from a nested item to one further out moves both
+
+- one
+  - two
+  - th⟦ree
+- fo⟧ur
+> edit.indent
+- one
+  - two
+    - th⟦ree
+  - fo⟧ur
+⟨script⟩
+Tab moves only the list that can move
+
+- o⟦ne
+- two
+
+Text.
+
+1. three
+2. fo⟧ur
+> edit.outdent
+- o⟦ne
+- two
+
+Text.
+
+1. three
+2. fo⟧ur
+⟨script⟩
+Tab in a list with blank lines between its items keeps those
+
+- one
+
+- two⟦⟧
+
+- three
+> edit.indent
+- one
+
+  - two⟦⟧
+
+- three
+> edit.outdent
+- one
+
+- two⟦⟧
+
+- three
+⟨script⟩
+Tab moves a picture, a quote and code in an item along
+
+1. one
+2. two⟦⟧
+
+   ![a boat](boat.png)
+
+   > three
+   > four
+
+   ```
+   five
+     six
+   ```
+3. seven
+> edit.indent
+1. one
+   1. two⟦⟧
+
+      ![a boat](boat.png)
+
+      > three
+      > four
+
+      ```
+      five
+        six
+      ```
+3. seven
+> edit.outdent
+1. one
+2. two⟦⟧
+
+   ![a boat](boat.png)
+
+   > three
+   > four
+
+   ```
+   five
+     six
+   ```
+3. seven
+⟨script⟩
+Tab in code in an item types a tab
+
+- one
+- two
+
+  ```
+  a⟦⟧b
+  ```
+> edit.indent
+- one
+- two
+
+  ```
+  a⟨U+0009⟩⟦⟧b
+  ```
+> edit.outdent
+- one
+- two
+
+  ```
+  a⟨U+0009⟩⟦⟧b
+  ```
+⟨script⟩
+Tab with Windows line endings
+
+- one⟨cr⟩
+- two⟦⟧⟨cr⟩
+⟨cr⟩
+  more⟨cr⟩
+- three
+> edit.indent
+- one⟨cr⟩
+  - two⟦⟧⟨cr⟩
+⟨cr⟩
+    more⟨cr⟩
+- three
+> edit.outdent
+- one⟨cr⟩
+- two⟦⟧⟨cr⟩
+⟨cr⟩
+  more⟨cr⟩
+- three
+⟨script⟩
+Tab in a list indented by four spaces
+
+- one
+    - two
+- three⟦⟧
+> edit.indent
+- one
+    - two
+    - three⟦⟧
+> edit.outdent
+- one
+    - two
+- three⟦⟧
+⟨script⟩
+Shift+Tab in a list indented by four spaces
+
+1. one
+    1. two
+        1. three⟦⟧
+        2. four
+> edit.outdent
+1. one
+    1. two
+    2. three⟦⟧
+        1. four
+⟨script⟩
+Tab in a list indented by a tab
+
+- one
+⟨U+0009⟩- two
+- three⟦⟧
+> edit.indent
+- one
+⟨U+0009⟩- two
+⟨U+0009⟩- three⟦⟧
+> edit.outdent
+- one
+⟨U+0009⟩- two
+- three⟦⟧
+⟨script⟩
+Shift+Tab in a list indented by tabs keeps what's in the item in line with the items below
+
+- one
+⟨U+0009⟩- two⟦⟧
+⟨U+0009⟩⟨U+0009⟩- three
+⟨U+0009⟩- four
+> edit.outdent
+- one
+- two⟦⟧
+⟨U+0009⟩- three
+⟨U+0009⟩- four
+⟨script⟩
+Tab keeps a list below that isn't indented enough for the item outside it
+
+* one
+2. two⟦⟧
+  * three
+> edit.indent
+* one
+  1. two⟦⟧
+* three
+⟨script⟩
+Tab moves an underlined heading in an item along
+
+- one
+- two⟦⟧
+  ===
+> edit.indent
+- one
+  - two⟦⟧
+    ===
+⟨script⟩
+Tab and Shift+Tab in a list in a quote stay in the quote
+
+> - one
+> - two⟦⟧
+> edit.indent
+> - one
+>   - two⟦⟧
+> edit.outdent
+> - one
+> - two⟦⟧
+> edit.outdent
+> - one
+> - two⟦⟧
+⟨script⟩
+Tab right after Enter in a list in a quote
+
+> - one⟦⟧
+> edit.new_line
+> - one
+> - ⟦⟧
+> edit.indent
+> - one
+>
+>   - ⟦⟧
+> edit.type "two"
+> - one
+>   - two⟦⟧
+⟨script⟩
+Tab in an item with formatted text keeps it
+
+- one
+- **two⟦⟧** [three](https://example.com)
+> edit.indent
+- one
+  - **two⟦⟧** [three](https://example.com)
+> edit.type "x"
+- one
+  - **twox⟦⟧** [three](https://example.com)
+⟨script⟩
+Tab on a blank line at the end of an item doesn't move the item
+
+- one
+- two
+
+  ⟦⟧
+> edit.indent
+- one
+- two
+
+  ⟨U+2003⟩⟦⟧
+⟨script⟩
+Shift+Tab moves a quote of two paragraphs further down along, in a list indented by two spaces
+
+- Trip
+  - Day one⟦⟧
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+  - Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+  - Museum
+
+    > Closed on Mondays.
+    >
+    > Free on Sundays.
+  - Day two
+- Home
+⟨script⟩
+Shift+Tab moves a quote of two paragraphs further down along, in a list indented by three spaces
+
+- Trip
+   - Day one⟦⟧
+      - Museum
+
+         > Closed on Mondays.
+         >
+         > Free on Sundays.
+   - Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+   - Museum
+
+     > Closed on Mondays.
+     >
+     > Free on Sundays.
+   - Day two
+- Home
+⟨script⟩
+Shift+Tab moves a quote of two paragraphs further down along, in a list indented by four spaces
+
+- Trip
+    - Day one⟦⟧
+        - Museum
+
+            > Closed on Mondays.
+            >
+            > Free on Sundays.
+    - Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+    - Day two
+- Home
+⟨script⟩
+Shift+Tab moves a quote of two paragraphs further down along, in a list indented by a tab
+
+- Trip
+⟨U+0009⟩- Day one⟦⟧
+⟨U+0009⟩⟨U+0009⟩- Museum
+
+⟨U+0009⟩⟨U+0009⟩⟨U+0009⟩> Closed on Mondays.
+⟨U+0009⟩⟨U+0009⟩⟨U+0009⟩>
+⟨U+0009⟩⟨U+0009⟩⟨U+0009⟩> Free on Sundays.
+⟨U+0009⟩- Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+⟨U+0009⟩- Museum
+
+⟨U+0009⟩  > Closed on Mondays.
+⟨U+0009⟩  >
+⟨U+0009⟩  > Free on Sundays.
+⟨U+0009⟩- Day two
+- Home
+⟨script⟩
+Shift+Tab in faded mode moves a quote of two paragraphs further down along
+
+- Trip
+    - Day one⟦⟧
+        - Museum
+
+            > Closed on Mondays.
+            >
+            > Free on Sundays.
+    - Day two
+- Home
+> view.faded
+- Trip
+    - Day one⟦⟧
+        - Museum
+
+            > Closed on Mondays.
+            >
+            > Free on Sundays.
+    - Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+    - Day two
+- Home
+⟨script⟩
+Shift+Tab over two items moves a quote of two paragraphs in the first along
+
+- Trip
+    - Day ⟦one
+        - Museum
+
+            > Closed on Mondays.
+            >
+            > Free on Sundays.
+    - Day two⟧
+- Home
+> edit.outdent
+- Trip
+- Day ⟦one
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+- Day two⟧
+- Home
+⟨script⟩
+Tab moves a quote of two paragraphs further down along
+
+- Trip
+- Day one⟦⟧
+    - Museum
+
+        > Closed on Mondays.
+        >
+        > Free on Sundays.
+- Day two
+- Home
+> edit.indent
+- Trip
+  - Day one⟦⟧
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+- Day two
+- Home
+⟨script⟩
+Shift+Tab moves a quote in a quote further down along
+
+- one
+    - two⟦⟧
+        - three
+
+            > four
+            >
+            > > five
+            > >
+            > > six
+> edit.outdent
+- one
+- two⟦⟧
+    - three
+
+      > four
+      >
+      > > five
+      > >
+      > > six
+⟨script⟩
+In faded mode, deleting the text of a nested item right below text keeps the item
+
+- a⟦⟧
+> view.faded
+- a⟦⟧
+> edit.new_line
+- a
+- ⟦⟧
+> edit.indent
+- a
+
+  - ⟦⟧
+> edit.type "b"
+- a
+  - b⟦⟧
+> edit.backspace
+- a
+
+  - ⟦⟧
+> edit.type "c"
+- a
+  - c⟦⟧
+> edit.backspace
+- a
+
+  - ⟦⟧
+> edit.outdent
+- a
+- ⟦⟧
+⟨script⟩
+In faded mode, Delete and a deleted selection keep a nested item right below text too
+
+> - a
+>   - ⟦⟧b
+> view.faded
+> - a
+>   - ⟦⟧b
+> edit.delete
+> - a
+>
+>   - ⟦⟧
+> edit.undo
+> - a
+>   - ⟦⟧b
+> test.select
+> - a
+>   - ⟦b⟧
+> edit.delete
+> - a
+>
+>   - ⟦⟧
+⟨script⟩
+Shift+Enter on an empty nested item takes it out without leaving a blank line, as Enter does
+
+- a⟦⟧
+- c
+> edit.new_line
+- a
+- ⟦⟧
+- c
+> edit.indent
+- a
+
+  - ⟦⟧
+- c
+> edit.line_break
+- a
+- ⟦⟧
+- c
+> edit.type "b"
+- a
+- b⟦⟧
+- c
+⟨script⟩
+Enter on an empty nested item with a list in it adds another item, and doesn't take it out
+
+- a
+
+  - ⟦⟧
+    - b
+> edit.new_line
+- a
+
+  -⟨U+0020⟩
+  - ⟦⟧
+    - b
+⟨script⟩
+Enter in faded mode takes the empty first item out of a nested numbered list, which starts at 1 again
+
+1. one
+
+   1. ⟦⟧
+   2. two
+> view.faded
+1. one
+
+   1. ⟦⟧
+   2. two
+> edit.new_line
+1. one
+2. ⟦⟧
+   1. two
+⟨script⟩
+Shift+Tab keeps a symbol that's text because of its indentation as text
+
+- one
+  - two⟦⟧
+    > three
+        > four
+> edit.outdent
+- one
+- two⟦⟧
+  > three
+  > \> four
+⟨script⟩
+A post with nested lists, typed from an empty draft
+
+⟦⟧
+> edit.type "# Packing for a week at sea"
+# Packing for a week at sea⟦⟧
+> edit.new_line
+# Packing for a week at sea
+
+⟦⟧
+> edit.type "Bring less than you think."
+# Packing for a week at sea
+
+Bring less than you think.⟦⟧
+> edit.new_line
+# Packing for a week at sea
+
+Bring less than you think.
+
+⟦⟧
+> edit.type "- Clothes"
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes⟦⟧
+> edit.new_line
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+- ⟦⟧
+> edit.indent
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+
+  - ⟦⟧
+> edit.type "Two warm layers"
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers⟦⟧
+> edit.new_line
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers
+  - ⟦⟧
+> edit.type "Socks"
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers
+  - Socks⟦⟧
+> edit.new_line
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers
+  - Socks
+  - ⟦⟧
+> edit.outdent
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers
+  - Socks
+- ⟦⟧
+> edit.type "Food"
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers
+  - Socks
+- Food⟦⟧
+> edit.new_line
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers
+  - Socks
+- Food
+- ⟦⟧
+> edit.new_line
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers
+  - Socks
+- Food
+
+⟦⟧
+> edit.type "Then sail."
+# Packing for a week at sea
+
+Bring less than you think.
+
+- Clothes
+  - Two warm layers
+  - Socks
+- Food
+
+Then sail.⟦⟧
