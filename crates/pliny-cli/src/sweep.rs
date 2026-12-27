@@ -26,7 +26,8 @@ const LETTER: &str = "x";
 pub enum Extent {
     All,
     /// One edit at every place, one edit over every selection that starts or ends at the start or
-    /// end of a block, and nothing after either.
+    /// end of a block, and nothing after either. In faded mode, also a letter and Enter in front of
+    /// every line.
     Part,
 }
 
@@ -536,7 +537,14 @@ impl Sweep<'_> {
         } else {
             Vec::new()
         };
-        for first in edits().into_iter().chain(symbols) {
+        let is_line_start = draft.texts.get(job.place.section).is_some_and(|text| {
+            let above = text.get(..job.place.offset).unwrap_or("");
+            above.is_empty() || above.ends_with(['\n', '\r'])
+        });
+        // With two edits at every place, this is one of them.
+        let is_new = self.extent == Extent::Part && job.mode == ViewMode::Faded && is_line_start;
+        let in_front = is_new.then(|| vec![Command::Type(LETTER.into()), Command::NewLine]);
+        for first in edits().into_iter().chain(symbols).chain(in_front) {
             let mut once = walk.clone();
             let result = once.run_all(&first).and_then(|()| once.go_back_and_forth());
             if !found.keep(job.draft, &start, result) || self.extent == Extent::Part {

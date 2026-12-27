@@ -191,3 +191,17 @@ Enter in faded mode in a link that starts with a line break, where the text is a
 aaa]
 
 [aaa]:a
+⟨script⟩
+A letter typed in faded mode in a table's headings, if that line of a quote has no `>` and the one below does, makes a table of the lines. They should stay a paragraph.
+
+>|
+|⟦⟧
+>|-
+> view.faded
+>|
+|⟦⟧
+>|-
+> edit.type "x"
+>|
+|x⟦⟧
+>|-

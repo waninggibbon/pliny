@@ -343,7 +343,7 @@ A script starts with a title and a blank line. Another command can follow the te
 - After each of the first six, the cursor moves to every other place in the same block and the ones right above and below, and each of the six runs there.
 - Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete, each kind of formatting and each of the block commands above. Backwards, a letter, bold and a bulleted list.
 
-After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
+After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. In faded mode it also types a letter and then Enter in front of every line. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
 
 `pliny-cli scripts` runs a file or folder of scripts. `pliny-cli random --seed 1 --count 100000` runs more random edits than the check does. `--text` picks the kind of draft: `hard` mixes symbols and unusual characters in any order, and `prose` and `japanese` are ordinary sentences with some formatting, images, lists, tables, code, quotes, footnotes and now and then raw HTML. Those two use the different markers and indentation that other apps write. What's selected in them can run backwards, and in hidden mode it starts and ends where a click could put the cursor, which includes places inside code and tables.
 
@@ -375,6 +375,7 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 - Enter in a list item doesn't always start another one if the item's text goes on with a raw HTML tag on a line of its own. In faded mode, that tag can end up outside the item.
 - Enter in a paragraph or list item only adds a line ending if the text has inline code or a link that starts with a line break. In faded mode, Enter at the start of such a link at the top of a draft adds one line above it instead of two.
 - In faded mode, Enter in a list item with extra spaces after its marker takes in code below that's indented less than the item's text.
+- In faded mode, a letter typed in a table's headings can make a table of lines in a quote if only the line below has a `>`.
 - Deleting what's between two pieces of code that are marked only by indentation can indent the lower one further.
 - A tab typed at the start of a formatted paragraph shows the symbols of the formatting.
 - Editing the line that closes a code block can open the block again when that line has spaces before its symbols.
