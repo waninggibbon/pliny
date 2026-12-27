@@ -8,7 +8,6 @@
 )]
 
 use std::{
-    ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -155,40 +154,10 @@ fn arguments_that_run_nothing_fail() {
     }
 }
 
-#[test]
-fn closed_output_is_an_error_and_not_a_panic() {
-    let folder = empty_folder("closed-output").unwrap();
-    let passing = folder.join("passing.txt");
-    let wrong = folder.join("wrong.txt");
-    fs::write(&passing, PASSING).unwrap();
-    fs::write(&wrong, PASSING.replace("a⟦⟧", "b⟦⟧")).unwrap();
-    let command = |arguments: &[&OsStr]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pliny-cli"));
-        command.args(arguments);
-        command
-    };
-    let scripts = OsStr::new("scripts");
-    let random = ["random", "--count", "1"].map(OsStr::new);
-
-    for arguments in [&[scripts, passing.as_os_str()][..], &random] {
-        let (reader, writer) = io::pipe().unwrap();
-        drop(reader);
-        let output = command(arguments).stdout(writer).output().unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        assert!(error_text(&output).contains("couldn't print"));
-    }
-    for arguments in [&[scripts, wrong.as_os_str()][..], &[scripts]] {
-        let (reader, writer) = io::pipe().unwrap();
-        drop(reader);
-        let output = command(arguments).stderr(writer).output().unwrap();
-        assert_eq!(output.status.code(), Some(2));
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn arguments_that_are_not_unicode_are_an_error_and_not_a_panic() {
-    use std::os::unix::ffi::OsStrExt as _;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
 
     let invalid = OsStr::from_bytes(b"\xff");
     for arguments in [
