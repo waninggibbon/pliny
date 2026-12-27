@@ -894,12 +894,17 @@ impl Section {
             let line_break = self.line_ending_beside(index);
             text = [line_break, &self.line_prefix(range.start), &text].concat();
         }
-        if matches!(typed, Typed::Text(_))
-            && let Some((line_end, indentation)) = self.missing_indentation(range.start)
-        {
+        let rest = self.text.get(range.end..).filter(|_| !range.is_empty());
+        let after = if text.is_empty() {
+            rest
+        } else {
+            Some(text.as_str())
+        };
+        let starts_with_space = after.is_some_and(|after| after.starts_with([' ', '\t']));
+        if let Some((line_end, indentation)) = self.missing_indentation(&range, typed) {
             range = line_end..range.end.max(line_end);
             text = [indentation, text].concat();
-        } else if text.starts_with([' ', '\t']) && self.is_after_quote_marker(range.start) {
+        } else if starts_with_space && self.is_after_quote_marker(range.start) {
             // The first space after the marker is part of it.
             text = [" ", &text].concat();
         }
@@ -969,22 +974,41 @@ impl Section {
         span.is_some_and(|span| span.shown == Shown::Symbol)
     }
 
-    /// Where an empty line of code ends, and what it needs there before any text, if it doesn't have
-    /// the indentation that the list item around it needs.
-    fn missing_indentation(&self, offset: usize) -> Option<(usize, String)> {
-        let block = self.blocks.get(self.block_at(offset))?;
-        let line_end = markdown::line_end(&self.text, offset);
+    /// Where an empty line of code ends, and what it needs there before what's typed or before the
+    /// rest of the line that a range ends in, if it doesn't have the symbols and indentation that the
+    /// code around it needs. The rest of a line keeps those of that line.
+    fn missing_indentation(
+        &self,
+        range: &Range<usize>,
+        typed: Typed<'_>,
+    ) -> Option<(usize, String)> {
+        let block = self.blocks.get(self.block_at(range.start))?;
+        let line_end = markdown::line_end(&self.text, range.start);
         let line = self
             .text
-            .get(markdown::line_start(&self.text, offset)..line_end)?;
-        if !matches!(block.kind, BlockKind::Code { .. })
-            || !markdown::is_indented(&block.containers)
-        {
+            .get(markdown::line_start(&self.text, range.start)..line_end)?;
+        let is_empty = self.line_prefix(line_end).len() == line.len();
+        if !matches!(block.kind, BlockKind::Code { .. }) || !is_empty {
             return None;
         }
-        let lead = self.line_prefix(markdown::line_end(&self.text, block.source.start));
-        let missing = lead.strip_prefix(line).filter(|rest| !rest.is_empty())?;
-        Some((line_end, missing.into()))
+        let end = range.end.max(line_end);
+        let rest_end = markdown::line_end(&self.text, end);
+        let has_rest = end < rest_end;
+        if !has_rest && !matches!(typed, Typed::Text(_)) {
+            return None;
+        }
+        let first = self.line_prefix(markdown::line_end(&self.text, block.source.start));
+        let rest = has_rest.then(|| self.line_prefix(rest_end));
+        let lead = rest.as_ref().unwrap_or(&first);
+        let missing = lead.strip_prefix(line).map(String::from);
+        let width = |text: &str| {
+            let quotes = text.rfind('>').map_or(0, |mark| mark + 1);
+            markdown::column(text, text.len()) - markdown::column(text, quotes)
+        };
+        // One line can have tabs where another has spaces. What the first line has is enough.
+        let missing =
+            missing.unwrap_or_else(|| " ".repeat(width(&first).saturating_sub(width(line))));
+        (!missing.is_empty()).then_some((line_end, missing))
     }
 
     /// What a new line in the same quotes and list items starts with.
@@ -1002,13 +1026,20 @@ impl Section {
             self.span_at(place)
                 .is_some_and(|span| span.shown == Shown::Symbol)
         };
+        let label = block.and_then(|block| block.containers.last());
+        let label = label.filter(|container| {
+            matches!(container.kind, ContainerKind::Footnote { .. })
+                && start <= container.source.start
+        });
+        // Below a footnote's label, the parser wants four spaces, whatever the label.
+        let width = label.map_or(usize::MAX, |label| label.source.start - start + 4);
         let prefix = lead
             .char_indices()
             .take_while(|(index, character)| {
                 is_symbol(start + index) && !matches!(character, '`' | '~')
             })
             .map(|(_, character)| if is_prefix(character) { character } else { ' ' });
-        let prefix: String = prefix.collect();
+        let prefix: String = prefix.take(width).collect();
         if block.is_some_and(is_source) {
             return prefix;
         }

@@ -9,28 +9,6 @@ a
 &#32;⟦⟧
 a
 ⟨script⟩
-Backspace or Delete at a blank line in code in a list item takes the lines below it out of the item. They should stay in the code.
-
--
-  ```
-
-  ⟦⟧*a*
-> edit.backspace
--
-  ```
-⟦⟧*a*
-⟨script⟩
-Backspace or Delete at a blank line in code in a list item takes the lines below it out of the item. They should stay in the code.
-
--
-  ```
-⟦⟧
-  *a*
-> edit.delete
--
-  ```
-⟦⟧*a*
-⟨script⟩
 A tab typed at the start of formatted text that starts a paragraph makes code of it, and its symbols show. The text should stay formatted.
 
 **⟦⟧a**
@@ -97,3 +75,32 @@ one
 ⟨U+0009⟩
 `⟨U+0009⟩ax⟦⟧`
 ⟨U+0009⟩
+⟨script⟩
+Deleting what's between two pieces of code that are marked only by indentation, up to the blank line above the lower one, puts them in one and indents the lower one further. That should keep its indentation.
+
+    a⟦
+- a
+⟧
+      a
+> edit.backspace
+```
+a⟦⟧
+      a
+⟨script⟩
+In code whose lines are indented less than its symbols, Enter before a space takes out that space, and so does deleting what's before it at the start of a line. It should stay.
+
+ ```
+a⟦⟧ b
+> edit.new_line
+ ```
+a
+⟦⟧ b
+⟨script⟩
+In code in a quote without a space after its `>`, Enter before a space takes out that space. It should stay.
+
+>```
+>a⟦⟧ b
+> edit.new_line
+>```
+>a
+>⟦⟧ b

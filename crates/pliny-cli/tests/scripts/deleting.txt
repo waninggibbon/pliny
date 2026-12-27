@@ -1790,3 +1790,868 @@ Backspace and Delete in the text of an item, a heading and a quote
 - two
 
 > three
+⟨script⟩
+Backspace below a blank line without indentation in the code of a numbered step
+
+1. Install it:
+   ```
+   npm install
+
+   ⟦⟧npm run build
+   ```
+2. Open the page
+> edit.backspace
+1. Install it:
+   ```
+   npm install
+   ⟦⟧npm run build
+   ```
+2. Open the page
+> edit.undo
+1. Install it:
+   ```
+   npm install
+
+   ⟦⟧npm run build
+   ```
+2. Open the page
+⟨script⟩
+Delete on a blank line without indentation in the code of a numbered step
+
+1. Install it:
+   ```
+   npm install
+⟦⟧
+   npm run build
+   ```
+2. Open the page
+> edit.delete
+1. Install it:
+   ```
+   npm install
+   ⟦⟧npm run build
+   ```
+2. Open the page
+> edit.undo
+1. Install it:
+   ```
+   npm install
+⟦⟧
+   npm run build
+   ```
+2. Open the page
+⟨script⟩
+Backspace on a blank line without indentation in the code of a list item
+
+- Install it:
+  ```
+  npm install
+⟦⟧
+  npm run build
+  ```
+> edit.backspace
+- Install it:
+  ```
+  npm install⟦⟧
+  npm run build
+  ```
+⟨script⟩
+Backspace below a blank line in code in a list item keeps the indentation of the line
+
+- Add the function:
+
+  ```python
+  def add(x, y):
+
+  ⟦⟧    return x + y
+
+  print(add(1, 2))
+  ```
+> edit.backspace
+- Add the function:
+
+  ```python
+  def add(x, y):
+  ⟦⟧    return x + y
+
+  print(add(1, 2))
+  ```
+> edit.undo
+- Add the function:
+
+  ```python
+  def add(x, y):
+
+  ⟦⟧    return x + y
+
+  print(add(1, 2))
+  ```
+⟨script⟩
+Delete on a blank line in code in a numbered step keeps the indentation of the line below
+
+1. Add the job:
+
+   ```yaml
+   jobs:
+⟦⟧
+     build:
+       steps: 3
+   ```
+> edit.delete
+1. Add the job:
+
+   ```yaml
+   jobs:
+   ⟦⟧  build:
+       steps: 3
+   ```
+⟨script⟩
+Blank lines in code in a list item go one at a time with Backspace
+
+- Install it:
+  ```
+  npm install
+
+
+
+  ⟦⟧  npm run build
+  ```
+> edit.backspace
+- Install it:
+  ```
+  npm install
+
+
+  ⟦⟧  npm run build
+  ```
+> edit.backspace
+- Install it:
+  ```
+  npm install
+
+  ⟦⟧  npm run build
+  ```
+> edit.backspace
+- Install it:
+  ```
+  npm install
+  ⟦⟧  npm run build
+  ```
+> edit.undo
+- Install it:
+  ```
+  npm install
+
+
+
+  ⟦⟧  npm run build
+  ```
+⟨script⟩
+Blank lines in code in a list item go one at a time with Delete
+
+- Install it:
+  ```
+  npm install
+⟦⟧
+
+
+    npm run build
+  ```
+> edit.delete
+- Install it:
+  ```
+  npm install
+⟦⟧
+
+    npm run build
+  ```
+> edit.delete
+- Install it:
+  ```
+  npm install
+⟦⟧
+    npm run build
+  ```
+> edit.delete
+- Install it:
+  ```
+  npm install
+  ⟦⟧  npm run build
+  ```
+⟨script⟩
+Taking out the blank first line of the code in a nested item
+
+- Set it up
+  - Install it:
+    ```
+
+    ⟦⟧npm install
+    ```
+  - Open the page
+> edit.backspace
+- Set it up
+  - Install it:
+    ```
+    ⟦⟧npm install
+    ```
+  - Open the page
+⟨script⟩
+Taking out the blank first line of code that starts a list item
+
+- ```
+⟦⟧
+    npm install
+  ```
+- Open the page
+> edit.delete
+- ```
+  ⟦⟧  npm install
+  ```
+- Open the page
+⟨script⟩
+Taking out the blank last line of the code in a list item
+
+- Install it:
+  ```
+  npm install
+⟦⟧
+  ```
+- Open the page
+> edit.backspace
+- Install it:
+  ```
+  npm install⟦⟧
+  ```
+- Open the page
+⟨script⟩
+Taking out a blank line above the last line of the code in a footnote
+
+One[^1]
+
+[^1]: Run this:
+
+    ~~~
+    npm install
+
+    ⟦⟧  npm run build
+    ~~~
+> edit.backspace
+One[^1]
+
+[^1]: Run this:
+
+    ~~~
+    npm install
+    ⟦⟧  npm run build
+    ~~~
+> edit.undo
+One[^1]
+
+[^1]: Run this:
+
+    ~~~
+    npm install
+
+    ⟦⟧  npm run build
+    ~~~
+⟨script⟩
+Taking out a blank line in code in a list item that's indented with tabs
+
+1. Add the function:
+
+⟨U+0009⟩~~~
+⟨U+0009⟩def add(x, y):
+⟦⟧
+⟨U+0009⟩⟨U+0009⟩return x + y
+⟨U+0009⟩~~~
+> edit.delete
+1. Add the function:
+
+⟨U+0009⟩~~~
+⟨U+0009⟩def add(x, y):
+⟨U+0009⟩⟦⟧⟨U+0009⟩return x + y
+⟨U+0009⟩~~~
+> edit.undo
+1. Add the function:
+
+⟨U+0009⟩~~~
+⟨U+0009⟩def add(x, y):
+⟦⟧
+⟨U+0009⟩⟨U+0009⟩return x + y
+⟨U+0009⟩~~~
+⟨script⟩
+Taking out a blank line in code in a list item from Windows
+
+1. Install it:⟨cr⟩
+   ```⟨cr⟩
+   npm install⟨cr⟩
+⟨cr⟩
+   ⟦⟧  npm run build⟨cr⟩
+   ```⟨cr⟩
+2. Open the page
+> edit.backspace
+1. Install it:⟨cr⟩
+   ```⟨cr⟩
+   npm install⟨cr⟩
+   ⟦⟧  npm run build⟨cr⟩
+   ```⟨cr⟩
+2. Open the page
+> edit.undo
+1. Install it:⟨cr⟩
+   ```⟨cr⟩
+   npm install⟨cr⟩
+⟨cr⟩
+   ⟦⟧  npm run build⟨cr⟩
+   ```⟨cr⟩
+2. Open the page
+⟨script⟩
+Taking out a blank line in code in a quote in a list item
+
+- Install it:
+
+  > ```
+  > npm install
+  >
+  > ⟦⟧  npm run build
+  > ```
+> edit.backspace
+- Install it:
+
+  > ```
+  > npm install
+  > ⟦⟧  npm run build
+  > ```
+⟨script⟩
+Taking out a blank line in code in a list item in a quote
+
+> - Install it:
+>   ```
+>   npm install
+>⟦⟧
+>     npm run build
+>   ```
+> edit.delete
+> - Install it:
+>   ```
+>   npm install
+>   ⟦⟧  npm run build
+>   ```
+⟨script⟩
+Deleting from a blank line to the start of a line further down in code in a list item
+
+- Install it:
+  ```
+  npm install
+⟦
+
+  npm test
+  ⟧  npm run build
+  ```
+- Open the page
+> edit.backspace
+- Install it:
+  ```
+  npm install
+  ⟦⟧  npm run build
+  ```
+- Open the page
+⟨script⟩
+Deleting from a blank line to the middle of a line further down in code in a list item
+
+1. Install it:
+   ```
+   npm install
+⟦
+
+     npm ⟧run build
+   ```
+> edit.delete
+1. Install it:
+   ```
+   npm install
+   ⟦⟧run build
+   ```
+> edit.undo
+1. Install it:
+   ```
+   npm install
+⟦
+
+     npm ⟧run build
+   ```
+⟨script⟩
+Deleting from a blank line to the end of a line further down in code in a list item
+
+- Install it:
+  ```
+  npm install
+⟦
+  npm test⟧
+
+    npm run build
+  ```
+> edit.backspace
+- Install it:
+  ```
+  npm install
+⟦⟧
+
+    npm run build
+  ```
+⟨script⟩
+Typing over a selection from a blank line to the start of a line in code in a list item
+
+- Install it:
+  ```
+  npm install
+⟦
+  ⟧  npm run build
+  ```
+> edit.type "x"
+- Install it:
+  ```
+  npm install
+  x⟦⟧  npm run build
+  ```
+> edit.undo
+- Install it:
+  ```
+  npm install
+⟦
+  ⟧  npm run build
+  ```
+⟨script⟩
+Typing over a selection from a blank line to the end of a line in code in a footnote
+
+One[^1]
+
+[^1]: Run this:
+
+    ```
+    npm install
+⟦
+    npm run build⟧
+    ```
+> edit.type "x"
+One[^1]
+
+[^1]: Run this:
+
+    ```
+    npm install
+    x⟦⟧
+    ```
+⟨script⟩
+Enter over a selection from a blank line to the start of a line in code in a list item
+
+- Install it:
+  ```
+  npm install
+⟦
+  ⟧  npm run build
+  ```
+- Open the page
+> edit.new_line
+- Install it:
+  ```
+  npm install
+ ⟨U+0020⟩
+  ⟦⟧  npm run build
+  ```
+- Open the page
+> edit.undo
+- Install it:
+  ```
+  npm install
+⟦
+  ⟧  npm run build
+  ```
+- Open the page
+⟨script⟩
+Enter over a selection from a blank line to the middle of a line in code in a numbered step
+
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+⟦
+⟨U+0009⟩npm ⟧run build
+⟨U+0009⟩```
+> edit.new_line
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+⟨U+0009⟩
+⟨U+0009⟩⟦⟧run build
+⟨U+0009⟩```
+⟨script⟩
+Enter over a selection from a blank line to the end of a line in code in a list item
+
+- Install it:⟨cr⟩
+  ```⟨cr⟩
+  npm install⟨cr⟩
+⟦⟨cr⟩
+  npm test⟧⟨cr⟩
+  npm run build⟨cr⟩
+  ```
+> edit.new_line
+- Install it:⟨cr⟩
+  ```⟨cr⟩
+  npm install⟨cr⟩
+⟨cr⟩
+⟦⟧⟨cr⟩
+  npm run build⟨cr⟩
+  ```
+⟨script⟩
+Taking out a blank line in code in a list item in faded mode leaves the indentation as it is
+
+- Install it:
+  ```
+  npm install
+⟦⟧
+    npm run build
+  ```
+> view.faded
+- Install it:
+  ```
+  npm install
+⟦⟧
+    npm run build
+  ```
+> edit.delete
+- Install it:
+  ```
+  npm install
+⟦⟧    npm run build
+  ```
+⟨script⟩
+Shift+Enter over a selection from a blank line in code in a list item
+
+- Install it:
+  ```
+  npm install
+⟦
+  npm ⟧run build
+  ```
+> edit.line_break
+- Install it:
+  ```
+  npm install
+ ⟨U+0020⟩
+  ⟦⟧run build
+  ```
+⟨script⟩
+Taking out a blank line in code that starts on the line of a footnote's label
+
+One[^1]
+
+[^1]: ```
+    npm install
+⟦⟧
+      npm run build
+    ```
+> edit.delete
+One[^1]
+
+[^1]: ```
+    npm install
+    ⟦⟧  npm run build
+    ```
+⟨script⟩
+Taking out a blank line in code in a list item keeps a tab that the line below starts with
+
+- Add the job:
+
+  ```
+  build:
+
+⟨U+0009⟩⟦⟧run: npm test
+  ```
+> edit.backspace
+- Add the job:
+
+  ```
+  build:
+⟨U+0009⟩⟦⟧run: npm test
+  ```
+⟨script⟩
+Deleting from a blank line to the middle of the next in code in a list item that isn't closed
+
+- Install it:
+  ```
+  npm install
+⟦
+  npm ⟧run build
+> edit.backspace
+- Install it:
+  ```
+  npm install
+  ⟦⟧run build
+⟨script⟩
+Typing on a blank line in code that starts on the line of a footnote's label
+
+One[^note]
+
+[^note]: ```
+    npm install
+⟦⟧
+    npm run build
+    ```
+> edit.type "x"
+One[^note]
+
+[^note]: ```
+    npm install
+    x⟦⟧
+    npm run build
+    ```
+⟨script⟩
+Enter in code without text that starts on the line of a footnote's label
+
+One[^1]
+
+[^1]: ```⟦⟧
+> edit.new_line
+One[^1]
+
+[^1]: ```
+    ⟦⟧
+> edit.type "x"
+One[^1]
+
+[^1]: ```
+    x⟦⟧
+⟨script⟩
+Backspace in code in a quote, below a blank line with only a `>`
+
+> ```
+> def add(x, y):
+>
+> ⟦⟧    return x + y
+> ```
+> edit.backspace
+> ```
+> def add(x, y):
+> ⟦⟧    return x + y
+> ```
+> edit.undo
+> ```
+> def add(x, y):
+>
+> ⟦⟧    return x + y
+> ```
+⟨script⟩
+Backspace before the `>` of a line of code in a quote, below a blank line
+
+>```
+>
+⟦⟧>  a
+> edit.backspace
+>```
+> ⟦⟧ a
+⟨script⟩
+Deleting the `>` that a line of code in a quote starts with keeps the space after it
+
+>```
+⟦⟧>> a
+> edit.delete
+>```
+> ⟦⟧ a
+⟨script⟩
+Backspace below a blank line in code whose symbols are indented
+
+ ```
+
+⟦⟧  a
+> edit.backspace
+ ```
+ ⟦⟧ a
+⟨script⟩
+Delete on a blank line in code whose symbols are indented
+
+ ```
+⟦⟧
+  a
+> edit.delete
+ ```
+ ⟦⟧ a
+⟨script⟩
+A space typed on a blank line in code whose symbols are indented
+
+ ```
+⟦⟧
+
+> edit.type " "
+ ```
+ ⟨U+0020⟩⟦⟧
+
+⟨script⟩
+Taking the bullet off an item with code in it, then a blank line out of the code
+
+- ⟦⟧Add the function:
+  ```
+  def add(x, y):
+
+      return x + y
+  ```
+> edit.backspace
+⟦⟧Add the function:
+  ```
+  def add(x, y):
+
+      return x + y
+  ```
+> test.select
+Add the function:
+  ```
+  def add(x, y):
+
+  ⟦⟧    return x + y
+  ```
+> edit.backspace
+Add the function:
+  ```
+  def add(x, y):
+  ⟦⟧    return x + y
+  ```
+⟨script⟩
+Taking out a blank line of two spaces in code in a numbered step that's indented with tabs
+
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+ ⟨U+0020⟩
+⟨U+0009⟩⟦⟧npm run build
+⟨U+0009⟩```
+2. Open the page
+> edit.backspace
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+    ⟦⟧npm run build
+⟨U+0009⟩```
+2. Open the page
+> edit.undo
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+ ⟨U+0020⟩
+⟨U+0009⟩⟦⟧npm run build
+⟨U+0009⟩```
+2. Open the page
+⟨script⟩
+Typing on a blank line of two spaces in code in a numbered step that's indented with tabs
+
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+ ⟨U+0020⟩⟦⟧
+⟨U+0009⟩npm run build
+⟨U+0009⟩```
+> edit.type "x"
+1. Install it:
+
+⟨U+0009⟩```
+⟨U+0009⟩npm install
+    x⟦⟧
+⟨U+0009⟩npm run build
+⟨U+0009⟩```
+⟨script⟩
+Typing in a line of code with a `>` in a numbered step
+
+1. Add the link:
+
+   ```html
+   <a href="b.md">b⟦⟧</a>
+   <p>
+   ```
+> edit.type "x"
+1. Add the link:
+
+   ```html
+   <a href="b.md">bx⟦⟧</a>
+   <p>
+   ```
+⟨script⟩
+Typing in a line of code with a `>` that's indented less than the symbols of the code
+
+  ```
+<p>o⟦⟧ne</p>
+  ```
+> edit.type "x"
+  ```
+<p>ox⟦⟧ne</p>
+  ```
+⟨script⟩
+Delete on a blank line of spaces above a line of code with a tab in a list item
+
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩⟦⟧
+⟨U+0009⟩go build
+  ```
+> edit.delete
+- Build:
+  ```make
+  all:
+  ⟦⟧go build
+  ```
+> edit.undo
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩⟦⟧
+⟨U+0009⟩go build
+  ```
+⟨script⟩
+Backspace at the start of a line of code with a tab, below a blank line of spaces in a numbered step
+
+1. Build:
+   ```make
+   all:
+  ⟨U+0020⟩
+⟨U+0009⟩⟦⟧go build
+   ```
+> edit.backspace
+1. Build:
+   ```make
+   all:
+   ⟦⟧go build
+   ```
+⟨script⟩
+Typing over a selection from a blank line of spaces to a line of code with a tab
+
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩⟦
+⟨U+0009⟩go ⟧build
+  ```
+> edit.type "x"
+- Build:
+  ```make
+  all:
+  x⟦⟧build
+  ```
+⟨script⟩
+Enter over a selection from a blank line of spaces to a line of code with a tab
+
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩⟦
+⟨U+0009⟩go ⟧build
+  ```
+> edit.new_line
+- Build:
+  ```make
+  all:
+ ⟨U+0020⟩
+  ⟦⟧build
+  ```
