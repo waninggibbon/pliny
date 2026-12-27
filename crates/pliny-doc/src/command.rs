@@ -10,6 +10,8 @@ use crate::{
 pub enum Command {
     /// Types one key press, which can hold more than one character.
     Type(String),
+    /// Puts text in place of the selection, and reads it as markdown.
+    Paste(String),
     /// Starts a paragraph or a list item, as Enter does. On an empty list item or an empty line of
     /// a quote, it leaves that instead.
     NewLine,
@@ -59,6 +61,8 @@ pub enum Outcome {
     /// Nothing changed, because markdown has no way to write what would be left without the
     /// selection.
     CannotDelete,
+    /// Nothing changed, because markdown has no way to write the pasted text in that place.
+    CannotPaste,
 }
 
 /// Where a writer is in a document, and how they see it. Several can share one document.
@@ -97,6 +101,9 @@ impl Command {
                 let text = text.filter(|text| !text.is_empty());
                 return Ok(Self::Type(text.ok_or(CommandError::NeedsText)?.into()));
             }
+            "edit.paste" => {
+                return Ok(Self::Paste(text.ok_or(CommandError::NeedsText)?.into()));
+            }
             "edit.new_line" => Self::NewLine,
             "edit.line_break" => Self::LineBreak,
             "edit.backspace" => Self::Backspace,
@@ -132,6 +139,7 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Type(_) => "edit.type",
+            Self::Paste(_) => "edit.paste",
             Self::NewLine => "edit.new_line",
             Self::LineBreak => "edit.line_break",
             Self::Backspace => "edit.backspace",
@@ -180,6 +188,7 @@ impl Command {
             }
             Self::Type(_) | Self::NewLine => return end_line(document, viewpoint, false),
             Self::LineBreak => return end_line(document, viewpoint, true),
+            Self::Paste(text) => return paste(document, viewpoint, text),
             Self::Backspace | Self::Delete => {
                 let outcome = if selection.is_cursor() {
                     delete_beside(document, viewpoint, *self == Self::Backspace)?
@@ -459,6 +468,54 @@ fn replace_selection(
 ) -> Result<Outcome, EditError> {
     let range = (viewpoint.selection.start(), viewpoint.selection.end());
     replace(document, viewpoint, range, viewpoint.mode, typed, origin)
+}
+
+fn paste(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    text: &str,
+) -> Result<Outcome, EditError> {
+    document.end_run();
+    if text.is_empty() {
+        return Ok(Outcome::Done);
+    }
+    let (mode, formats) = (viewpoint.mode, viewpoint.formats);
+    let (start, end) = (viewpoint.selection.start(), viewpoint.selection.end());
+    let ending = document.line_ending(start)?;
+    let range = offsets_in_section(document, (start, end), start.section)?;
+    let mut section = section_with(document, viewpoint, start)?;
+    section.is_selected_beyond = start.section != end.section;
+    let Some(pasted) = section.paste(range.clone(), text, ending, mode, formats) else {
+        return Ok(Outcome::CannotPaste);
+    };
+    let mut rest = Vec::new();
+    for index in start.section.saturating_add(1)..=end.section {
+        let range = offsets_in_section(document, (start, end), index)?;
+        let position = Position {
+            section: index,
+            offset: range.start,
+        };
+        let mut section = section_with(document, viewpoint, position)?;
+        section.is_selected_beyond = true;
+        let deletion = section.replace(range, Typed::Nothing, mode, formats);
+        rest.extend(edits_in(index, deletion.edits));
+    }
+    let is_same = section.with_edits(&pasted.edits).text == section.text;
+    if is_same && rest.is_empty() {
+        viewpoint.selection = Selection::cursor(Position {
+            section: start.section,
+            offset: pasted.cursor,
+        });
+        return Ok(Outcome::Done);
+    }
+    let edit = InSections {
+        line: section.line_after(range.start, &pasted, false),
+        first: pasted,
+        rest,
+    };
+    apply(document, viewpoint, start, edit, Origin::Paste)?;
+    document.end_run();
+    Ok(Outcome::Done)
 }
 
 /// The text goes in the first section. Sections in between end up empty but stay.

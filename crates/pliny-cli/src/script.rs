@@ -529,7 +529,7 @@ impl fmt::Display for Action {
         match self {
             Self::Run(command) => {
                 formatter.write_str(command.name())?;
-                if let Command::Type(text) = command {
+                if let Command::Type(text) | Command::Paste(text) = command {
                     let mut encoded = String::new();
                     for character in text.chars() {
                         write_character(&mut encoded, character)?;
@@ -546,7 +546,11 @@ impl fmt::Display for Action {
                     Origin::Substitution => "substitution",
                     Origin::InputMethod => "input method",
                     Origin::Outside => "outside",
-                    Origin::Typing | Origin::Deleting | Origin::Command | Origin::Undo => "command",
+                    Origin::Typing
+                    | Origin::Deleting
+                    | Origin::Paste
+                    | Origin::Command
+                    | Origin::Undo => "command",
                 };
                 write!(formatter, "test.change \"{origin}\"")
             }

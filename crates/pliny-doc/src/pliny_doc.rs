@@ -14,6 +14,7 @@ mod document;
 mod formatting;
 mod inline;
 mod markdown;
+mod pasting;
 mod symbols;
 mod view;
 

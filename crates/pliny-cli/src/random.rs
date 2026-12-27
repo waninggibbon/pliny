@@ -14,6 +14,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use crate::{
     check::state_before_substitution,
     script::{self, Action, Script, State, Step},
+    sweep::PASTES,
 };
 
 const STEPS: usize = 30;
@@ -264,7 +265,8 @@ fn check(
         let Some(outcome) = model.run(command) else {
             continue;
         };
-        let refused = (outcome == Outcome::CannotFormat).then_some(Action::Refused);
+        let is_refused = matches!(outcome, Outcome::CannotFormat | Outcome::CannotPaste);
+        let refused = is_refused.then_some(Action::Refused);
         steps.extend(
             iter::once(command.action())
                 .chain(refused)
@@ -411,7 +413,7 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
     let draft = &model.draft;
     let mode = model.viewpoint.mode();
     Some(match rng.u8(0..100) {
-        0..27 => {
+        0..24 => {
             let starts_text = rng.bool() && starts_text(model);
             let typed = if starts_text {
                 rng.choice(BLOCK_SYMBOLS)?.to_string()
@@ -423,6 +425,7 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
             }
             RandomCommand::Run(Command::Type(typed))
         }
+        24..27 => RandomCommand::Run(Command::Paste(rng.choice(PASTES)?.into())),
         27..38 => RandomCommand::Run(Command::Backspace),
         38..45 => RandomCommand::Run(Command::Delete),
         45..51 => RandomCommand::Run(Command::NewLine),

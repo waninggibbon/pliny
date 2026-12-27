@@ -40,7 +40,7 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 
 **A document is an ordered list of section texts.** A blog post has one. A piece made of sections has several, shown as one document. Every position names its section, a selection can cross sections, and undo covers the whole piece.
 
-**All changes go through one path.** A change is a set of edits that apply together, tagged with where it came from: typing, a command, an automatic substitution, an input method, undo, or an outside change. This gives us:
+**All changes go through one path.** A change is a set of edits that apply together, tagged with where it came from: typing, a paste, a command, an automatic substitution, an input method, undo, or an outside change. This gives us:
 
 - one undo step for "make these three paragraphs bold"
 - a separate undo step for each automatic substitution
@@ -219,6 +219,33 @@ That works at the start of a paragraph that isn't a heading or in a list, with o
 
 An indented empty line below a list item is part of that item, so text typed there stays in it. Without the indentation it's below the list, and spaces typed there don't move it into the item. If the text below the line is still in the item, so is the line.
 
+**Pasted text is read as markdown.** The command is `edit.paste`, with the text as its argument, and works in both modes. Plain text is markdown without symbols, so there's no other command for it. A single line break stays one in the same paragraph, and a blank line starts a paragraph. The symbols in the text become formatting, and stay the ones that the text has unless markdown can't read them in the new place.
+
+| Where | What a paste does |
+| --- | --- |
+| Empty draft | Gives exactly its text, frontmatter included. With some formatting turned on, a single paragraph gets that. In hidden mode, a lone `-`, `#`, `*`, `+`, `>` or `1.` gets a backslash, because it would vanish from the screen |
+| Paragraph | The first pasted paragraph joins the text before the cursor, and the last one the text after it. Any other block stands on its own, with what's before and after the cursor as paragraphs, and with no empty ones |
+| Blank line, empty paragraph | The pasted blocks take its place |
+| List item, if the paste starts with an item | The items go in that list with its kind of marker, or keep their own if they're pasted over all of its items. They go between the text before the cursor and an item with the text after it. In an empty item they take its place. They keep their nesting and check boxes. On a blank line between two paragraphs of an item, they're a list in that item. What comes after the items in the paste goes right below them, in what the list is in, and then the list goes on |
+| List item, quote, footnote | Everything goes in it. A quote pasted in a quote joins that |
+| Heading | The first pasted paragraph joins it, with spaces for line breaks. What's after the cursor becomes a paragraph, unless the paste is only one |
+| Table cell, inline code | The text goes in on one line, with spaces for line breaks. In a cell its formatting works, and a list marker is text. Several blocks pasted at the edge of inline code go beside it, as if it were other text |
+| Code, frontmatter, raw source | The text goes in as it is, with the marks of the quote or item around it. A fence gets longer if the text would close it |
+
+- **Line endings become the draft's.** Indentation that all lines of the text share goes, except in code. In an empty draft it goes only if every line has some.
+- **Line breaks at the start and end of the text keep it apart from the text beside it.** They do what they would do in the middle of the paste: a blank line starts a paragraph, and a single line break stays one, or is a space in a heading, a table cell and inline code. The cursor goes after them. Several blank lines count as one. They're left out where the paragraph has no text on that side of the cursor, and beside a pasted heading, list, quote or code, which is apart from the text anyway. Code and an empty draft keep them all.
+- A paste of only line breaks does the same if there's text on both sides of the cursor, and nothing otherwise.
+- Text joins the formatting and the link around the cursor, as typing does, and keeps its own too. A link pasted in a link splits that one. Paragraphs in the middle of a paste have only their own formatting.
+- Half a pair of symbols in the paste stays text in hidden mode. In faded mode it can pair with symbols in the draft. A `-`, `#` or `>` alone is text in both, except in an empty draft in faded mode.
+- Code without a closing fence gets one. Code that's marked only by indentation gets fences where it would become part of a list.
+- A list pasted above an indented one gets the same indentation, because the one below would nest in it otherwise.
+- A paste that starts with a scene break takes the place of an empty item, because a scene break right after `-` would be one with it.
+- **Over a selection,** a paste does what it does at the place where a letter typed over that would go. A paste of only spaces does what typing them does. In faded mode, items pasted over whole items leave the ones around them as they are.
+- The cursor ends up after the last pasted character, and in faded mode also after the symbols that end the paste's own formatting and link. If the paste ends in a paragraph that joins the text at the cursor, what's typed next has the formatting that it would have had without the paste. If it ends in a block of its own, such as a list, heading, quote or code, what's typed next is plain.
+- Frontmatter pasted in a draft that has some text is what markdown makes of it there, such as a scene break and a heading.
+- **In faded mode, nothing in the source outside the paste changes,** apart from the symbols of formatting that the paste splits, which end and start again. The exception is where only other symbols can give the right blocks. Then it does what hidden mode does.
+- **A paste is an undo step of its own, and its edits are always labelled as a paste.** If markdown can't write it in that place, nothing changes and the command says so. It never leaves out a part.
+
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
 **Libraries.** `pulldown-cmark` for parsing and `ropey` 1.6 for storing text, both behind our own types. At first we parse a whole section after each change. If a 150,000-word project misses the speed limit, we parse only the blocks around the edit, and tests compare that with a full parse.
@@ -354,9 +381,10 @@ A script starts with a title and a blank line. Another command can follow the te
 | `⟨cr⟩` at the end of a line | the carriage return of a Windows line ending |
 | `⟨U+200D⟩` | any character, by its code |
 | `> edit.type "hello"` | five separate key presses |
+| `> edit.paste "one⟨U+000A⟩two"` | a paste of two lines |
 | `> test.select` | the same text follows, with what the writer selects now. In hidden mode, more can end up selected, and the text after the next command shows it |
 | `> test.pause` | the writer pauses |
-| `> test.refused` | nothing changes. The command before it, a deletion or some formatting, said that it can't be done |
+| `> test.refused` | nothing changes. The command before it, a deletion, some formatting or a paste, said that it can't be done |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
 
 - **Only a dotted name after `> ` is a command,** with or without quoted text after it. Any other `>` line is a markdown quote in the draft. A quote that looks exactly like a command is written with a character code, such as `⟨U+003E⟩ edit.undo`. An unknown command is an error.
@@ -368,6 +396,7 @@ A script starts with a title and a blank line. Another command can follow the te
 - At every place where the cursor can go: a letter, a space, Enter, Shift+Enter, Backspace, Delete, Tab, Shift+Tab, each kind of formatting followed by a letter, a heading, both lists, a quote and a plain paragraph. After each of those, each of them again.
 - At the start of every paragraph and on every empty line: `#`, `-`, `1.` and `>`, each typed with a space after it. After each, all of the above.
 - After each of the first eight, the cursor moves to every other place in the same block and the ones right above and below, and each of the eight runs there.
+- At every place, and over every selection that isn't backwards, nine pastes: a word, a sentence with bold and a link, a line break, a paragraph with blank lines around it, two paragraphs with a link in the last, a heading with a paragraph, a nested list, a quote and code.
 - Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete, Tab, Shift+Tab, each kind of formatting and each of the block commands above. Backwards, a letter, bold and a bulleted list.
 
 After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. In faded mode it also types a letter and then Enter in front of every line. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
@@ -389,6 +418,10 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **Tab or Shift+Tab that does something else than the table above says.** The items that move have to end up exactly one level in or out, and the paragraphs with one indent more or less. All other blocks keep their kind and place, no item is added, a new nested list starts at 1, and the same letters stay selected. The same goes for a tab typed as text where it indents.
 - **A block command, or a heading, list or quote started by typing, that gives something else than was asked.** Every selected paragraph with text has to become what was asked.
 - **A block command or typed symbol that changes more than blocks.** Every letter stays in order with its formatting, no block joins another or splits, and links go where they went. Items keep their check boxes and whether they're done. Blocks that aren't selected keep their kind, and their place unless a selected one is in the same list. What's nested in an item that leaves its list moves out with it. The same letters stay selected.
+- **A paste that isn't there once, whole and in order,** with the cursor right after it. Every other word has to stay. The blocks have to be the ones that markdown makes of the paste alone, joined to the ones around the cursor as the table above says, and all others keep their kind and place. Line breaks at its ends have to keep it apart from the words beside it. The draft's own text keeps its formatting and links, and the paste brings its own. In hidden mode, a pasted paragraph also has the formatting that a typed letter would get. What's typed after a paste has that too, or is plain where the paste ends in a block of its own, and in faded mode it adds no symbols that it can do without. In faded mode, the cursor also has to be after the symbols that end the paste's own formatting and link. New items in a numbered list have the right numbers. Over a selection, all of that is compared with the draft after a deletion. In faded mode the blocks have to be the ones that hidden mode gives, unless symbols beside the cursor start a block of their own.
+  - **Not compared:** the formatting and links of a paste that's on screen as its source, as in code.
+  - In faded mode and in table cells, neither the draft's formatting and links nor the paste's are compared if the paste has symbols or brackets that are text, or if the paragraph at the cursor had `*`, `_` or `~` that are text before the paste, one of those on each side of the cursor, or `****`. The edit can change which ones markdown pairs. In faded mode, what's typed next isn't compared in such a paragraph either, and neither is its formatting where the paste leaves symbols that are text. Elsewhere, the draft's plain text can still gain formatting or a link, and its other text can change as it does when a letter is typed there.
+  - In faded mode, nothing but what's typed next is compared if the cursor is inside some symbols or an empty link, if the symbols beside it start a block of their own, or if a pasted paragraph gives the same source as typing it.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**
@@ -414,6 +447,21 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 - Editing the line that closes a code block can open the block again when that line has spaces before its symbols.
 - Undoing formatting right after it's finished, beside a link with only a space for its text, leaves the link out until the next undo.
 - Beside a space written as `&#32;` below a list item, Backspace can bring the next paragraph into the item.
+- Tab does nothing in the last of three empty nested items whose markers are at uneven distances.
+- Tab over an empty footnote and the paragraph right below it moves the paragraph into the footnote.
+- In faded mode, Enter after an unfinished code block in frontmatter without an end adds two lines.
+- Text typed on the blank line below an unfinished HTML comment goes in the comment.
+- A paste is refused right after a check box at the end of a draft without a space after it, unless it's a paragraph without blank lines around it. The same goes for some places in empty items with something indented below them, and in quotes in items with extra spaces. Over the end of a link whose text is on two lines, blocks are refused.
+- A list pasted at the start of an item whose text is on the line below its marker is nested in that item.
+- In faded mode, blocks pasted in the label of one of two references without a space between them can make the first a link of its own.
+- A line break pasted at the start of frontmatter ends it, as Enter does there.
+- In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than without the paste.
+- In faded mode, a letter typed before a space at the start of a paragraph in a list item loses formatting that's turned on, also right after a paste that ends there.
+- In faded mode, a paragraph with a space before it and a blank line after it, pasted before the text of a list item, takes that text out of the item.
+- In faded mode, blocks pasted after a full-width space in bold or italic text leave the text before it without its formatting.
+- In faded mode, blocks pasted over all of a paragraph's text between two `~~` go in there as text.
+- Text typed after pasting a space over a space, or a line break over a line break, right after bold text is plain instead of bold.
+- In faded mode, line breaks at the ends of a paste can get lost at the edge of inline code, and break up indented code that starts an item.
 
 Long runs of random edits still find rare ones that aren't listed.
 

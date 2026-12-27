@@ -419,3 +419,1434 @@ Enter in faded mode on an empty item right above an empty line of a quote takes 
 -
 -⟨U+0020⟩⟦⟧
   a
+⟨script⟩
+Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
+
+-
+     -
+          >  -
+       >-⟦⟧
+> edit.indent
+-
+     -
+          >  -
+       >-⟦⟧
+⟨script⟩
+Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
+
+[^1]: -
+      -
+    -⟦⟧
+> edit.indent
+[^1]: -
+      -
+    -⟦⟧
+⟨script⟩
+Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
+
+[^a]: -
+      -
+    -⟦⟧
+> edit.indent
+[^a]: -
+      -
+    -⟦⟧
+⟨script⟩
+Tab over an empty footnote and the paragraph right below it moves the paragraph into the footnote. It should stay below that.
+
+⟦[^1]:
+b⟧
+> edit.indent
+⟦[^1]:⟨U+2003⟩
+⟨U+2003⟩b⟧
+⟨script⟩
+A list can't be pasted before the text or marker that's further in than usual in a quote in an item, in faded mode. The items should go in the quote.
+
+- a
+
+    > ⟦⟧ -⟨U+0020⟩
+> view.faded
+- a
+
+    > ⟦⟧ -⟨U+0020⟩
+> test.select
+- a
+
+    > ⟦⟧ -⟨U+0020⟩
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- a
+
+    > ⟦⟧ -⟨U+0020⟩
+⟨script⟩
+A list can't be pasted before the text or marker that's further in than usual in a quote in an item, in faded mode. The items should go in the quote.
+
+- a
+
+    >⟦⟧  -⟨U+0020⟩
+> view.faded
+- a
+
+    >⟦⟧  -⟨U+0020⟩
+> test.select
+- a
+
+    >⟦⟧  -⟨U+0020⟩
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- a
+
+    >⟦⟧  -⟨U+0020⟩
+⟨script⟩
+A list can't be pasted before the text or marker that's further in than usual in a quote in an item, in faded mode. The items should go in the quote.
+
+- a
+
+   > ⟦⟧ a
+> view.faded
+- a
+
+   > ⟦⟧ a
+> test.select
+- a
+
+   > ⟦⟧ a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- a
+
+   > ⟦⟧ a
+⟨script⟩
+Enter after an unfinished code block that's in frontmatter without an end adds two lines in faded mode. It should add one.
+
+---
+```
+```⟦⟧
+> view.faded
+---
+```
+```⟦⟧
+> edit.new_line
+---
+```
+```
+
+⟦⟧
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+[][1][2]
+
+## Title
+
+[text⟦⟧a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+[][1][2]
+
+- one
+  - two
+- three⟦⟧
+
+[a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "> quote"
+[][1][2]
+
+> quote⟦⟧
+
+[a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+[][1][2]
+
+```
+let x = 1;
+```⟦⟧
+
+[a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+[][1][2]
+
+one
+
+[⟦⟧a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+   -⟦
+     - a
+⟧
+         a
+    -
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - - one
+      - two
+    - three⟦⟧
+
+  a
+
+    -
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+   -⟦
+     - a⟧
+
+         a
+    -
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - - one
+      - two
+    - three⟦⟧
+
+  a
+
+    -
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+⟦  -⟧
+
+    a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - - one
+      - two
+    - three⟦⟧
+
+  a
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+⟦  ⟧a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - one
+    - two
+  - three⟦⟧
+
+  a
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+⟦⟧  a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - one
+    - two
+  - three⟦⟧
+
+  a
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+- a
+
+  -⟦⟧
+
+    a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- a
+
+  - - one
+      - two
+    - three⟦⟧
+
+  a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "> quote"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "> quote"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩see [two](https://example.com) x"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩see [two](https://example.com) x"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+A block that isn't a paragraph, or text with blank lines around it, can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [ ]⟦⟧
+> view.faded
+- [ ]⟦⟧
+> test.select
+- [ ]⟦⟧
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+- [ ]⟦⟧
+⟨script⟩
+A block that isn't a paragraph, or text with blank lines around it, can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [ ]⟦⟧
+> view.faded
+- [ ]⟦⟧
+> test.select
+- [ ]⟦⟧
+> edit.paste "> quote"
+- [ ]⟦⟧
+⟨script⟩
+A block that isn't a paragraph, or text with blank lines around it, can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [ ]⟦⟧
+> view.faded
+- [ ]⟦⟧
+> test.select
+- [ ]⟦⟧
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+- [ ]⟦⟧
+⟨script⟩
+A block that isn't a paragraph, or text with blank lines around it, can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [x]⟦⟧
+> view.faded
+- [x]⟦⟧
+> test.select
+- [x]⟦⟧
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+- [x]⟦⟧
+⟨script⟩
+A block that isn't a paragraph, or text with blank lines around it, can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [x]⟦⟧
+> view.faded
+- [x]⟦⟧
+> test.select
+- [x]⟦⟧
+> edit.paste "> quote"
+- [x]⟦⟧
+⟨script⟩
+A block that isn't a paragraph, or text with blank lines around it, can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [x]⟦⟧
+> view.faded
+- [x]⟦⟧
+> test.select
+- [x]⟦⟧
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+- [x]⟦⟧
+⟨script⟩
+A block that isn't a paragraph, or text with blank lines around it, can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [ ]⟦⟧
+> view.faded
+- [ ]⟦⟧
+> test.select
+- [ ]⟦⟧
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- [ ]⟦⟧
+⟨script⟩
+A block that isn't a paragraph, or text with blank lines around it, can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [x]⟦⟧
+> view.faded
+- [x]⟦⟧
+> test.select
+- [x]⟦⟧
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- [x]⟦⟧
+⟨script⟩
+A block that isn't a paragraph can't be pasted in an empty item right above some indented HTML, in faded mode. It should go in the item.
+
+-⟦⟧
+
+  <a>
+> view.faded
+-⟦⟧
+
+  <a>
+> test.select
+-⟦⟧
+
+  <a>
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+-⟦⟧
+
+  <a>
+⟨script⟩
+A block that isn't a paragraph can't be pasted in an empty item right above some indented HTML, in faded mode. It should go in the item.
+
+-⟦⟧
+
+  <a>
+> view.faded
+-⟦⟧
+
+  <a>
+> test.select
+-⟦⟧
+
+  <a>
+> edit.paste "> quote"
+-⟦⟧
+
+  <a>
+⟨script⟩
+A block that isn't a paragraph can't be pasted in an empty item right above some indented HTML, in faded mode. It should go in the item.
+
+-⟦⟧
+
+  <a>
+> view.faded
+-⟦⟧
+
+  <a>
+> test.select
+-⟦⟧
+
+  <a>
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+-⟦⟧
+
+  <a>
+⟨script⟩
+Blocks can't be pasted over the end of a link whose text is on two lines and that has another bracket below it. They should take its place.
+
+[a
+⟦]()⟧
+[
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+[a
+⟦]()⟧
+[
+⟨script⟩
+Blocks can't be pasted over the end of a link whose text is on two lines and that has another bracket below it. They should take its place.
+
+[a
+⟦]()⟧
+[
+> edit.paste "> quote"
+[a
+⟦]()⟧
+[
+⟨script⟩
+Blocks can't be pasted over the end of a link whose text is on two lines and that has another bracket below it. They should take its place.
+
+[a
+⟦]()⟧
+[
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+[a
+⟦]()⟧
+[
+⟨script⟩
+Blocks can't be pasted over the end of a link whose text is on two lines and that has another bracket below it. They should take its place.
+
+[a
+⟦]()⟧
+[
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+[a
+⟦]()⟧
+[
+⟨script⟩
+Typing on the blank line below an unfinished comment puts the text in the comment. A blank line should come between them, so that the text is a paragraph.
+
+<!--
+⟦⟧
+> edit.type "言った。、"
+<!--
+言⟦⟧
+⟨script⟩
+A line break pasted at the start of frontmatter ends it, as Enter does there. It should stay frontmatter.
+
+---
+⟦⟧a
+---
+> edit.paste "⟨U+000A⟩"
+---
+
+⟦⟧a
+---
+⟨script⟩
+A line break pasted at the start of frontmatter ends it, as Enter does there. It should stay frontmatter.
+
+---
+⟦⟧a
+---
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+---
+
+
+one
+
+⟦⟧a
+---
+⟨script⟩
+A line break pasted at the start of frontmatter ends it, as Enter does there. It should stay frontmatter.
+
+---
+⟦a⟧
+---
+> edit.paste "⟨U+000A⟩"
+---
+
+⟦⟧
+---
+⟨script⟩
+A line break pasted at the start of frontmatter ends it, as Enter does there. It should stay frontmatter.
+
+---
+⟦a⟧
+---
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+---
+
+
+one
+
+⟦⟧
+---
+⟨script⟩
+A line break pasted at the start of frontmatter ends it, as Enter does there. It should stay frontmatter.
+
+---
+⟦a
+⟧---
+> edit.paste "⟨U+000A⟩"
+---
+
+⟦⟧
+---
+⟨script⟩
+A line break pasted at the start of frontmatter ends it, as Enter does there. It should stay frontmatter.
+
+---
+⟦a
+⟧---
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+---
+
+
+one
+
+⟦⟧
+---
+⟨script⟩
+Pasted text with line breaks at its ends loses the space at one of them where inline code starts or ends, in faded mode. The words should stay apart.
+
+a`⟦⟧a `a
+> view.faded
+a`⟦⟧a `a
+> test.select
+a`⟦⟧a `a
+> edit.paste "⟨U+000A⟩"
+a` ⟦⟧a `a
+⟨script⟩
+Pasted text with line breaks at its ends loses the space at one of them where inline code starts or ends, in faded mode. The words should stay apart.
+
+a`⟦⟧a `a
+> view.faded
+a`⟦⟧a `a
+> test.select
+a`⟦⟧a `a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+a` one ⟦⟧a `a
+⟨script⟩
+Pasted text with line breaks at its ends loses the space at one of them where inline code starts or ends, in faded mode. The words should stay apart.
+
+a
+`⟦⟧a` a
+> view.faded
+a
+`⟦⟧a` a
+> test.select
+a
+`⟦a⟧` a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+a
+` one ⟦⟧` a
+⟨script⟩
+Pasted text with line breaks at its ends loses the space at one of them where inline code starts or ends, in faded mode. The words should stay apart.
+
+a`⟦⟧a`a
+> view.faded
+a`⟦⟧a`a
+> test.select
+a`⟦a⟧`a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+a` one ⟦⟧`a
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+- **⟦⟧a***a* a
+> view.faded
+- **⟦⟧a***a* a
+> test.select
+- **⟦a***a⟧* a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- **
+
+  one
+
+  ⟦⟧* a
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a *⟦⟧a* a**
+> view.faded
+**a *⟦⟧a* a**
+> test.select
+**a *⟦a*⟧ a**
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+**a ***
+
+## Title
+
+**text⟦⟧ a**
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a *⟦⟧a* a**
+> view.faded
+**a *⟦⟧a* a**
+> test.select
+**a *⟦a*⟧ a**
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩see [two](https://example.com) x"
+**a *one**
+
+**see [two](https://example.com) x⟦⟧ a**
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a***⟦⟧a***a***a*
+*a* ***a***
+> view.faded
+**a***⟦⟧a***a***a*
+*a* ***a***
+> test.select
+**a***⟦a***a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩"
+**a***
+⟦⟧***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a***⟦⟧a***a***a*
+*a* ***a***
+> view.faded
+**a***⟦⟧a***a***a*
+*a* ***a***
+> test.select
+**a***⟦a***a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+**a***
+
+one
+
+⟦⟧***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+[^1]:a*⟦⟧a*
+> view.faded
+[^1]:a*⟦⟧a*
+> test.select
+[^1]:a*⟦a⟧*
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+[^1]:a*
+
+    one
+
+    ⟦⟧*
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+- *⟦⟧a* a
+> view.faded
+- *⟦⟧a* a
+> test.select
+- *⟦a⟧* a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- *
+
+  one
+
+  ⟦⟧* a
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a *a⟦⟧* a**
+> view.faded
+**a *a⟦⟧* a**
+> test.select
+**a *a⟦*⟧ a**
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+**a *a**
+
+## Title
+
+***text⟦⟧* a**
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a *a⟦⟧* a**
+> view.faded
+**a *a⟦⟧* a**
+> test.select
+**a *a⟦*⟧ a**
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩see [two](https://example.com) x"
+**a *aone**
+
+***see [two](https://example.com) x⟦⟧* a**
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+a**⟦⟧a***a*
+*a* ***a***
+> view.faded
+a**⟦⟧a***a*
+*a* ***a***
+> test.select
+a**⟦a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩"
+a**
+⟦⟧***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+a**⟦⟧a***a*
+*a* ***a***
+> view.faded
+a**⟦⟧a***a*
+*a* ***a***
+> test.select
+a**⟦a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+a**
+
+one
+
+⟦⟧***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+- *a⟦⟧***a**
+> view.faded
+- *a⟦⟧***a**
+> test.select
+- *a⟦***a⟧**
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- *a*
+
+  one
+
+  ⟦⟧*
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a***⟦⟧a*
+*a* ***a***
+> view.faded
+**a***⟦⟧a*
+*a* ***a***
+> test.select
+**a***⟦a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩"
+**a***
+⟦⟧***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a***⟦⟧a*
+*a* ***a***
+> view.faded
+**a***⟦⟧a*
+*a* ***a***
+> test.select
+**a***⟦a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+**a***
+
+one
+
+⟦⟧***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+*a* ***⟦⟧a***
+> view.faded
+*a* ***⟦⟧a***
+> test.select
+*a* ***⟦a⟧***
+> edit.paste "⟨U+000A⟩"
+*a* ***
+⟦⟧***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+*a* ***⟦⟧a***
+> view.faded
+*a* ***⟦⟧a***
+> test.select
+*a* ***⟦a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+*a* ***
+
+one
+
+⟦⟧***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**⟦⟧a***a***a***a*
+> view.faded
+**⟦⟧a***a***a***a*
+> test.select
+**⟦a***a***a***a⟧*
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+***
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**⟦⟧a***a*
+> view.faded
+**⟦⟧a***a*
+> test.select
+**⟦a***a⟧*
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+***
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**⟦⟧a***a***a***a*
+*a* ***a***
+> view.faded
+**⟦⟧a***a***a***a*
+*a* ***a***
+> test.select
+**⟦a***a***a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+*****
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+*⟦⟧a***a**
+> view.faded
+*⟦⟧a***a**
+> test.select
+*⟦a***a⟧**
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+***
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**⟦⟧a***a*
+*a* ***a***
+> view.faded
+**⟦⟧a***a*
+*a* ***a***
+> test.select
+**⟦a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+*****
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a
+⟦⟧a***a*
+*a* ***a***
+> view.faded
+**a
+⟦⟧a***a*
+*a* ***a***
+> test.select
+**a
+⟦a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+**a
+
+one⟦⟧
+
+***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a**
+**⟦⟧a**
+> view.faded
+**a**
+**⟦⟧a**
+> test.select
+**a**
+**⟦a⟧**
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+**a**
+****
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+*⟦⟧a* ***a***
+> view.faded
+*⟦⟧a* ***a***
+> test.select
+*⟦a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+****
+
+one⟦⟧
+⟨script⟩
+Line breaks pasted before the indentation of code that starts an item, in faded mode, end the item or put a paragraph above the code. The code should stay as it was.
+
+- ⟦⟧    a
+> view.faded
+- ⟦⟧    a
+> test.select
+- ⟦⟧    a
+> edit.paste "⟨U+000A⟩"
+-    ⟨U+0020⟩
+      ⟦⟧a
+⟨script⟩
+Line breaks pasted before the indentation of code that starts an item, in faded mode, end the item or put a paragraph above the code. The code should stay as it was.
+
+- ⟦⟧    a
+> view.faded
+- ⟦⟧    a
+> test.select
+- ⟦⟧    a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+-    ⟨U+0020⟩
+     ⟨U+0020⟩
+      one
+     ⟨U+0020⟩
+      ⟦⟧a
+⟨script⟩
+Line breaks pasted before the indentation of code that starts an item, in faded mode, end the item or put a paragraph above the code. The code should stay as it was.
+
+-  ⟦⟧   a
+> view.faded
+-  ⟦⟧   a
+> test.select
+-  ⟦⟧   a
+> edit.paste "⟨U+000A⟩"
+-    ⟨U+0020⟩
+      ⟦⟧a
+⟨script⟩
+Line breaks pasted before the indentation of code that starts an item, in faded mode, end the item or put a paragraph above the code. The code should stay as it was.
+
+-  ⟦⟧   a
+> view.faded
+-  ⟦⟧   a
+> test.select
+-  ⟦⟧   a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+-    ⟨U+0020⟩
+     ⟨U+0020⟩
+      one
+     ⟨U+0020⟩
+      ⟦⟧a
+⟨script⟩
+Line breaks pasted before the indentation of code that starts an item, in faded mode, end the item or put a paragraph above the code. The code should stay as it was.
+
+-   ⟦⟧  a
+> view.faded
+-   ⟦⟧  a
+> test.select
+-   ⟦⟧  a
+> edit.paste "⟨U+000A⟩"
+-    ⟨U+0020⟩
+      ⟦⟧a
+⟨script⟩
+Line breaks pasted before the indentation of code that starts an item, in faded mode, end the item or put a paragraph above the code. The code should stay as it was.
+
+-   ⟦⟧  a
+> view.faded
+-   ⟦⟧  a
+> test.select
+-   ⟦⟧  a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+-    ⟨U+0020⟩
+     ⟨U+0020⟩
+      one
+     ⟨U+0020⟩
+      ⟦⟧a
+⟨script⟩
+Text pasted beside bold text in a link without an address, in faded mode, takes over its symbols. The text of the link should stay bold.
+
+[⟦⟧**a**]()
+> view.faded
+[⟦⟧**a**]()
+> edit.paste "a **bold** word and a [link](https://example.com)"
+**a bold word and a [link](https://example.com)⟦⟧[a]()**
+⟨script⟩
+Text pasted beside bold text in a link without an address, in faded mode, takes over its symbols. The text of the link should stay bold.
+
+[**a**⟦⟧]()
+> view.faded
+[**a**⟦⟧]()
+> edit.paste "a **bold** word and a [link](https://example.com)"
+**[a]()a bold word and a [link](https://example.com)⟦⟧**
+⟨script⟩
+Code pasted after inline code, in faded mode, is part of that. It should be a block of its own.
+
+`a`⟦⟧~~a~~
+~~~`a`
+> view.faded
+`a`⟦⟧~~a~~
+~~~`a`
+> test.select
+`a`⟦~~a~~
+~~~⟧`a`
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+`a```` let x = 1; ```⟦⟧`a`
+⟨script⟩
+Code pasted after inline code, in faded mode, is part of that. It should be a block of its own.
+
+~~a~~`a`⟦⟧**~~a~~**`a`
+> view.faded
+~~a~~`a`⟦⟧**~~a~~**`a`
+> test.select
+~~a~~`a`⟦**~~a~~**⟧`a`
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+~~a~~`a```` let x = 1; ```⟦⟧`a`
+⟨script⟩
+Pasting over the first text of an item, in faded mode, makes an item of a number below it that was text. The number should stay text.
+
+1. ⟦⟧a
+
+   a
+2.
+> view.faded
+1. ⟦⟧a
+
+   a
+2.
+> test.select
+1. ⟦a⟧
+
+   a
+2.
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+1. one⟦⟧
+
+   a
+2.
+⟨script⟩
+Pasting text over a line break between bold and italic text takes the italic away. It should stay.
+
+**👍🏽⟦**
+⟧*é*
+> edit.paste "a **bold** word and a [link](https://example.com)"
+**👍🏽a bold word and a** [**link⟦⟧**](https://example.com)*é*
+⟨script⟩
+Pasting text over a line break between bold and italic text takes the italic away. It should stay.
+
+**👍🏽⟦**
+⟧*é*
+> edit.paste "word"
+**👍🏽word⟦⟧***é*
+⟨script⟩
+After pasting a space over a space, or a line break over a line break, right after bold or italic text, what's typed is plain. It should have the formatting that it would have had without the paste.
+
+# **a⟦** ⟧a
+> edit.paste "⟨U+000A⟩"
+# **a** ⟦⟧a
+⟨script⟩
+After pasting a space over a space, or a line break over a line break, right after bold or italic text, what's typed is plain. It should have the formatting that it would have had without the paste.
+
+*a⟦*
+⟧`
+> edit.paste "⟨U+000A⟩"
+*a*
+⟦⟧`
+⟨script⟩
+In faded mode, formatting that's on is lost for a letter typed before a space at the start of a paragraph in a list item. So what's typed after a paste that ends there is plain. It should have the formatting from before the paste.
+
+- **a⟦⟧***a* a
+> view.faded
+- **a⟦⟧***a* a
+> test.select
+- **a⟦***a⟧* a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- **a*
+
+  one
+
+  ⟦⟧ a
+⟨script⟩
+In faded mode, formatting that's on is lost for a letter typed before a space at the start of a paragraph in a list item. So what's typed after a paste that ends there is plain. It should have the formatting from before the paste.
+
+- *a⟦⟧* a
+> view.faded
+- *a⟦⟧* a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- *a*
+
+  one
+
+  ⟦⟧ a
+⟨script⟩
+In faded mode, formatting that's on is lost for a letter typed before a space at the start of a paragraph in a list item. So what's typed after a paste that ends there is plain. It should have the formatting from before the paste.
+
+- *a⟦⟧* a
+> view.faded
+- *a⟦⟧* a
+> test.select
+- *a⟦⟧* a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- *a*
+
+  one
+
+  ⟦⟧ a
+⟨script⟩
+In faded mode, a block pasted over all of a paragraph's text between the symbols that cross it out goes in there as text. It should be a block of its own.
+
+~~⟦⟧a~~
+
+> view.faded
+~~⟦⟧a~~
+
+> test.select
+~~⟦a⟧~~
+
+> edit.paste "> quote"
+~~> quote⟦⟧~~
+
+⟨script⟩
+In faded mode, a paragraph pasted before the text of an item with a space before it and a blank line after it takes that text out of the item. It should stay in it.
+
+- ⟦⟧a
+> view.faded
+- ⟦⟧a
+> edit.paste " X.⟨U+000A⟩⟨U+000A⟩"
+-  X.
+
+  ⟦⟧a
+⟨script⟩
+In faded mode, blocks pasted after a full-width space in italic or bold text leave the text before it as it is without them. It should stay italic or bold.
+
+*強⟨U+3000⟩⟦⟧調*
+> view.faded
+*強⟨U+3000⟩⟦⟧調*
+> edit.paste "# H"
+*強⟨U+3000⟩*
+
+# H⟦⟧
+
+*調*
