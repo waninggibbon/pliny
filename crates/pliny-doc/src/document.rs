@@ -63,6 +63,7 @@ pub enum Origin {
     Typing,
     /// A key that deletes text. The change can still add symbols, to keep other text formatted.
     Deleting,
+    Paste,
     Command,
     Substitution,
     InputMethod,
@@ -183,6 +184,8 @@ pub struct Document {
     line_place: Option<Place>,
     /// The empty line that the last change, undo or redo left the cursor on.
     line: EmptyLine,
+    #[cfg(test)]
+    origins: Vec<Origin>,
 }
 
 /// What an empty line with the cursor is. The text can look the same for all of these.
@@ -224,6 +227,8 @@ impl Document {
             run: None,
             line_place: None,
             line: EmptyLine::Blank,
+            #[cfg(test)]
+            origins: Vec::new(),
         }
     }
 
@@ -275,6 +280,8 @@ impl Document {
         self.redo.clear();
         self.line_place = None;
         self.line = line_after;
+        #[cfg(test)]
+        self.origins.push(change.origin);
 
         let joins_run = run.is_some() && run == self.run;
         match self.undo.last_mut() {
@@ -768,5 +775,92 @@ mod tests {
         document.apply(change(vec![edit(0, 0..3, "")])).unwrap();
 
         assert_eq!(document.file_text(0).unwrap(), "\u{feff}");
+    }
+
+    #[test]
+    fn only_a_paste_is_labelled_as_one() {
+        let text = "one *two* three\n\n- four\n- five\n\n`six`";
+        let commands = [
+            "edit.new_line",
+            "edit.line_break",
+            "edit.backspace",
+            "edit.delete",
+            "edit.indent",
+            "edit.outdent",
+            "edit.undo",
+            "edit.redo",
+            "format.bold",
+            "format.italic",
+            "format.strikethrough",
+            "format.code",
+            "block.heading_1",
+            "block.bulleted_list",
+            "block.numbered_list",
+            "block.quote",
+            "block.paragraph",
+            "view.hidden",
+            "view.faded",
+        ];
+        let commands = commands.map(|name| Command::from_name(name, None).unwrap());
+        let typed = ["x", " ", "*", "\n", "- seven\n\neight"];
+        let typed = typed.map(|text| Command::Type(text.into()));
+        let pasted = ["x", "*seven*", "- seven\n\neight", " ", "\n\n"];
+        let pasted = pasted.map(|text| Command::Paste(text.into()));
+        let ends = [(0, 0), (0, 6), (0, 28), (17, 28), (30, 34)];
+
+        for mode in [ViewMode::Hidden, ViewMode::Faded] {
+            for (start, end) in ends {
+                for command in commands.iter().chain(&typed).chain(&pasted) {
+                    let mut document = Document::new([text, "nine"]);
+                    let selection = Selection {
+                        anchor: position(0, start),
+                        head: position(0, end),
+                    };
+                    let mut viewpoint = Viewpoint::new(&document, selection, mode);
+                    let outcome = command.run(&mut document, &mut viewpoint).unwrap();
+                    assert_eq!(outcome, Outcome::Done, "{command:?} over {start}..{end}");
+                    let changes = usize::from(texts(&document) != [text, "nine"]);
+                    match command {
+                        Command::Paste(_) => {
+                            assert_eq!(document.origins, vec![Origin::Paste; changes]);
+                        }
+                        _ => assert!(!document.origins.contains(&Origin::Paste)),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_paste_over_sections_is_one_change() {
+        let mut document = Document::new(["one", "two", "three"]);
+        let selection = Selection {
+            anchor: position(0, 1),
+            head: position(2, 2),
+        };
+
+        run(&Command::Paste("x\n\ny".into()), &mut document, selection).unwrap();
+
+        assert_eq!(texts(&document), ["ox\n\ny", "", "ree"]);
+        assert_eq!(document.origins, [Origin::Paste]);
+    }
+
+    #[test]
+    fn a_paste_is_an_undo_step_between_two_runs_of_typing() {
+        let mut document = Document::new([""]);
+        let cursor = Selection::cursor(position(0, 0));
+        let mut viewpoint = Viewpoint::new(&document, cursor, ViewMode::Hidden);
+        let keys = ["a", "b"].map(|key| Command::Type(key.into()));
+        let paste = Command::Paste("c".into());
+        for command in keys.iter().chain([&paste, &paste]).chain(&keys) {
+            let outcome = command.run(&mut document, &mut viewpoint).unwrap();
+            assert_eq!(outcome, Outcome::Done);
+        }
+        assert_eq!(texts(&document), ["abccab"]);
+
+        for text in ["abcc", "abc", "ab", ""] {
+            document.undo().unwrap();
+            assert_eq!(texts(&document), [text]);
+        }
     }
 }

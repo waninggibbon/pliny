@@ -11,6 +11,7 @@ use crate::{
     formatting::{Edits, Section, Typed, stop_at},
     inline::{self, Atom, AtomKind, Inline, InlineLink},
     markdown::{self, Block, BlockKind, Formats},
+    pasting::Pasted,
 };
 
 /// A block as an edit should leave it.
@@ -54,6 +55,8 @@ pub(crate) struct Plan {
     /// that stay.
     pub added: Range<usize>,
     pub typed: Range<usize>,
+    /// Set for a paste, to the symbols before each of its atoms and after the last.
+    pasted: Option<Vec<String>>,
     /// Spaces before that which continue some formatting.
     pub spaces: Range<usize>,
     pub link: Option<usize>,
@@ -228,6 +231,7 @@ impl Plan {
             removed: 0..0,
             added: 0..0,
             typed: 0..0,
+            pasted: None,
             spaces: 0..0,
             link: None,
             is_short: false,
@@ -308,6 +312,13 @@ impl Plan {
         }
     }
 
+    /// The symbols before each pasted atom and after the last, if no others came in between.
+    pub fn gaps(&self) -> &[String] {
+        let gaps = self.pasted.as_deref().unwrap_or(&[]);
+        let is_whole = gaps.len() == self.typed.len() + 1;
+        if is_whole { gaps } else { &[] }
+    }
+
     /// The same without the formatting and links of the blocks that change. Returns `None` if they
     /// have none.
     pub fn without_formatting(&self) -> Option<Self> {
@@ -331,6 +342,7 @@ impl Plan {
             removed: self.removed.clone(),
             added: self.added.clone(),
             typed: self.typed.clone(),
+            pasted: self.pasted.as_ref().map(|_| Vec::new()),
             spaces: self.typed.start..self.typed.start,
             link: None,
             is_short: self.is_short,
@@ -697,8 +709,22 @@ impl Section {
             added.push(new_break());
         }
         let mut typed_atoms = removed.start + added.len()..removed.start + added.len();
+        let mut wanted = draft.clone();
+        let mut pasted = None;
         match typed {
             Typed::Nothing => {}
+            Typed::Pasted(paste) if is_fixed => {
+                let characters = paste.text.chars();
+                added.extend(
+                    characters.map(|character| {
+                        Atom::new(AtomKind::Fixed, character.into(), formats, None)
+                    }),
+                );
+            }
+            Typed::Pasted(paste) => {
+                added.extend(paste.atoms(&mut wanted, formats, link));
+                pasted = Some(paste.gaps.clone());
+            }
             Typed::Text(text) => {
                 added.extend(text.chars().map(|character| {
                     Atom::new(kind(AtomKind::Text), character.into(), formats, link)
@@ -716,7 +742,6 @@ impl Section {
             added.push(draft.atoms.get(break_before(*index)?)?.clone());
         }
         let added_atoms = removed.start..removed.start + added.len();
-        let mut wanted = draft.clone();
         wanted.replace(removed.clone(), added);
         wanted.end_code_at_breaks(&added_atoms);
         if added_atoms.is_empty() && wanted.is_between_note_and_link(added_atoms.start) {
@@ -812,6 +837,7 @@ impl Section {
             removed,
             added: added_atoms,
             typed: typed_atoms,
+            pasted,
             spaces,
             link,
             is_short,
@@ -1199,6 +1225,80 @@ impl Section {
             added: added_atoms,
             spaces: typed.start..typed.start,
             typed,
+            pasted: None,
+            link: None,
+            is_short: false,
+            is_tidy: false,
+            ending: ending.into(),
+        })
+    }
+
+    /// Works out what some text should be once it's split in two paragraphs, in the same quotes and
+    /// list items. What's pasted goes at the end of the first and at the start of the second. A line
+    /// break at the place goes if nothing is between it and the new paragraph.
+    pub fn plan_to_split(
+        &self,
+        offset: usize,
+        [first, last]: [Option<&Pasted>; 2],
+        formats: Formats,
+        ending: &str,
+    ) -> Option<Plan> {
+        let index = self.block_at(offset);
+        let block = self.blocks.get(index).filter(|block| can_join(block))?;
+        let draft = self.inline(&(index..index + 1))?;
+        let place = draft.index_at(offset);
+        let is_break = |index: &usize| draft.atoms.get(*index).is_some_and(Atom::is_break);
+        let mut atoms = draft.atoms.get(..place)?.iter();
+        let before = atoms.rposition(|atom| !atom.is_hidden).filter(is_break);
+        let start = before.filter(|_| first.is_none()).unwrap_or(place);
+        let is_before = before.is_none() && last.is_none() && is_break(&place);
+        let removed = start..place + usize::from(is_before);
+        let link = stop_at(&draft, offset, ViewMode::Hidden)?.link;
+        let mut wanted = draft.clone();
+        let mut part = |pasted: Option<&Pasted>| match pasted {
+            Some(pasted) => (
+                pasted.atoms(&mut wanted, formats, link),
+                pasted.gaps.clone(),
+            ),
+            None => (Vec::new(), vec![String::new()]),
+        };
+        let (above, below) = (part(first), part(last));
+        let line_break = Atom::new(
+            AtomKind::BlockBreak,
+            ending.into(),
+            Formats::default(),
+            None,
+        );
+        let added = [above.0, vec![line_break; 2], below.0].concat();
+        let gaps = [above.1, vec![String::new()], below.1].concat();
+        let typed = removed.start..removed.start + added.len();
+        wanted.replace(removed.clone(), added);
+        wanted.end_code_at_breaks(&typed);
+        let above = Piece {
+            is_changed: true,
+            ..Piece::of(block, index)
+        };
+        let blank = Piece {
+            is_changed: true,
+            is_moved: false,
+            ..Piece::blank_line(block.containers.clone())
+        };
+        let below = Piece {
+            kind: BlockKind::Paragraph,
+            before: None,
+            after: None,
+            ..above.clone()
+        };
+        Some(Plan {
+            region: index..index + 1,
+            draft,
+            wanted,
+            pieces: vec![above, blank, below],
+            removed,
+            added: typed.clone(),
+            spaces: typed.start..typed.start,
+            typed,
+            pasted: Some(gaps),
             link: None,
             is_short: false,
             is_tidy: false,
@@ -1341,6 +1441,7 @@ impl Section {
             added,
             spaces: typed.start..typed.start,
             typed,
+            pasted: None,
             link: None,
             is_short: false,
             is_tidy: false,
@@ -1387,6 +1488,7 @@ impl Section {
             added: atoms.clone(),
             spaces: atoms.end..atoms.end,
             typed: atoms,
+            pasted: None,
             link: None,
             is_short: false,
             is_tidy: false,
@@ -1598,7 +1700,8 @@ impl Section {
                 let prefix = if plan.is_tidy { &prefix } else { quotes };
                 let mut is_start = false;
                 for (index, atom) in layout.atoms_of(index) {
-                    if atom.kind == AtomKind::LineBreak && !plan.typed.contains(&index) {
+                    let is_enter = plan.typed.contains(&index) && plan.pasted.is_none();
+                    if atom.kind == AtomKind::LineBreak && !is_enter {
                         let line = markdown::line_start(&atom.text, atom.text.len());
                         let line_break = atom.text.get(..line).unwrap_or("");
                         frame.texts.push((index, [line_break, prefix].concat()));
@@ -1613,7 +1716,9 @@ impl Section {
             if let Some(piece) = piece.filter(|_| symbols != Symbols::Left) {
                 let mut atoms = layout.atoms_of(index);
                 let typed = atoms.find(|(index, atom)| {
-                    atom.kind == AtomKind::LineBreak && plan.typed.contains(index)
+                    atom.kind == AtomKind::LineBreak
+                        && plan.typed.contains(index)
+                        && plan.pasted.is_none()
                 });
                 let marker = |container: &Container| {
                     let new = self.new_marker(layout, index + 1, container);

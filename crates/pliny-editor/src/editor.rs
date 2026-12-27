@@ -50,6 +50,7 @@ pub enum Direction {
 pub enum Problem {
     CannotFormat,
     CannotDelete,
+    CannotPaste,
     CannotEdit(EditError),
     CannotDraw(anyhow::Error),
 }
@@ -61,6 +62,7 @@ impl fmt::Display for Problem {
             Self::CannotDelete => {
                 formatter.write_str("Markdown can't write what this would leave behind")
             }
+            Self::CannotPaste => formatter.write_str("Markdown can't write this text here"),
             Self::CannotEdit(error) => write!(formatter, "Nothing changed: {error}"),
             Self::CannotDraw(error) => write!(formatter, "Some of the page can't show: {error}"),
         }
@@ -267,6 +269,7 @@ impl Editor {
             Ok(Outcome::Done) => {}
             Ok(Outcome::CannotFormat) => cx.emit(Problem::CannotFormat),
             Ok(Outcome::CannotDelete) => cx.emit(Problem::CannotDelete),
+            Ok(Outcome::CannotPaste) => cx.emit(Problem::CannotPaste),
             Err(error) => cx.emit(Problem::CannotEdit(error)),
         }
         match command {

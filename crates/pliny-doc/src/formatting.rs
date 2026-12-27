@@ -16,18 +16,20 @@ use crate::{
     document::EmptyLine,
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, NodeKind, RunKind, Shown, Span},
+    pasting::Pasted,
     symbols::{self, Loss},
 };
 
 /// Edits to one section. The ranges refer to the text before all of them.
 pub(crate) type Edits = Vec<(Range<usize>, String)>;
 
-/// What a key press puts in place of the selection.
+/// What a key press or a paste puts in place of the selection.
 #[derive(Clone, Copy)]
 pub(crate) enum Typed<'a> {
     Nothing,
     Text(&'a str),
     LineBreak(&'a str),
+    Pasted(&'a Pasted),
 }
 
 impl<'a> Typed<'a> {
@@ -35,7 +37,20 @@ impl<'a> Typed<'a> {
         match self {
             Self::Nothing => "",
             Self::Text(text) | Self::LineBreak(text) => text,
+            Self::Pasted(pasted) => &pasted.text,
         }
+    }
+
+    /// The same without the symbols of what's pasted.
+    fn shown(self) -> String {
+        match self {
+            Self::Pasted(pasted) => pasted.shown(),
+            _ => self.text().into(),
+        }
+    }
+
+    fn is_text(self) -> bool {
+        matches!(self, Self::Text(_) | Self::Pasted(_))
     }
 
     pub fn is_blank(self) -> bool {
@@ -402,7 +417,8 @@ impl Section {
         typed: Typed<'_>,
         replacement: &Replacement,
     ) -> Option<Replacement> {
-        if !matches!(typed, Typed::Text(text) if !markdown::is_blank(text))
+        if !typed.is_text()
+            || typed.is_blank()
             || !range.is_empty()
             || replacement.substitution.is_some()
         {
@@ -532,10 +548,7 @@ impl Section {
             formats,
             ..plain(range.clone(), typed)
         };
-        let Typed::Text(text) = typed else {
-            return as_typed;
-        };
-        if !range.is_empty() || self.is_inside_symbol(range.start) {
+        if !typed.is_text() || !range.is_empty() || self.is_inside_symbol(range.start) {
             return as_typed;
         }
         let place = range.start;
@@ -543,7 +556,7 @@ impl Section {
             let ways = formats.map(|formats| (formats, self.ways_to_format(place, formats)));
             let formatted = ways.and_then(|(formats, ways)| {
                 let mut ways = ways.iter();
-                ways.find_map(|way| self.type_in_source(place, text, way, Some(formats)))
+                ways.find_map(|way| self.type_in_source(place, typed, way, Some(formats)))
             });
             let text = |typed: &Replacement| self.with_edits(&typed.edits).text;
             let formatted = formatted.filter(|formatted| text(formatted) != text(&as_typed));
@@ -558,7 +571,7 @@ impl Section {
             tail: String::new(),
             place: place..place,
         });
-        let mut written = ways.filter_map(|way| self.type_in_source(place, text, &way, None));
+        let mut written = ways.filter_map(|way| self.type_in_source(place, typed, &way, None));
         match written.next() {
             Some(written) if written.cursor != as_typed.cursor => Replacement {
                 formats: formats.or(Some(self.formats_at(place, ViewMode::Faded))),
@@ -624,13 +637,13 @@ impl Section {
     fn type_in_source(
         &self,
         place: usize,
-        typed: &str,
+        typed: Typed<'_>,
         way: &InSource,
         formats: Option<Formats>,
     ) -> Option<Replacement> {
         let start = way.place.start + way.lead.len();
-        let cursor = start + typed.len();
-        let text = format!("{}{typed}{}", way.lead, way.tail);
+        let cursor = start + typed.text().len();
+        let text = [&way.lead, typed.text(), &way.tail].concat();
         let edits = vec![(way.place.clone(), text)];
         let after = self.with_edits(&edits);
         // A letter can join the lines beside it, or make a paragraph of an empty one.
@@ -672,8 +685,13 @@ impl Section {
 
         let typed_atoms = new.atoms.get(typed_atoms)?;
         let shown: String = typed_atoms.iter().map(|atom| atom.shown.as_str()).collect();
-        let is_wanted = |atom: &Atom| formats.is_none_or(|formats| atom.formats == formats);
-        let is_right = is_rest_same && shown == typed && typed_atoms.iter().all(is_wanted);
+        let is_wanted = |atom: &Atom| {
+            formats.is_none_or(|formats| match typed {
+                Typed::Pasted(_) => atom.formats.union(formats) == atom.formats,
+                _ => atom.formats == formats,
+            })
+        };
+        let is_right = is_rest_same && shown == typed.shown() && typed_atoms.iter().all(is_wanted);
         is_right.then_some(Replacement {
             edits,
             cursor,
@@ -732,10 +750,10 @@ impl Section {
         if is_enter && first.is_some_and(is_row) {
             return self.replace(range, Typed::Nothing, mode, formats);
         }
-        let shown = typed.text();
-        let place = [shown.to_string(), escaped(shown)]
+        let shown = typed.shown();
+        let place = [typed.text().to_string(), escaped(&shown)]
             .into_iter()
-            .find(|text| self.is_readable_after(&range, text, shown));
+            .find(|text| self.is_readable_after(&range, text, &shown));
         match place {
             Some(text) => self.replace_plainly(range, Typed::Text(&text), formats),
             None if blocks.len() > 1 => self.replace_in_steps(&range, blocks, typed, formats),
@@ -1024,12 +1042,22 @@ impl Section {
     }
 
     /// Code, frontmatter and raw source change as they are.
-    fn replace_source(&self, mut range: Range<usize>, typed: Typed<'_>) -> Replacement {
+    pub fn replace_source(&self, mut range: Range<usize>, typed: Typed<'_>) -> Replacement {
         let mut text = typed.text().to_string();
         let index = self.blocks_in(&range).start;
         let block = self.blocks.get(index);
-        if matches!(typed, Typed::LineBreak(_)) {
-            text.push_str(&self.line_prefix(range.start));
+        match typed {
+            Typed::LineBreak(_) => text.push_str(&self.line_prefix(range.start)),
+            Typed::Pasted(pasted) => {
+                let missing = self.missing_indentation(&range, typed);
+                let lead = missing.and_then(|(line_end, missing)| {
+                    let line_start = markdown::line_start(&self.text, line_end);
+                    Some([self.text.get(line_start..line_end)?, &missing].concat())
+                });
+                let lead = lead.unwrap_or_else(|| self.line_prefix(range.start));
+                text = pasted.in_source(&lead);
+            }
+            _ => {}
         }
         let is_info = |block: &Block| {
             let start = markdown::line_start(&self.text, block.content.start);
@@ -1039,7 +1067,7 @@ impl Section {
                 && line.contains(['`', '~'])
         };
         // Otherwise the first line of text would be part of the opening symbols.
-        if matches!(typed, Typed::Text(_)) && block.is_some_and(is_info) {
+        if typed.is_text() && block.is_some_and(is_info) {
             let line_break = self.line_ending_beside(index);
             text = [line_break, &self.line_prefix(range.start), &text].concat();
         }
@@ -1079,7 +1107,7 @@ impl Section {
 
     /// The same change with a longer fence around some code, if a line that it leaves in the code
     /// would close that.
-    fn with_longer_fence(&self, index: usize, mut replacement: Replacement) -> Replacement {
+    pub fn with_longer_fence(&self, index: usize, mut replacement: Replacement) -> Replacement {
         let block = self.blocks.get(index);
         let Some((block, fence)) = block.and_then(|block| Some((block, self.fence(block)?))) else {
             return replacement;
@@ -1143,7 +1171,7 @@ impl Section {
         let end = range.end.max(line_end);
         let rest_end = markdown::line_end(&self.text, end);
         let has_rest = end < rest_end;
-        if !has_rest && !matches!(typed, Typed::Text(_)) {
+        if !has_rest && !typed.is_text() {
             return None;
         }
         let first = self.line_prefix(markdown::line_end(&self.text, block.source.start));
@@ -1272,7 +1300,7 @@ impl Section {
 
     /// What replaces some text, now or in the next key press, is formatted like it. Spaces don't
     /// count, because markdown can't always say what formatting they have.
-    fn formats_replaced(&self, range: &Range<usize>) -> Option<Formats> {
+    pub fn formats_replaced(&self, range: &Range<usize>) -> Option<Formats> {
         let blocks = self.blocks_in(range);
         let inline = self.inline(&blocks)?;
         let replaced = inline.index_at(range.start)..inline.index_at(range.end);
@@ -1371,7 +1399,7 @@ impl Section {
     /// the text that changes loses its formatting and links. After that, the blocks that change can
     /// become others. No words are lost, no symbols show and no other blocks change, or this returns
     /// `None`.
-    fn write_plan(
+    pub fn write_plan(
         &self,
         plan_for: impl Fn(&Self, &Range<usize>) -> Option<Plan>,
         range: &Range<usize>,
@@ -1879,7 +1907,7 @@ impl Section {
     }
 
     /// The place outside the symbols of formatting that have no text before or after a place.
-    fn outside_symbols(&self, offset: usize) -> usize {
+    pub fn outside_symbols(&self, offset: usize) -> usize {
         let mut place = offset;
         let block = self.blocks.get(self.block_at(offset));
         let spans = block.map_or(&[][..], |block| &block.spans);
@@ -1911,7 +1939,7 @@ impl Section {
 
     /// The symbols that end the formatting and links around a place, and the ones that start them
     /// again.
-    fn split_symbols(&self, place: usize) -> (String, String) {
+    pub fn split_symbols(&self, place: usize) -> (String, String) {
         let block = self.blocks.get(self.block_at(place));
         let spans = block.map_or(&[][..], |block| &block.spans);
         let (mut close, mut open) = (String::new(), String::new());
@@ -2002,7 +2030,7 @@ impl Section {
     }
 
     /// Whether a place is after the symbols that close some code or frontmatter.
-    fn is_after_fence(&self, offset: usize) -> bool {
+    pub fn is_after_fence(&self, offset: usize) -> bool {
         let block = self.blocks.get(self.block_at(offset));
         block.is_some_and(|block| {
             let is_end = offset == block.source.end && block.content.end < offset;
@@ -2938,6 +2966,10 @@ impl Rewrite<'_> {
         let mut around: Vec<String> = vec![String::new(); count + 1];
         if let Some(first) = around.first_mut() {
             first.extend(before);
+        }
+        let start = self.plan.typed.start.saturating_sub(removed.start);
+        for (gap, own) in around.iter_mut().skip(start).zip(self.plan.gaps()) {
+            gap.push_str(own);
         }
         if let Some(last) = around.last_mut() {
             last.extend(after);

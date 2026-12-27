@@ -1,0 +1,1355 @@
+pasting a word in a sentence
+
+A ⟦⟧ loaf
+> edit.paste "round"
+A round⟦⟧ loaf
+> edit.undo
+A ⟦⟧ loaf
+⟨script⟩
+pasting a sentence with formatting and a link
+
+It rose. ⟦⟧ We ate.
+> edit.paste "See **this** [note](https://example.com)."
+It rose. See **this** [note](https://example.com).⟦⟧ We ate.
+⟨script⟩
+the same in faded mode
+
+It rose. ⟦⟧ We ate.
+> view.faded
+It rose. ⟦⟧ We ate.
+> edit.paste "See **this** [note](https://example.com)."
+It rose. See **this** [note](https://example.com).⟦⟧ We ate.
+⟨script⟩
+pasted text keeps its own symbols
+
+a ⟦⟧
+> edit.paste "_b_ __c__"
+a _b_ __c⟦⟧__
+⟨script⟩
+symbols that markdown can't read inside a word change
+
+one⟦⟧three
+> edit.paste "_two_"
+one*two⟦⟧*three
+⟨script⟩
+pasted text keeps the line breaks in a paragraph
+
+⟦⟧a
+> edit.paste "one⟨U+000A⟩two "
+one
+two ⟦⟧a
+⟨script⟩
+pasting two paragraphs in the middle of a sentence joins both ends
+
+The dough⟦⟧ was ready.
+> edit.paste " rose.⟨U+000A⟩⟨U+000A⟩Then it"
+The dough rose.
+
+Then it⟦⟧ was ready.
+> edit.undo
+The dough⟦⟧ was ready.
+⟨script⟩
+the same in faded mode
+
+The dough⟦⟧ was ready.
+> view.faded
+The dough⟦⟧ was ready.
+> edit.paste " rose.⟨U+000A⟩⟨U+000A⟩Then it"
+The dough rose.
+
+Then it⟦⟧ was ready.
+> edit.undo
+The dough⟦⟧ was ready.
+⟨script⟩
+pasting several paragraphs of plain text
+
+⟦⟧
+> edit.paste "One line⟨U+000A⟩and the next.⟨U+000A⟩⟨U+000A⟩A second paragraph.⟨U+000A⟩⟨U+000A⟩⟨U+000A⟩A third.⟨U+000A⟩"
+One line
+and the next.
+
+A second paragraph.
+
+
+A third.⟦⟧
+
+⟨script⟩
+pasting several paragraphs at the end of one
+
+zero⟦⟧
+
+four
+> edit.paste " one⟨U+000A⟩⟨U+000A⟩two⟨U+000A⟩⟨U+000A⟩three"
+zero one
+
+two
+
+three⟦⟧
+
+four
+⟨script⟩
+pasting a heading and text in the middle of a sentence
+
+one⟦⟧ four
+> edit.paste "## two⟨U+000A⟩⟨U+000A⟩three"
+one
+
+## two
+
+three⟦⟧ four
+⟨script⟩
+the same in faded mode
+
+one⟦⟧ four
+> view.faded
+one⟦⟧ four
+> edit.paste "## two⟨U+000A⟩⟨U+000A⟩three"
+one
+
+## two
+
+three⟦⟧ four
+⟨script⟩
+pasting a heading at the start of a paragraph leaves no empty one
+
+⟦⟧one
+> edit.paste "# zero"
+# zero⟦⟧
+
+one
+⟨script⟩
+pasting a quote at the end of a paragraph leaves no empty one
+
+one⟦⟧
+> edit.paste "> two"
+one
+
+> two⟦⟧
+⟨script⟩
+pasting code in the middle of a sentence
+
+one⟦⟧two
+> edit.paste "```rust⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+one
+
+```rust
+let x = 1;⟦⟧
+```
+
+two
+⟨script⟩
+pasting a table and a scene break in the middle of a sentence
+
+one⟦⟧two
+> edit.paste "| a |⟨U+000A⟩| - |⟨U+000A⟩| b |⟨U+000A⟩⟨U+000A⟩---"
+one
+
+| a |
+| - |
+| b |
+
+---⟦⟧
+
+two
+⟨script⟩
+pasting blocks on a blank line between paragraphs
+
+one
+
+⟦⟧
+
+four
+> edit.paste "two⟨U+000A⟩⟨U+000A⟩> three"
+one
+
+two
+
+> three⟦⟧
+
+four
+⟨script⟩
+the same in faded mode
+
+one
+
+⟦⟧
+
+four
+> view.faded
+one
+
+⟦⟧
+
+four
+> edit.paste "two⟨U+000A⟩⟨U+000A⟩> three"
+one
+
+two
+
+> three⟦⟧
+
+four
+⟨script⟩
+pasting a list on a blank line right below text
+
+one
+⟦⟧
+four
+> edit.paste "- two⟨U+000A⟩- three"
+one
+
+- two
+- three⟦⟧
+
+four
+⟨script⟩
+pasting a whole post in an empty draft gives exactly its text
+
+⟦⟧
+> edit.paste "---⟨U+000A⟩title: Slow bread⟨U+000A⟩---⟨U+000A⟩⟨U+000A⟩# Slow bread⟨U+000A⟩⟨U+000A⟩Flour, water and *time*.⟨U+000A⟩⟨U+000A⟩* Mix⟨U+000A⟩* Wait⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩bake(45);⟨U+000A⟩```⟨U+000A⟩⟨U+000A⟩> It __smells__ done.⟨U+000A⟩"
+---
+title: Slow bread
+---
+
+# Slow bread
+
+Flour, water and *time*.
+
+* Mix
+* Wait
+
+```
+bake(45);
+```
+
+> It __smells__ done.⟦⟧
+
+> edit.undo
+⟦⟧
+⟨script⟩
+the same in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.paste "---⟨U+000A⟩title: Slow bread⟨U+000A⟩---⟨U+000A⟩⟨U+000A⟩# Slow bread⟨U+000A⟩⟨U+000A⟩Flour, water and *time*.⟨U+000A⟩⟨U+000A⟩* Mix⟨U+000A⟩* Wait⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩bake(45);⟨U+000A⟩```⟨U+000A⟩⟨U+000A⟩> It __smells__ done.⟨U+000A⟩"
+---
+title: Slow bread
+---
+
+# Slow bread
+
+Flour, water and *time*.
+
+* Mix
+* Wait
+
+```
+bake(45);
+```
+
+> It __smells__ done.⟦⟧
+
+⟨script⟩
+blank lines around a paste go, and spaces in a line stay
+
+one⟦⟧two
+> edit.paste "⟨U+000A⟩⟨U+000A⟩ and  ⟨U+000A⟩⟨U+000A⟩"
+one and  ⟦⟧two
+⟨script⟩
+indentation that all lines share goes
+
+⟦⟧
+> edit.paste "    one⟨U+000A⟩⟨U+000A⟩    two"
+one
+
+two⟦⟧
+⟨script⟩
+one indented line copied on its own is still an item
+
+⟦⟧
+> edit.paste "    - one"
+- one⟦⟧
+⟨script⟩
+a nested list copied on its own is still a list
+
+one
+
+⟦⟧
+> edit.paste "    - two⟨U+000A⟩      - three⟨U+000A⟩    - four"
+one
+
+- two
+  - three
+- four⟦⟧
+⟨script⟩
+an indented paragraph copied on its own is still text
+
+one
+
+⟦⟧
+> edit.paste "      two⟨U+000A⟩      three"
+one
+
+two
+three⟦⟧
+⟨script⟩
+pasting a list in the middle of an item splits it
+
+* zero
+* one⟦⟧four
+* five
+> edit.paste "- two⟨U+000A⟩- three"
+* zero
+* one
+* two
+* three⟦⟧
+* four
+* five
+> edit.undo
+* zero
+* one⟦⟧four
+* five
+⟨script⟩
+the same in faded mode
+
+* zero
+* one⟦⟧four
+* five
+> view.faded
+* zero
+* one⟦⟧four
+* five
+> edit.paste "- two⟨U+000A⟩- three"
+* zero
+* one
+* two
+* three⟦⟧
+* four
+* five
+⟨script⟩
+pasting a nested list in an empty item takes its place
+
+- zero
+- ⟦⟧
+- four
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- zero
+- one
+  - two
+- three⟦⟧
+- four
+⟨script⟩
+pasting a list at the end of an item
+
+- zero⟦⟧
+- four
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- zero
+- one
+  - two
+- three⟦⟧
+- four
+⟨script⟩
+pasting a list before the text of an item
+
+- zero
+- ⟦⟧four
+> edit.paste "- one⟨U+000A⟩- two"
+- zero
+- one
+- two⟦⟧
+- four
+⟨script⟩
+pasted items are numbered on in a numbered list
+
+1. zero⟦⟧
+2. three
+> edit.paste "- one⟨U+000A⟩- two"
+1. zero
+2. one
+3. two⟦⟧
+2. three
+⟨script⟩
+pasted steps become bullets in a bullet list
+
+- zero⟦⟧
+> edit.paste "1. one⟨U+000A⟩2. two"
+- zero
+- one
+- two⟦⟧
+⟨script⟩
+pasted tasks keep their boxes
+
+- [ ] zero⟦⟧three
+> edit.paste "- [x] one⟨U+000A⟩- [ ] two"
+- [ ] zero
+- [x] one
+- [ ] two⟦⟧
+- [ ] three
+⟨script⟩
+what was nested in a split item stays with the text after the paste
+
+- zero⟦⟧three
+  - four
+> edit.paste "- one⟨U+000A⟩- two"
+- zero
+- one
+- two⟦⟧
+- three
+  - four
+⟨script⟩
+a list with blank lines keeps them
+
+- zero
+
+- ⟦⟧
+
+- three
+> edit.paste "- one⟨U+000A⟩- two"
+- zero
+
+- one
+
+- two⟦⟧
+
+- three
+⟨script⟩
+a paragraph after pasted items goes below them, and the rest of the list goes on
+
+- zero⟦⟧four
+- five
+> edit.paste "- one⟨U+000A⟩- two⟨U+000A⟩⟨U+000A⟩three"
+- zero
+- one
+- two
+
+three⟦⟧
+
+- four
+- five
+⟨script⟩
+pasting a paragraph in an item stays in it
+
+- zero⟦⟧three
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+- zeroone
+
+  two⟦⟧three
+⟨script⟩
+pasting a quote in an item stays in it
+
+- zero⟦⟧two
+> edit.paste "> one"
+- zero
+
+  > one⟦⟧
+
+  two
+⟨script⟩
+pasting code in a nested item gets its indentation
+
+- zero
+  - one⟦⟧
+> edit.paste "```⟨U+000A⟩two⟨U+000A⟩⟨U+000A⟩  three⟨U+000A⟩```"
+- zero
+  - one
+
+    ```
+    two
+
+      three⟦⟧
+    ```
+⟨script⟩
+pasting a list on a blank line of an item adds items
+
+- zero
+
+  ⟦⟧
+
+  three
+> edit.paste "- one⟨U+000A⟩- two"
+- zero
+
+- one
+
+- two⟦⟧
+
+  three
+⟨script⟩
+pasting two paragraphs in a quote
+
+> zero⟦⟧three
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+> zeroone
+>
+> two⟦⟧three
+⟨script⟩
+pasting a quote in a quote joins it
+
+> zero⟦⟧three
+> edit.paste "> one⟨U+000A⟩>⟨U+000A⟩> two"
+> zero
+>
+> one
+>
+> two⟦⟧
+>
+> three
+⟨script⟩
+pasting a list in a quote
+
+> zero⟦⟧
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+> zero
+>
+> - one
+>   - two
+> - three⟦⟧
+⟨script⟩
+pasting two paragraphs in a footnote
+
+a[^1]
+
+[^1]: zero⟦⟧
+> edit.paste " one⟨U+000A⟩⟨U+000A⟩two"
+a[^1]
+
+[^1]: zero one
+
+    two⟦⟧
+⟨script⟩
+a paragraph pasted in a heading joins it on one line
+
+# zero⟦⟧three
+> edit.paste "one⟨U+000A⟩two"
+# zeroone two⟦⟧three
+⟨script⟩
+two paragraphs pasted in a heading split it as Enter does
+
+# zero⟦⟧three
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+# zeroone
+
+two⟦⟧three
+⟨script⟩
+a list pasted in a heading splits it as Enter does
+
+# zero⟦⟧three
+> edit.paste "- one⟨U+000A⟩- two"
+# zero
+
+- one
+- two⟦⟧
+
+three
+⟨script⟩
+blocks pasted before a heading go above it
+
+# ⟦⟧three
+> edit.paste "- one⟨U+000A⟩- two"
+- one
+- two⟦⟧
+
+# three
+⟨script⟩
+text goes in code as it is
+
+```
+zero
+⟦⟧
+three
+```
+> edit.paste "  one⟨U+000A⟩⟨U+000A⟩⟨U+0009⟩*two*⟨U+000A⟩"
+```
+zero
+  one
+
+⟨U+0009⟩*two*
+⟦⟧
+three
+```
+⟨script⟩
+the same in faded mode
+
+```
+zero
+⟦⟧
+three
+```
+> view.faded
+```
+zero
+⟦⟧
+three
+```
+> edit.paste "  one⟨U+000A⟩⟨U+000A⟩⟨U+0009⟩*two*⟨U+000A⟩"
+```
+zero
+  one
+
+⟨U+0009⟩*two*
+⟦⟧
+three
+```
+⟨script⟩
+text in code gets the symbols of the quote around it
+
+> ```
+> zero⟦⟧
+> ```
+> edit.paste "⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩> two"
+> ```
+> zero
+> one
+>⟨U+0020⟩
+> > two⟦⟧
+> ```
+⟨script⟩
+text in code gets the indentation of the item around it on a blank line
+
+- ```
+
+⟦⟧
+  ```
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+- ```
+
+  one
+ ⟨U+0020⟩
+  two⟦⟧
+  ```
+⟨script⟩
+a fence pasted in code can't close it
+
+```
+⟦⟧
+```
+> edit.paste "```⟨U+000A⟩one⟨U+000A⟩```"
+````
+```
+one
+```⟦⟧
+````
+⟨script⟩
+the same in faded mode
+
+```
+⟦⟧
+```
+> view.faded
+```
+⟦⟧
+```
+> edit.paste "```⟨U+000A⟩one⟨U+000A⟩```"
+````
+```
+one
+```⟦⟧
+````
+⟨script⟩
+text goes in frontmatter as it is
+
+---
+title: a⟦⟧
+---
+
+b
+> edit.paste "⟨U+000A⟩tags:⟨U+000A⟩  - *c*"
+---
+title: a
+tags:
+  - *c*⟦⟧
+---
+
+b
+⟨script⟩
+text goes in raw HTML as it is
+
+<div>⟦⟧</div>
+> edit.paste "*one*⟨U+000A⟩- two"
+<div>*one*
+- two⟦⟧</div>
+⟨script⟩
+line breaks become spaces in inline code
+
+one `two⟦⟧three` four
+> edit.paste "*a*⟨U+000A⟩⟨U+000A⟩b"
+one `two*a* b⟦⟧three` four
+⟨script⟩
+backticks pasted in inline code can't end it
+
+one `two⟦⟧three` four
+> edit.paste "a`b"
+one ``twoa`b⟦⟧three`` four
+⟨script⟩
+the same in faded mode
+
+one `two⟦⟧three` four
+> view.faded
+one `two⟦⟧three` four
+> edit.paste "a`b"
+one ``twoa`b⟦⟧three`` four
+⟨script⟩
+line breaks become spaces in a table cell
+
+| a | b |
+| - | - |
+| ⟦⟧ | c |
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩**two** | [three](d)"
+| a | b |
+| - | - |
+| one **two** \| [three⟦⟧](d) | c |
+⟨script⟩
+the same in faded mode
+
+| a | b |
+| - | - |
+| ⟦⟧ | c |
+> view.faded
+| a | b |
+| - | - |
+| ⟦⟧ | c |
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩**two** | [three](d)"
+| a | b |
+| - | - |
+| one **two** \| [three](d)⟦⟧ | c |
+⟨script⟩
+a list pasted in a table cell is text
+
+| a |
+| - |
+| ⟦⟧ |
+> edit.paste "- one⟨U+000A⟩- two"
+| a |
+| - |
+| - one - two⟦⟧ |
+⟨script⟩
+pasted text takes the formatting around it, and keeps its own
+
+**zero⟦⟧three**
+> edit.paste "one *two*"
+**zeroone *two⟦⟧*three**
+⟨script⟩
+the same in faded mode
+
+**zero⟦⟧three**
+> view.faded
+**zero⟦⟧three**
+> edit.paste "one *two*"
+**zeroone *two*⟦⟧three**
+⟨script⟩
+text pasted in a link is part of it
+
+[zero⟦⟧two](https://example.com/a)
+> edit.paste " *one* "
+[zero *one* ⟦⟧two](https://example.com/a)
+⟨script⟩
+a link pasted in a link splits that
+
+[zero⟦⟧two](https://example.com/a)
+> edit.paste "[one](https://example.com/b)"
+[zero](https://example.com/a)[one⟦⟧](https://example.com/b)[two](https://example.com/a)
+⟨script⟩
+the same in faded mode
+
+[zero⟦⟧two](https://example.com/a)
+> view.faded
+[zero⟦⟧two](https://example.com/a)
+> edit.paste "[one](https://example.com/b)"
+[zero](https://example.com/a)[one⟦⟧](https://example.com/b)[two](https://example.com/a)
+⟨script⟩
+half a pair of symbols stays text in hidden mode
+
+one *two ⟦⟧
+> edit.paste "three*"
+one \*two three\*⟦⟧
+⟨script⟩
+half a pair of symbols can make a pair in faded mode
+
+one *two ⟦⟧
+> view.faded
+one *two⟨U+0020⟩⟦⟧
+> edit.paste "three*"
+one *two three*⟦⟧
+⟨script⟩
+a dash on its own is text
+
+one ⟦⟧ two
+> edit.paste "-"
+one -⟦⟧ two
+⟨script⟩
+a dash on its own is text at the start of a line
+
+⟦⟧ two
+> edit.paste "-"
+\-⟦⟧ two
+⟨script⟩
+a paste after turning on a format gets that
+
+one ⟦⟧
+> format.bold
+one⟨U+0020⟩⟦⟧
+> edit.paste "two *three*"
+one **two *three⟦⟧***
+⟨script⟩
+the same in an empty draft
+
+⟦⟧
+> format.bold
+⟦⟧
+> edit.paste "two *three*"
+**two *three⟦⟧***
+⟨script⟩
+pasting over a word
+
+one ⟦two⟧ three
+> edit.paste "2"
+one 2⟦⟧ three
+> edit.undo
+one ⟦two⟧ three
+⟨script⟩
+pasting over a formatted word takes its formatting
+
+one **⟦two⟧** three
+> edit.paste "2"
+one **2⟦⟧** three
+⟨script⟩
+the same in faded mode
+
+one **⟦two⟧** three
+> view.faded
+one **⟦two⟧** three
+> edit.paste "2"
+one **2⟦⟧** three
+⟨script⟩
+pasting blocks over part of a sentence
+
+one ⟦two⟧ three
+> edit.paste "- 2"
+one⟨U+0020⟩
+
+- 2⟦⟧
+
+ three
+⟨script⟩
+pasting over several blocks
+
+one ⟦two
+
+- three
+- four⟧ five
+> edit.paste "2⟨U+000A⟩⟨U+000A⟩3"
+one 2
+
+3⟦⟧ five
+⟨script⟩
+pasting over everything
+
+⟦# one
+
+- two⟧
+> edit.paste "> three⟨U+000A⟩⟨U+000A⟩four"
+> three
+
+four⟦⟧
+> edit.undo
+⟦# one
+
+- two⟧
+⟨script⟩
+pasting over sections joins nothing
+
+one⟦two
+⟨section⟩
+three⟧four
+> edit.paste "2⟨U+000A⟩⟨U+000A⟩3"
+one2
+
+3⟦⟧
+⟨section⟩
+four
+> edit.undo
+one⟦two
+⟨section⟩
+three⟧four
+⟨script⟩
+pasting code over a selection in code
+
+```
+⟦one
+two⟧
+```
+> edit.paste "1⟨U+000A⟩⟨U+000A⟩2"
+```
+1
+
+2⟦⟧
+```
+⟨script⟩
+pasting only spaces is like typing them
+
+one⟦⟧two
+> edit.paste "  "
+one  ⟦⟧two
+> edit.undo
+one⟦⟧two
+⟨script⟩
+pasting only line breaks does nothing
+
+one⟦⟧two
+> edit.paste "⟨U+000A⟩⟨U+000A⟩"
+one⟦⟧two
+⟨script⟩
+pasting only line breaks over a selection is like Enter
+
+one⟦ two ⟧three
+> edit.paste "⟨U+000A⟩⟨U+000A⟩"
+one⟦⟧three
+⟨script⟩
+pasting nothing does nothing
+
+one⟦ two⟧
+> edit.paste ""
+one⟦ two⟧
+⟨script⟩
+a paste gets the draft's Windows line endings
+
+one⟨cr⟩
+⟨cr⟩
+⟦⟧⟨cr⟩
+⟨cr⟩
+four⟨cr⟩
+
+> edit.paste "two⟨U+000A⟩⟨U+000A⟩- three⟨U+000A⟩  more"
+one⟨cr⟩
+⟨cr⟩
+two⟨cr⟩
+⟨cr⟩
+- three⟨cr⟩
+  more⟦⟧⟨cr⟩
+⟨cr⟩
+four⟨cr⟩
+
+> edit.undo
+one⟨cr⟩
+⟨cr⟩
+⟦⟧⟨cr⟩
+⟨cr⟩
+four⟨cr⟩
+
+⟨script⟩
+Windows line endings in a paste become the draft's
+
+one⟦⟧
+
+four
+> edit.paste " two⟨U+000D⟩⟨U+000A⟩⟨U+000D⟩⟨U+000A⟩- three⟨U+000D⟩⟨U+000A⟩- four⟨U+000D⟩⟨U+000A⟩"
+one two
+
+- three
+- four⟦⟧
+
+four
+⟨script⟩
+Windows line endings in a paste for an empty draft become the draft's
+
+⟦⟧
+> edit.paste "# one⟨U+000D⟩⟨U+000A⟩⟨U+000D⟩⟨U+000A⟩two⟨U+000D⟩⟨U+000A⟩"
+# one
+
+two⟦⟧
+
+⟨script⟩
+Windows line endings in code
+
+```⟨cr⟩
+one⟦⟧⟨cr⟩
+```⟨cr⟩
+
+> edit.paste "⟨U+000A⟩two⟨U+000D⟩⟨U+000A⟩three"
+```⟨cr⟩
+one⟨cr⟩
+two⟨cr⟩
+three⟦⟧⟨cr⟩
+```⟨cr⟩
+
+⟨script⟩
+a reference in a paste uses the draft's definition
+
+⟦⟧
+
+[one]: https://example.com
+> edit.paste "See [one]."
+See [one].⟦⟧
+
+[one]: https://example.com
+⟨script⟩
+a definition in a paste goes along
+
+a ⟦⟧ b
+> edit.paste "[one] c⟨U+000A⟩⟨U+000A⟩[one]: https://example.com⟨U+000A⟩⟨U+000A⟩d"
+a [one] c
+
+[one]: https://example.com
+
+d⟦⟧ b
+⟨script⟩
+a footnote in a paste goes along
+
+a⟦⟧
+> edit.paste "[^1]⟨U+000A⟩⟨U+000A⟩[^1]: one"
+a[^1]
+
+[^1]: one⟦⟧
+⟨script⟩
+a byte order mark goes, and lone carriage returns end lines
+
+⟦⟧a
+> edit.paste "⟨U+FEFF⟩one⟨U+000D⟩⟨U+000D⟩two"
+one
+
+two⟦⟧a
+⟨script⟩
+NUL
+
+a⟦⟧b
+> edit.paste "1⟨U+0000⟩2"
+a1⟨U+0000⟩2⟦⟧b
+⟨script⟩
+code without a closing fence doesn't take in the text below
+
+one⟦⟧two
+> edit.paste "```⟨U+000A⟩code"
+one
+
+```
+code⟦⟧
+```
+
+two
+⟨script⟩
+a paste is an undo step of its own
+
+⟦⟧
+> edit.type "a"
+a⟦⟧
+> edit.type "b"
+ab⟦⟧
+> edit.paste "c"
+abc⟦⟧
+> edit.type "d"
+abcd⟦⟧
+> edit.type "e"
+abcde⟦⟧
+> edit.undo
+abc⟦⟧
+> edit.undo
+ab⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+typing goes on after pasted formatting
+
+⟦⟧
+> edit.paste "**one**"
+**one⟦⟧**
+> edit.type " two"
+**one two⟦⟧**
+⟨script⟩
+a list pasted above an indented one gets its indentation
+
+one⟦⟧
+
+  - four
+  - five
+> edit.paste "- two⟨U+000A⟩- three"
+one
+
+  - two
+  - three⟦⟧
+
+  - four
+  - five
+⟨script⟩
+the same in faded mode
+
+one⟦⟧
+
+  - four
+  - five
+> view.faded
+one⟦⟧
+
+  - four
+  - five
+> edit.paste "- two⟨U+000A⟩- three"
+one
+
+  - two
+  - three⟦⟧
+
+  - four
+  - five
+⟨script⟩
+text after pasted items goes below them, and the list goes on after it
+
+- one⟦⟧
+four
+- five
+> edit.paste "- two⟨U+000A⟩⟨U+000A⟩three"
+- one
+- two
+
+three⟦⟧
+
+- four
+- five
+⟨script⟩
+a scene break takes the place of an empty item
+
+- one
+- ⟦⟧
+> edit.paste "---⟨U+000A⟩⟨U+000A⟩two"
+- one
+
+---
+
+two⟦⟧
+⟨script⟩
+pasting two lines over a whole quote in faded mode leaves no marks
+
+⟦> one⟧
+
+four
+> view.faded
+⟦> one⟧
+
+four
+> edit.paste "two⟨U+000A⟩three"
+two
+three⟦⟧
+
+four
+⟨script⟩
+pasting two lines over text in a quote
+
+> one ⟦two⟧
+>
+> five
+> edit.paste "three⟨U+000A⟩four"
+> one three
+> four⟦⟧
+>
+> five
+⟨script⟩
+a short post from pasted and typed pieces
+
+⟦⟧
+> edit.paste "# Slow bread⟨U+000A⟩"
+# Slow bread⟦⟧
+
+> edit.new_line
+# Slow bread
+
+⟦⟧
+
+> edit.type "It takes "
+# Slow bread
+
+It takes⟨U+0020⟩⟦⟧
+
+> edit.paste "**two days**, says [this page](https://example.com/bread)."
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).⟦⟧
+
+> edit.new_line
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+⟦⟧
+
+> edit.paste "Day one:⟨U+000A⟩⟨U+000A⟩- Mix⟨U+000A⟩- Wait⟨U+000A⟩"
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait⟦⟧
+
+> edit.new_line
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+-⟨U+0020⟩⟦⟧
+
+> edit.paste "- Fold⟨U+000A⟩  - twice"
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice⟦⟧
+
+> edit.new_line
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+  -⟨U+0020⟩⟦⟧
+
+> edit.new_line
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+-⟨U+0020⟩⟦⟧
+
+> edit.new_line
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+
+⟦⟧
+
+> edit.type "Day two:"
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+
+Day two:⟦⟧
+
+> edit.new_line
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+
+Day two:
+
+⟦⟧
+
+> edit.paste "1. Shape⟨U+000A⟩2. Bake"
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+
+Day two:
+
+1. Shape
+2. Bake⟦⟧
+
+> edit.new_line
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+
+Day two:
+
+1. Shape
+2. Bake
+3.⟨U+0020⟩⟦⟧
+
+> edit.new_line
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+
+Day two:
+
+1. Shape
+2. Bake
+
+⟦⟧
+
+> edit.paste "> The crust sings.⟨U+000A⟩>⟨U+000A⟩> Let it.⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩bake(45);⟨U+000A⟩```"
+# Slow bread
+
+It takes **two days**, says [this page](https://example.com/bread).
+
+Day one:
+
+- Mix
+- Wait
+- Fold
+  - twice
+
+Day two:
+
+1. Shape
+2. Bake
+
+> The crust sings.
+>
+> Let it.
+
+```
+bake(45);⟦⟧
+```
+
