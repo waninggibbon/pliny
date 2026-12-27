@@ -131,7 +131,7 @@ Rules that hidden mode needs:
 | Table cell | Nothing. At the very end of the table it starts a line below, and at the very start it adds one above |
 | Code, frontmatter, raw source | Adds a line ending |
 
-- **Markdown has no empty paragraphs.** While one is empty, it's an empty line with a blank line, or an end of the draft, on either side. Typing in it needs no other change.
+- **Markdown has no empty paragraphs.** While one is empty, it's an empty line with a blank line, or an end of the draft, on either side. Typing in it needs no other change. An empty list item can't have a blank line below it, because markdown would take the text there out of the item. So in faded mode, what you type in one joins any text of the item on the next line.
 - **Backspace right after Enter or Shift+Enter takes it back exactly,** and so does one undo.
 - **Over a selection,** both delete it and then do what they do at that place, in one undo step. In a table they only delete.
 - Enter inside bold text, inline code or a link ends it there and starts it again in the new paragraph.
@@ -347,7 +347,7 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **A letter or digit that changes more than the text it's typed in.** The kind of its block, the block's place in a list or quote, and all other blocks have to stay the same. In hidden mode so do the spaces around it. In faded mode the symbols of the other blocks have to stay too, also when a letter is deleted. That leaves out letters in symbols, code, raw source and tables, which can change what's around them there. In hidden mode, a letter on a blank line has to be a paragraph of its own in the same quote or item, unless the editor remembers the line as part of a paragraph.
 - **In hidden mode, any other edit that changes a block it doesn't touch:** its kind, its place in a list, quote or footnote, or where its links and images go. What's below the edit in the same list item can move out of that item along with it. Text can't become code either, unless a tab or space typed in it explains that.
 - **In hidden mode, code that loses or gains spaces or line breaks** other than the ones selected and typed. The cursor also has to stay in the code it was in, unless that has no text left.
-- **Enter in faded mode that gives another text or cursor than in hidden mode,** wherever hidden mode has a place for that cursor.
+- **Enter in faded mode that gives another text or cursor than in hidden mode,** wherever hidden mode has a place for that cursor. The same goes for the blocks that a letter typed in the new paragraph gives.
 - **Typed symbols that turn into formatting and change another block.**
 - **A block command, or a heading, list or quote started by typing, that gives something else than was asked.** Every selected paragraph with text has to become what was asked.
 - **A block command or typed symbol that changes more than blocks.** Every letter stays in order with its formatting, no block joins another or splits, and links go where they went. Items keep their check boxes and whether they're done. Blocks that aren't selected keep their kind, and their place unless a selected one is in the same list. What's nested in an item that leaves its list moves out with it. The same letters stay selected.
@@ -363,7 +363,8 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 
 - In code whose lines are indented less than its symbols, Enter before a space takes out the space. So does deleting what's before the space at the start of a line.
 - In code in a quote without a space after its `>`, Enter before a space takes out the space.
-- Enter in a list item doesn't always start another one if the item's text goes on with a raw HTML tag on a line of its own, or has inline code that starts with a line break.
+- Enter in a list item doesn't always start another one if the item's text goes on with a raw HTML tag on a line of its own.
+- Enter in a paragraph or list item only adds a line ending if the text has inline code or a link that starts with a line break.
 - Deleting what's between two pieces of code that are marked only by indentation can indent the lower one further.
 - A tab typed at the start of a formatted paragraph shows the symbols of the formatting.
 - Editing the line that closes a code block can open the block again when that line has spaces before its symbols.

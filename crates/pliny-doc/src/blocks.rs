@@ -1050,10 +1050,12 @@ impl Section {
         } else {
             pieces.push(text.clone());
         }
-        pieces.extend(first.map(|first| {
-            let is_empty = is_blank(part(tail, first + 1..tail.len()));
-            if is_empty { blank.clone() } else { text }
-        }));
+        let lines_below = first.map(|first| part(tail, first + 1..tail.len()));
+        let has_text_below = lines_below.is_some_and(|lines| !is_blank(lines));
+        // A blank line would end an empty item, so the text below stays right under that.
+        let is_split_below = has_text_below && old_item.is_none();
+        pieces.extend(is_split_below.then(|| blank.clone()));
+        pieces.extend(first.map(|_| if has_text_below { text } else { blank.clone() }));
         let new_below = usize::from(is_end && is_filled(Some(index + 1)));
         let new_below = if old_item.is_none() {
             blanks_below + new_below
@@ -1154,6 +1156,7 @@ impl Section {
         if is_end && !leaves {
             added.extend(tail.iter().cloned());
         }
+        let new_below = new_below + usize::from(is_split_below);
         added.extend((0..new_below).map(|_| line_break()));
         let added_atoms = removed.start..removed.start + added.len();
         wanted.replace(removed.clone(), added);

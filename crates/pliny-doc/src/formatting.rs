@@ -2147,8 +2147,15 @@ impl Section {
             };
             let depth = |containers: &[Container]| containers.iter().filter(is_shown).count();
             let (most, actual) = (depth(&piece.containers), depth(&block.containers));
+            // A blank line can be in a footnote without the indentation that text needs there.
+            let is_footnote =
+                |container: &Container| matches!(container.kind, ContainerKind::Footnote { .. });
+            let line = after.text.get(block.source.clone()).unwrap_or("");
+            let has_room = !piece.is_new
+                || !piece.containers.iter().any(is_footnote)
+                || line.ends_with([' ', '\t']);
             let is_in_place = !piece.is_new && !piece.is_moved
-                || actual == most
+                || actual == most && has_room
                 || piece.can_leave && actual < most;
             return is_joined || is_blank(block) && is_in_place;
         }

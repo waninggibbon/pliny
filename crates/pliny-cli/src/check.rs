@@ -100,7 +100,62 @@ fn check_faded_enter(
             ensure!(outcome == Outcome::Done, "hidden mode refuses Enter");
         }
         check_same_edit(&Draft::new(&hidden, &viewpoint), after)?;
+        let was_text = matches!(
+            block_at(&faded, cursor.offset)?.1.kind,
+            BlockKind::Paragraph | BlockKind::Heading(_)
+        );
+        if was_text {
+            check_letter_after_enter(&hidden, &viewpoint)?;
+        }
     }
+    Ok(())
+}
+
+/// A letter typed on the empty line that Enter leaves gives the same blocks in both modes. In a list
+/// item it can join the text right below in faded mode, because markdown has no way to keep an empty
+/// item apart from that. Where Enter could only add a line ending, there's no paragraph to look at.
+fn check_letter_after_enter(hidden: &Document, viewpoint: &Viewpoint) -> Result<()> {
+    let Position { section, offset } = viewpoint.selection().head;
+    let lines = view(&Draft::new(hidden, viewpoint), section, ViewMode::Faded)?;
+    let (index, line) = block_at(&lines, offset)?;
+    let above = index
+        .checked_sub(1)
+        .and_then(|above| lines.blocks().get(above));
+    let is_apart = above.is_none_or(|above| above.kind == BlockKind::Blank);
+    let is_item = matches!(nesting(line).last(), Some(ContainerKind::Item { .. }));
+    if line.kind != BlockKind::Blank || is_item || !is_apart {
+        return Ok(());
+    }
+    let type_letter = |mode| -> Result<_> {
+        let (mut document, mut viewpoint) = (hidden.clone(), viewpoint.clone());
+        for command in [Command::View(mode), Command::Type("x".into())] {
+            let outcome = command.run(&mut document, &mut viewpoint)?;
+            ensure!(
+                outcome == Outcome::Done,
+                "a letter typed after Enter is refused"
+            );
+        }
+        let view = view(
+            &Draft::new(&document, &viewpoint),
+            section,
+            ViewMode::Hidden,
+        )?;
+        let blocks = view.blocks().iter();
+        let blocks = blocks.filter(|block| block.kind != BlockKind::Blank);
+        let blocks = blocks.map(|block| {
+            let words: String = block
+                .text
+                .chars()
+                .filter(|letter| letter.is_alphanumeric())
+                .collect();
+            (block.kind.clone(), nesting(block), words)
+        });
+        Ok(blocks.collect::<Vec<_>>())
+    };
+    ensure!(
+        type_letter(ViewMode::Hidden)? == type_letter(ViewMode::Faded)?,
+        "a letter typed after Enter in faded mode gives other blocks than in hidden mode"
+    );
     Ok(())
 }
 
@@ -1378,6 +1433,21 @@ mod tests {
         ] {
             let error = check_enter(script).expect_err(script).to_string();
             assert!(error.contains("than in hidden mode"), "{script}\n{error}");
+        }
+    }
+
+    #[test]
+    fn it_notices_a_letter_after_enter_that_joins_the_text_below_in_faded_mode() {
+        for script in [
+            "one⟦⟧\ntwo\n> edit.new_line\none\n\n⟦⟧\ntwo",
+            "[^1]: one⟦⟧\n\n    two\n> edit.new_line\n[^1]: one\n\n⟦⟧\n\n    two",
+        ] {
+            let result = with_script(script, |_, _, after| {
+                let viewpoint = Viewpoint::new(after.document, after.selection, ViewMode::Hidden);
+                check_letter_after_enter(after.document, &viewpoint)
+            });
+            let error = result.expect_err(script).to_string();
+            assert!(error.contains("other blocks"), "{script}\n{error}");
         }
     }
 
