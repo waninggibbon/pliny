@@ -364,7 +364,7 @@ fn delete_beside(
         } else {
             let left = is_before.then(|| section.leave_block(cursor.offset, formats));
             let left = left.flatten();
-            let leaves_line = left.is_some() && section.is_empty_item_of_tight_list(cursor.offset);
+            let leaves_line = left.is_some() && section.is_empty_item_in_tight_list(cursor.offset);
             let deletion = match left {
                 Some(left) if left.edits.is_empty() => return Ok(Outcome::CannotDelete),
                 Some(left) => left,

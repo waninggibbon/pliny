@@ -664,3 +664,260 @@ Backspace on a blank line between two items that was there already leaves the ot
 - a⟦⟧
 
 - z
+⟨script⟩
+Backspace takes the only nested item out and leaves the blank line between the items around it
+
+- Tent
+    - ⟦Pegs⟧
+
+- Stove
+> edit.backspace
+- Tent
+
+    - ⟦⟧
+
+- Stove
+> edit.backspace
+- Tent
+
+⟦⟧
+
+- Stove
+> edit.backspace
+- Tent⟦⟧
+
+- Stove
+⟨script⟩
+Backspace takes the only nested item out of a numbered list and leaves the blank line between the items around it
+
+1. Tent
+   1. ⟦Pegs⟧
+
+2. Stove
+> edit.backspace
+1. Tent
+
+   1. ⟦⟧
+
+2. Stove
+> edit.backspace
+1. Tent
+
+⟦⟧
+
+2. Stove
+> edit.backspace
+1. Tent⟦⟧
+
+2. Stove
+⟨script⟩
+Backspace takes a nested item with a blank line above it out and leaves the blank line below it
+
+- Tent
+
+  - ⟦Pegs⟧
+
+- Stove
+> edit.backspace
+- Tent
+
+  - ⟦⟧
+
+- Stove
+> edit.backspace
+- Tent
+
+⟦⟧
+
+- Stove
+> edit.backspace
+- Tent⟦⟧
+
+- Stove
+⟨script⟩
+Enter, Tab and Backspace in a list with blank lines between its items leave the list as it was
+
+- Tent⟦⟧
+
+- Stove
+> edit.new_line
+- Tent
+- ⟦⟧
+
+- Stove
+> edit.indent
+- Tent
+
+  - ⟦⟧
+
+- Stove
+> edit.backspace
+- Tent
+
+⟦⟧
+
+- Stove
+> edit.backspace
+- Tent⟦⟧
+
+- Stove
+⟨script⟩
+Backspace takes the last of several nested items out and leaves the blank line between the items around it
+
+- Tent
+  - Pegs
+  - ⟦⟧
+
+- Stove
+> edit.backspace
+- Tent
+  - Pegs
+
+⟦⟧
+
+- Stove
+> edit.backspace
+- Tent
+  - Pegs⟦⟧
+
+- Stove
+⟨script⟩
+Backspace takes the last nested item out without leaving a blank line, though the nested list has them
+
+- Tent
+  - Pegs
+
+  - ⟦⟧
+- Stove
+> edit.backspace
+- Tent
+  - Pegs
+
+⟦⟧
+
+- Stove
+> edit.backspace
+- Tent
+  - Pegs⟦⟧
+- Stove
+⟨script⟩
+Backspace takes the only nested item out without leaving a blank line in a list without them
+
+- Tent
+    - ⟦Pegs⟧
+- Stove
+> edit.backspace
+- Tent
+
+    - ⟦⟧
+- Stove
+> edit.backspace
+- Tent
+
+⟦⟧
+
+- Stove
+> edit.backspace
+- Tent⟦⟧
+- Stove
+⟨script⟩
+Backspace takes an empty item out of a numbered list without leaving a blank line, though a bulleted list above has them
+
+- a
+
+- b
+
+1. c
+2. ⟦⟧
+3. d
+> edit.backspace
+- a
+
+- b
+
+1. c
+
+⟦⟧
+
+3. d
+> edit.backspace
+- a
+
+- b
+
+1. c⟦⟧
+3. d
+⟨script⟩
+Backspace takes an empty item out of a list and leaves the blank line in the nested list above it
+
+- a
+  - b
+
+  - c
+- ⟦⟧
+- d
+> edit.backspace
+- a
+  - b
+
+  - c
+
+⟦⟧
+
+- d
+> edit.backspace
+- a
+  - b
+
+  - c⟦⟧
+- d
+⟨script⟩
+Backspace takes the first nested item out and leaves the blank line above the item it's in
+
+1. a
+
+2. b
+   1. ⟦x⟧
+   2. c
+> edit.backspace
+1. a
+
+2. b
+
+   1. ⟦⟧
+   2. c
+> edit.backspace
+1. a
+
+2. b
+
+  ⟨U+0020⟩⟦⟧
+
+   2. c
+> edit.backspace
+1. a
+
+2. b⟦⟧
+
+   2. c
+⟨script⟩
+Backspace takes an empty item out of a list without leaving a blank line, though another item has one in it
+
+- a
+
+  - b
+- ⟦⟧
+- c
+> edit.backspace
+- a
+
+  - b
+
+⟦⟧
+
+- c
+> edit.backspace
+- a
+
+  - b⟦⟧
+- c

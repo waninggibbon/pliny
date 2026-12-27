@@ -234,7 +234,7 @@ impl Section {
         };
         let deletion = above.and_then(|above| self.delete_line_break(above, is_before, formats));
         let deletion = deletion.map(|deletion| match self.line {
-            EmptyLine::OfItem => self.without_line_between_items(deletion),
+            EmptyLine::OfItem => self.without_line_between_items(deletion, is_before),
             _ => deletion,
         });
         deletion.unwrap_or(Replacement {

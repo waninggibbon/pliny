@@ -1387,21 +1387,41 @@ impl Section {
         (!is_loose).then_some(line)
     }
 
-    /// Whether a place is in an empty item of a list that has no blank lines between its items.
-    pub fn is_empty_item_of_tight_list(&self, offset: usize) -> bool {
+    /// Whether a place is in an empty item, and what's above and below that is in two items of one
+    /// list, which has no blank lines between its items. The empty item can be in a nested list.
+    pub fn is_empty_item_in_tight_list(&self, offset: usize) -> bool {
         let index = self.block_at(offset);
         let arrangement = Arrangement::new(self, &[]);
-        let depth = arrangement.containers(index).iter().rposition(is_item);
+        let shown_above = |index: usize| (0..index).rfind(|above| !arrangement.is_blank(*above));
+        let Some(above) = shown_above(index) else {
+            return false;
+        };
+        let containers = arrangement.containers(above);
+        let below = arrangement.containers(self.next_shown(index + 1));
+        let depth = shared_depth(containers, below);
+        let is_numbered = containers.get(depth).and_then(number_of).is_some();
+        let mut list = arrangement.stretch(above, |own| {
+            own.get(..depth) == containers.get(..depth)
+                && own
+                    .get(depth)
+                    .is_some_and(|own| is_item_of(own, is_numbered))
+        });
+        let is_between_items = |line: usize| {
+            let above = shown_above(line).map_or(&[][..], |above| arrangement.containers(above));
+            let below = arrangement.containers(line + 1);
+            shared_depth(above, below) == depth && are_in_one_list(above, below)
+        };
         self.is_empty_marker(index)
-            && depth.is_some_and(|depth| {
-                let list = arrangement.list_around(index, depth);
-                let mut lines = list.filter(|index| arrangement.is_blank(*index));
-                !lines.any(|line| self.has_marker_at(line + 1))
-            })
+            && are_in_one_list(containers, below)
+            && !list.any(|line| arrangement.is_blank(line) && is_between_items(line))
     }
 
     /// The same deletion without the blank line that it leaves between two items of one list.
-    pub fn without_line_between_items(&self, deletion: Replacement) -> Replacement {
+    pub fn without_line_between_items(
+        &self,
+        deletion: Replacement,
+        is_before: bool,
+    ) -> Replacement {
         let after = self.with_edits(&deletion.edits);
         let arrangement = Arrangement::new(&after, &[]);
         let own = after.block_at(deletion.cursor);
@@ -1415,9 +1435,12 @@ impl Section {
                     })
                 })
         };
-        let line = [own.checked_sub(1), Some(own + 1)];
-        let line = line.into_iter().flatten().find(is_between);
-        let gone = line.and_then(|line| {
+        let line = if is_before {
+            Some(own + 1)
+        } else {
+            own.checked_sub(1)
+        };
+        let gone = line.filter(is_between).and_then(|line| {
             Some(after.blocks.get(line)?.source.start..after.blocks.get(line + 1)?.source.start)
         });
         let Some(gone) = gone else {
