@@ -75,3 +75,68 @@ one
 ⟨U+0009⟩
 `⟨U+0009⟩ax⟦⟧`
 ⟨U+0009⟩
+⟨script⟩
+Deleting what's between two pieces of code that are marked only by indentation, up to the blank line above the lower one, puts them in one and indents the lower one further. That should keep its indentation.
+
+    a⟦
+- a
+⟧
+      a
+> edit.backspace
+```
+a⟦⟧
+      a
+⟨script⟩
+Enter before a space in code whose symbols are indented takes out that space. It should stay.
+
+ ```
+a⟦⟧ b
+> edit.new_line
+ ```
+a
+⟦⟧ b
+⟨script⟩
+Backspace or Delete at a blank line in code in a quote takes a space from the indentation of the line below, if there is none after the blank line's `>`. That should keep its indentation.
+
+>```
+>
+⟦⟧>  a
+> edit.backspace
+>```
+>⟦⟧ a
+⟨script⟩
+Backspace or Delete at a blank line in code in a quote takes a space from the indentation of the line below, if there is none after the blank line's `>`. That should keep its indentation.
+
+>```
+⟦⟧>> a
+> edit.delete
+>```
+>⟦⟧ a
+⟨script⟩
+Backspace or Delete at a blank line without spaces, in code outside a list item whose symbols are indented, takes some of the indentation of the line below. That should keep its indentation.
+
+ ```
+
+⟦⟧  a
+> edit.backspace
+ ```
+⟦⟧ a
+⟨script⟩
+Backspace or Delete at a blank line without spaces, in code outside a list item whose symbols are indented, takes some of the indentation of the line below. That should keep its indentation.
+
+ ```
+⟦⟧
+  a
+> edit.delete
+ ```
+⟦⟧ a
+⟨script⟩
+A space typed on a blank line without spaces, in code outside a list item whose symbols are indented, doesn't show. It should show.
+
+ ```
+⟦⟧
+
+> edit.type " "
+ ```
+⟨U+0020⟩⟦⟧
+

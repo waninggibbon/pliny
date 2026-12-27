@@ -623,6 +623,8 @@ struct Edit<'a> {
     command: &'a Command,
     selected: Range<usize>,
     typed: &'a str,
+    /// What goes in place of the selection in code.
+    typed_in_code: &'a str,
     /// Whether the cursor is on an empty line of a paragraph, and not on a blank line.
     is_on_line: bool,
     /// Where the cursor is afterwards.
@@ -656,6 +658,11 @@ fn check_edit(
             selected: offset(start, 0)..offset(end, old.len()),
             typed: match command {
                 Command::Type(typed) if section == start.section => typed,
+                _ => "",
+            },
+            typed_in_code: match command {
+                Command::Type(typed) if section == start.section => typed,
+                Command::NewLine | Command::LineBreak if section == start.section => "\n",
                 _ => "",
             },
             is_on_line: before.is_on_line,
@@ -784,7 +791,6 @@ impl Edit<'_> {
 
         let is_raw =
             |block: &ViewBlock| matches!(block.kind, BlockKind::Source | BlockKind::Properties);
-        let is_code = |block: &ViewBlock| matches!(block.kind, BlockKind::Code { .. });
         let was_text = matches!(first.kind, BlockKind::Paragraph | BlockKind::Heading(_));
         let has_words = !first.text.trim().is_empty();
         let is_plain = self.is_letter() && !is_raw(first) && has_words;
@@ -830,9 +836,52 @@ impl Edit<'_> {
         let touched = before.blocks().get(place.touched).unwrap_or_default();
         let becomes_code = was_text && has_words && is_code(cursor) && !touched.iter().any(is_code);
         ensure!(!becomes_code, "some text became code");
+        self.check_code(&pairs, before, after)?;
         if is_plain {
             self.check_letter(before, after)?;
         }
+        Ok(())
+    }
+
+    /// All code keeps its spaces and line breaks, apart from what's selected and typed.
+    fn check_code(&self, pairs: &[(Letter, Letter)], before: &View, after: &View) -> Result<()> {
+        // A lone carriage return is a line break too.
+        let is_same = |old: &str, new: &str| old.replace('\r', "\n") == new.replace('\r', "\n");
+        let (first, (above, _)) = text_beside(before, self.selected.start)?;
+        let (last, (_, below)) = text_beside(before, self.selected.end)?;
+        let edited = first.source.start..=last.source.start;
+        for (letter, letter_after) in pairs {
+            let (_, block) = block_at(before, letter.source)?;
+            let (_, block_after) = block_at(after, letter_after.source)?;
+            let is_away = is_code(block) && !edited.contains(&block.source.start);
+            ensure!(
+                !is_away || is_same(&block.text, &block_after.text),
+                "some code away from the edit changed: {:?} became {:?}",
+                block.text,
+                block_after.text
+            );
+        }
+        let (_, cursor) = block_at(after, self.cursor)?;
+        let is_in_code = is_code(first) && first.source == last.source && is_code(cursor);
+        if !is_in_code || cursor.text.is_empty() {
+            return Ok(());
+        }
+        let mut wanted = vec![[above, self.typed_in_code, below].concat()];
+        if self.is_deletion() && self.selected.is_empty() {
+            let (mut above, mut below) = (above.graphemes(true), below.graphemes(true));
+            if *self.command == Command::Backspace {
+                above.next_back();
+            } else {
+                below.next();
+            }
+            wanted.push([above.as_str(), below.as_str()].concat());
+        }
+        ensure!(
+            wanted.iter().any(|wanted| is_same(wanted, &cursor.text)),
+            "the code around the edit changed: {:?} became {:?}",
+            first.text,
+            cursor.text
+        );
         Ok(())
     }
 
@@ -1018,6 +1067,10 @@ fn is_beside_text(block: &ViewBlock, offset: usize) -> bool {
             let is_beside = (run.source.start..=run.source.end).contains(&offset);
             run.kind == RunKind::Prose && is_beside && !text.trim().is_empty()
         })
+}
+
+fn is_code(block: &ViewBlock) -> bool {
+    matches!(block.kind, BlockKind::Code { .. })
 }
 
 fn is_same_place(block: &ViewBlock, after: &ViewBlock) -> bool {
@@ -1282,6 +1335,22 @@ mod tests {
             "one⟦⟧\n\n![two](a.png)\n> edit.type \" \"\none ⟦⟧\n\n![two](b.png)",
         ];
         check_all(ViewMode::Hidden, &links, Some("a link away from the edit"));
+    }
+
+    #[test]
+    fn it_notices_code_that_loses_or_gains_indentation() {
+        let edited = [
+            "- ```\n\n  ⟦⟧  one\n  ```\n> edit.backspace\n- ```\n  ⟦⟧one\n  ```",
+            "- ```\n⟦⟧\n    one\n  ```\n> edit.delete\n- ```\n  ⟦⟧ one\n  ```",
+            "- ```\n⟦\n  o⟧ne\n  ```\n> edit.type \"x\"\n- ```\n   x⟦⟧ne\n  ```",
+            "- ```\n  one⟦⟧\n    two\n  ```\n> edit.type \"x\"\n- ```\n  onex⟦⟧\n   two\n  ```",
+            "```\none⟦⟧\n```\n> edit.new_line\n```\none\n\n⟦⟧\n```",
+        ];
+        let error = Some("the code around the edit changed");
+        check_all(ViewMode::Hidden, &edited, error);
+        let away = "one⟦⟧\n\n```\n  two\n```\n> edit.type \"x\"\nonex⟦⟧\n\n```\n two\n```";
+        let error = Some("some code away from the edit changed");
+        check_all(ViewMode::Hidden, &[away], error);
     }
 
     #[test]
