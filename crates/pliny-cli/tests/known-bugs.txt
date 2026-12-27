@@ -419,3 +419,599 @@ Enter in faded mode on an empty item right above an empty line of a quote takes 
 -
 -⟨U+0020⟩⟦⟧
   a
+⟨script⟩
+Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
+
+-
+     -
+          >  -
+       >-⟦⟧
+> edit.indent
+-
+     -
+          >  -
+       >-⟦⟧
+⟨script⟩
+Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
+
+[^1]: -
+      -
+    -⟦⟧
+> edit.indent
+[^1]: -
+      -
+    -⟦⟧
+⟨script⟩
+Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
+
+[^a]: -
+      -
+    -⟦⟧
+> edit.indent
+[^a]: -
+      -
+    -⟦⟧
+⟨script⟩
+A list can't be pasted before the text or marker that's further in than usual in a quote in an item, in faded mode. The items should go in the quote.
+
+- a
+
+    > ⟦⟧ -⟨U+0020⟩
+> view.faded
+- a
+
+    > ⟦⟧ -⟨U+0020⟩
+> test.select
+- a
+
+    > ⟦⟧ -⟨U+0020⟩
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- a
+
+    > ⟦⟧ -⟨U+0020⟩
+⟨script⟩
+A list can't be pasted before the text or marker that's further in than usual in a quote in an item, in faded mode. The items should go in the quote.
+
+- a
+
+    >⟦⟧  -⟨U+0020⟩
+> view.faded
+- a
+
+    >⟦⟧  -⟨U+0020⟩
+> test.select
+- a
+
+    >⟦⟧  -⟨U+0020⟩
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- a
+
+    >⟦⟧  -⟨U+0020⟩
+⟨script⟩
+A list can't be pasted before the text or marker that's further in than usual in a quote in an item, in faded mode. The items should go in the quote.
+
+- a
+
+   > ⟦⟧ a
+> view.faded
+- a
+
+   > ⟦⟧ a
+> test.select
+- a
+
+   > ⟦⟧ a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- a
+
+   > ⟦⟧ a
+⟨script⟩
+Enter after an unfinished code block that's in frontmatter without an end adds two lines in faded mode. It should add one.
+
+---
+```
+```⟦⟧
+> view.faded
+---
+```
+```⟦⟧
+> edit.new_line
+---
+```
+```
+
+⟦⟧
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+[][1][2]
+
+## Title
+
+[text⟦⟧a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+[][1][2]
+
+- one
+  - two
+- three⟦⟧
+
+[a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "> quote"
+[][1][2]
+
+> quote⟦⟧
+
+[a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+Pasting blocks inside the label of one of two references without a space between them, in faded mode, makes the label end early, so that the first is a link of its own. The text should stay out of the link.
+
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> view.faded
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> test.select
+[][1⟦⟧a][2]
+
+[1]:a
+[2]:a
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+[][1][2]
+
+```
+let x = 1;
+```⟦⟧
+
+[a][2]
+
+[1]:a
+[2]:a
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+   -⟦
+     - a
+⟧
+         a
+    -
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - - one
+      - two
+    - three⟦⟧
+
+  a
+
+    -
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+   -⟦
+     - a⟧
+
+         a
+    -
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - - one
+      - two
+    - three⟦⟧
+
+  a
+
+    -
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+⟦  -⟧
+
+    a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - - one
+      - two
+    - three⟦⟧
+
+  a
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+⟦  ⟧a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - one
+    - two
+  - three⟦⟧
+
+  a
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+-
+⟦⟧  a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+-
+  - one
+    - two
+  - three⟦⟧
+
+  a
+⟨script⟩
+A list pasted at the start of an item whose text is on the line below its marker, or that has text below a nested item, is nested in the item. The pasted items should take the item's place in its list.
+
+- a
+
+  -⟦⟧
+
+    a
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- a
+
+  - - one
+      - two
+    - three⟦⟧
+
+  a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "> quote"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> test.select
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+-
+⟦⟧⟨U+0009⟩- a
+
+⟨U+0009⟩a
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "> quote"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+Blocks can't be pasted before an item that a tab nests in an empty one, in faded mode. They should go above it.
+
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> view.faded
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+> edit.paste "one⟨U+000A⟩⟨U+000A⟩two"
+-
+⟦⟧⟨U+0009⟩- a
+⟨U+0009⟩-
+⟨script⟩
+A block that isn't a paragraph can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [ ]⟦⟧
+> view.faded
+- [ ]⟦⟧
+> test.select
+- [ ]⟦⟧
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+- [ ]⟦⟧
+⟨script⟩
+A block that isn't a paragraph can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [ ]⟦⟧
+> view.faded
+- [ ]⟦⟧
+> test.select
+- [ ]⟦⟧
+> edit.paste "> quote"
+- [ ]⟦⟧
+⟨script⟩
+A block that isn't a paragraph can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [ ]⟦⟧
+> view.faded
+- [ ]⟦⟧
+> test.select
+- [ ]⟦⟧
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+- [ ]⟦⟧
+⟨script⟩
+A block that isn't a paragraph can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [x]⟦⟧
+> view.faded
+- [x]⟦⟧
+> test.select
+- [x]⟦⟧
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+- [x]⟦⟧
+⟨script⟩
+A block that isn't a paragraph can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [x]⟦⟧
+> view.faded
+- [x]⟦⟧
+> test.select
+- [x]⟦⟧
+> edit.paste "> quote"
+- [x]⟦⟧
+⟨script⟩
+A block that isn't a paragraph can't be pasted right after a check box at the end of a draft with no space after it. It should go in the item.
+
+- [x]⟦⟧
+> view.faded
+- [x]⟦⟧
+> test.select
+- [x]⟦⟧
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+- [x]⟦⟧
+⟨script⟩
+A block that isn't a paragraph can't be pasted in an empty item right above some indented HTML, in faded mode. It should go in the item.
+
+-⟦⟧
+
+  <a>
+> view.faded
+-⟦⟧
+
+  <a>
+> test.select
+-⟦⟧
+
+  <a>
+> edit.paste "## Title⟨U+000A⟩⟨U+000A⟩text"
+-⟦⟧
+
+  <a>
+⟨script⟩
+A block that isn't a paragraph can't be pasted in an empty item right above some indented HTML, in faded mode. It should go in the item.
+
+-⟦⟧
+
+  <a>
+> view.faded
+-⟦⟧
+
+  <a>
+> test.select
+-⟦⟧
+
+  <a>
+> edit.paste "> quote"
+-⟦⟧
+
+  <a>
+⟨script⟩
+A block that isn't a paragraph can't be pasted in an empty item right above some indented HTML, in faded mode. It should go in the item.
+
+-⟦⟧
+
+  <a>
+> view.faded
+-⟦⟧
+
+  <a>
+> test.select
+-⟦⟧
+
+  <a>
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+-⟦⟧
+
+  <a>
+⟨script⟩
+Blocks can't be pasted over the end of a link whose text is on two lines and that has another bracket below it. They should take its place.
+
+[a
+⟦]()⟧
+[
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+[a
+⟦]()⟧
+[
+⟨script⟩
+Blocks can't be pasted over the end of a link whose text is on two lines and that has another bracket below it. They should take its place.
+
+[a
+⟦]()⟧
+[
+> edit.paste "> quote"
+[a
+⟦]()⟧
+[
+⟨script⟩
+Blocks can't be pasted over the end of a link whose text is on two lines and that has another bracket below it. They should take its place.
+
+[a
+⟦]()⟧
+[
+> edit.paste "```⟨U+000A⟩let x = 1;⟨U+000A⟩```"
+[a
+⟦]()⟧
+[
+⟨script⟩
+Typing on the blank line below an unfinished comment puts the text in the comment. A blank line should come between them, so that the text is a paragraph.
+
+<!--
+⟦⟧
+> edit.type "言った。、"
+<!--
+言⟦⟧

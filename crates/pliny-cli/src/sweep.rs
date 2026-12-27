@@ -274,6 +274,7 @@ impl Walk {
         };
         let (document, viewpoint) = (&mut self.document, &mut self.viewpoint);
         self.outcome = Action::Run(command).run(document, viewpoint, &after, true)?;
+        ensure!(self.outcome != Outcome::CannotPaste, "it can't be pasted");
         if before != texts(&self.document) {
             self.changed_from.get_or_insert(from);
             self.changed_to = Some(self.viewpoint.selection());
@@ -321,6 +322,20 @@ impl Walk {
 
 fn formats() -> impl Iterator<Item = Command> {
     Format::ALL.into_iter().map(Command::Format)
+}
+
+pub const PASTES: [&str; 7] = [
+    "word",
+    "a **bold** word and a [link](https://example.com)",
+    "one\n\ntwo",
+    "## Title\n\ntext",
+    "- one\n  - two\n- three",
+    "> quote",
+    "```\nlet x = 1;\n```",
+];
+
+fn pastes() -> impl Iterator<Item = Command> {
+    PASTES.into_iter().map(|text| Command::Paste(text.into()))
 }
 
 fn plain_edits() -> Vec<Vec<Command>> {
@@ -383,7 +398,8 @@ fn edits_of_selection(is_backwards: bool) -> Vec<Command> {
         Command::Outdent,
     ];
     let edits = iter::once(letter).chain(others);
-    edits.chain(formats()).chain(block_commands()).collect()
+    let edits = edits.chain(formats()).chain(block_commands());
+    edits.chain(pastes()).collect()
 }
 
 fn is_blank(block: &ViewBlock) -> bool {
@@ -548,7 +564,9 @@ impl Sweep<'_> {
         // With two edits at every place, this is one of them.
         let is_new = self.extent == Extent::Part && job.mode == ViewMode::Faded && is_line_start;
         let in_front = is_new.then(|| vec![Command::Type(LETTER.into()), Command::NewLine]);
-        for first in edits().into_iter().chain(symbols).chain(in_front) {
+        let pastes = pastes().map(|paste| vec![paste]);
+        let first = edits().into_iter().chain(pastes);
+        for first in first.chain(symbols).chain(in_front) {
             let mut once = walk.clone();
             let result = once.run_all(&first).and_then(|()| once.go_back_and_forth());
             if !found.keep(job.draft, &start, result) || self.extent == Extent::Part {
@@ -1053,7 +1071,7 @@ fn script(start: &Start, moves: &[Move]) -> Result<ScriptBody> {
             Ok(())
         };
         step(action)?;
-        if result.is_ok() && walk.outcome == Outcome::CannotFormat {
+        if result.is_ok() && matches!(walk.outcome, Outcome::CannotFormat | Outcome::CannotPaste) {
             step(Action::Refused)?;
         }
     }
