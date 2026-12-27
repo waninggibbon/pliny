@@ -1420,92 +1420,64 @@ impl Section {
         formats: Option<Formats>,
         is_line_break: bool,
     ) -> Replacement {
+        let line_break = Typed::LineBreak(line_ending);
+        let is_faded = mode == ViewMode::Faded;
+        if is_faded && (is_line_break || self.is_only_in_source(offset)) {
+            return self.replace(offset..offset, line_break, mode, formats);
+        }
         let start_line = || {
-            let offset = match mode {
-                ViewMode::Hidden => self.on_screen(offset),
-                ViewMode::Faded => offset,
+            let is_below_fence = is_faded && self.is_after_fence(offset);
+            let place = if is_below_fence {
+                offset
+            } else {
+                self.on_screen(offset)
             };
-            let block = self.blocks.get(self.block_at(offset))?;
-            let is_text = can_join(block) || block.kind == BlockKind::SceneBreak;
-            if is_line_break && (mode == ViewMode::Faded || !self.is_empty_item(offset)) || !is_text
-            {
+            let block = self.blocks.get(self.block_at(place))?;
+            let is_text = can_join(block) || block.kind == BlockKind::SceneBreak || is_below_fence;
+            if is_line_break && !self.is_empty_item(place) || !is_text {
                 return None;
             }
-            if mode == ViewMode::Faded {
-                return self.continue_line(offset, line_ending, formats);
-            }
-            let formats = formats.unwrap_or_else(|| self.formats_at(offset, mode));
+            let around = |mode| formats.unwrap_or_else(|| self.formats_at(place, mode));
             let plan = |section: &Self, range: &Range<usize>| {
                 section.plan_new_line(range.start, line_ending)
             };
-            self.write_plan(plan, &(offset..offset), Typed::Nothing, formats)
+            let hidden = around(ViewMode::Hidden);
+            let started = self.write_plan(plan, &(place..place), Typed::Nothing, hidden)?;
+            // Past the closing symbols in faded mode, the next paragraph doesn't go on in them.
+            let shared = hidden.intersection(around(mode));
+            Some(Replacement {
+                formats: Some(shared),
+                ..started
+            })
         };
-        start_line().unwrap_or_else(|| {
-            let line_break = Typed::LineBreak(line_ending);
-            self.replace(offset..offset, line_break, mode, formats)
+        start_line()
+            .unwrap_or_else(|| self.replace(offset..offset, line_break, ViewMode::Hidden, formats))
+    }
+
+    /// Whether a place is inside some symbols, an image or a character code, on the line under a
+    /// table's headings, or before the symbols that open some code or frontmatter. Hidden mode has
+    /// no such place.
+    fn is_only_in_source(&self, offset: usize) -> bool {
+        let block = self.blocks.get(self.block_at(offset));
+        let is_apart = block.is_some_and(|block| {
+            let is_before = offset == block.source.start && offset < block.content.start;
+            block.kind == BlockKind::TableRule || is_before && self.has_fence(block)
+        });
+        let is_inside = |span: &Span| span.shown != Shown::Text && span.source.start < offset;
+        is_apart || self.span_at(offset).is_some_and(is_inside)
+    }
+
+    /// Whether a place is after the symbols that close some code or frontmatter.
+    fn is_after_fence(&self, offset: usize) -> bool {
+        let block = self.blocks.get(self.block_at(offset));
+        block.is_some_and(|block| {
+            let is_end = offset == block.source.end && block.content.end < offset;
+            is_end && self.has_fence(block)
         })
     }
 
-    /// Starts a line in the source with the symbols that the one before it has, such as the next
-    /// number of a list. On a line that has nothing else, the last of them goes away instead.
-    ///
-    /// Returns `None` if there are no such symbols before the place.
-    fn continue_line(
-        &self,
-        offset: usize,
-        line_ending: &str,
-        formats: Option<Formats>,
-    ) -> Option<Replacement> {
-        let block = self.blocks.get(self.block_at(offset))?;
-        let start = markdown::line_start(&self.text, offset);
-        let line_end = markdown::line_end(&self.text, offset);
-        let end = if start == block.source.start {
-            start + self.prefix_length(block)
-        } else {
-            markdown::skip_line_prefix(&self.text, start, &block.containers)
-        };
-        let on_line = |container: &&Container| start <= container.source.start;
-        let mut inner = block.containers.iter().rev().filter(on_line);
-        let last = inner.find(|container| has_marker(container));
-        // The new line isn't in the footnote that this one starts, unless it's an item in that.
-        let label = last.filter(|last| matches!(last.kind, ContainerKind::Footnote { .. }));
-        let end = label.map_or(end, |label| label.source.start);
-        let lead = self.text.get(start..end).filter(|_| end <= offset)?;
-        let item = block.containers.iter().rev().find(|container| {
-            matches!(container.kind, ContainerKind::Item { .. }) && on_line(container)
-        });
-        let last = item.map(|item| item.source.start - start);
-        let is_empty = self.text.get(end..line_end)?.trim().is_empty();
-        if let Some(last) = last.or(lead.rfind('>')).filter(|_| is_empty) {
-            let rest = lead.get(..last)?;
-            let is_indentation = rest.trim().is_empty();
-            let rest = if is_indentation { "" } else { rest };
-            return Some(Replacement {
-                edits: vec![(start..line_end, rest.into())],
-                cursor: start + rest.len(),
-                substitution: None,
-                formats,
-            });
-        }
-        let (outer, marker) = lead.split_at_checked(last.unwrap_or(lead.len()))?;
-        let is_kept = |character: char| matches!(character, '>' | ' ' | '\t');
-        let outer = outer.chars();
-        let outer = outer.map(|character| if is_kept(character) { character } else { ' ' });
-        let symbols = marker.trim_start_matches(|character: char| character.is_ascii_digit());
-        let number = marker.strip_suffix(symbols)?.parse::<u64>().ok();
-        let number = number.map(|number| number.saturating_add(1).to_string());
-        let symbols = symbols.replace("[x]", "[ ]").replace("[X]", "[ ]");
-        let text = [
-            line_ending,
-            &outer.collect::<String>(),
-            &number.unwrap_or_default(),
-            &symbols,
-        ]
-        .concat();
-        Some(Replacement {
-            formats,
-            ..plain(offset..offset, Typed::Text(&text))
-        })
+    fn has_fence(&self, block: &Block) -> bool {
+        block.kind == BlockKind::Properties || self.fence(block).is_some()
     }
 
     /// Makes a change that takes back a new line.

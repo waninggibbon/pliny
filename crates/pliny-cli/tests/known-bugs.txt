@@ -104,3 +104,61 @@ In code in a quote without a space after its `>`, Enter before a space takes out
 >```
 >a
 >⟦⟧ b
+⟨script⟩
+Enter in an item whose text goes on with a tag, above ``` that nothing closes, makes raw HTML of the tag and the ```. They should stay what they are.
+
+- a⟦⟧
+ <a>
+```
+> view.faded
+- a⟦⟧
+ <a>
+```
+> test.select
+- a⟦⟧
+ <a>
+```
+> edit.new_line
+- a
+⟦⟧
+ <a>
+```
+⟨script⟩
+Enter after a backtick in an item, above a tag and ``` that nothing closes, makes raw HTML of the tag and the ```. They should stay what they are.
+
+- `⟦⟧
+ <a>
+```
+> view.faded
+- `⟦⟧
+ <a>
+```
+> test.select
+- `⟦⟧
+ <a>
+```
+> edit.new_line
+- `
+⟦⟧
+ <a>
+```
+⟨script⟩
+Enter in an item, below inline code that starts with a line break, only splits the line. A symbol that's left alone there becomes an item. The text should start another item.
+
+- `
+a`
+*⟦⟧a
+> edit.new_line
+- `
+a`
+*
+⟦⟧a
+⟨script⟩
+Enter in an item, in the text after inline code that starts with a line break, only splits the line too. The text should start another item.
+
+- `
+`a⟦⟧*
+> edit.new_line
+- `
+`a
+⟦⟧*

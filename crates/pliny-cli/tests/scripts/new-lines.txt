@@ -678,16 +678,17 @@ a line break over a selection across list items
 - on⟦e
 - tw⟧o
 ⟨script⟩
-Enter in a paragraph in faded mode adds one line
+Enter in a paragraph in faded mode starts another one
 
 on⟦⟧e
 > view.faded
 on⟦⟧e
 > edit.new_line
 on
+
 ⟦⟧e
 ⟨script⟩
-Enter in a list in faded mode goes on with the list
+Enter in a list in faded mode starts another item, then leaves the list
 
 - one⟦⟧
 > view.faded
@@ -697,9 +698,11 @@ Enter in a list in faded mode goes on with the list
 - ⟦⟧
 > edit.new_line
 - one
+
 ⟦⟧
 > edit.new_line
 - one
+
 
 ⟦⟧
 ⟨script⟩
@@ -726,6 +729,11 @@ Enter in a nested task in faded mode
 > edit.new_line
 - one
   - [x] two
+- ⟦⟧
+> edit.new_line
+- one
+  - [x] two
+
 ⟦⟧
 ⟨script⟩
 Enter in a quote in faded mode
@@ -735,19 +743,21 @@ Enter in a quote in faded mode
 > one⟦⟧
 > edit.new_line
 > one
+>
 > ⟦⟧
 > edit.new_line
 > one
+
 ⟦⟧
 ⟨script⟩
-Enter before the symbols of a line in faded mode
+Enter before the marker of an item in faded mode adds an empty item above
 
 ⟦⟧- one
 > view.faded
 ⟦⟧- one
 > edit.new_line
-
-⟦⟧- one
+-⟨U+0020⟩
+- ⟦⟧one
 ⟨script⟩
 a line break in faded mode is only a line ending
 
@@ -880,17 +890,19 @@ one[^1]
 
 [^1]: two ⟦⟧three
 ⟨script⟩
-Enter in a footnote in faded mode adds one line
+Enter in a footnote in faded mode starts another paragraph of it
 
 [^1]: one⟦⟧
 > view.faded
 [^1]: one⟦⟧
 > edit.new_line
 [^1]: one
-⟦⟧
+
+    ⟦⟧
 > edit.type "two"
 [^1]: one
-two⟦⟧
+
+    two⟦⟧
 ⟨script⟩
 Enter in a footnote with another paragraph, then typing
 
@@ -1221,14 +1233,15 @@ Enter in a later paragraph of a list item that's indented with a tab
 ⟨U+0009⟩- ⟦⟧three
 ⟨U+0009⟩- four
 ⟨script⟩
-Enter in a footnote in a list item in faded mode starts another item
+Enter in a footnote in a list item in faded mode starts another paragraph of the footnote
 
 - [^1]: one⟦⟧two
 > view.faded
 - [^1]: one⟦⟧two
 > edit.new_line
 - [^1]: one
-- ⟦⟧two
+
+      ⟦⟧two
 ⟨script⟩
 Enter on an empty item in a footnote in faded mode takes its marker off
 
@@ -1849,3 +1862,543 @@ Leaving a quote that a footnote starts with keeps the footnote
 [^1]:⟨U+0020⟩⟦⟧
 > edit.type "one"
 [^1]: one⟦⟧
+⟨script⟩
+Three paragraphs typed in faded mode are three in hidden mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "one"
+one⟦⟧
+> edit.new_line
+one
+
+⟦⟧
+> edit.type "two"
+one
+
+two⟦⟧
+> edit.new_line
+one
+
+two
+
+⟦⟧
+> edit.type "three"
+one
+
+two
+
+three⟦⟧
+> view.hidden
+one
+
+two
+
+three⟦⟧
+> edit.backspace
+one
+
+two
+
+thre⟦⟧
+⟨script⟩
+A list and a paragraph typed in faded mode are the same in hidden mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "- one"
+- one⟦⟧
+> edit.new_line
+- one
+- ⟦⟧
+> edit.type "two"
+- one
+- two⟦⟧
+> edit.new_line
+- one
+- two
+- ⟦⟧
+> edit.new_line
+- one
+- two
+
+⟦⟧
+> edit.type "three"
+- one
+- two
+
+three⟦⟧
+> view.hidden
+- one
+- two
+
+three⟦⟧
+> edit.new_line
+- one
+- two
+
+three
+
+⟦⟧
+⟨script⟩
+Enter in a paragraph in faded mode in a draft from Windows
+
+one⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+> view.faded
+one⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+> edit.new_line
+one⟨cr⟩
+⟨cr⟩
+⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+> edit.backspace
+one⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+> edit.new_line
+one⟨cr⟩
+⟨cr⟩
+⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+> edit.undo
+one⟦⟧two⟨cr⟩
+⟨cr⟩
+three
+⟨script⟩
+Enter after a heading in faded mode
+
+# One⟦⟧
+> view.faded
+# One⟦⟧
+> edit.new_line
+# One
+
+⟦⟧
+> edit.type "two"
+# One
+
+two⟦⟧
+⟨script⟩
+Enter in a list and a quote in faded mode in a draft from Windows
+
+- one⟦⟧⟨cr⟩
+⟨cr⟩
+> two
+> view.faded
+- one⟦⟧⟨cr⟩
+⟨cr⟩
+> two
+> edit.new_line
+- one⟨cr⟩
+- ⟦⟧⟨cr⟩
+⟨cr⟩
+> two
+> edit.new_line
+- one⟨cr⟩
+⟨cr⟩
+⟦⟧⟨cr⟩
+⟨cr⟩
+> two
+> test.select
+- one⟨cr⟩
+⟨cr⟩
+⟨cr⟩
+⟨cr⟩
+> two⟦⟧
+> edit.new_line
+- one⟨cr⟩
+⟨cr⟩
+⟨cr⟩
+⟨cr⟩
+> two⟨cr⟩
+>⟨cr⟩
+> ⟦⟧
+> edit.new_line
+- one⟨cr⟩
+⟨cr⟩
+⟨cr⟩
+⟨cr⟩
+> two⟨cr⟩
+⟨cr⟩
+⟦⟧
+⟨script⟩
+Enter in an item in faded mode takes what's nested along
+
+- on⟦⟧e
+  - two
+> view.faded
+- on⟦⟧e
+  - two
+> edit.new_line
+- on
+- ⟦⟧e
+  - two
+> edit.backspace
+- on⟦⟧e
+  - two
+⟨script⟩
+Backspace and undo after Enter in faded mode in a task
+
+- [x] on⟦⟧e
+> view.faded
+- [x] on⟦⟧e
+> edit.new_line
+- [x] on
+- [ ] ⟦⟧e
+> edit.backspace
+- [x] on⟦⟧e
+> edit.new_line
+- [x] on
+- [ ] ⟦⟧e
+> edit.undo
+- [x] on⟦⟧e
+⟨script⟩
+Backspace and undo after Enter leaves a list in faded mode
+
+- one
+- ⟦⟧
+- two
+> view.faded
+- one
+- ⟦⟧
+- two
+> edit.new_line
+- one
+
+⟦⟧
+
+- two
+> edit.backspace
+- one
+- ⟦⟧
+- two
+> edit.new_line
+- one
+
+⟦⟧
+
+- two
+> edit.undo
+- one
+- ⟦⟧
+- two
+⟨script⟩
+Backspace and undo after Enter leaves a quote in faded mode
+
+> one
+>
+> ⟦⟧
+>
+> two
+> view.faded
+> one
+>
+> ⟦⟧
+>
+> two
+> edit.new_line
+> one
+
+⟦⟧
+
+> two
+> edit.backspace
+> one
+>
+> ⟦⟧
+>
+> two
+> edit.new_line
+> one
+
+⟦⟧
+
+> two
+> edit.undo
+> one
+>
+> ⟦⟧
+>
+> two
+⟨script⟩
+Backspace after typing in the line that Enter started in faded mode deletes what was typed
+
+one⟦⟧
+> view.faded
+one⟦⟧
+> edit.new_line
+one
+
+⟦⟧
+> edit.type "x"
+one
+
+x⟦⟧
+> edit.backspace
+one
+
+⟦⟧
+> edit.backspace
+one
+⟦⟧
+⟨script⟩
+Enter over a selection in faded mode
+
+on⟦e tw⟧o
+> view.faded
+on⟦e tw⟧o
+> edit.new_line
+on
+
+⟦⟧o
+> edit.undo
+on⟦e tw⟧o
+⟨script⟩
+Enter in bold text in faded mode ends it and starts it again
+
+**on⟦⟧e** two
+> view.faded
+**on⟦⟧e** two
+> edit.new_line
+**on**
+
+⟦⟧**e** two
+> edit.backspace
+**on⟦⟧e** two
+⟨script⟩
+Enter in a link in faded mode ends it and starts it again
+
+[on⟦⟧e](a.md)
+> view.faded
+[on⟦⟧e](a.md)
+> edit.new_line
+[on](a.md)
+
+⟦⟧[e](a.md)
+⟨script⟩
+Enter at the outer edge of bold text in faded mode
+
+⟦⟧**one**
+> view.faded
+⟦⟧**one**
+> edit.new_line
+
+
+⟦⟧**one**
+> test.select
+
+
+**one**⟦⟧
+> edit.new_line
+
+
+**one**
+
+⟦⟧
+> edit.type "two"
+
+
+**one**
+
+two⟦⟧
+⟨script⟩
+Enter inside the symbols of bold text in faded mode only adds the line ending
+
+*⟦⟧*one**
+> view.faded
+*⟦⟧*one**
+> edit.new_line
+*
+⟦⟧*one**
+⟨script⟩
+Enter inside the symbols of a heading in faded mode only adds the line ending
+
+#⟦⟧ One
+> view.faded
+#⟦⟧ One
+> edit.new_line
+#
+⟦⟧ One
+⟨script⟩
+Enter inside a link's address in faded mode only adds the line ending
+
+[one](a⟦⟧b.md)
+> view.faded
+[one](a⟦⟧b.md)
+> edit.new_line
+[one](a
+⟦⟧b.md)
+⟨script⟩
+Enter in code in faded mode only adds the line ending
+
+- ```
+  on⟦⟧e
+  ```
+> view.faded
+- ```
+  on⟦⟧e
+  ```
+> edit.new_line
+- ```
+  on
+  ⟦⟧e
+  ```
+> edit.undo
+- ```
+  on⟦⟧e
+  ```
+⟨script⟩
+Enter in frontmatter in faded mode only adds the line ending
+
+---
+title: One⟦⟧
+---
+> view.faded
+---
+title: One⟦⟧
+---
+> edit.new_line
+---
+title: One
+⟦⟧
+---
+> edit.type "draft: true"
+---
+title: One
+draft: true⟦⟧
+---
+⟨script⟩
+Enter in raw HTML in faded mode only adds the line ending
+
+<div>
+one⟦⟧
+</div>
+> view.faded
+<div>
+one⟦⟧
+</div>
+> edit.new_line
+<div>
+one
+⟦⟧
+</div>
+⟨script⟩
+Enter in a table in faded mode does nothing until its very end
+
+| one | t⟦⟧wo |
+| --- | --- |
+| three | four |
+> view.faded
+| one | t⟦⟧wo |
+| --- | --- |
+| three | four |
+> edit.new_line
+| one | t⟦⟧wo |
+| --- | --- |
+| three | four |
+> test.select
+| one | two |
+| --- | --- |
+| three | four |⟦⟧
+> edit.new_line
+| one | two |
+| --- | --- |
+| three | four |
+⟦⟧
+> edit.type "| five | six |"
+| one | two |
+| --- | --- |
+| three | four |
+| five | six |⟦⟧
+⟨script⟩
+Enter after the end of some code in faded mode starts a paragraph below it
+
+```
+one
+```⟦⟧
+> view.faded
+```
+one
+```⟦⟧
+> edit.new_line
+```
+one
+```
+
+⟦⟧
+> edit.type "two"
+```
+one
+```
+
+two⟦⟧
+⟨script⟩
+Enter after the end of some code in an item in faded mode starts another item
+
+- ```
+  one
+  ```⟦⟧
+> view.faded
+- ```
+  one
+  ```⟦⟧
+> edit.new_line
+- ```
+  one
+  ```
+- ⟦⟧
+⟨script⟩
+Enter after the end of frontmatter in faded mode starts a paragraph below it
+
+---
+title: One
+---⟦⟧
+> view.faded
+---
+title: One
+---⟦⟧
+> edit.new_line
+---
+title: One
+---
+
+⟦⟧
+⟨script⟩
+Enter before some code in faded mode only adds the line ending
+
+⟦⟧```
+one
+```
+> view.faded
+⟦⟧```
+one
+```
+> edit.new_line
+
+⟦⟧```
+one
+```
+⟨script⟩
+Enter after the line under a table's headings in faded mode only adds the line ending
+
+| one |
+| --- |⟦⟧
+> view.faded
+| one |
+| --- |⟦⟧
+> edit.new_line
+| one |
+| --- |
+⟦⟧
+> edit.type "| two |"
+| one |
+| --- |
+| two |⟦⟧

@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context as _, Error, Result, anyhow, ensure};
 use pliny_doc::{
     BlockFormat, BlockKind, Command, Container, ContainerKind, Document, Formats, Outcome,
-    Position, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
+    Position, Run, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -36,11 +36,109 @@ pub fn run(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
 ) -> Result<Outcome> {
-    let (before, from) = (document.clone(), viewpoint.clone());
+    let (start, from) = (document.clone(), viewpoint.clone());
     let outcome = command.run(document, viewpoint)?;
-    let (before, after) = (Draft::new(&before, &from), Draft::new(document, viewpoint));
-    check(command, from.mode(), outcome, &before, &after)?;
+    let after = Draft::new(document, viewpoint);
+    let is_enter = match command {
+        Command::NewLine => true,
+        Command::Type(text) => matches!(text.as_str(), "\n" | "\r" | "\r\n"),
+        _ => false,
+    };
+    if is_enter && outcome == Outcome::Done && from.mode() == ViewMode::Faded {
+        check_faded_enter(start, from, &after)?;
+    } else {
+        let before = Draft::new(&start, &from);
+        check(command, from.mode(), outcome, &before, &after)?;
+    }
     Ok(outcome)
+}
+
+/// Enter in faded mode gives what it does in hidden mode, wherever that has a place for the cursor.
+/// It deletes what's selected first, as Backspace does in faded mode.
+fn check_faded_enter(
+    mut document: Document,
+    mut viewpoint: Viewpoint,
+    after: &Draft<'_>,
+) -> Result<()> {
+    let mut has_same_ending = true;
+    if !viewpoint.selection().is_cursor() {
+        let (start, from) = (document.clone(), viewpoint.clone());
+        let ending = start.line_ending(from.selection().start())?;
+        let outcome = Command::Backspace.run(&mut document, &mut viewpoint)?;
+        let (selected, deleted) = (Draft::new(&start, &from), Draft::new(&document, &viewpoint));
+        check(
+            &Command::Backspace,
+            ViewMode::Faded,
+            outcome,
+            &selected,
+            &deleted,
+        )?;
+        let cursor = viewpoint.selection().head;
+        let view = view(&deleted, cursor.section, ViewMode::Faded)?;
+        let (_, block) = block_at(&view, cursor.offset)?;
+        if nesting(block).contains(&ContainerKind::Table) {
+            return check_same_edit(&deleted, after);
+        }
+        // The selection can hold the only line endings.
+        has_same_ending = document.line_ending(cursor)? == ending;
+    }
+    let before = Draft::new(&document, &viewpoint);
+    let cursor = before.selection.head;
+    let faded = view(&before, cursor.section, ViewMode::Faded)?;
+    let is_only_in_source = is_only_in_source(&before)?;
+    // In code Enter adds a line ending, and only the words have to stay.
+    let mode = if is_only_in_source || is_code(block_at(&faded, cursor.offset)?.1) {
+        ViewMode::Faded
+    } else {
+        ViewMode::Hidden
+    };
+    check_edit(&Command::NewLine, mode, &before, after)?;
+    if has_same_ending && !is_only_in_source {
+        let mut hidden = document.clone();
+        for command in [Command::View(ViewMode::Hidden), Command::NewLine] {
+            let outcome = command.run(&mut hidden, &mut viewpoint)?;
+            ensure!(outcome == Outcome::Done, "hidden mode refuses Enter");
+        }
+        check_same_edit(&Draft::new(&hidden, &viewpoint), after)?;
+    }
+    Ok(())
+}
+
+fn check_same_edit(wanted: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    ensure!(
+        has_same_text(wanted.document, after.document) && wanted.selection == after.selection,
+        "Enter in faded mode does something else than in hidden mode"
+    );
+    Ok(())
+}
+
+/// Whether the cursor is where hidden mode has no place for it: inside some symbols, an image or a
+/// character code, on the line under a table's headings, or beside the symbols around some code or
+/// frontmatter.
+fn is_only_in_source(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let (hidden, faded) = (
+        view(draft, section, ViewMode::Hidden)?,
+        view(draft, section, ViewMode::Faded)?,
+    );
+    let is_inside = |run: &Run| run.source.start < offset && offset < run.source.end;
+    let is_replaced = |run: &Run| run.screen.len() != run.source.len();
+    let mut shown = hidden.blocks().iter().flat_map(|block| &block.runs);
+    let mut runs = faded.blocks().iter().flat_map(|block| &block.runs);
+    let is_in_symbols = runs.any(|run| run.kind == RunKind::Symbol && is_inside(run))
+        || shown.any(|run| is_replaced(run) && is_inside(run));
+
+    let (_, block) = block_at(&faded, offset)?;
+    let has_fence = matches!(block.kind, BlockKind::Code { .. } | BlockKind::Properties);
+    let is_fence = |run: &Run| {
+        let text = block.text.get(run.screen.clone()).unwrap_or("");
+        run.kind == RunKind::Symbol && !text.trim().is_empty()
+    };
+    let is_beside = |run: Option<&Run>, place: usize| run.is_some_and(is_fence) && offset == place;
+    let is_beside_fence = has_fence
+        && (is_beside(block.runs.first(), block.source.start)
+            || is_beside(block.runs.last(), block.source.end));
+    Ok(is_in_symbols || is_beside_fence || block.kind == BlockKind::TableRule)
 }
 
 /// Looks for lost words, symbols that nobody typed, a misplaced cursor, and blocks and links away
@@ -701,9 +799,15 @@ impl Edit<'_> {
         let mut selected = self.selected.clone();
         let mut after = source_letters(&self.after);
         if !self.is_deletion() && self.typed.trim().is_empty() {
+            let is_symbol = |part: &str| {
+                let part = part.trim_start_matches('>');
+                let number = part.strip_suffix(['.', ')']).unwrap_or("");
+                let is_number = number.bytes().all(|byte| byte.is_ascii_digit());
+                matches!(part, "" | "-" | "*" | "+" | "[" | "]" | "[x]" | "[X]")
+                    || !number.is_empty() && is_number
+            };
             let is_marker = |text: Option<&str>| {
-                let is_word = |character: char| character.is_alphabetic() && character != 'x';
-                text.is_some_and(|text| !text.contains(is_word))
+                text.is_some_and(|text| text.split_whitespace().all(is_symbol))
             };
             let added = start..self.cursor;
             if is_marker(self.after.get(added.clone())) {
@@ -1239,6 +1343,42 @@ mod tests {
             "**one⟦⟧** two\n> edit.backspace\n**on⟦⟧** two",
         ];
         check_all(ViewMode::Faded, &scripts, None);
+    }
+
+    fn check_enter(script: &str) -> Result<()> {
+        with_script(script, |_, before, after| {
+            let viewpoint = Viewpoint::new(before.document, before.selection, ViewMode::Faded);
+            check_faded_enter(before.document.clone(), viewpoint, after)
+        })
+    }
+
+    #[test]
+    fn it_accepts_enter_in_faded_mode_that_does_the_same_as_in_hidden_mode() {
+        for script in [
+            "- one⟦⟧\n> edit.new_line\n- one\n- ⟦⟧",
+            "2. ⟦⟧\n> edit.new_line\n⟦⟧",
+            "**on⟦⟧e**\n> edit.new_line\n**on**\n\n⟦⟧**e**",
+            "on⟦e\n\ntw⟧o\n> edit.new_line\non\n\n⟦⟧o",
+            "*⟦⟧*one**\n> edit.new_line\n*\n⟦⟧*one**",
+        ] {
+            let result = check_enter(script).map_err(|error| error.to_string());
+            assert_eq!(result, Ok(()), "{script}");
+        }
+    }
+
+    #[test]
+    fn it_notices_enter_in_faded_mode_that_does_something_else_than_in_hidden_mode() {
+        for script in [
+            "on⟦⟧e\n> edit.new_line\non\n⟦⟧e",
+            "- one\n- ⟦⟧\n> edit.new_line\n- one\n⟦⟧",
+            "> one⟦⟧\n> edit.new_line\n> one\n> ⟦⟧",
+            "> one\n>\n> ⟦⟧\n> edit.new_line\n> one\n>\n⟦⟧",
+            "one\n\n⟦⟧two\n> edit.new_line\none\n\n⟦⟧\n\ntwo",
+            "on⟦e tw⟧o\n> edit.new_line\non\n⟦⟧o",
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            assert!(error.contains("than in hidden mode"), "{script}\n{error}");
+        }
     }
 
     #[test]
