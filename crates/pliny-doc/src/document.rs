@@ -197,6 +197,9 @@ pub(crate) enum EmptyLine {
     /// A line that a line break started right below a heading or another block that can't have
     /// lines. Text is a paragraph there without a blank line above it.
     RightBelow,
+    /// A line where an empty item was, in a list without blank lines between its items. Text is a
+    /// paragraph of its own there too.
+    OfItem,
 }
 
 #[derive(Clone, Copy, Debug)]

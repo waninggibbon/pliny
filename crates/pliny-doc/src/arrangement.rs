@@ -1387,6 +1387,52 @@ impl Section {
         (!is_loose).then_some(line)
     }
 
+    /// Whether a place is in an empty item of a list that has no blank lines between its items.
+    pub fn is_empty_item_of_tight_list(&self, offset: usize) -> bool {
+        let index = self.block_at(offset);
+        let arrangement = Arrangement::new(self, &[]);
+        let depth = arrangement.containers(index).iter().rposition(is_item);
+        self.is_empty_marker(index)
+            && depth.is_some_and(|depth| {
+                let list = arrangement.list_around(index, depth);
+                let mut lines = list.filter(|index| arrangement.is_blank(*index));
+                !lines.any(|line| self.has_marker_at(line + 1))
+            })
+    }
+
+    /// The same deletion without the blank line that it leaves between two items of one list.
+    pub fn without_line_between_items(&self, deletion: Replacement) -> Replacement {
+        let after = self.with_edits(&deletion.edits);
+        let arrangement = Arrangement::new(&after, &[]);
+        let own = after.block_at(deletion.cursor);
+        let is_between = |line: &usize| {
+            let beside = line.checked_sub(1).zip(Some(line + 1));
+            arrangement.is_blank(*line)
+                && beside.is_some_and(|(above, below)| {
+                    let (above, below) = (after.blocks.get(above), after.blocks.get(below));
+                    above.zip(below).is_some_and(|(above, below)| {
+                        are_in_one_list(&above.containers, &below.containers)
+                    })
+                })
+        };
+        let line = [own.checked_sub(1), Some(own + 1)];
+        let line = line.into_iter().flatten().find(is_between);
+        let gone = line.and_then(|line| {
+            Some(after.blocks.get(line)?.source.start..after.blocks.get(line + 1)?.source.start)
+        });
+        let Some(gone) = gone else {
+            return deletion;
+        };
+        let is_above = gone.end <= deletion.cursor;
+        let cursor = deletion.cursor - if is_above { gone.len() } else { 0 };
+        let text = after.with_edits(&vec![(gone, String::new())]).text;
+        Replacement {
+            edits: vec![smallest_edit(0, &self.text, &text)],
+            cursor,
+            ..deletion
+        }
+    }
+
     /// The block format that a space typed at a place gives the paragraph there, because the only
     /// thing before it is a symbol for that. Also returns how long the symbol is, with the indents in
     /// front of it.

@@ -233,6 +233,10 @@ impl Section {
             Some(index)
         };
         let deletion = above.and_then(|above| self.delete_line_break(above, is_before, formats));
+        let deletion = deletion.map(|deletion| match self.line {
+            EmptyLine::OfItem => self.without_line_between_items(deletion),
+            _ => deletion,
+        });
         deletion.unwrap_or(Replacement {
             formats,
             ..plain(offset..offset, Typed::Nothing)

@@ -567,3 +567,100 @@ Backspace in an empty nested item keeps the paragraph below out of the item abov
   -⟦⟧
 
     three
+⟨script⟩
+Backspace takes an empty item out of a list without leaving a blank line
+
+- a
+- ⟦⟧
+- z
+> edit.backspace
+- a
+
+⟦⟧
+
+- z
+> edit.backspace
+- a⟦⟧
+- z
+> edit.undo
+- a
+- ⟦⟧
+- z
+⟨script⟩
+Backspace takes an empty item out of a numbered list without leaving a blank line
+
+1. a
+2. ⟦⟧
+3. z
+> edit.backspace
+1. a
+
+⟦⟧
+
+3. z
+> edit.backspace
+1. a⟦⟧
+3. z
+⟨script⟩
+Backspace takes an empty item out of a nested list in a quote without leaving a blank line
+
+> - a
+>   - b
+>   - ⟦⟧
+>   - z
+> edit.backspace
+> - a
+>   - b
+>
+>   ⟦⟧
+>
+>   - z
+> edit.backspace
+> - a
+>   - b⟦⟧
+>   - z
+⟨script⟩
+Backspace takes an empty item out of a list with blank lines between its items, and leaves one
+
+- a
+
+- ⟦⟧
+
+- z
+> edit.backspace
+- a
+
+⟦⟧
+
+- z
+> edit.backspace
+- a⟦⟧
+
+- z
+⟨script⟩
+Delete on the line where an empty item was leaves no blank line in the list
+
+- a
+- ⟦⟧
+- z
+> edit.backspace
+- a
+
+⟦⟧
+
+- z
+> edit.delete
+- a
+- ⟦⟧z
+⟨script⟩
+Backspace on a blank line between two items that was there already leaves the other one
+
+- a
+
+⟦⟧
+
+- z
+> edit.backspace
+- a⟦⟧
+
+- z
