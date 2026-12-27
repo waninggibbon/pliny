@@ -2306,7 +2306,7 @@ one
 ⟦⟧
 </div>
 ⟨script⟩
-Enter in a table in faded mode does nothing until its very end
+Enter in a table cell in faded mode does nothing, and at the end of the table it starts a line
 
 | one | t⟦⟧wo |
 | --- | --- |
@@ -2560,3 +2560,288 @@ Enter in a footnote in a list item with another paragraph
       x⟦⟧
 
       two
+⟨script⟩
+Enter in frontmatter that nothing closes yet in faded mode in a draft from Windows
+
+---⟦⟧⟨cr⟩
+⟨cr⟩
+one
+> view.faded
+---⟦⟧⟨cr⟩
+⟨cr⟩
+one
+> edit.new_line
+---⟨cr⟩
+⟦⟧⟨cr⟩
+⟨cr⟩
+one
+> edit.type "title: Two"
+---⟨cr⟩
+title: Two⟦⟧⟨cr⟩
+⟨cr⟩
+one
+> edit.new_line
+---⟨cr⟩
+title: Two⟨cr⟩
+⟦⟧⟨cr⟩
+⟨cr⟩
+one
+> edit.backspace
+---⟨cr⟩
+title: Two⟦⟧⟨cr⟩
+⟨cr⟩
+one
+⟨script⟩
+Enter below a scene break at the start of a draft in faded mode, past a blank line
+
+---
+
+one⟦⟧
+> view.faded
+---
+
+one⟦⟧
+> edit.new_line
+---
+
+one
+
+⟦⟧
+⟨script⟩
+Enter on an empty line right below a scene break at the start of a draft in faded mode
+
+---
+⟦⟧
+> view.faded
+---
+⟦⟧
+> edit.new_line
+---
+
+⟦⟧
+⟨script⟩
+Enter at the end of a scene break further down in faded mode starts a paragraph
+
+one
+
+---⟦⟧
+> view.faded
+one
+
+---⟦⟧
+> edit.new_line
+one
+
+---
+
+⟦⟧
+⟨script⟩
+Enter at the end of a table row in faded mode adds a line for another row
+
+| one | two |⟦⟧
+| --- | --- |
+| three | four |
+> view.faded
+| one | two |⟦⟧
+| --- | --- |
+| three | four |
+> edit.new_line
+| one | two |
+⟦⟧
+| --- | --- |
+| three | four |
+> edit.backspace
+| one | two |⟦⟧
+| --- | --- |
+| three | four |
+> test.select
+| one | two |
+| --- | --- |
+| three | four |⟦⟧
+> test.change "outside"
+| one | two |
+| --- | --- |
+| three | four |⟦⟧
+| five | six |
+> edit.new_line
+| one | two |
+| --- | --- |
+| three | four |
+⟦⟧
+| five | six |
+> edit.type "| x | y |"
+| one | two |
+| --- | --- |
+| three | four |
+| x | y |⟦⟧
+| five | six |
+⟨script⟩
+A table in a quote typed in faded mode
+
+> one
+>
+> ⟦⟧
+> view.faded
+> one
+>
+> ⟦⟧
+> edit.type "| a | b |"
+> one
+>
+> | a | b |⟦⟧
+> edit.new_line
+> one
+>
+> | a | b |
+> ⟦⟧
+> edit.type "| - | - |"
+> one
+>
+> | a | b |
+> | - | - |⟦⟧
+> edit.new_line
+> one
+>
+> | a | b |
+> | - | - |
+> ⟦⟧
+> edit.type "| c | d |"
+> one
+>
+> | a | b |
+> | - | - |
+> | c | d |⟦⟧
+> edit.new_line
+> one
+>
+> | a | b |
+> | - | - |
+> | c | d |
+> ⟦⟧
+> edit.backspace
+> one
+>
+> | a | b |
+> | - | - |
+> | c | d |⟦⟧
+⟨script⟩
+A table in a list item typed in faded mode
+
+1. ⟦⟧
+> view.faded
+1. ⟦⟧
+> edit.type "| a |"
+1. | a |⟦⟧
+> edit.new_line
+1. | a |
+   ⟦⟧
+> edit.type "| - |"
+1. | a |
+   | - |⟦⟧
+> edit.new_line
+1. | a |
+   | - |
+   ⟦⟧
+> edit.type "| b |"
+1. | a |
+   | - |
+   | b |⟦⟧
+⟨script⟩
+Enter inside a line between pipes in faded mode starts a paragraph
+
+| one ⟦⟧two |
+> view.faded
+| one ⟦⟧two |
+> edit.new_line
+| one⟨U+0020⟩
+
+⟦⟧two |
+⟨script⟩
+Enter after a pipe with a backslash in faded mode starts a paragraph
+
+| one \|⟦⟧
+> view.faded
+| one \|⟦⟧
+> edit.new_line
+| one \|
+
+⟦⟧
+⟨script⟩
+Enter after a line between pipes in hidden mode starts a paragraph
+
+| one |⟦⟧
+> edit.new_line
+| one |
+
+⟦⟧
+⟨script⟩
+Typing a table and then a paragraph in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "| Month | Job |"
+| Month | Job |⟦⟧
+> edit.new_line
+| Month | Job |
+⟦⟧
+> edit.type "| --- | --- |"
+| Month | Job |
+| --- | --- |⟦⟧
+> edit.new_line
+| Month | Job |
+| --- | --- |
+⟦⟧
+> edit.type "| March | sow the seeds |"
+| Month | Job |
+| --- | --- |
+| March | sow the seeds |⟦⟧
+> edit.new_line
+| Month | Job |
+| --- | --- |
+| March | sow the seeds |
+⟦⟧
+> edit.type "| April | mow the grass |"
+| Month | Job |
+| --- | --- |
+| March | sow the seeds |
+| April | mow the grass |⟦⟧
+> edit.new_line
+| Month | Job |
+| --- | --- |
+| March | sow the seeds |
+| April | mow the grass |
+⟦⟧
+> edit.new_line
+| Month | Job |
+| --- | --- |
+| March | sow the seeds |
+| April | mow the grass |
+
+⟦⟧
+> edit.type "Then I rest."
+| Month | Job |
+| --- | --- |
+| March | sow the seeds |
+| April | mow the grass |
+
+Then I rest.⟦⟧
+⟨script⟩
+Enter after the headings of a table in a quote in a list item in faded mode
+
+- > | one |⟦⟧
+  > | - |
+  > | two |
+> view.faded
+- > | one |⟦⟧
+  > | - |
+  > | two |
+> edit.new_line
+- > | one |
+  > ⟦⟧
+  > | - |
+  > | two |
+> edit.undo
+- > | one |⟦⟧
+  > | - |
+  > | two |

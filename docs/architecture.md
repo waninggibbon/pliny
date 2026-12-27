@@ -138,13 +138,15 @@ Rules that hidden mode needs:
 - After Enter past the symbols that end some bold text, which only faded mode can tell from before them, what you type is plain.
 - There's no blank line between a list item and the new one. The numbers in the source of the items below stay as they are, because markdown counts from the first one.
 
-In faded mode the cursor can also be where hidden mode has no place for it. There, Enter does this:
+In faded mode, Enter does something else in these places. Hidden mode has no place for the cursor in most of them, and the others are for typing tables and frontmatter by hand:
 
 | Where | What Enter does |
 | --- | --- |
 | Inside symbols, such as between the two `*` of bold text or in a link's address, and inside an image or a character code | Adds a line ending |
 | Before the symbols that open some code or frontmatter, and in the line under a table's headings | Adds a line ending |
 | After the symbols that close some code or frontmatter | Starts a paragraph below, or another item if the code is in one |
+| End of a line that starts and ends with `\|`, in a table or not | Starts a line right below, with the quote marks or indentation that keep it in the same quote, item or footnote |
+| Below a `---` on the draft's first line, or right after it, if nothing closes it as frontmatter yet and there's no blank line in between | Adds a line ending |
 
 In faded mode, Shift+Enter only adds a line ending. In hidden mode it does this:
 
@@ -347,7 +349,7 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **A letter or digit that changes more than the text it's typed in.** The kind of its block, the block's place in a list or quote, and all other blocks have to stay the same. In hidden mode so do the spaces around it. In faded mode the symbols of the other blocks have to stay too, also when a letter is deleted. That leaves out letters in symbols, code, raw source and tables, which can change what's around them there. In hidden mode, a letter on a blank line has to be a paragraph of its own in the same quote or item, unless the editor remembers the line as part of a paragraph.
 - **In hidden mode, any other edit that changes a block it doesn't touch:** its kind, its place in a list, quote or footnote, or where its links and images go. What's below the edit in the same list item can move out of that item along with it. Text can't become code either, unless a tab or space typed in it explains that.
 - **In hidden mode, code that loses or gains spaces or line breaks** other than the ones selected and typed. The cursor also has to stay in the code it was in, unless that has no text left.
-- **Enter in faded mode that gives another text or cursor than in hidden mode,** wherever hidden mode has a place for that cursor. The same goes for the blocks that a letter typed in the new paragraph gives.
+- **Enter in faded mode that gives another text or cursor than in hidden mode,** apart from the places where it's meant to. The same goes for the blocks that a letter typed in the new paragraph gives.
 - **Typed symbols that turn into formatting and change another block.**
 - **A block command, or a heading, list or quote started by typing, that gives something else than was asked.** Every selected paragraph with text has to become what was asked.
 - **A block command or typed symbol that changes more than blocks.** Every letter stays in order with its formatting, no block joins another or splits, and links go where they went. Items keep their check boxes and whether they're done. Blocks that aren't selected keep their kind, and their place unless a selected one is in the same list. What's nested in an item that leaves its list moves out with it. The same letters stay selected.
@@ -355,7 +357,7 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**
 
-It doesn't look at which symbols, blank lines and backslashes the source has, whether formatting ended up exactly where it should, on which side of a space the cursor is, the cursor and selection after formatting, blocks that change in faded mode after Shift+Enter, after Enter where only faded mode has a place for the cursor, or after typing or deleting anything but a letter or digit, or whether a command that said no could have worked. Those are up to the scripts.
+It doesn't look at which symbols, blank lines and backslashes the source has, whether formatting ended up exactly where it should, on which side of a space the cursor is, the cursor and selection after formatting, blocks that change in faded mode after Shift+Enter, after Enter in the places where that's meant to differ from hidden mode, or after typing or deleting anything but a letter or digit, or whether a command that said no could have worked. Those are up to the scripts.
 
 In hidden mode, after an edit that touches raw source, frontmatter or a link definition, changes which footnotes there are, or makes raw source of a paragraph, only the words have to stay. The same goes for a tab or space that makes code of a paragraph. Symbols, blocks and the place of the cursor can change, because what's left of the source can mean something else.
 

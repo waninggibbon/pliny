@@ -54,7 +54,8 @@ pub fn run(
 }
 
 /// Enter in faded mode gives what it does in hidden mode, wherever that has a place for the cursor.
-/// It deletes what's selected first, as Backspace does in faded mode.
+/// Only at the end of a table's row and in unfinished frontmatter does it add just a line. It
+/// deletes what's selected first, as Backspace does in faded mode.
 fn check_faded_enter(
     mut document: Document,
     mut viewpoint: Viewpoint,
@@ -85,6 +86,13 @@ fn check_faded_enter(
     let before = Draft::new(&document, &viewpoint);
     let cursor = before.selection.head;
     let faded = view(&before, cursor.section, ViewMode::Faded)?;
+    if has_line_below(&before)? {
+        ensure!(
+            adds_line(&before, after)?,
+            "Enter in a table or frontmatter in faded mode does more than add a line"
+        );
+        return Ok(());
+    }
     let is_only_in_source = is_only_in_source(&before)?;
     // In code Enter adds a line ending, and only the words have to stay.
     let mode = if is_only_in_source || is_code(block_at(&faded, cursor.offset)?.1) {
@@ -157,6 +165,70 @@ fn check_letter_after_enter(hidden: &Document, viewpoint: &Viewpoint) -> Result<
         "a letter typed after Enter in faded mode gives other blocks than in hidden mode"
     );
     Ok(())
+}
+
+/// Whether the cursor is where Enter in faded mode adds just a line: at the end of what is or could
+/// be a row of a table, or in frontmatter that nothing closes yet.
+fn has_line_below(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let source = text(draft, section)?;
+    let (above, below) = source
+        .split_at_checked(offset)
+        .context("the cursor is inside a character")?;
+    let start = above
+        .rfind(['\n', '\r'])
+        .map_or(0, |line_break| line_break + 1);
+    let line = above.get(start..).unwrap_or("");
+    let is_end = below.is_empty() || below.starts_with(['\n', '\r']);
+    let has_end = line.trim_end().ends_with('|') && !line.trim_end().ends_with("\\|");
+    let first = line.find('|').filter(|_| line.matches('|').count() > 1);
+
+    let view = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&view, start)?;
+    let can_be_row = matches!(
+        block.kind,
+        BlockKind::Paragraph | BlockKind::TableCell { .. } | BlockKind::TableRule
+    );
+    let is_lead = |first: usize| {
+        let mut runs = view.blocks().iter().flat_map(|block| &block.runs);
+        let is_shown = |run: &Run| {
+            let is_before = start < run.source.end && run.source.start < start + first;
+            is_before && run.kind != RunKind::Symbol
+        };
+        line.get(..first).is_some_and(|lead| lead.trim().is_empty()) || !runs.any(is_shown)
+    };
+    let is_row = is_end && has_end && can_be_row && first.is_some_and(is_lead);
+
+    let is_closed = view
+        .blocks()
+        .first()
+        .is_some_and(|block| block.kind == BlockKind::Properties);
+    let rest = below.split(['\n', '\r']).next().unwrap_or("");
+    let lines = [above, rest].concat().replace("\r\n", "\n");
+    let mut lines = lines.split(['\n', '\r']);
+    let is_open = lines.next().is_some_and(|first| first.trim_end() == "---")
+        && lines.all(|line| !line.trim().is_empty())
+        && offset >= "---".len();
+    Ok(is_row || is_open && !is_closed)
+}
+
+/// Whether an edit only adds a line ending at the cursor, and the quote marks and indentation that
+/// keep the new line where it is.
+fn adds_line(before: &Draft<'_>, after: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = before.selection.head;
+    let (old, new) = (text(before, section)?, text(after, section)?);
+    let ending = before.document.line_ending(before.selection.head)?;
+    let added = old.split_at_checked(offset).and_then(|(above, below)| {
+        let added = new.strip_prefix(above)?.strip_suffix(below)?;
+        added.strip_prefix(ending)
+    });
+    let is_symbol = |character: char| matches!(character, '>' | ' ' | '\t');
+    let cursor = Position {
+        section,
+        offset: new.len().saturating_sub(old.len().saturating_sub(offset)),
+    };
+    Ok(added.is_some_and(|added| added.chars().all(is_symbol))
+        && after.selection == Selection::cursor(cursor))
 }
 
 fn check_same_edit(wanted: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
@@ -1415,6 +1487,8 @@ mod tests {
             "**on⟦⟧e**\n> edit.new_line\n**on**\n\n⟦⟧**e**",
             "on⟦e\n\ntw⟧o\n> edit.new_line\non\n\n⟦⟧o",
             "*⟦⟧*one**\n> edit.new_line\n*\n⟦⟧*one**",
+            "> | a |⟦⟧\n> edit.new_line\n> | a |\n> ⟦⟧",
+            "---\ntitle: One⟦⟧\n> edit.new_line\n---\ntitle: One\n⟦⟧",
         ] {
             let result = check_enter(script).map_err(|error| error.to_string());
             assert_eq!(result, Ok(()), "{script}");
@@ -1430,9 +1504,28 @@ mod tests {
             "> one\n>\n> ⟦⟧\n> edit.new_line\n> one\n>\n⟦⟧",
             "one\n\n⟦⟧two\n> edit.new_line\none\n\n⟦⟧\n\ntwo",
             "on⟦e tw⟧o\n> edit.new_line\non\n⟦⟧o",
+            "one\n\n---⟦⟧\n> edit.new_line\none\n\n---\n⟦⟧",
+            "---\n\none⟦⟧\n> edit.new_line\n---\n\none\n⟦⟧",
+            "| a ⟦⟧|\n> edit.new_line\n| a \n⟦⟧|",
         ] {
             let error = check_enter(script).expect_err(script).to_string();
             assert!(error.contains("than in hidden mode"), "{script}\n{error}");
+        }
+    }
+
+    #[test]
+    fn it_notices_enter_in_a_table_or_frontmatter_in_faded_mode_that_starts_a_paragraph() {
+        for script in [
+            "| a |⟦⟧\n> edit.new_line\n| a |\n\n⟦⟧",
+            "| a |⟦⟧\n| - |\n> edit.new_line\n| a⟦⟧ |\n| - |",
+            "- | a |⟦⟧\n> edit.new_line\n- | a |\n- ⟦⟧",
+            "---⟦⟧\n> edit.new_line\n---\n\n⟦⟧",
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            assert!(
+                error.contains("does more than add a line"),
+                "{script}\n{error}"
+            );
         }
     }
 

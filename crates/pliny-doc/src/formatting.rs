@@ -1021,25 +1021,19 @@ impl Section {
         let lead = self.text.get(start..offset).unwrap_or("");
         let is_source =
             |block: &Block| !block.holds_formatting() && block.kind != BlockKind::SceneBreak;
-        let is_prefix = |character: char| matches!(character, '>' | ' ' | '\t');
         let is_symbol = |place: usize| {
             self.span_at(place)
                 .is_some_and(|span| span.shown == Shown::Symbol)
         };
-        let label = block.and_then(|block| block.containers.last());
-        let label = label.filter(|container| {
-            matches!(container.kind, ContainerKind::Footnote { .. })
-                && start <= container.source.start
-        });
-        // Below a footnote's label, the parser wants four spaces, whatever the label.
-        let width = label.map_or(usize::MAX, |label| label.source.start - start + 4);
-        let prefix = lead
+        let is_lead = |(index, character): &(usize, char)| {
+            is_symbol(start + index) && !matches!(character, '`' | '~')
+        };
+        let length = lead
             .char_indices()
-            .take_while(|(index, character)| {
-                is_symbol(start + index) && !matches!(character, '`' | '~')
-            })
-            .map(|(_, character)| if is_prefix(character) { character } else { ' ' });
-        let prefix: String = prefix.take(width).collect();
+            .take_while(is_lead)
+            .map(|(_, character)| character.len_utf8());
+        let lead = lead.get(..length.sum()).unwrap_or("");
+        let prefix = block.map_or(String::new(), |block| blank_markers(lead, start, block));
         if block.is_some_and(is_source) {
             return prefix;
         }
@@ -1422,7 +1416,13 @@ impl Section {
     ) -> Replacement {
         let line_break = Typed::LineBreak(line_ending);
         let is_faded = mode == ViewMode::Faded;
-        if is_faded && (is_line_break || self.is_only_in_source(offset)) {
+        let can_be_row = is_faded && !is_line_break;
+        if let Some(lead) = can_be_row.then(|| self.lead_below_row(offset)).flatten() {
+            let text = [line_ending, &lead].concat();
+            return plain(offset..offset, Typed::Text(&text));
+        }
+        let is_in_source = || self.is_only_in_source(offset) || self.is_in_open_properties(offset);
+        if is_faded && (is_line_break || is_in_source()) {
             return self.replace(offset..offset, line_break, mode, formats);
         }
         let start_line = || {
@@ -1465,6 +1465,44 @@ impl Section {
         });
         let is_inside = |span: &Span| span.shown != Shown::Text && span.source.start < offset;
         is_apart || self.span_at(offset).is_some_and(is_inside)
+    }
+
+    /// Whether a place is in lines that a closing `---` would make frontmatter.
+    fn is_in_open_properties(&self, offset: usize) -> bool {
+        let first_end = markdown::line_end(&self.text, 0);
+        let first = self.text.get(..first_end).unwrap_or("");
+        let is_closed =
+            self.blocks.first().map(|block| &block.kind) == Some(&BlockKind::Properties);
+        let end = markdown::line_end(&self.text, offset);
+        let below = self.text.get(first_end..end).unwrap_or("");
+        let below = below.replace("\r\n", "\n");
+        let mut lines = below.split(['\n', '\r']).skip(1);
+        let is_below = first_end <= offset && lines.all(|line| !line.trim().is_empty());
+        first.trim_end() == "---" && !is_closed && is_below
+    }
+
+    /// What a line below starts with, if a place is at the end of one that starts and ends with a
+    /// pipe. That's a row of a table, or can become one.
+    fn lead_below_row(&self, offset: usize) -> Option<String> {
+        let start = markdown::line_start(&self.text, offset);
+        let block = self.blocks.get(self.block_at(start))?;
+        let is_heading = matches!(block.kind, BlockKind::Heading(_));
+        let can_be_row =
+            can_join(block) && !is_heading || is_cell(block) || block.kind == BlockKind::TableRule;
+        let starts_here = |container: &&Container| {
+            container.kind != ContainerKind::Table && starts_in(container, block)
+        };
+        let last = block.containers.iter().rfind(starts_here);
+        let row_start = match last.filter(|_| start == block.source.start) {
+            Some(last) => markdown::skip_item_marker(&self.text, last.source.start, &last.kind),
+            None => markdown::skip_line_prefix(&self.text, start, &block.containers),
+        };
+        let row = self.text.get(row_start..offset)?.trim();
+        let has_pipes = row.starts_with('|') && row.ends_with('|') && !row.ends_with("\\|");
+        let is_row = can_be_row && has_pipes && row.len() > 1;
+        let is_end = offset == markdown::line_end(&self.text, offset);
+        let lead = self.text.get(start..row_start)?;
+        (is_row && is_end).then(|| blank_markers(lead, start, block))
     }
 
     /// Whether a place is after the symbols that close some code or frontmatter.
@@ -2541,6 +2579,24 @@ fn character_beside(inline: &Inline, place: usize, is_before: bool) -> Option<Ra
         }));
     }
     range
+}
+
+/// The symbols before the text of a line, with spaces for the ones that only one line of a list item
+/// or footnote has.
+fn blank_markers(lead: &str, line_start: usize, block: &Block) -> String {
+    let mut containers = block.containers.iter().rev();
+    let label = containers.find(|container| container.kind != ContainerKind::Table);
+    let label = label.filter(|container| {
+        matches!(container.kind, ContainerKind::Footnote { .. })
+            && line_start <= container.source.start
+    });
+    // Below a footnote's label, the parser wants four spaces, whatever the label.
+    let width = label.map_or(usize::MAX, |label| label.source.start - line_start + 4);
+    let is_kept = |character: char| matches!(character, '>' | ' ' | '\t');
+    let blanked = lead
+        .chars()
+        .map(|character| if is_kept(character) { character } else { ' ' });
+    blanked.take(width).collect()
 }
 
 fn plain(range: Range<usize>, typed: Typed<'_>) -> Replacement {

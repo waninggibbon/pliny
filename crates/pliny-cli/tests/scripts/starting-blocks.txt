@@ -2174,35 +2174,48 @@ Writing a short post in faded mode with its symbols typed by hand
 ⟦⟧
 > edit.type "---"
 ---⟦⟧
-> edit.line_break
+> edit.new_line
 ---
 ⟦⟧
 > edit.type "title: A garden in winter"
 ---
 title: A garden in winter⟦⟧
-> edit.line_break
+> edit.new_line
 ---
 title: A garden in winter
+⟦⟧
+> edit.type "date: 2026-01-01"
+---
+title: A garden in winter
+date: 2026-01-01⟦⟧
+> edit.new_line
+---
+title: A garden in winter
+date: 2026-01-01
 ⟦⟧
 > edit.type "---"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---⟦⟧
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 ⟦⟧
 > edit.type "# A garden in winter"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter⟦⟧
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2211,6 +2224,7 @@ title: A garden in winter
 > edit.type "The garden is **quiet** now, and [the pond](pond.md) is frozen."
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2219,6 +2233,7 @@ The garden is **quiet** now, and [the pond](pond.md) is frozen.⟦⟧
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2229,6 +2244,7 @@ The garden is **quiet** now, and [the pond](pond.md) is frozen.
 > edit.type "There are two jobs left:"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2239,6 +2255,7 @@ There are two jobs left:⟦⟧
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2251,6 +2268,7 @@ There are two jobs left:
 > edit.type "1. rake the leaves"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2263,6 +2281,7 @@ There are two jobs left:
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2276,6 +2295,7 @@ There are two jobs left:
 > edit.type "order *seeds*"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2289,6 +2309,7 @@ There are two jobs left:
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2303,6 +2324,7 @@ There are two jobs left:
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2318,6 +2340,7 @@ There are two jobs left:
 > edit.type "> Rest is part of the work."
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2333,6 +2356,7 @@ There are two jobs left:
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2350,6 +2374,7 @@ There are two jobs left:
 > edit.type "So is waiting."
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2367,6 +2392,7 @@ There are two jobs left:
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2386,6 +2412,7 @@ There are two jobs left:
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2405,6 +2432,7 @@ There are two jobs left:
 > edit.type "This counts the days:"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2424,6 +2452,7 @@ This counts the days:⟦⟧
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2445,6 +2474,7 @@ This counts the days:
 > edit.type "```sh"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2466,6 +2496,7 @@ This counts the days:
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2488,6 +2519,7 @@ This counts the days:
 > edit.type "seq 90"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2510,6 +2542,7 @@ seq 90⟦⟧
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2533,6 +2566,7 @@ seq 90
 > edit.type "```"
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2556,6 +2590,7 @@ seq 90
 > edit.new_line
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
@@ -2581,6 +2616,7 @@ seq 90
 > edit.type "Then it is spring."
 ---
 title: A garden in winter
+date: 2026-01-01
 ---
 
 # A garden in winter
