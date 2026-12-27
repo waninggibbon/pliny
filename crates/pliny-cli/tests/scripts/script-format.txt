@@ -16,6 +16,7 @@ a quote that looks like a command is written with a character code
 > edit.type "b"
 ⟨U+003E⟩ edit.undo
 ⟨U+003E⟩ edit.type "a"
+
 b⟦⟧
 ⟨script⟩
 script brackets are written with character codes

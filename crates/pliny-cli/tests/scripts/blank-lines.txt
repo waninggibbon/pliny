@@ -1,0 +1,1071 @@
+Text typed on the blank line between two paragraphs is a paragraph of its own
+
+One.
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.
+> edit.redo
+One.
+
+Mid.⟦⟧
+
+Two.
+⟨script⟩
+A run of typing on a blank line stops at a pause, like any other
+
+One.
+⟦⟧
+Two.
+> edit.type "Mid"
+One.
+
+Mid⟦⟧
+
+Two.
+> test.pause
+One.
+
+Mid⟦⟧
+
+Two.
+> edit.type "dle"
+One.
+
+Middle⟦⟧
+
+Two.
+> edit.undo
+One.
+
+Mid⟦⟧
+
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.
+⟨script⟩
+Text typed on a blank line in a draft from Windows
+
+One.⟨cr⟩
+⟦⟧⟨cr⟩
+Two.⟨cr⟩
+
+> edit.type "Mid."
+One.⟨cr⟩
+⟨cr⟩
+Mid.⟦⟧⟨cr⟩
+⟨cr⟩
+Two.⟨cr⟩
+
+> edit.undo
+One.⟨cr⟩
+⟦⟧⟨cr⟩
+Two.⟨cr⟩
+
+⟨script⟩
+Text typed on the middle one of three blank lines needs no others
+
+One.
+
+⟦⟧
+
+Two.
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+Two.
+> edit.undo
+One.
+
+⟦⟧
+
+Two.
+⟨script⟩
+Text typed on the first of two blank lines uses the other one
+
+One.
+⟦⟧
+
+Two.
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+Two.
+> edit.undo
+One.
+⟦⟧
+
+Two.
+⟨script⟩
+Text typed on the last of two blank lines uses the other one
+
+One.
+
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+Two.
+> edit.undo
+One.
+
+⟦⟧
+Two.
+⟨script⟩
+Text typed on the blank line under a heading
+
+# One
+⟦⟧
+Two.
+> edit.type "Mid."
+# One
+Mid.⟦⟧
+
+Two.
+> edit.undo
+# One
+⟦⟧
+Two.
+⟨script⟩
+Text typed on the blank line above a heading
+
+One.
+⟦⟧
+# Two
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+# Two
+> edit.undo
+One.
+⟦⟧
+# Two
+⟨script⟩
+Text typed on the blank line above a heading with a line under it
+
+One.
+⟦⟧
+Two
+===
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+Two
+===
+⟨script⟩
+Text typed on the blank line below a list
+
+- one
+⟦⟧
+Two.
+> edit.type "Mid."
+- one
+
+Mid.⟦⟧
+
+Two.
+> edit.undo
+- one
+⟦⟧
+Two.
+⟨script⟩
+Text typed on the blank line above a list
+
+One.
+⟦⟧
+- two
+- three
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+- two
+- three
+⟨script⟩
+Text typed on the blank line above a list that starts at 2
+
+One.
+⟦⟧
+2. two
+3. three
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+2. two
+3. three
+⟨script⟩
+Text typed on the blank line between two bullets splits the list
+
+- one
+⟦⟧
+- two
+> edit.type "Mid."
+- one
+
+Mid.⟦⟧
+- two
+> edit.undo
+- one
+⟦⟧
+- two
+⟨script⟩
+Text typed on the blank line between two numbered items leaves the numbers in the source
+
+1. one
+⟦⟧
+2. two
+3. three
+> edit.type "Mid."
+1. one
+
+Mid.⟦⟧
+
+2. two
+3. three
+> edit.undo
+1. one
+⟦⟧
+2. two
+3. three
+⟨script⟩
+Enter on an empty item in the middle of a numbered list leaves the same numbers
+
+1. one
+2. ⟦⟧
+3. two
+4. three
+> edit.new_line
+1. one
+
+⟦⟧
+
+3. two
+4. three
+> edit.type "Mid."
+1. one
+
+Mid.⟦⟧
+
+3. two
+4. three
+⟨script⟩
+Text typed on the blank line between two nested items stays in the item around them
+
+- one
+  - two
+⟦⟧
+  - three
+> edit.type "Mid."
+- one
+  - two
+
+  Mid.⟦⟧
+  - three
+> edit.undo
+- one
+  - two
+⟦⟧
+  - three
+⟨script⟩
+Text typed on an indented blank line below a list item is a paragraph in the item
+
+- one
+  ⟦⟧
+- two
+> edit.type "Mid."
+- one
+
+  Mid.⟦⟧
+- two
+> edit.undo
+- one
+  ⟦⟧
+- two
+⟨script⟩
+Text typed on the blank line between two paragraphs of a list item stays in the item
+
+- one
+
+  two
+⟦⟧
+  three
+- four
+> edit.type "Mid."
+- one
+
+  two
+
+  Mid.⟦⟧
+
+  three
+- four
+> edit.undo
+- one
+
+  two
+⟦⟧
+  three
+- four
+⟨script⟩
+Text typed on the blank line below a quote
+
+> one
+⟦⟧
+Two.
+> edit.type "Mid."
+> one
+
+Mid.⟦⟧
+
+Two.
+> edit.undo
+> one
+⟦⟧
+Two.
+⟨script⟩
+Text typed on the blank line above a quote
+
+One.
+⟦⟧
+> two
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+> two
+⟨script⟩
+Text typed on a blank line with the mark of the quote is a paragraph in the quote
+
+> one
+> ⟦⟧
+> two
+> edit.type "Mid."
+> one
+>
+> Mid.⟦⟧
+>
+> two
+> edit.undo
+> one
+> ⟦⟧
+> two
+⟨script⟩
+Text typed on the last line of a quote, which has only its mark
+
+> one
+>⟦⟧
+> edit.type "Mid."
+> one
+>
+>Mid.⟦⟧
+> edit.undo
+> one
+>⟦⟧
+⟨script⟩
+Text typed on the blank line of a list item in a quote
+
+> - one
+>   ⟦⟧
+> - two
+> edit.type "Mid."
+> - one
+>
+>   Mid.⟦⟧
+> - two
+⟨script⟩
+Text typed on the blank line between two quotes
+
+> one
+⟦⟧
+> two
+> edit.type "Mid."
+> one
+
+Mid.⟦⟧
+> two
+> edit.undo
+> one
+⟦⟧
+> two
+⟨script⟩
+Text typed on the blank lines around code
+
+One.
+⟦⟧
+```
+two
+```
+
+Three.
+> edit.type "a"
+One.
+
+a⟦⟧
+```
+two
+```
+
+Three.
+> test.select
+One.
+
+a
+```
+two
+```
+⟦⟧
+Three.
+> edit.type "b"
+One.
+
+a
+```
+two
+```
+b⟦⟧
+
+Three.
+⟨script⟩
+Text typed on the blank lines around a table
+
+One.
+⟦⟧
+| Two |
+| - |
+
+Three.
+> edit.type "a"
+One.
+
+a⟦⟧
+| Two |
+| - |
+
+Three.
+> test.select
+One.
+
+a
+| Two |
+| - |
+⟦⟧
+Three.
+> edit.type "b"
+One.
+
+a
+| Two |
+| - |
+
+b⟦⟧
+
+Three.
+⟨script⟩
+Text typed on the blank lines around a scene break
+
+One.
+⟦⟧
+---
+
+Two.
+> edit.type "a"
+One.
+
+a⟦⟧
+
+---
+
+Two.
+> test.select
+One.
+
+a
+
+---
+⟦⟧
+Two.
+> edit.type "b"
+One.
+
+a
+
+---
+b⟦⟧
+
+Two.
+⟨script⟩
+Text typed on the blank first line of a draft
+
+⟦⟧
+One.
+> edit.type "Mid."
+Mid.⟦⟧
+
+One.
+> edit.undo
+⟦⟧
+One.
+⟨script⟩
+Text typed on the empty last line of a draft
+
+One.
+⟦⟧
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+> edit.undo
+One.
+⟦⟧
+⟨script⟩
+Typing the symbols of a heading between two paragraphs
+
+One.
+⟦⟧
+Two.
+> edit.type "# "
+One.
+
+# ⟦⟧
+
+Two.
+> edit.undo
+One.
+
+\# ⟦⟧
+
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.
+⟨script⟩
+Typing a dash between two paragraphs starts a list
+
+One.
+⟦⟧
+Two.
+> edit.type "- a"
+One.
+
+- a⟦⟧
+
+Two.
+⟨script⟩
+Typing 1. between two paragraphs starts a list
+
+One.
+⟦⟧
+Two.
+> edit.type "1. a"
+One.
+
+1. a⟦⟧
+
+Two.
+⟨script⟩
+Typing > between two paragraphs starts a quote
+
+One.
+⟦⟧
+Two.
+> edit.type "> a"
+One.
+
+> a⟦⟧
+
+Two.
+⟨script⟩
+Typing a dash between two bullets goes on with the list
+
+- one
+⟦⟧
+- two
+> edit.type "- a"
+- one
+- a⟦⟧
+- two
+⟨script⟩
+Bold turned on on a blank line
+
+One.
+⟦⟧
+Two.
+> format.bold
+One.
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+
+**Mid.⟦⟧**
+
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.
+⟨script⟩
+A space typed first on a blank line
+
+One.
+⟦⟧
+Two.
+> edit.type " "
+One.
+ ⟦⟧
+Two.
+> edit.type "Mid."
+One.
+
+ Mid.⟦⟧
+
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.
+⟨script⟩
+Spaces typed first below a list don't move the text into it
+
+- one
+⟦⟧
+Two.
+> edit.type "  Mid."
+- one
+
+&#32; Mid.⟦⟧
+
+Two.
+> edit.undo
+- one
+⟦⟧
+Two.
+⟨script⟩
+Text typed over a selection that starts on a blank line leaves the paragraph above alone
+
+One.
+⟦
+Two⟧
+three.
+> edit.type "x"
+One.
+
+x⟦⟧
+three.
+⟨script⟩
+Shift+Enter at the end of a paragraph, then typing
+
+One.⟦⟧
+
+Two.
+> edit.line_break
+One.
+⟦⟧
+
+Two.
+> edit.type "Mid."
+One.
+Mid.⟦⟧
+
+Two.
+> edit.undo
+One.
+⟦⟧
+
+Two.
+> edit.type "x"
+One.
+x⟦⟧
+
+Two.
+⟨script⟩
+Shift+Enter at the end of a draft, then typing
+
+One.⟦⟧
+> edit.line_break
+One.
+⟦⟧
+> edit.type "Mid."
+One.
+Mid.⟦⟧
+⟨script⟩
+Shift+Enter between two lines of a paragraph, then typing
+
+One.⟦⟧
+Two.
+> edit.line_break
+One.
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+Mid.⟦⟧
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.
+> edit.undo
+One.⟦⟧
+Two.
+> edit.redo
+One.
+⟦⟧
+Two.
+> edit.type "x"
+One.
+x⟦⟧
+Two.
+⟨script⟩
+Shift+Enter between two lines of a paragraph in a draft from Windows
+
+One.⟦⟧⟨cr⟩
+Two.
+> edit.line_break
+One.⟨cr⟩
+⟦⟧⟨cr⟩
+Two.
+> edit.type "Mid."
+One.⟨cr⟩
+Mid.⟦⟧⟨cr⟩
+Two.
+⟨script⟩
+Bold turned on after Shift+Enter, and a space typed first, stay in the paragraph
+
+One.⟦⟧
+Two.
+> edit.line_break
+One.
+⟦⟧
+Two.
+> test.pause
+One.
+⟦⟧
+Two.
+> format.bold
+One.
+⟦⟧
+Two.
+> edit.type " a"
+One.
+ **a⟦⟧**
+Two.
+⟨script⟩
+Shift+Enter in a quote, then typing
+
+> One.⟦⟧
+> Two.
+> edit.line_break
+> One.
+> ⟦⟧
+> Two.
+> edit.type "Mid."
+> One.
+> Mid.⟦⟧
+> Two.
+⟨script⟩
+Typing goes on in a paragraph only until the cursor moves away
+
+One.⟦⟧
+Two.
+> edit.line_break
+One.
+⟦⟧
+Two.
+> test.select
+One.
+⟧
+T⟦wo.
+> test.select
+One.
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.
+> edit.type "x"
+One.
+
+x⟦⟧
+
+Two.
+⟨script⟩
+A change from outside ends the paragraph that Shift+Enter went on with
+
+One.⟦⟧
+Two.
+> edit.line_break
+One.
+⟦⟧
+Two.
+> test.change "outside"
+One.
+⟦⟧
+Three.
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+Three.
+⟨script⟩
+Deleting the text of a line letter by letter, then typing again
+
+One.
+Mi⟦⟧
+Two.
+> edit.backspace
+One.
+M⟦⟧
+Two.
+> edit.backspace
+One.
+⟦⟧
+Two.
+> edit.type "x"
+One.
+x⟦⟧
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.
+> edit.undo
+One.
+Mi⟦⟧
+Two.
+> edit.redo
+One.
+⟦⟧
+Two.
+> edit.type "y"
+One.
+y⟦⟧
+Two.
+⟨script⟩
+Deleting the selected text of a line, then typing again
+
+One.
+⟦Mid.⟧
+Two.
+> edit.delete
+One.
+⟦⟧
+Two.
+> edit.type "x"
+One.
+x⟦⟧
+Two.
+⟨script⟩
+Deleting the text of the first line of a paragraph, then typing again
+
+⟦One.⟧
+Two.
+> edit.backspace
+⟦⟧
+Two.
+> edit.type "x"
+x⟦⟧
+Two.
+⟨script⟩
+Deleting the text of the last line of a paragraph, then typing again
+
+One.
+⟦Two.⟧
+
+Three.
+> edit.backspace
+One.
+⟦⟧
+
+Three.
+> edit.type "x"
+One.
+x⟦⟧
+
+Three.
+⟨script⟩
+Deleting a line with its line break leaves the blank line below it
+
+One.
+⟦Mid.
+⟧
+Two.
+> edit.backspace
+One.
+⟦⟧
+Two.
+> edit.type "x"
+One.
+
+x⟦⟧
+
+Two.
+⟨script⟩
+Backspace takes Enter back on a line that Shift+Enter made, and typing goes on in the paragraph
+
+One.⟦⟧
+> edit.line_break
+One.
+⟦⟧
+> edit.new_line
+One.
+
+⟦⟧
+> edit.backspace
+One.
+⟦⟧
+> edit.type "x"
+One.
+x⟦⟧
+⟨script⟩
+Deleting the text of the first line of a list item, then typing again
+
+- x⟦⟧
+  two
+- three
+> edit.backspace
+- ⟦⟧
+  two
+- three
+> edit.type "y"
+- y⟦⟧
+  two
+- three
+⟨script⟩
+Shift+Enter twice between two lines of a paragraph, then typing
+
+One.⟦⟧
+Two.
+> edit.line_break
+One.
+⟦⟧
+Two.
+> edit.line_break
+One.
+
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+Two.
+⟨script⟩
+Text typed after Shift+Enter below a heading is a paragraph of its own
+
+# One⟦⟧
+Two.
+> edit.line_break
+# One
+⟦⟧
+Two.
+> edit.type "Mid."
+# One
+Mid.⟦⟧
+
+Two.
+⟨script⟩
+Shift+Enter on a blank line doesn't make it part of the text below
+
+One.
+
+⟦⟧
+Two.
+> edit.line_break
+One.
+
+
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+
+
+Mid.⟦⟧
+
+Two.
+⟨script⟩
+Text typed over a selection from one blank line to another
+
+One.
+⟦
+Two.
+⟧
+Three.
+> edit.type "x"
+One.
+
+x⟦⟧
+
+Three.
+> edit.undo
+One.
+⟦
+Two.
+⟧
+Three.
+⟨script⟩
+Text typed after Enter in the middle of a paragraph is a paragraph of its own
+
+One.⟦⟧
+Two.
+> edit.new_line
+One.
+
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+
+Mid.⟦⟧
+
+Two.
+⟨script⟩
+Text typed on a blank line in faded mode goes where the cursor is
+
+One.
+⟦⟧
+Two.
+> view.faded
+One.
+⟦⟧
+Two.
+> edit.type "Mid."
+One.
+Mid.⟦⟧
+Two.
+> edit.undo
+One.
+⟦⟧
+Two.

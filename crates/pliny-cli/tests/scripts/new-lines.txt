@@ -1245,6 +1245,7 @@ Tab on an empty line below a list doesn't put the text in the list
 ⟦⟧
 > edit.type "⟨U+0009⟩two"
 - one
+
 &#9;two⟦⟧
 ⟨script⟩
 Shift+Enter in a quote starts a line in the quote
@@ -1343,6 +1344,7 @@ Shift+Enter on an empty line in a footnote
 
    ⟨U+0020⟩
     x⟦⟧⟨U+0020⟩
+
     two
 ⟨script⟩
 Shift+Enter after a scene break in a list item starts a line in the item

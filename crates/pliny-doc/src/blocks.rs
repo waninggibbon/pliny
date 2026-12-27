@@ -187,7 +187,7 @@ pub(crate) fn footnotes<'a>(
     containers.flatten().filter_map(label).collect()
 }
 
-fn starts_in(container: &Container, block: &Block) -> bool {
+pub(crate) fn starts_in(container: &Container, block: &Block) -> bool {
     block.source.start <= container.source.start
 }
 
@@ -427,6 +427,16 @@ impl Section {
         // makes them text.
         let is_blank_text = typed.is_blank() && !typed.text().is_empty() && !is_enter;
         let continues_item = is_blank_text && first == last && self.is_below_item(first);
+        let is_apart = above.kind == BlockKind::Blank
+            && !self.is_on_line
+            && !is_enter
+            && !typed.text().is_empty();
+        let enters_item = || {
+            let after = self.with_edits(&vec![(range.clone(), typed.text().into())]);
+            let line = after.blocks.get(after.block_at(range.start));
+            line.is_some_and(|line| line.containers.len() > above.containers.len())
+        };
+        let is_kept_out = is_apart && continues_item && enters_item();
 
         let mut main = Piece {
             is_changed: true,
@@ -444,9 +454,10 @@ impl Section {
         if main.is_blank() || above_goes || goes_below {
             main.kind = BlockKind::Paragraph;
             // Text in place of what a list item or footnote starts with keeps its marker.
-            main.is_new = goes_below || main.containers.is_empty() || !self.has_marker_at(first);
+            let has_marker = !main.containers.is_empty() && self.has_marker_at(first);
+            main.is_new = goes_below || !has_marker && !is_apart;
         }
-        let mut has_symbols = !main.is_new && self.has_symbols(above);
+        let mut has_symbols = is_kept_out || !main.is_new && self.has_symbols(above);
         let mut previous = None;
         if takes_last {
             let first_line = Piece {
@@ -535,7 +546,8 @@ impl Section {
             block.is_some_and(|block| can_join(block) && block.kind != BlockKind::Blank)
         };
         let is_joined = has_text
-            && below.kind == BlockKind::Blank
+            && !is_apart
+            && (below.kind == BlockKind::Blank || self.is_on_line)
             && self.blocks.get(touched.clone())?.iter().all(can_join);
         if empties_item {
             region.end = next_shown;
@@ -613,8 +625,8 @@ impl Section {
         }
         let before = first.checked_sub(1).filter(|before| {
             let is_line_gone = takes_last && above.kind == BlockKind::Blank;
-            let has_text = has_text || continues_item;
-            (above.kind == BlockKind::Blank && has_text || is_line_gone) && next_can_join(*before)
+            let is_joined = !is_apart && (has_text || continues_item);
+            (above.kind == BlockKind::Blank && is_joined || is_line_gone) && next_can_join(*before)
         });
         let mut pieces = Vec::new();
         if let Some(before) = before {
@@ -2182,6 +2194,7 @@ impl Section {
         text.push_str(self.text.get(end..).filter(|_| end > 0)?);
         let mut section = Self::new(text);
         section.is_selected_beyond = self.is_selected_beyond;
+        section.is_on_line = self.is_on_line;
         Some((section, place))
     }
 

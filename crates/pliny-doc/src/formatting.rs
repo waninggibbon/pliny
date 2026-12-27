@@ -11,7 +11,7 @@ use crate::{
     Change, Container, ContainerKind, ViewMode,
     blocks::{
         Fence, Frame, Layout, Plan, Symbols, can_join, footnotes, has_marker, is_cell, is_cut,
-        table_in,
+        starts_in, table_in,
     },
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, NodeKind, RunKind, Shown, Span},
@@ -59,6 +59,8 @@ pub(crate) struct Section {
     pub blocks: Vec<Block>,
     /// Whether the selection goes on in another section.
     pub is_selected_beyond: bool,
+    /// Whether the cursor is on an empty line of a paragraph, and not on a blank line.
+    pub is_on_line: bool,
     /// What an edit has tried so far. Many ways to write one come to the same markdown.
     tried: RefCell<HashMap<String, Rc<Self>>>,
     placed: RefCell<symbols::Found>,
@@ -136,6 +138,7 @@ impl Section {
             text,
             blocks,
             is_selected_beyond: false,
+            is_on_line: false,
             tried: RefCell::default(),
             placed: RefCell::default(),
         }
@@ -1269,6 +1272,60 @@ impl Section {
         None
     }
 
+    /// Whether an edit at a place leaves the cursor on an empty line that's still part of the
+    /// paragraph it was in, with other lines of that right above or below.
+    pub fn leaves_line(&self, offset: usize, edit: &Replacement) -> bool {
+        let after = self.text_with(&edit.edits);
+        let (before, rest) = after.split_at_checked(edit.cursor).unwrap_or_default();
+        let line = rest.split(['\n', '\r']).next().unwrap_or_default();
+        if before.ends_with(char::is_alphanumeric) || !line.trim().is_empty() {
+            return false;
+        }
+        let after = Self::new(after);
+        let own = self.block_at(offset);
+        let Some(block) = self.blocks.get(own) else {
+            return false;
+        };
+        let paragraph = if self.is_on_line {
+            let (above, below) = self.text_beside(own);
+            let start = above.unwrap_or(block).source.start;
+            start..below.unwrap_or(block).source.end
+        } else if block.kind == BlockKind::Paragraph {
+            block.source.clone()
+        } else {
+            return false;
+        };
+        let line = after.block_at(edit.cursor);
+        let is_empty = after.blocks.get(line).is_some_and(is_blank) || after.is_empty_marker(line);
+        let (above, below) = after.text_beside(line);
+        let length_below = |section: &Self, end: usize| section.text.len().saturating_sub(end);
+        let is_start = |above: &Block| above.source.start == paragraph.start;
+        let is_end = |below: &Block| {
+            length_below(&after, below.source.end) == length_below(self, paragraph.end)
+        };
+        is_empty
+            && (above.is_some() || below.is_some())
+            && above.is_none_or(is_start)
+            && below.is_none_or(is_end)
+    }
+
+    /// The text right above and below a line that would be one paragraph with text on that line.
+    fn text_beside(&self, line: usize) -> (Option<&Block>, Option<&Block>) {
+        let goes_on = |index: usize| {
+            let block = self.blocks.get(index)?;
+            let mut containers = block.containers.iter();
+            let starts_other = containers.any(|container| starts_in(container, block));
+            (!starts_other).then_some(block)
+        };
+        let is_paragraph = |block: &&Block| block.kind == BlockKind::Paragraph;
+        let above = line.checked_sub(1).filter(|_| goes_on(line).is_some());
+        let above = above.and_then(|above| self.blocks.get(above));
+        (
+            above.filter(is_paragraph),
+            goes_on(line + 1).filter(is_paragraph),
+        )
+    }
+
     /// Whether a place is in a list item or footnote that has no text yet, or right below the
     /// marker of a list item, before the item's first text.
     fn is_empty_item(&self, offset: usize) -> bool {
@@ -1772,6 +1829,10 @@ impl Section {
     }
 
     pub fn with_edits(&self, edits: &Edits) -> Self {
+        Self::new(self.text_with(edits))
+    }
+
+    fn text_with(&self, edits: &Edits) -> String {
         let mut text = String::new();
         let mut end = 0;
         for (range, new) in edits {
@@ -1780,7 +1841,7 @@ impl Section {
             end = range.end;
         }
         text.push_str(self.text.get(end..).unwrap_or(""));
-        Self::new(text)
+        text
     }
 
     fn with_region(&self, rewrite: &Rewrite<'_>, written: &Written) -> Rc<Self> {

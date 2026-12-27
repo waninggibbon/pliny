@@ -154,8 +154,16 @@ impl Section {
     }
 }
 
-/// The changes that take back one undo step. They apply from last to first.
-type Step = Vec<Change>;
+/// What takes back one undo step.
+#[derive(Clone, Debug)]
+struct Step {
+    /// These apply from last to first.
+    changes: Vec<Change>,
+    /// Whether the cursor is on an empty line of a paragraph, once this step is taken back.
+    leads_to_line: bool,
+    /// The same for the cursor before that.
+    starts_on_line: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Run {
@@ -172,7 +180,14 @@ pub struct Document {
     /// Set while the next key press can still join the last undo step.
     run: Option<Run>,
     /// Where the last change to the text added a line break or a new paragraph, if it did.
-    line_place: Option<Position>,
+    line_place: Option<Place>,
+}
+
+/// Where a cursor is, and whether that's an empty line of a paragraph.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    pub position: Position,
+    pub is_on_line: bool,
 }
 
 /// A document before a line break or a new paragraph is added.
@@ -215,6 +230,17 @@ impl Document {
 
     /// Makes every edit in the change, or none of them if it returns an error.
     pub fn apply(&mut self, change: Change) -> Result<(), EditError> {
+        self.apply_between(change, false, false)
+    }
+
+    /// Does the same, and remembers for undo and redo whether the cursor is on an empty line of a
+    /// paragraph, before the change and after it.
+    pub(crate) fn apply_between(
+        &mut self,
+        change: Change,
+        was_on_line: bool,
+        is_on_line: bool,
+    ) -> Result<(), EditError> {
         let mut sections = self.sections.clone();
         let inverse = write(&mut sections, &change)?;
         if change.edits.iter().all(Edit::does_nothing) {
@@ -234,13 +260,18 @@ impl Document {
         match self.undo.last_mut() {
             Some(step)
                 if joins_run
-                    && step.last().is_some_and(|latest| {
+                    && step.changes.last().is_some_and(|latest| {
                         latest.selection_before == change.selection_before
                     }) =>
             {
-                step.push(inverse);
+                step.changes.push(inverse);
+                step.starts_on_line = is_on_line;
             }
-            _ => self.undo.push(vec![inverse]),
+            _ => self.undo.push(Step {
+                changes: vec![inverse],
+                leads_to_line: was_on_line,
+                starts_on_line: is_on_line,
+            }),
         }
         self.run = run;
         Ok(())
@@ -257,16 +288,24 @@ impl Document {
 
     /// Makes one undo step of the changes since `start`, the last of which added a line break or a
     /// new paragraph at `place`. Undoing it selects what was selected before.
-    pub(crate) fn finish_line(&mut self, start: LineStart, selection: Selection, place: Position) {
+    pub(crate) fn finish_line(&mut self, start: LineStart, selection: Selection, place: Place) {
         let steps = self.undo.split_off(start.step_count.min(self.undo.len()));
         if self.sections == start.sections {
             self.redo = start.redo;
         } else {
-            let mut step = steps.concat();
-            if let Some(first) = step.first_mut() {
+            let (first, last) = (steps.first(), steps.last());
+            let leads_to_line = first.is_some_and(|step| step.leads_to_line);
+            let starts_on_line = last.is_some_and(|step| step.starts_on_line);
+            let changes = steps.into_iter().flat_map(|step| step.changes);
+            let mut changes: Vec<Change> = changes.collect();
+            if let Some(first) = changes.first_mut() {
                 first.selection_after = selection;
             }
-            self.undo.push(step);
+            self.undo.push(Step {
+                changes,
+                leads_to_line,
+                starts_on_line,
+            });
             self.line_place = Some(place);
         }
         self.end_run();
@@ -275,7 +314,8 @@ impl Document {
     /// Sets what redoing the last change selects. The place can depend on the text after the change.
     pub(crate) fn finish_selection(&mut self, selection: Selection) {
         // The history holds the reverse of each change.
-        let last = self.undo.last_mut().and_then(|step| step.last_mut());
+        let last = self.undo.last_mut();
+        let last = last.and_then(|step| step.changes.last_mut());
         if let Some(last) = last {
             last.selection_before = selection;
         }
@@ -283,8 +323,8 @@ impl Document {
 
     /// The change that takes back a line break or a new paragraph and where the cursor was before
     /// it, if nothing has changed since and the cursor is still after it.
-    pub(crate) fn line_before(&self, cursor: Position) -> Option<(&Change, Position)> {
-        let change = self.undo.last()?.last()?;
+    pub(crate) fn line_before(&self, cursor: Position) -> Option<(&Change, Place)> {
+        let change = self.undo.last()?.changes.last()?;
         (change.selection_before == Selection::cursor(cursor)).then_some((change, self.line_place?))
     }
 
@@ -310,6 +350,12 @@ impl Document {
         let changes = revert(&mut self.sections, &mut self.redo, &mut self.undo)?;
         self.line_place = self.line_place.filter(|_| changes.is_empty());
         Ok(changes)
+    }
+
+    /// Whether the last undo, or the last redo, put the cursor on an empty line of a paragraph.
+    pub(crate) fn is_back_on_line(&self, is_undo: bool) -> bool {
+        let reverted = if is_undo { &self.redo } else { &self.undo };
+        reverted.last().is_some_and(|step| step.starts_on_line)
     }
 
     /// The start of the character before a position, or the same position at the start of a
@@ -461,13 +507,18 @@ fn revert(
     };
     let mut reverted = sections.clone();
     let inverse = step
+        .changes
         .iter()
         .rev()
         .map(|change| write(&mut reverted, change))
-        .collect::<Result<Step, _>>()?;
+        .collect::<Result<_, _>>()?;
     *sections = reverted;
-    to.push(inverse);
-    let mut changes = from.pop().unwrap_or_default();
+    to.push(Step {
+        changes: inverse,
+        leads_to_line: step.starts_on_line,
+        starts_on_line: step.leads_to_line,
+    });
+    let mut changes = from.pop().map_or(Vec::new(), |step| step.changes);
     changes.reverse();
     Ok(changes)
 }

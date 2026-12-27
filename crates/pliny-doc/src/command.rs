@@ -2,6 +2,7 @@ use std::{error::Error, fmt, ops::Range};
 
 use crate::{
     Change, Document, Edit, EditError, Format, Formats, Origin, Position, Selection, ViewMode,
+    document::Place,
     formatting::{Edits, Replacement, Section, Typed},
 };
 
@@ -62,6 +63,7 @@ pub struct Viewpoint {
     mode: ViewMode,
     /// What to type next with, if the text around the cursor doesn't say.
     formats: Option<Formats>,
+    is_on_line: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,11 +178,11 @@ impl Command {
             }
             Self::Undo => {
                 let changes = document.undo()?;
-                viewpoint.follow(document, &changes);
+                viewpoint.follow(document, &changes, true);
             }
             Self::Redo => {
                 let changes = document.redo()?;
-                viewpoint.follow(document, &changes);
+                viewpoint.follow(document, &changes, false);
             }
             Self::Format(format) => return toggle_format(document, viewpoint, *format),
             Self::Block(format) => return change_blocks(document, viewpoint, *format),
@@ -200,6 +202,7 @@ impl Viewpoint {
             selection,
             mode,
             formats: None,
+            is_on_line: false,
         };
         viewpoint.place(document, selection);
         viewpoint
@@ -213,13 +216,23 @@ impl Viewpoint {
         self.mode
     }
 
-    /// Moves the cursor or selection, which cancels formatting that waits for the next letter. In
-    /// hidden mode, a selection with only one end in a code block or table takes in all of it.
+    /// Whether the cursor is on an empty line of a paragraph, as after a line break or after
+    /// deleting the text of a line. What's typed there in hidden mode goes on in that paragraph.
+    ///
+    /// The text can look the same as with a blank line, where that starts another paragraph.
+    pub fn is_on_line_of_paragraph(&self) -> bool {
+        self.is_on_line
+    }
+
+    /// Moves the cursor or selection, which cancels formatting that waits for the next letter and
+    /// makes a blank line of an empty line of a paragraph. In hidden mode, a selection with only one
+    /// end in a code block or table takes in all of it.
     ///
     /// Call [`Document::end_run`] too if the writer moved it.
     pub fn select(&mut self, document: &Document, selection: Selection) {
         self.place(document, selection);
         self.formats = None;
+        self.is_on_line = false;
     }
 
     fn place(&mut self, document: &Document, selection: Selection) {
@@ -229,9 +242,10 @@ impl Viewpoint {
         };
     }
 
-    fn follow(&mut self, document: &Document, changes: &[Change]) {
+    fn follow(&mut self, document: &Document, changes: &[Change], is_undo: bool) {
         if let Some(change) = changes.last() {
             self.select(document, change.selection_after);
+            self.is_on_line = document.is_back_on_line(is_undo);
         }
     }
 }
@@ -280,6 +294,17 @@ fn section(document: &Document, position: Position) -> Result<Section, EditError
         .ok_or(EditError::NoSuchPosition(position))
 }
 
+/// The section with a viewpoint's cursor or a part of its selection.
+fn section_with(
+    document: &Document,
+    viewpoint: &Viewpoint,
+    position: Position,
+) -> Result<Section, EditError> {
+    let mut section = section(document, position)?;
+    section.is_on_line = viewpoint.is_on_line;
+    Ok(section)
+}
+
 /// Deletes the character before or after the cursor. At the start of a heading, list item, quote or
 /// footnote, Backspace takes the text out of that.
 fn delete_beside(
@@ -297,7 +322,7 @@ fn delete_beside(
             (cursor, document.next_character(cursor)?)
         }
     } else {
-        let section = section(document, cursor)?;
+        let section = section_with(document, viewpoint, cursor)?;
         let line = document.line_before(cursor).filter(|_| is_before);
         let at = |offset| Position { offset, ..cursor };
         match (line, section.character_beside(cursor.offset, is_before)) {
@@ -308,15 +333,25 @@ fn delete_beside(
                     is_start.then(|| section.leave_block(cursor.offset, formats))?
                 };
                 let deletion = match (line, left()) {
-                    (Some((change, place)), _) => Section::take_back(change, place.offset, formats),
+                    (Some((change, place)), _) => {
+                        Section::take_back(change, place.position.offset, formats)
+                    }
                     (None, Some(left)) if left.edits.is_empty() => {
                         return Ok(Outcome::CannotDelete);
                     }
                     (None, Some(left)) => left,
                     (None, None) => section.delete_beside(cursor.offset, is_before, formats),
                 };
-                let origin = Origin::Deleting;
-                apply(document, viewpoint, cursor, deletion, Vec::new(), origin)?;
+                let is_on_line = match line {
+                    Some((_, place)) => place.is_on_line,
+                    None => section.leaves_line(cursor.offset, &deletion),
+                };
+                let edit = InSections {
+                    first: deletion,
+                    rest: Vec::new(),
+                    is_on_line,
+                };
+                apply(document, viewpoint, cursor, edit, Origin::Deleting)?;
                 return Ok(Outcome::Done);
             }
         }
@@ -342,7 +377,8 @@ fn end_line(
         }
     }
     let cursor = viewpoint.selection.head;
-    let section = section(document, cursor)?;
+    let was_on_line = viewpoint.is_on_line;
+    let section = section_with(document, viewpoint, cursor)?;
     if has_selection && section.is_in_table(cursor.offset) {
         return Ok(Outcome::Done);
     }
@@ -359,15 +395,17 @@ fn end_line(
         viewpoint.formats,
         is_line_break,
     );
-    apply(
-        document,
-        viewpoint,
-        cursor,
-        line,
-        Vec::new(),
-        Origin::Command,
-    )?;
-    document.finish_line(start, selection, cursor);
+    let edit = InSections {
+        is_on_line: is_line_break && section.leaves_line(cursor.offset, &line),
+        first: line,
+        rest: Vec::new(),
+    };
+    apply(document, viewpoint, cursor, edit, Origin::Command)?;
+    let place = Place {
+        position: cursor,
+        is_on_line: was_on_line,
+    };
+    document.finish_line(start, selection, place);
     Ok(Outcome::Done)
 }
 
@@ -393,13 +431,13 @@ fn replace(
     let formats = viewpoint.formats;
     let mut shows_text = false;
     let mut is_stuck = matches!(typed, Typed::Nothing);
-    let mut replace_in_section = |index, typed| -> Result<Replacement, EditError> {
+    let mut replace_in_section = |index, typed| -> Result<(Replacement, bool), EditError> {
         let range = offsets_in_section(document, (start, end), index)?;
         let position = Position {
             section: index,
             offset: range.start,
         };
-        let mut section = section(document, position)?;
+        let mut section = section_with(document, viewpoint, position)?;
         section.is_selected_beyond = start.section != end.section;
         let mut replacement = section.replace(range.clone(), typed, mode, formats);
         let is_space = matches!(typed, Typed::Text(" ")) && range.is_empty();
@@ -409,18 +447,24 @@ fn replace(
         }
         is_stuck &= replacement.edits.is_empty();
         shows_text |= section.shows_text(&range, mode);
-        Ok(replacement)
+        let is_on_line = section.leaves_line(range.start, &replacement);
+        Ok((replacement, is_on_line))
     };
-    let first = replace_in_section(start.section, typed)?;
+    let (first, is_on_line) = replace_in_section(start.section, typed)?;
     let mut rest = Vec::new();
     for index in start.section.saturating_add(1)..=end.section {
-        let replacement = replace_in_section(index, Typed::Nothing)?;
+        let (replacement, _) = replace_in_section(index, Typed::Nothing)?;
         rest.extend(edits_in(index, replacement.edits));
     }
     if is_stuck && shows_text {
         return Ok(Outcome::CannotDelete);
     }
-    apply(document, viewpoint, start, first, rest, origin)?;
+    let edit = InSections {
+        first,
+        rest,
+        is_on_line,
+    };
+    apply(document, viewpoint, start, edit, origin)?;
     Ok(Outcome::Done)
 }
 
@@ -432,26 +476,39 @@ fn edits_in(section: usize, edits: Edits) -> impl Iterator<Item = Edit> {
     })
 }
 
-/// `rest` has the edits to later sections.
+/// What an edit does to one or more sections.
+struct InSections {
+    first: Replacement,
+    rest: Vec<Edit>,
+    /// Whether it leaves the cursor on an empty line of a paragraph.
+    is_on_line: bool,
+}
+
 fn apply(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
     start: Position,
-    replacement: Replacement,
-    rest: Vec<Edit>,
+    edit: InSections,
     origin: Origin,
 ) -> Result<(), EditError> {
+    let InSections {
+        first: replacement,
+        rest,
+        is_on_line,
+    } = edit;
     let cursor = |offset| Selection::cursor(Position { offset, ..start });
     let typed = cursor(replacement.cursor);
-    document.apply(Change {
+    let change = Change {
         edits: edits_in(start.section, replacement.edits)
             .chain(rest)
             .collect(),
         origin,
         selection_before: viewpoint.selection,
         selection_after: typed,
-    })?;
+    };
+    document.apply_between(change, viewpoint.is_on_line, is_on_line)?;
     viewpoint.select(document, typed);
+    viewpoint.is_on_line = is_on_line;
     if let Some((edits, offset)) = replacement.substitution {
         let finished = cursor(offset);
         document.apply(Change {
