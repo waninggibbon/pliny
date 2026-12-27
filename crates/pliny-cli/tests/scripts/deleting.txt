@@ -2388,3 +2388,37 @@ Deleting from a blank line to the middle of the next in code in a list item that
   ```
   npm install
   ⟦⟧run build
+⟨script⟩
+Typing on a blank line in code that starts on the line of a footnote's label
+
+One[^note]
+
+[^note]: ```
+    npm install
+⟦⟧
+    npm run build
+    ```
+> edit.type "x"
+One[^note]
+
+[^note]: ```
+    npm install
+    x⟦⟧
+    npm run build
+    ```
+⟨script⟩
+Enter in code without text that starts on the line of a footnote's label
+
+One[^1]
+
+[^1]: ```⟦⟧
+> edit.new_line
+One[^1]
+
+[^1]: ```
+    ⟦⟧
+> edit.type "x"
+One[^1]
+
+[^1]: ```
+    x⟦⟧

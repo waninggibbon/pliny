@@ -1013,13 +1013,20 @@ impl Section {
             self.span_at(place)
                 .is_some_and(|span| span.shown == Shown::Symbol)
         };
+        let label = block.and_then(|block| block.containers.last());
+        let label = label.filter(|container| {
+            matches!(container.kind, ContainerKind::Footnote { .. })
+                && start <= container.source.start
+        });
+        // Below a footnote's label, the parser wants four spaces, whatever the label.
+        let width = label.map_or(usize::MAX, |label| label.source.start - start + 4);
         let prefix = lead
             .char_indices()
             .take_while(|(index, character)| {
                 is_symbol(start + index) && !matches!(character, '`' | '~')
             })
             .map(|(_, character)| if is_prefix(character) { character } else { ' ' });
-        let prefix: String = prefix.collect();
+        let prefix: String = prefix.take(width).collect();
         if block.is_some_and(is_source) {
             return prefix;
         }
