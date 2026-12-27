@@ -1497,6 +1497,120 @@ one
 
 ⟦⟧***
 ⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**⟦⟧a***a***a***a*
+> view.faded
+**⟦⟧a***a***a***a*
+> test.select
+**⟦a***a***a***a⟧*
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+***
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**⟦⟧a***a*
+> view.faded
+**⟦⟧a***a*
+> test.select
+**⟦a***a⟧*
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+***
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**⟦⟧a***a***a***a*
+*a* ***a***
+> view.faded
+**⟦⟧a***a***a***a*
+*a* ***a***
+> test.select
+**⟦a***a***a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+*****
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+*⟦⟧a***a**
+> view.faded
+*⟦⟧a***a**
+> test.select
+*⟦a***a⟧**
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+***
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**⟦⟧a***a*
+*a* ***a***
+> view.faded
+**⟦⟧a***a*
+*a* ***a***
+> test.select
+**⟦a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+*****
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a
+⟦⟧a***a*
+*a* ***a***
+> view.faded
+**a
+⟦⟧a***a*
+*a* ***a***
+> test.select
+**a
+⟦a***a*
+*a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+**a
+
+one⟦⟧
+
+***
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+**a**
+**⟦⟧a**
+> view.faded
+**a**
+**⟦⟧a**
+> test.select
+**a**
+**⟦a⟧**
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+**a**
+****
+
+one⟦⟧
+⟨script⟩
+In faded mode, text typed after a paste beside several bold or italic symbols in a row can have other formatting than it would have had without the paste.
+
+*⟦⟧a* ***a***
+> view.faded
+*⟦⟧a* ***a***
+> test.select
+*⟦a* ***a⟧***
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+****
+
+one⟦⟧
+⟨script⟩
 Line breaks pasted before the indentation of code that starts an item, in faded mode, end the item or put a paragraph above the code. The code should stay as it was.
 
 - ⟦⟧    a
@@ -1660,3 +1774,79 @@ After pasting a space over a space, or a line break over a line break, right aft
 > edit.paste "⟨U+000A⟩"
 *a*
 ⟦⟧`
+⟨script⟩
+In faded mode, formatting that's on is lost for a letter typed before a space at the start of a paragraph in a list item. So what's typed after a paste that ends there is plain. It should have the formatting from before the paste.
+
+- **a⟦⟧***a* a
+> view.faded
+- **a⟦⟧***a* a
+> test.select
+- **a⟦***a⟧* a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- **a*
+
+  one
+
+  ⟦⟧ a
+⟨script⟩
+In faded mode, formatting that's on is lost for a letter typed before a space at the start of a paragraph in a list item. So what's typed after a paste that ends there is plain. It should have the formatting from before the paste.
+
+- *a⟦⟧* a
+> view.faded
+- *a⟦⟧* a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- *a*
+
+  one
+
+  ⟦⟧ a
+⟨script⟩
+In faded mode, formatting that's on is lost for a letter typed before a space at the start of a paragraph in a list item. So what's typed after a paste that ends there is plain. It should have the formatting from before the paste.
+
+- *a⟦⟧* a
+> view.faded
+- *a⟦⟧* a
+> test.select
+- *a⟦⟧* a
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+- *a*
+
+  one
+
+  ⟦⟧ a
+⟨script⟩
+In faded mode, a block pasted over all of a paragraph's text between the symbols that cross it out goes in there as text. It should be a block of its own.
+
+~~⟦⟧a~~
+
+> view.faded
+~~⟦⟧a~~
+
+> test.select
+~~⟦a⟧~~
+
+> edit.paste "> quote"
+~~> quote⟦⟧~~
+
+⟨script⟩
+In faded mode, a paragraph pasted before the text of an item with a space before it and a blank line after it takes that text out of the item. It should stay in it.
+
+- ⟦⟧a
+> view.faded
+- ⟦⟧a
+> edit.paste " X.⟨U+000A⟩⟨U+000A⟩"
+-  X.
+
+  ⟦⟧a
+⟨script⟩
+In faded mode, blocks pasted after a full-width space in italic or bold text leave the text before it as it is without them. It should stay italic or bold.
+
+*強⟨U+3000⟩⟦⟧調*
+> view.faded
+*強⟨U+3000⟩⟦⟧調*
+> edit.paste "# H"
+*強⟨U+3000⟩*
+
+# H⟦⟧
+
+*調*

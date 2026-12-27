@@ -582,25 +582,29 @@ struct Parts<'a> {
 struct Placed {
     section: Section,
     cursor: usize,
+    /// Whether the end is in a pasted block that doesn't join the text at the cursor.
+    is_own_block: bool,
 }
 
 impl Placed {
+    fn new(section: Section, cursor: usize) -> Self {
+        Self {
+            section,
+            cursor,
+            is_own_block: false,
+        }
+    }
+
     fn with(&self, typed: Typed<'_>, mode: ViewMode, formats: Option<Formats>) -> Self {
         let place = self.cursor..self.cursor;
         let typed = self.section.replace(place, typed, mode, formats);
-        Self {
-            section: self.section.with_edits(&typed.edits),
-            cursor: typed.cursor,
-        }
+        Self::new(self.section.with_edits(&typed.edits), typed.cursor)
     }
 
     /// The same with the cursor where a place in a shorter section is now, after what was added.
     fn with_cursor_after(self, shorter: &Section, cursor: usize) -> Option<Self> {
         let added = self.section.text.len().checked_sub(shorter.text.len())?;
-        Some(Self {
-            cursor: cursor + added,
-            ..self
-        })
+        Some(Self::new(self.section, cursor + added))
     }
 }
 
@@ -619,11 +623,7 @@ impl Section {
     ) -> Option<Replacement> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let text = &text.replace("\r\n", "\n").replace('\r', "\n");
-        // Symbols around the cursor can format a letter and not the place without it.
-        let typed = self.replace(range.clone(), Typed::Text("x"), mode, formats);
-        let around = typed
-            .formats
-            .unwrap_or_else(|| self.with_edits(&typed.edits).formats_at(typed.cursor, mode));
+        let around = self.formats_of_letter(&range, mode, formats);
         let paste = Paste {
             text,
             ending,
@@ -632,7 +632,12 @@ impl Section {
             around,
             is_new_list: false,
         };
-        let pasted = self.paste_over(&range, paste)?;
+        let (pasted, is_own_block) = self.paste_over(&range, paste)?;
+        let around = if is_own_block {
+            Formats::default()
+        } else {
+            around
+        };
         let after = self.with_edits(&pasted.edits);
         let own = after.formats_at(pasted.cursor, mode);
         let formats = if own.contains(Format::Code) {
@@ -640,16 +645,35 @@ impl Section {
         } else {
             around.without(Format::Code)
         };
-        let is_other = formats != own && after.can_format_at(pasted.cursor);
+        // In faded mode, more symbols can do harm if the ones there already format what's typed.
+        let place = pasted.cursor..pasted.cursor;
+        let is_formatted =
+            || mode == ViewMode::Faded && after.formats_of_letter(&place, mode, None) == formats;
+        let is_other = formats != own && after.can_format_at(pasted.cursor) && !is_formatted();
         Some(Replacement {
             formats: is_other.then_some(formats),
             ..pasted
         })
     }
 
-    fn paste_over(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Replacement> {
+    /// The formatting that a letter gets in place of a range. Symbols around a cursor can format
+    /// that and not the place without it.
+    fn formats_of_letter(
+        &self,
+        range: &Range<usize>,
+        mode: ViewMode,
+        formats: Option<Formats>,
+    ) -> Formats {
+        let typed = self.replace(range.clone(), Typed::Text("x"), mode, formats);
+        let after = || self.with_edits(&typed.edits).formats_at(typed.cursor, mode);
+        typed.formats.unwrap_or_else(after)
+    }
+
+    /// Also returns whether the paste ends in a block of its own.
+    fn paste_over(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<(Replacement, bool)> {
+        let with_placed = |placed: Placed| Some((self.with_section(&placed), placed.is_own_block));
         if let Some(placed) = self.paste_whole(paste) {
-            return Some(self.with_section(&placed));
+            return with_placed(placed);
         }
         let place = match paste.mode {
             ViewMode::Hidden if !self.is_everything(range) => {
@@ -657,17 +681,19 @@ impl Section {
             }
             _ => range.clone(),
         };
-        if self.blocks_in(&place).len() == 1 && !self.is_selected_beyond {
-            let pasted = self.paste_in_block(&place, paste);
-            if pasted.is_some() {
-                return pasted;
-            }
+        if self.blocks_in(&place).len() == 1
+            && !self.is_selected_beyond
+            && let Some(pasted) = self.paste_in_block(&place, paste)
+        {
+            return Some((pasted, false));
         }
         if range.is_empty() && !self.is_selected_beyond {
-            let placed = self.paste_at_cursor(place.start, paste)?;
-            return Some(self.with_section(&placed));
+            return with_placed(self.paste_at_cursor(place.start, paste)?);
         }
-        self.paste_over_blocks(range, paste)
+        if let Some(pasted) = self.paste_paragraph_over(range, paste) {
+            return Some((pasted, false));
+        }
+        with_placed(self.paste_over_blocks(range, paste)?)
     }
 
     /// Makes a draft of a paste. A whole post stays as it is.
@@ -698,6 +724,7 @@ impl Section {
         Some(Placed {
             cursor: section.end_of_text(end, paste.mode),
             section,
+            is_own_block: true,
         })
     }
 
@@ -709,10 +736,7 @@ impl Section {
             can_join(block) && edges.is_some_and(|edges| edges.contains(&Edge::Paragraph))
         };
         if markdown::is_blank(paste.text) && !is_apart() {
-            return Some(Placed {
-                section: Self::new(self.text.clone()),
-                cursor: offset,
-            });
+            return Some(Placed::new(Self::new(self.text.clone()), offset));
         }
         let is_shown = paste.mode == ViewMode::Hidden && can_join(block);
         let start = if is_shown { block.content.start } else { 0 };
@@ -722,11 +746,7 @@ impl Section {
     }
 
     /// Pastes over a selection that isn't in one block, or that what's pasted splits the block of.
-    fn paste_over_blocks(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Replacement> {
-        let pasted = self.paste_paragraph_over(range, paste);
-        if pasted.is_some() {
-            return pasted;
-        }
+    fn paste_over_blocks(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Placed> {
         let items = self.items_selected(range, paste);
         let items = items.and_then(|items| self.without(&items, paste));
         let items = items.filter(|(left, cursor, _)| left.is_bare_item(left.block_at(*cursor)));
@@ -740,11 +760,12 @@ impl Section {
             is_new_list: has_items && left.is_only_item(left.block_at(cursor)),
             ..paste
         };
-        let pasted = left.paste_over(&(cursor..cursor), paste)?;
-        Some(self.with_section(&Placed {
+        let (pasted, is_own_block) = left.paste_over(&(cursor..cursor), paste)?;
+        Some(Placed {
             section: left.with_edits(&pasted.edits),
             cursor: pasted.cursor,
-        }))
+            is_own_block,
+        })
     }
 
     /// The section without a selection, the place for the paste, and the formatting there.
@@ -1319,10 +1340,7 @@ impl Section {
         formats: Formats,
     ) -> Option<Placed> {
         let own = self.blocks.get(self.block_at(offset))?;
-        let mut placed = Placed {
-            section: Self::new(self.text.clone()),
-            cursor: offset,
-        };
+        let mut placed = Placed::new(Self::new(self.text.clone()), offset);
         if let Some(last) = &parts.last {
             let mode = self.mode_for(own, paste.mode);
             placed = placed.with(Typed::Pasted(last), mode, Some(formats));
@@ -1353,10 +1371,7 @@ impl Section {
     ) -> Option<Placed> {
         let own = self.blocks.get(self.block_at(offset))?;
         let mode = self.mode_for(own, paste.mode);
-        let mut placed = Placed {
-            section: Self::new(self.text.clone()),
-            cursor: offset,
-        };
+        let mut placed = Placed::new(Self::new(self.text.clone()), offset);
         let mut side = side;
         if let Some(first) = &parts.first {
             placed = placed.with(Typed::Pasted(first), mode, Some(formats));
@@ -1579,6 +1594,7 @@ impl Section {
         (outline(&blocks) == outline(wanted)).then(|| Placed {
             cursor: section.end_of_text(cursor, mode),
             section,
+            is_own_block: true,
         })
     }
 
@@ -1624,11 +1640,7 @@ impl Section {
         let section = self.with_edits(&split.edits);
         let below = section.blocks.get(section.block_at(split.cursor))?;
         let place = section.after_lead(below.source.start, &below.containers);
-        let placed = Placed {
-            cursor: split.cursor,
-            section,
-        };
-        Some((placed, place))
+        Some((Placed::new(section, split.cursor), place))
     }
 
     /// The same in faded mode, which leaves the rest of the source as it is.
@@ -1643,14 +1655,13 @@ impl Section {
         let index = self.block_at(offset);
         let block = self.blocks.get(index)?;
         let containers = &block.containers;
-        let mut placed = Placed {
-            section: Self::new(self.text.clone()),
-            cursor: offset,
-        };
+        let mut placed = Placed::new(Self::new(self.text.clone()), offset);
         if let Some(first) = first {
             placed = placed.with(Typed::Pasted(first), ViewMode::Faded, Some(formats));
         }
-        let Placed { section, cursor } = placed;
+        let Placed {
+            section, cursor, ..
+        } = placed;
         let outside = section.outside_symbols(cursor);
         let is_kept = if outside < cursor { first } else { last };
         let place = if is_kept.is_some() { cursor } else { outside };
@@ -1692,7 +1703,12 @@ impl Section {
         let lead = self.indentation(containers);
         let above = [&close, spaces_before, ending, &blank, ending, &lead].concat();
         let below = range.start + above.len();
-        let start = below + spaces.len() + open.len();
+        // The symbols that start the formatting again come after the spaces, and the cursor before.
+        let start = if spaces.is_empty() {
+            below + open.len()
+        } else {
+            below
+        };
         let mut edits = Vec::new();
         let next = self.blocks.get(index + 1);
         let is_below = next.is_some_and(|next| next.kind != BlockKind::Blank);
@@ -1705,10 +1721,7 @@ impl Section {
         let split = |last: &str| {
             let text = [&above, spaces, &open, last].concat();
             let edits = [vec![(range.clone(), text)], edits.clone()].concat();
-            Placed {
-                section: section.with_edits(&edits),
-                cursor: cursor + last.len(),
-            }
+            Placed::new(section.with_edits(&edits), cursor + last.len())
         };
         let Some(last) = last else {
             return Some((split(""), below));

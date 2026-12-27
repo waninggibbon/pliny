@@ -57,8 +57,7 @@ pub fn run(
             if let Some(around) = around.filter(|_| from.mode() == ViewMode::Hidden) {
                 check_pasted_formats(pasted, around, &after)?;
             }
-            let next = typed_formats(document, viewpoint)?;
-            check_next_formats([around, next], from.mode(), &before, &after)?;
+            check_next_letters(pasted, around, &before, &after, viewpoint)?;
         }
     }
     Ok(outcome)
@@ -964,6 +963,9 @@ fn check_block_command(format: BlockFormat, before: &Draft<'_>, after: &Draft<'_
 }
 
 const INDENT: char = '\u{2003}';
+
+/// What the check types to see how text at a place looks.
+const LETTERS: &str = "xyz";
 
 fn indent_count(block: &ViewBlock) -> usize {
     let text = block.text.trim_start_matches([' ', '\t']);
@@ -2526,45 +2528,110 @@ fn check_pasted_formats(pasted: &str, around: Formats, after: &Draft<'_>) -> Res
     Ok(())
 }
 
-/// What's typed after a paste is formatted as it would be without the paste.
-fn check_next_formats(
-    [around, next]: [Option<Formats>; 2],
+/// What's typed after a paste is formatted as it would be without the paste, or is plain in a pasted
+/// block that doesn't join the text there. In faded mode it goes in as it is if that's enough.
+fn check_next_letters(
+    pasted: &str,
+    around: Option<Formats>,
+    before: &Draft<'_>,
+    after: &Draft<'_>,
+    viewpoint: &Viewpoint,
+) -> Result<()> {
+    let (start, end) = (before.selection.start(), before.selection.end());
+    let head = after.selection.head;
+    let next = typed_formats(after.document, viewpoint)?;
+    let is_in_code = around.is_some_and(|around| around.contains(Format::Code));
+    let around = if ends_in_own_block(pasted, viewpoint.mode(), before, after)? {
+        around.map(|_| Formats::default())
+    } else {
+        around
+    };
+    let is_same = around.zip(next).is_none_or(|(around, next)| around == next);
+    let had_symbols = has_loose_symbols(before, start)? || has_loose_symbols(before, end)?;
+    let has_symbols = had_symbols || has_loose_symbols(after, head)?;
+    ensure!(
+        is_same || is_in_code || viewpoint.mode() == ViewMode::Faded && has_symbols,
+        "what's typed after the paste is {next:?}, and without it {around:?}"
+    );
+    if viewpoint.mode() == ViewMode::Hidden || had_symbols {
+        return Ok(());
+    }
+    let source = text(after, head.section)?;
+    let (above, below) = source
+        .split_at_checked(head.offset)
+        .context("no such place")?;
+    let exact = [above, LETTERS, below].concat();
+    let count = |text: &str| text.matches(['*', '_', '~', '`']).count();
+    let shown = View::new(&Document::new([exact.as_str()]), 0, ViewMode::Hidden);
+    let shown = shown.context("the section has no view")?;
+    let is_enough =
+        around.is_some() && formats_of_letters(&shown, head.offset + LETTERS.len())? == around;
+    if let Some((typed, viewpoint)) = with_letters(after.document, viewpoint)?.filter(|_| is_enough)
+    {
+        let typed = text(&Draft::new(&typed, &viewpoint), head.section)?;
+        ensure!(
+            count(&typed) == count(&exact),
+            "what's typed after the paste brings symbols that it doesn't need"
+        );
+    }
+    Ok(())
+}
+
+/// Whether a paste ends in a block that doesn't join the draft's text at the cursor.
+fn ends_in_own_block(
+    pasted: &str,
     mode: ViewMode,
     before: &Draft<'_>,
     after: &Draft<'_>,
-) -> Result<()> {
-    let is_same = around
-        .zip(next)
-        .is_none_or(|(around, next)| around == next || around.contains(Format::Code));
-    let (start, end) = (before.selection.start(), before.selection.end());
-    let places = [
-        (before, start),
-        (before, end),
-        (after, after.selection.head),
-    ];
-    let mut has_symbols = false;
-    for (draft, place) in places {
-        has_symbols |= has_loose_symbols(draft, place)?;
+) -> Result<bool> {
+    let alone = alone(&without_shared_indentation(pasted))?;
+    let shapes = shapes(&alone);
+    let old = view(before, before.selection.start().section, ViewMode::Hidden)?;
+    let (block, (above, _)) = text_beside(&old, before.selection.start().offset)?;
+    let is_in_table = matches!(block.kind, BlockKind::TableCell { .. });
+    let Some((kind, containers)) = shapes.last().filter(|_| !is_in_table) else {
+        return Ok(false);
+    };
+    if *kind != BlockKind::Paragraph || !containers.is_empty() {
+        return Ok(*kind == BlockKind::SceneBreak || alone.iter().any(has_text));
     }
-    ensure!(
-        is_same || mode == ViewMode::Faded && has_symbols,
-        "what's typed after the paste is {next:?}, and without it {around:?}"
-    );
-    Ok(())
+    let head = after.selection.head;
+    // In faded mode, symbols after the cursor are some of the text there.
+    let new = view(after, head.section, mode)?;
+    let (_, (_, tail)) = text_beside(&new, head.offset)?;
+    let is_empty = |text: &str| text.trim_matches([' ', '\t', '\n']).is_empty();
+    let line_breaks = pasted.replace("\r\n", "\n");
+    // Without a selection there's an empty line at the end of the paragraph.
+    let is_on_line = above.trim_end_matches([' ', '\t']).ends_with('\n');
+    let starts_apart = line_breaks.starts_with("\n\n") && !is_empty(above) && !is_on_line;
+    Ok((shapes.len() > 1 || starts_apart) && is_empty(tail))
+}
+
+/// The draft with some letters typed at the cursor.
+fn with_letters(
+    document: &Document,
+    viewpoint: &Viewpoint,
+) -> Result<Option<(Document, Viewpoint)>> {
+    let (mut typed, mut viewpoint) = (document.clone(), viewpoint.clone());
+    let outcome = Command::Type(LETTERS.into()).run(&mut typed, &mut viewpoint)?;
+    Ok((outcome == Outcome::Done).then_some((typed, viewpoint)))
 }
 
 /// The formatting of what's typed, unless it isn't in some text. Beside some letters and symbols,
 /// markdown can't end formatting where it should end.
 fn typed_formats(document: &Document, viewpoint: &Viewpoint) -> Result<Option<Formats>> {
-    let (mut typed, mut viewpoint) = (document.clone(), viewpoint.clone());
-    let outcome = Command::Type("xyz".into()).run(&mut typed, &mut viewpoint)?;
-    if outcome != Outcome::Done {
+    let Some((typed, viewpoint)) = with_letters(document, viewpoint)? else {
         return Ok(None);
-    }
+    };
     let Position { section, offset } = viewpoint.selection().head;
     let typed = view(&Draft::new(&typed, &viewpoint), section, ViewMode::Hidden)?;
-    let (_, block) = block_at(&typed, offset)?;
-    let [first, last] = ["xyz".len(), 1].map(|length| {
+    formats_of_letters(&typed, offset)
+}
+
+/// The formatting of the letters before a place, if all of them have the same.
+fn formats_of_letters(view: &View, offset: usize) -> Result<Option<Formats>> {
+    let (_, block) = block_at(view, offset)?;
+    let [first, last] = [LETTERS.len(), 1].map(|length| {
         let letter = offset.checked_sub(length)?;
         formats_at(block, letter)
     });
@@ -3993,23 +4060,39 @@ mod tests {
     }
 
     #[test]
-    fn it_notices_a_letter_after_a_paste_with_the_formatting_of_that() -> Result<()> {
-        let result = |script, mode| {
-            with_script(script, |_, before, after| {
-                let formats = [before, after].map(|draft| {
-                    let viewpoint = Viewpoint::new(draft.document, draft.selection, mode);
-                    typed_formats(draft.document, &viewpoint)
-                });
-                let [around, next] = formats;
-                check_next_formats([around?, next?], mode, before, after)
+    fn it_notices_a_letter_after_a_paste_with_the_wrong_formatting() -> Result<()> {
+        // `turned_on` is what the paste leaves on for the letter.
+        let result = |script, mode, turned_on: Option<Format>| {
+            with_script(script, |command, before, after| {
+                let Command::Paste(pasted) = command else {
+                    panic!("the script has to paste");
+                };
+                let viewpoint = Viewpoint::new(before.document, before.selection, mode);
+                let around = typed_formats(before.document, &viewpoint)?;
+                let mut document = after.document.clone();
+                let mut viewpoint = Viewpoint::new(&document, after.selection, mode);
+                if let Some(format) = turned_on {
+                    let outcome = Command::Format(format).run(&mut document, &mut viewpoint)?;
+                    assert_eq!(outcome, Outcome::Done);
+                }
+                check_next_letters(pasted, around, before, after, &viewpoint)
             })
         };
-        let bold = "one ⟦⟧\n> edit.paste \"**x**\"\none **x⟦⟧**";
-        let plain = "one ⟦⟧\n> edit.paste \"**x**\"\none **x**⟦⟧";
+        let text = "one ⟦⟧\n> edit.paste \"**x**\"\n";
+        let bold = format!("{text}one **x⟦⟧**");
+        let plain = format!("{text}one **x**⟦⟧");
+        let list = "**one⟦⟧**\n> edit.paste \"- x\"\n**one**\n\n- x⟦⟧";
+        let space = "**one⟦⟧** two\n> edit.paste \"x \"\n**onex ⟦⟧** two";
 
-        assert!(result(bold, ViewMode::Hidden).is_err());
-        assert!(result(bold, ViewMode::Faded).is_err());
-        result(plain, ViewMode::Faded)
+        assert!(result(&bold, ViewMode::Hidden, None).is_err());
+        assert!(result(&bold, ViewMode::Faded, None).is_err());
+        result(&plain, ViewMode::Faded, None)?;
+        for mode in [ViewMode::Hidden, ViewMode::Faded] {
+            result(list, mode, None)?;
+            assert!(result(list, mode, Some(Format::Bold)).is_err());
+        }
+        assert!(result(space, ViewMode::Faded, Some(Format::Bold)).is_err());
+        result(space, ViewMode::Faded, None)
     }
 
     #[test]

@@ -1857,6 +1857,50 @@ the same in faded mode
 3. two⟦⟧
 4. b
 ⟨script⟩
+typing after a paste that ends in a space in bold text in faded mode
+
+**stop⟦⟧**.
+> view.faded
+**stop⟦⟧**.
+> edit.paste "x "
+**stopx ⟦⟧**.
+> edit.type "More"
+**stopx More⟦⟧**.
+⟨script⟩
+the same over the bold text
+
+**⟦stop⟧** t
+> view.faded
+**⟦stop⟧** t
+> edit.paste "go "
+**go ⟦⟧** t
+> edit.type "n"
+**go n⟦⟧** t
+⟨script⟩
+typing after a line break pasted in italic text in faded mode
+
+*stop⟦⟧* t
+> view.faded
+*stop⟦⟧* t
+> edit.paste "⟨U+000A⟩"
+*stop
+⟦⟧* t
+> edit.type "More"
+*stop
+More⟦⟧* t
+⟨script⟩
+typing after a paste that ends in a line break in bold text in faded mode
+
+**stop⟦⟧**.
+> view.faded
+**stop⟦⟧**.
+> edit.paste "x⟨U+000A⟩"
+**stopx
+⟦⟧**.
+> edit.type "More"
+**stopx
+More⟦⟧**.
+⟨script⟩
 a scene break pasted after some text
 
 One.⟦⟧
@@ -1896,3 +1940,115 @@ One.
 * * *⟦⟧
 
  Two.
+⟨script⟩
+typing after a list pasted after bold text is plain
+
+**Steps:⟦⟧**
+> edit.paste "- a⟨U+000A⟩- b"
+**Steps:**
+
+- a
+- b⟦⟧
+> edit.new_line
+**Steps:**
+
+- a
+- b
+-⟨U+0020⟩⟦⟧
+> edit.type "next"
+**Steps:**
+
+- a
+- b
+- next⟦⟧
+⟨script⟩
+the same in faded mode
+
+**Steps:⟦⟧**
+> view.faded
+**Steps:⟦⟧**
+> edit.paste "- a⟨U+000A⟩- b"
+**Steps:**
+
+- a
+- b⟦⟧
+> edit.new_line
+**Steps:**
+
+- a
+- b
+-⟨U+0020⟩⟦⟧
+> edit.type "next"
+**Steps:**
+
+- a
+- b
+- next⟦⟧
+⟨script⟩
+typing after a heading pasted in bold text is plain
+
+**a⟦⟧ b**
+> edit.paste "# H"
+**a**
+
+# H⟦⟧
+
+ **b**
+> edit.type "x"
+**a**
+
+# Hx⟦⟧
+
+ **b**
+⟨script⟩
+typing after a paragraph that joins bold text is bold
+
+**a⟦⟧ b**
+> edit.paste "- one⟨U+000A⟩⟨U+000A⟩two"
+**a**
+
+- one
+
+**two⟦⟧ b**
+> edit.type "x"
+**a**
+
+- one
+
+**twox⟦⟧ b**
+⟨script⟩
+a paragraph pasted with the blank line below it before a space
+
+One.⟦⟧ Two.
+> edit.paste "X.⟨U+000A⟩⟨U+000A⟩"
+One.X.
+
+⟦⟧ Two.
+⟨script⟩
+the same in faded mode
+
+One.⟦⟧ Two.
+> view.faded
+One.⟦⟧ Two.
+> edit.paste "X.⟨U+000A⟩⟨U+000A⟩"
+One.X.
+
+⟦⟧ Two.
+⟨script⟩
+a link pasted in the last paragraph in bold text
+
+**bold⟦⟧ rest** t
+> edit.paste "x⟨U+000A⟩⟨U+000A⟩see [l](http://u) y"
+**boldx**
+
+**see [l](http://u) y⟦⟧ rest** t
+⟨script⟩
+the same in faded mode
+
+**bold⟦⟧ rest** t
+> view.faded
+**bold⟦⟧ rest** t
+> edit.paste "x⟨U+000A⟩⟨U+000A⟩see [l](http://u) y"
+**boldx**
+
+**see [l](http://u) y⟦⟧ rest** t
