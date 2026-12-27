@@ -970,6 +970,23 @@ fn keys_break_lines_and_format() {
     }
 }
 
+#[test]
+fn tab_and_shift_tab_move_items_and_indent_paragraphs() {
+    let mut page = Page::open("- one\n- two\n", ViewMode::Hidden, WINDOW);
+    page.go_to("two");
+    page.press("tab");
+    assert_eq!(page.text(), "- one\n  - two\n");
+    page.press("shift-tab");
+    assert_eq!(page.text(), "- one\n- two\n");
+
+    let mut page = Page::open("one\n", ViewMode::Hidden, WINDOW);
+    page.go_to("one");
+    page.press("tab tab");
+    assert_eq!(page.text(), "\u{2003}\u{2003}one\n");
+    page.press("shift-tab");
+    assert_eq!(page.text(), "\u{2003}one\n");
+}
+
 /// Has every kind of block, with and without text, and inside each other.
 const EVERY_KIND: &str = "\
 # \n
