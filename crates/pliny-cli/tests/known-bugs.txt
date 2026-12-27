@@ -205,3 +205,138 @@ A letter typed in faded mode in a table's headings, if that line of a quote has 
 >|
 |x⟦⟧
 >|-
+⟨script⟩
+Enter in faded mode, before a line of an item's text that isn't indented, puts it below the item. The empty nested item under it becomes text. It should stay an item.
+
+- a
+⟦⟧a
+  -
+    a
+> view.faded
+- a
+⟦⟧a
+  -
+    a
+> test.select
+- a
+⟦⟧a
+  -
+    a
+> edit.new_line
+- a
+
+⟦⟧a
+  -
+    a
+⟨script⟩
+Enter in faded mode, right after a dash that starts a line of an item's text, takes the nested item below out of its item. It should stay nested.
+
+-   a
+-⟦⟧.
+    - a
+> view.faded
+-   a
+-⟦⟧.
+    - a
+> test.select
+-   a
+-⟦⟧.
+    - a
+> edit.new_line
+-   a
+-
+
+    ⟦⟧.
+    - a
+⟨script⟩
+Enter in faded mode, right before code in a bullet with nothing after its marker, takes the code out of the bullet. It should stay inside.
+
+-
+  ⟦⟧```
+> view.faded
+-
+  ⟦⟧```
+> edit.new_line
+-
+ ⟨U+0020⟩
+  ⟦⟧```
+⟨script⟩
+Enter in faded mode, with nothing selected before, in front of a line of an item's text that isn't indented, puts it below the item. The empty nested item under it becomes text. It should stay an item.
+
+- a
+⟦⟧a
+  -
+    a
+> view.faded
+- a
+⟦⟧a
+  -
+    a
+> edit.new_line
+- a
+
+⟦⟧a
+  -
+    a
+⟨script⟩
+Enter in faded mode, in an item with an empty quote and more text below it, takes both out of the item. They should go along with the new item.
+
+- a⟦⟧
+
+  >
+  a
+> view.faded
+- a⟦⟧
+
+  >
+  a
+> edit.new_line
+- a
+-⟨U+0020⟩⟦⟧
+
+  >
+  a
+⟨script⟩
+Enter in faded mode, right before a scene break in a bullet with nothing after its marker, takes it out of the bullet. It should stay inside.
+
+-
+  ⟦⟧---
+> view.faded
+-
+  ⟦⟧---
+> edit.new_line
+-
+ ⟨U+0020⟩
+  ⟦⟧---
+⟨script⟩
+Enter in faded mode, right before code in a step with nothing after its marker, takes the code out of the step. It should stay inside.
+
+2.
+   ⟦⟧```
+> view.faded
+2.
+   ⟦⟧```
+> edit.new_line
+2.
+  ⟨U+0020⟩
+   ⟦⟧```
+⟨script⟩
+Enter in faded mode, between a dash and a letter that start a line of an item's text, takes the nested item below out of its item. It should stay nested.
+
+-   a
+-⟦⟧a
+    - a
+> view.faded
+-   a
+-⟦⟧a
+    - a
+> test.select
+-   a
+-⟦⟧a
+    - a
+> edit.new_line
+-   a
+-
+
+    ⟦⟧a
+    - a

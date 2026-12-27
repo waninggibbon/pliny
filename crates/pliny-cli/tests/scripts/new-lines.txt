@@ -3351,18 +3351,18 @@ Enter twice before a space in an item in faded mode
 1. one⟦⟧ two three
 2. four
 > edit.new_line
-1. one
-2. ⟦⟧ two three
+1. one⟨U+0020⟩
+2. ⟦⟧two three
 2. four
 > edit.new_line
-1. one
+1. one⟨U+0020⟩
 2.⟨U+0020⟩
-2.  ⟦⟧two three
+2. ⟦⟧two three
 2. four
 > edit.type "x"
-1. one
+1. one⟨U+0020⟩
 2.⟨U+0020⟩
-2.  x⟦⟧two three
+2. x⟦⟧two three
 2. four
 ⟨script⟩
 Enter twice before a space in a quote in faded mode
@@ -3722,3 +3722,362 @@ Enter in code below a line with only spaces in a quote in faded mode
 >⟨U+0020⟩⟦⟧
 > one
 > ```
+⟨script⟩
+Enter after a task typed in front of another one in faded mode adds no second marker
+
+- [ ] one
+⟦⟧- [ ] two
+> view.faded
+- [ ] one
+⟦⟧- [ ] two
+> edit.type "- [ ] new"
+- [ ] one
+- [ ] new⟦⟧- [ ] two
+> edit.new_line
+- [ ] one
+- [ ] new
+⟦⟧- [ ] two
+> edit.undo
+- [ ] one
+- [ ] new⟦⟧- [ ] two
+⟨script⟩
+Enter between two tasks that Delete joined in faded mode adds no second marker
+
+- [ ] one⟦⟧
+- [x] two
+  - three
+> view.faded
+- [ ] one⟦⟧
+- [x] two
+  - three
+> edit.delete
+- [ ] one⟦⟧- [x] two
+  - three
+> edit.new_line
+- [ ] one
+⟦⟧- [x] two
+  - three
+⟨script⟩
+Enter after a task typed in front of a bullet in faded mode adds no second marker
+
+- one
+⟦⟧- two
+> view.faded
+- one
+⟦⟧- two
+> edit.type "- [ ] new"
+- one
+- [ ] new⟦⟧- two
+> edit.new_line
+- one
+- [ ] new
+⟦⟧- two
+⟨script⟩
+Enter after a task typed in front of another one in a quote in faded mode
+
+> - [ ] one
+> ⟦⟧- [ ] two
+> view.faded
+> - [ ] one
+> ⟦⟧- [ ] two
+> edit.type "- [ ] new"
+> - [ ] one
+> - [ ] new⟦⟧- [ ] two
+> edit.new_line
+> - [ ] one
+> - [ ] new
+> ⟦⟧- [ ] two
+⟨script⟩
+Enter after a nested task typed in front of another one in faded mode in a draft from Windows
+
+- [ ] one⟨cr⟩
+⟦⟧  - [ ] two⟨cr⟩
+
+> view.faded
+- [ ] one⟨cr⟩
+⟦⟧  - [ ] two⟨cr⟩
+
+> edit.type "  - [ ] new"
+- [ ] one⟨cr⟩
+  - [ ] new⟦⟧  - [ ] two⟨cr⟩
+
+> edit.new_line
+- [ ] one⟨cr⟩
+  - [ ] new⟨cr⟩
+⟦⟧  - [ ] two⟨cr⟩
+
+⟨script⟩
+Enter before a marker in a new task in faded mode adds no second marker
+
+- [ ] ⟦⟧- [ ] one
+> view.faded
+- [ ] ⟦⟧- [ ] one
+> edit.new_line
+- [ ]⟨U+0020⟩
+⟦⟧- [ ] one
+⟨script⟩
+Enter right before the marker of a nested item in faded mode adds an empty item above
+
+- one
+  ⟦⟧- two
+  - three
+> view.faded
+- one
+  ⟦⟧- two
+  - three
+> edit.new_line
+- one
+
+  -⟨U+0020⟩
+  - ⟦⟧two
+  - three
+> edit.undo
+- one
+  ⟦⟧- two
+  - three
+⟨script⟩
+Enter right before the symbols of a heading in a quote in faded mode adds an empty line above
+
+> one
+>
+> ⟦⟧## two
+> view.faded
+> one
+>
+> ⟦⟧## two
+> edit.new_line
+> one
+>
+>⟨U+0020⟩
+>
+> ## ⟦⟧two
+> edit.type "x"
+> one
+>
+>⟨U+0020⟩
+>
+> ## x⟦⟧two
+⟨script⟩
+Enter right before the marker of an item in a quote in faded mode adds an empty item above
+
+> - one
+> ⟦⟧- two
+> view.faded
+> - one
+> ⟦⟧- two
+> edit.new_line
+> - one
+> -⟨U+0020⟩
+> - ⟦⟧two
+⟨script⟩
+Enter right before the mark of a quote in an item in faded mode adds an empty line above
+
+- one
+
+  ⟦⟧> two
+> view.faded
+- one
+
+  ⟦⟧> two
+> edit.new_line
+- one
+
+  >⟨U+0020⟩
+  >
+  > ⟦⟧two
+⟨script⟩
+Enter right before the symbols of some code in an item in faded mode
+
+- one
+
+  ⟦⟧```
+  two
+  ```
+> view.faded
+- one
+
+  ⟦⟧```
+  two
+  ```
+> edit.new_line
+- one
+
+ ⟨U+0020⟩
+  ⟦⟧```
+  two
+  ```
+> edit.undo
+- one
+
+  ⟦⟧```
+  two
+  ```
+⟨script⟩
+Enter right before the symbols of some code in a quote in faded mode in a draft from Windows
+
+> ⟦⟧```⟨cr⟩
+> one⟨cr⟩
+> ```⟨cr⟩
+
+> view.faded
+> ⟦⟧```⟨cr⟩
+> one⟨cr⟩
+> ```⟨cr⟩
+
+> edit.new_line
+>⟨U+0020⟩⟨cr⟩
+> ⟦⟧```⟨cr⟩
+> one⟨cr⟩
+> ```⟨cr⟩
+
+⟨script⟩
+Enter right before the symbols of some code after a marker in faded mode adds an empty item above
+
+- one
+- ⟦⟧```
+  two
+  ```
+> view.faded
+- one
+- ⟦⟧```
+  two
+  ```
+> edit.new_line
+- one
+-⟨U+0020⟩
+- ⟦⟧```
+  two
+  ```
+> edit.new_line
+- one
+-⟨U+0020⟩
+-⟨U+0020⟩
+- ⟦⟧```
+  two
+  ```
+⟨script⟩
+Enter right before the symbols of a scene break in a quote in faded mode adds an empty line above
+
+> one
+>
+> ⟦⟧---
+> view.faded
+> one
+>
+> ⟦⟧---
+> edit.new_line
+> one
+>
+>⟨U+0020⟩
+> ⟦⟧---
+⟨script⟩
+Enter right before the marker of a nested item without text in faded mode
+
+- one
+  - two
+  ⟦⟧-
+> view.faded
+- one
+  - two
+  ⟦⟧-
+> edit.new_line
+- one
+  - two
+ ⟨U+0020⟩
+  ⟦⟧-
+⟨script⟩
+Enter before a space in an item in faded mode keeps what's nested in it
+
+- pack⟦⟧ bags
+  - socks
+- go
+> view.faded
+- pack⟦⟧ bags
+  - socks
+- go
+> edit.new_line
+- pack⟨U+0020⟩
+- ⟦⟧bags
+  - socks
+- go
+> edit.backspace
+- pack⟦⟧ bags
+  - socks
+- go
+⟨script⟩
+Enter before a space in a step with a picture in faded mode
+
+1. pack⟦⟧ bags
+
+   ![a map](map.png)
+2. go
+> view.faded
+1. pack⟦⟧ bags
+
+   ![a map](map.png)
+2. go
+> edit.new_line
+1. pack⟨U+0020⟩
+2. ⟦⟧bags
+
+   ![a map](map.png)
+2. go
+⟨script⟩
+Enter before a space after bold text in an item in faded mode
+
+- **pack⟦⟧** bags
+  - socks
+> view.faded
+- **pack⟦⟧** bags
+  - socks
+> edit.new_line
+- **pack**⟨U+0020⟩
+- ⟦⟧bags
+  - socks
+⟨script⟩
+Enter before a space in a nested task in a quote in faded mode in a draft from Windows
+
+> - one⟨cr⟩
+>   - [ ] pack⟦⟧ bags⟨cr⟩
+>     - socks⟨cr⟩
+
+> view.faded
+> - one⟨cr⟩
+>   - [ ] pack⟦⟧ bags⟨cr⟩
+>     - socks⟨cr⟩
+
+> edit.new_line
+> - one⟨cr⟩
+>   - [ ] pack⟨U+0020⟩⟨cr⟩
+>   - [ ] ⟦⟧bags⟨cr⟩
+>     - socks⟨cr⟩
+
+⟨script⟩
+Enter before a space in a paragraph in faded mode leaves it with the text
+
+one⟦⟧ two
+> view.faded
+one⟦⟧ two
+> edit.new_line
+one
+
+⟦⟧ two
+⟨script⟩
+Enter after an item typed in front of one with four spaces in faded mode
+
+- one
+    - two
+⟦⟧    - three
+> view.faded
+- one
+    - two
+⟦⟧    - three
+> edit.type "    - new"
+- one
+    - two
+    - new⟦⟧    - three
+> edit.new_line
+- one
+    - two
+    - new
+⟦⟧    - three

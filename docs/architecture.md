@@ -138,14 +138,16 @@ Rules that hidden mode needs:
 - After Enter past the symbols that end some bold text, which only faded mode can tell from before them, what you type is plain.
 - There's no blank line between a list item and the new one. The numbers in the source of the items below stay as they are, because markdown counts from the first one.
 
-**In faded mode, Enter puts something in at the cursor and leaves the rest of the source as it is.** That's a blank line with the marks of the quote, item or footnote that the cursor is in, or the next item's marker. What's after the cursor then starts a line, and markdown reads it from there. So symbols after the cursor stay symbols, where hidden mode writes them as text with backslashes: Enter before `## Two` leaves a heading. If what's after the cursor starts with a list marker of its own, the line gets no second one. The rest of the source changes only where the table above says so: symbols go when you leave a list or quote, what's nested in an item goes along, and formatting that the cursor splits ends and starts again.
+**In faded mode, Enter puts something in at the cursor and leaves the rest of the source as it is.** That's a blank line with the marks of the quote, item or footnote that the cursor is in, or the next item's marker. What's after the cursor then starts a line, and markdown reads it from there. So symbols after the cursor stay symbols, where hidden mode writes them as text with backslashes: Enter before `## Two` leaves a heading. If what's after the cursor starts with a list marker of its own, the line gets no second one. Spaces after the cursor stay on their line when the text goes into a new list item, because in front of it they would push out what's nested there. The rest of the source changes only where the table above says so: symbols go when you leave a list or quote, what's nested in an item goes along, and formatting that the cursor splits ends and starts again.
 
 In these places, faded mode does something else. Hidden mode has no place for the cursor in some of them, and others are for typing tables and frontmatter by hand:
 
 | Where | What Enter does |
 | --- | --- |
 | Inside symbols, such as between the two `*` of bold text or in a link's address, and inside an image or a character code | Adds a line ending |
-| Before the symbols that open some code or frontmatter, and inside the line under a table's headings | Adds a line ending |
+| Right before the marker of a nested item or quote, or the symbols of a heading or table in one | The same as before its text: adds an empty item or paragraph above |
+| Right before a scene break, an empty item or the symbols that open some code, in a quote or item | Adds an empty line above in the same quote or item. If they come right after a list marker, adds an empty item |
+| Before the symbols that open other code or frontmatter, and inside the line under a table's headings | Adds a line ending |
 | In code that only indentation marks | Adds a line with the same indentation |
 | After the symbols that close some code or frontmatter | Starts a paragraph below, or another item if the code is in one |
 | End of a table's row, or of a line outside code that starts with `\|` | Starts a line right below, with the quote marks or indentation that keep it in the same quote, item or footnote |
@@ -354,7 +356,8 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **A letter or digit that changes more than the text it's typed in.** The kind of its block, the block's place in a list or quote, and all other blocks have to stay the same. In hidden mode so do the spaces around it. In faded mode the symbols of the other blocks have to stay too, also when a letter is deleted. That leaves out letters in symbols, code, raw source and tables, which can change what's around them there. In hidden mode, a letter on a blank line has to be a paragraph of its own in the same quote or item, unless the editor remembers the line as part of a paragraph.
 - **In hidden mode, any other edit that changes a block it doesn't touch:** its kind, its place in a list, quote or footnote, or where its links and images go. What's below the edit in the same list item can move out of that item along with it. Text can't become code either, unless a tab or space typed in it explains that.
 - **In hidden mode, code that loses or gains spaces or line breaks** other than the ones selected and typed. The cursor also has to stay in the code it was in, unless that has no text left.
-- **Enter in faded mode that changes the source away from the cursor,** apart from the symbols that go when it leaves a list or quote, the indentation of what goes along with an item, and a blank line below. It can't add a backslash or fences either, and what's after the cursor has to start a line.
+- **Enter in faded mode that changes the source away from the cursor,** apart from the symbols that go when it leaves a list or quote, the indentation of what goes along with an item, and a blank line below. It can't add a backslash, fences or a second list marker either, and what's after the cursor has to start a line.
+- **Enter in faded mode that changes the kind of a block above or below, or its place in a list, quote or footnote,** unless it leaves a list or quote. The blocks below aren't compared if a marker, fence or other symbols of a block come right after the cursor, because those can take them in.
 - **Enter in faded mode that gives another text or cursor than in hidden mode,** where hidden mode follows those rules too. The same goes for the blocks that a letter typed in the new paragraph gives.
 - **Enter that leaves a quote but not its `>` on the blank lines beside the cursor.**
 - **Typed symbols that turn into formatting and change another block.**
@@ -375,6 +378,8 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 - Enter in a list item doesn't always start another one if the item's text goes on with a raw HTML tag on a line of its own. In faded mode, that tag can end up outside the item.
 - Enter in a paragraph or list item only adds a line ending if the text has inline code or a link that starts with a line break. In faded mode, Enter at the start of such a link at the top of a draft adds one line above it instead of two.
 - In faded mode, Enter in a list item with extra spaces after its marker takes in code below that's indented less than the item's text.
+- In faded mode, Enter right before code or a scene break in a list item takes it out of the item if there's nothing else on the marker's line.
+- In faded mode, Enter in a list item can change what's below in the item if its text goes on without indentation, or if an empty quote is right below it.
 - In faded mode, a letter typed in a table's headings can make a table of lines in a quote if only the line below has a `>`.
 - Deleting what's between two pieces of code that are marked only by indentation can indent the lower one further.
 - A tab typed at the start of a formatted paragraph shows the symbols of the formatting.

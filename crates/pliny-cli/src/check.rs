@@ -84,6 +84,9 @@ fn check_faded_enter(
         // The selection can hold the only line endings.
         has_same_ending = document.line_ending(cursor)? == ending;
     }
+    if let Some(place) = after_spaces(&Draft::new(&document, &viewpoint))? {
+        viewpoint.select(&document, Selection::cursor(place));
+    }
     let before = Draft::new(&document, &viewpoint);
     let cursor = before.selection.head;
     let faded = view(&before, cursor.section, ViewMode::Faded)?;
@@ -105,7 +108,13 @@ fn check_faded_enter(
         }),
         is_on_line: false,
     };
-    let is_only_in_source = is_only_in_source(&before)? || is_only_in_source(&above)?;
+    let is_before_symbols = is_before_symbols(&before)?;
+    let is_only_in_source =
+        is_only_in_source(&before)? || !is_before_symbols && is_only_in_source(&above)?;
+    if !is_only_in_source || is_before_symbols {
+        check_one_marker(&before, after)?;
+        check_blocks_beside(&before, after)?;
+    }
     let mut hidden = document.clone();
     for command in [Command::View(ViewMode::Hidden), Command::NewLine] {
         let outcome = command.run(&mut hidden, &mut viewpoint)?;
@@ -113,7 +122,7 @@ fn check_faded_enter(
     }
     let hidden = Draft::new(&hidden, &viewpoint);
     let block = block_at(&faded, cursor.offset)?.1;
-    let is_text = matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_));
+    let is_text = is_paragraph_or_heading(block);
     // Hidden mode only adds a line ending where it finds no way to start a paragraph or item.
     let marks = |draft| -> Result<(usize, String)> {
         let source = text(draft, cursor.section)?;
@@ -123,7 +132,9 @@ fn check_faded_enter(
     let is_stuck = is_text && hidden_count == line_count + 1 && old == new;
     let is_source = block.kind == BlockKind::Source;
     let can_compare = has_same_ending && !is_only_in_source && !is_source && !is_stuck;
-    let can_compare = can_compare && check_source(&before, &hidden).is_ok();
+    let can_compare = can_compare
+        && check_source(&before, &hidden).is_ok()
+        && check_one_marker(&before, &hidden).is_ok();
     let is_same = check_same_edit(&hidden, after);
     if is_same.is_err() && !can_compare {
         return check_line_start(&before, after);
@@ -313,6 +324,195 @@ fn check_line_start(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The place that Enter in a list item goes by, if it's not the cursor. Spaces after the cursor stay
+/// on their line, because in front of the next item's text they would move what's nested in it.
+fn after_spaces(draft: &Draft<'_>) -> Result<Option<Position>> {
+    let Position { section, offset } = draft.selection.head;
+    let source = text(draft, section)?;
+    let view = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&view, offset)?;
+    let place = after_formats(block, offset);
+    let mut runs = block.runs.iter();
+    let text_start = runs.find(|run| run.kind != RunKind::Symbol);
+    let text_start = text_start.map_or(offset, |run| run.source.start);
+    let above = source.get(text_start..offset).unwrap_or("");
+    let rest = first_line(source.get(place..).unwrap_or(""));
+    let below = rest.trim_start_matches([' ', '\t']);
+    let spaces = rest.len() - below.len();
+    let is_in_item = matches!(nesting(block).last(), Some(ContainerKind::Item { .. }));
+    let is_between = !above.trim().is_empty() && !below.trim().is_empty() && spaces > 0;
+    let is_moved = is_paragraph_or_heading(block) && is_in_item && is_between;
+    let is_moved = is_moved && !starts_item(below)? && !is_only_in_source(draft)?;
+    Ok(is_moved.then_some(Position {
+        section,
+        offset: place + spaces,
+    }))
+}
+
+/// The place after the symbols that close formatting at the cursor.
+fn after_formats(block: &ViewBlock, offset: usize) -> usize {
+    block.runs.iter().fold(offset, |place, run| {
+        let before = block.runs.iter().rfind(|run| run.source.end <= place);
+        let ends_formats =
+            before.is_some_and(|before| before.formats != run.formats || before.link != run.link);
+        let is_closing = run.kind == RunKind::Symbol && run.source.start == place && ends_formats;
+        if is_closing { run.source.end } else { place }
+    })
+}
+
+/// What's after the cursor in a list item can have a marker of its own, and gets no other.
+fn check_one_marker(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let has_marks = |draft: &Draft<'_>| -> Result<bool> {
+        let Position { section, offset } = draft.selection.head;
+        let source = text(draft, section)?;
+        let above = source.get(..offset).unwrap_or("");
+        Ok(last_line(above).chars().all(is_mark))
+    };
+    ensure!(
+        !is_before_marker(before)? || has_marks(after)?,
+        "Enter in faded mode adds a marker before another one"
+    );
+    Ok(())
+}
+
+/// Whether the cursor is after a list item's marker, and what's after the cursor starts with another
+/// one.
+fn is_before_marker(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let source = text(draft, section)?;
+    let view = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&view, offset)?;
+    let place = after_formats(block, offset);
+    let (above, below) = source.split_at_checked(place).unwrap_or_default();
+    let is_in_item = matches!(nesting(block).last(), Some(ContainerKind::Item { .. }));
+    let is_in_item = is_in_item && is_paragraph_or_heading(block);
+    let mut runs = block.runs.iter();
+    let is_formatted = runs.any(|run| {
+        let is_inside = run.source.start <= place && place < run.source.end;
+        is_inside && run.formats != Formats::default()
+    });
+    Ok(
+        is_in_item
+            && !is_formatted
+            && !last_line(above).chars().all(is_mark)
+            && starts_item(below)?,
+    )
+}
+
+fn starts_item(rest: &str) -> Result<bool> {
+    let blocks = alone(first_line(rest).trim_start())?;
+    let first = blocks.first().and_then(|block| block.containers.first());
+    Ok(first.is_some_and(|first| matches!(first.kind, ContainerKind::Item { .. })))
+}
+
+/// The blocks above and below the cursor stay what they are and in what they're in, unless the
+/// cursor leaves a list or quote. If there's a marker or another block's symbols after the cursor,
+/// they can take in what's below, so that isn't compared.
+fn check_blocks_beside(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let Position { section, offset } = before.selection.head;
+    let old = view(before, section, ViewMode::Faded)?;
+    let new = view(after, section, ViewMode::Faded)?;
+    let (index, own) = block_at(&old, offset)?;
+    if own.kind == BlockKind::Source {
+        return Ok(());
+    }
+    let looks = |blocks: Option<&[ViewBlock]>| -> Vec<_> {
+        let is_empty = |block: &ViewBlock| is_paragraph_or_heading(block) && !has_text(block);
+        let blocks = blocks.unwrap_or(&[]).iter();
+        let blocks = blocks.filter(|block| block.kind != BlockKind::Blank && !is_empty(block));
+        let looks = blocks.map(|block| {
+            let mut containers = nesting(block);
+            for container in &mut containers {
+                // What's in a task that the cursor splits goes along with the new one.
+                if let ContainerKind::Item { done, .. } = container {
+                    *done = None;
+                }
+            }
+            (block.kind.clone(), containers)
+        });
+        looks.collect()
+    };
+    let source = text(before, section)?;
+    let place = after_formats(own, offset);
+    let rest = first_line(source.get(place..).unwrap_or(""));
+    let is_plain = alone(rest)?
+        .iter()
+        .all(|block| block.containers.is_empty() && is_paragraph_or_heading(block));
+    let is_end = rest.trim().is_empty() && own.source.end <= place + rest.len();
+    let is_before_symbols = is_before_symbols(before)? && !is_before_marker(before)?;
+    let below = if is_before_symbols {
+        index
+    } else if is_plain || is_end {
+        index + 1
+    } else {
+        old.blocks().len()
+    };
+    // Markdown makes a heading of text right above an empty bullet.
+    let is_underline = last_line(source.get(..offset).unwrap_or("")).trim() == "-";
+    let above = looks(old.blocks().get(..index).filter(|_| !is_underline));
+    let below = looks(old.blocks().get(below..));
+    let (_, line) = block_at(&new, after.selection.head.offset)?;
+    let is_leaving = !is_before_symbols && line.containers.len() < own.containers.len();
+    let new = looks(Some(new.blocks()));
+    let is_same = |(old, new): (&(BlockKind, Vec<_>), &(BlockKind, Vec<_>))| {
+        old.0 == new.0 && (is_leaving || old.1 == new.1)
+    };
+    ensure!(
+        above.len() + below.len() <= new.len()
+            && above.iter().zip(&new).all(is_same)
+            && below.iter().rev().zip(new.iter().rev()).all(is_same),
+        "Enter in faded mode changes a block away from the cursor"
+    );
+    Ok(())
+}
+
+/// Whether the cursor is right before the symbols of a block, past the marks of what it's in.
+fn is_before_symbols(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let source = text(draft, section)?;
+    let (above, below) = source.split_at_checked(offset).unwrap_or_default();
+    let line = last_line(above);
+    let faded = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&faded, offset)?;
+    let mut runs = block.runs.iter();
+    // Formatting and links are part of the text.
+    let text = runs.find(|run| {
+        run.kind != RunKind::Symbol || run.formats != Formats::default() || run.link.is_some()
+    });
+    let is_first = block.source.start + line.len() == offset
+        && text.is_none_or(|text| offset < text.source.start);
+    let is_empty = |block: &ViewBlock| !has_text(block) && !is_code(block);
+    let is_marker_done = line.ends_with([' ', '\t', '>']) && alone(line)?.iter().all(is_empty);
+    let line_start = offset - line.len();
+    let mut containers = block.containers.iter();
+    let is_in_line = line.chars().all(is_mark) && !block.containers.is_empty()
+        || containers.any(|own| (line_start..offset).contains(&own.source.start));
+    // A check box belongs to the marker before it.
+    let is_inside = below.starts_with(['[', ' ', '\t', '\n', '\r']);
+    Ok(is_first && is_in_line && is_marker_done && !below.is_empty() && !is_inside)
+}
+
+/// The blocks that a line would be by itself.
+fn alone(line: &str) -> Result<Vec<ViewBlock>> {
+    let view = View::new(&Document::new([line]), 0, ViewMode::Faded);
+    Ok(view.context("the section has no view")?.blocks().to_vec())
+}
+
+fn first_line(text: &str) -> &str {
+    text.split(['\n', '\r']).next().unwrap_or("")
+}
+
+fn last_line(text: &str) -> &str {
+    text.rsplit(['\n', '\r']).next().unwrap_or("")
+}
+
+fn has_text(block: &ViewBlock) -> bool {
+    block.runs.iter().any(|run| {
+        let text = block.text.get(run.screen.clone()).unwrap_or("");
+        run.kind != RunKind::Symbol && !text.trim().is_empty()
+    })
+}
+
 /// Leaving a quote takes its marks from the blank lines beside the cursor too.
 fn check_left_quote(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
     let quotes = |draft: &Draft<'_>, is_beside: bool| -> Result<usize> {
@@ -493,7 +693,7 @@ fn is_only_in_source(draft: &Draft<'_>) -> Result<bool> {
     );
     let source = text(draft, section)?;
     let above = source.get(..offset).unwrap_or("");
-    let line = above.rsplit(['\n', '\r']).next().unwrap_or("");
+    let line = last_line(above);
     let has_marker = line.contains(|character| !matches!(character, ' ' | '\t' | '>'));
     // More spaces after a marker's own aren't inside it.
     let is_after_marker = has_marker && line.ends_with(' ');
@@ -516,6 +716,9 @@ fn is_only_in_source(draft: &Draft<'_>) -> Result<bool> {
         run.kind == RunKind::Symbol && !text.trim().is_empty()
     };
     let is_beside = |run: Option<&Run>, place: usize| run.is_some_and(is_fence) && offset == place;
+    if is_paragraph_or_heading(block) && has_text(block) && is_before_symbols(draft)? {
+        return Ok(false);
+    }
     let is_beside_fence = has_fence
         && (is_beside(block.runs.first(), block.source.start)
             || is_beside(block.runs.last(), block.source.end));
@@ -1279,7 +1482,7 @@ impl Edit<'_> {
 
         let is_raw =
             |block: &ViewBlock| matches!(block.kind, BlockKind::Source | BlockKind::Properties);
-        let was_text = matches!(first.kind, BlockKind::Paragraph | BlockKind::Heading(_));
+        let was_text = is_paragraph_or_heading(first);
         let has_words = !first.text.trim().is_empty();
         let is_plain = self.is_letter() && !is_raw(first) && has_words;
 
@@ -1582,6 +1785,10 @@ fn is_beside_text(block: &ViewBlock, offset: usize) -> bool {
         })
 }
 
+fn is_paragraph_or_heading(block: &ViewBlock) -> bool {
+    matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_))
+}
+
 fn is_code(block: &ViewBlock) -> bool {
     matches!(block.kind, BlockKind::Code { .. })
 }
@@ -1794,6 +2001,31 @@ mod tests {
         ] {
             let error = check_enter(script).expect_err(script).to_string();
             assert!(error.contains(expected), "{script}\n{error}");
+        }
+    }
+
+    #[test]
+    fn it_notices_enter_in_faded_mode_that_takes_a_block_out_of_what_it_is_in() {
+        for script in [
+            "- pack⟦⟧ bags\n  - socks\n> edit.new_line\n- pack\n- ⟦⟧ bags\n  - socks",
+            "- one\n  ⟦⟧- two\n> edit.new_line\n- one\n  \n⟦⟧- two",
+            "> one\n>\n> ⟦⟧## two\n> edit.new_line\n> one\n>\n> \n⟦⟧## two",
+            "- one\n\n  ⟦⟧```\n> edit.new_line\n- one\n\n  \n⟦⟧```",
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            let expected = "changes a block away from the cursor";
+            assert!(error.contains(expected), "{script}\n{error}");
+        }
+    }
+
+    #[test]
+    fn it_notices_enter_in_faded_mode_that_adds_a_second_marker() {
+        for script in [
+            "- [ ] a⟦⟧- [ ] b\n> edit.new_line\n- [ ] a\n- [ ] ⟦⟧- [ ] b",
+            "- a\n    - b⟦⟧    - c\n> edit.new_line\n- a\n    - b\n    - ⟦⟧    - c",
+        ] {
+            let error = check_enter(script).expect_err(script).to_string();
+            assert!(error.contains("adds a marker before"), "{script}\n{error}");
         }
     }
 
