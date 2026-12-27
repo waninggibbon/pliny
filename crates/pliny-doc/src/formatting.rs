@@ -2247,8 +2247,11 @@ impl Section {
         is_exact: bool,
     ) -> Option<(Attempt, Loss)> {
         let stretch = rewrite.wanted.formatted_stretch(&rewrite.plan.added);
-        let mut stretches = [stretch, rewrite.plan.changed_atoms()].into_iter();
-        stretches.find_map(|stretch| self.rewrite_stretch(rewrite, gaps, stretch, is_exact))
+        let count = if rewrite.plan.only_moves() { 1 } else { 2 };
+        let stretches = [stretch, rewrite.plan.changed_atoms()].into_iter();
+        stretches
+            .take(count)
+            .find_map(|stretch| self.rewrite_stretch(rewrite, gaps, stretch, is_exact))
     }
 
     /// The parser has the last word. Where it reads some of the writer's own characters as

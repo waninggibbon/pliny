@@ -735,6 +735,204 @@ Tab on a blank line at the end of an item doesn't move the item
 
   ⟨U+2003⟩⟦⟧
 ⟨script⟩
+Shift+Tab moves a quote of two paragraphs further down along, in a list indented by two spaces
+
+- Trip
+  - Day one⟦⟧
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+  - Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+  - Museum
+
+    > Closed on Mondays.
+    >
+    > Free on Sundays.
+  - Day two
+- Home
+⟨script⟩
+Shift+Tab moves a quote of two paragraphs further down along, in a list indented by three spaces
+
+- Trip
+   - Day one⟦⟧
+      - Museum
+
+         > Closed on Mondays.
+         >
+         > Free on Sundays.
+   - Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+   - Museum
+
+     > Closed on Mondays.
+     >
+     > Free on Sundays.
+   - Day two
+- Home
+⟨script⟩
+Shift+Tab moves a quote of two paragraphs further down along, in a list indented by four spaces
+
+- Trip
+    - Day one⟦⟧
+        - Museum
+
+            > Closed on Mondays.
+            >
+            > Free on Sundays.
+    - Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+    - Day two
+- Home
+⟨script⟩
+Shift+Tab moves a quote of two paragraphs further down along, in a list indented by a tab
+
+- Trip
+⟨U+0009⟩- Day one⟦⟧
+⟨U+0009⟩⟨U+0009⟩- Museum
+
+⟨U+0009⟩⟨U+0009⟩⟨U+0009⟩> Closed on Mondays.
+⟨U+0009⟩⟨U+0009⟩⟨U+0009⟩>
+⟨U+0009⟩⟨U+0009⟩⟨U+0009⟩> Free on Sundays.
+⟨U+0009⟩- Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+⟨U+0009⟩- Museum
+
+⟨U+0009⟩  > Closed on Mondays.
+⟨U+0009⟩  >
+⟨U+0009⟩  > Free on Sundays.
+⟨U+0009⟩- Day two
+- Home
+⟨script⟩
+Shift+Tab in faded mode moves a quote of two paragraphs further down along
+
+- Trip
+    - Day one⟦⟧
+        - Museum
+
+            > Closed on Mondays.
+            >
+            > Free on Sundays.
+    - Day two
+- Home
+> view.faded
+- Trip
+    - Day one⟦⟧
+        - Museum
+
+            > Closed on Mondays.
+            >
+            > Free on Sundays.
+    - Day two
+- Home
+> edit.outdent
+- Trip
+- Day one⟦⟧
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+    - Day two
+- Home
+⟨script⟩
+Shift+Tab over two items moves a quote of two paragraphs in the first along
+
+- Trip
+    - Day ⟦one
+        - Museum
+
+            > Closed on Mondays.
+            >
+            > Free on Sundays.
+    - Day two⟧
+- Home
+> edit.outdent
+- Trip
+- Day ⟦one
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+- Day two⟧
+- Home
+⟨script⟩
+Tab moves a quote of two paragraphs further down along
+
+- Trip
+- Day one⟦⟧
+    - Museum
+
+        > Closed on Mondays.
+        >
+        > Free on Sundays.
+- Day two
+- Home
+> edit.indent
+- Trip
+  - Day one⟦⟧
+    - Museum
+
+      > Closed on Mondays.
+      >
+      > Free on Sundays.
+- Day two
+- Home
+⟨script⟩
+Shift+Tab moves a quote in a quote further down along
+
+- one
+    - two⟦⟧
+        - three
+
+            > four
+            >
+            > > five
+            > >
+            > > six
+> edit.outdent
+- one
+- two⟦⟧
+    - three
+
+      > four
+      >
+      > > five
+      > >
+      > > six
+⟨script⟩
+Shift+Tab keeps a symbol that's text because of its indentation as text
+
+- one
+  - two⟦⟧
+    > three
+        > four
+> edit.outdent
+- one
+- two⟦⟧
+  > three
+  > \> four
+⟨script⟩
 A post with nested lists, typed from an empty draft
 
 ⟦⟧

@@ -256,6 +256,11 @@ impl Plan {
             })
     }
 
+    /// Whether Tab or Shift+Tab made the plan. Then the symbols of the formatting can stay.
+    pub fn only_moves(&self) -> bool {
+        self.pieces.iter().any(|piece| piece.keeps_place)
+    }
+
     /// The wanted atoms from the first piece that changes to the last one.
     pub fn changed_atoms(&self) -> Range<usize> {
         let mut starts = vec![0];
@@ -1996,12 +2001,18 @@ impl Section {
         if piece.is_blank() && !is_plain {
             return self.blank_line(&piece.containers);
         }
-        if piece.is_blank() && piece.is_moved {
-            return self.blank_line(&piece.containers);
-        }
-        if piece.is_blank() && plan.typed.is_empty() {
-            let shared = self.shared_containers(plan, index.checked_sub(1), index + 1);
-            return self.blank_line(&shared);
+        if piece.is_blank() && (piece.is_moved || plan.typed.is_empty()) {
+            let containers = if piece.is_moved {
+                piece.containers.clone()
+            } else {
+                self.shared_containers(plan, index.checked_sub(1), index + 1)
+            };
+            let marker = |container: &Container| {
+                let new = self.new_marker(layout, index, container);
+                new.unwrap_or(Marker::Old)
+            };
+            let line = self.prefix(&containers, marker, Symbols::Plain);
+            return line.trim_end().into();
         }
         let marker = |container: &Container| {
             if self.starts_in_piece(plan, index, container) {
