@@ -760,7 +760,7 @@ the same in faded mode
 > view.faded
 [zero⟦⟧two](https://example.com/a)
 > edit.paste "[one](https://example.com/b)"
-[zero](https://example.com/a)[one⟦⟧](https://example.com/b)[two](https://example.com/a)
+[zero](https://example.com/a)[one](https://example.com/b)⟦⟧[two](https://example.com/a)
 ⟨script⟩
 half a pair of symbols stays text in hidden mode
 
@@ -2052,3 +2052,171 @@ the same in faded mode
 **boldx**
 
 **see [l](http://u) y⟦⟧ rest** t
+⟨script⟩
+typing after a link pasted in an empty paragraph in faded mode
+
+A.
+
+⟦⟧
+> view.faded
+A.
+
+⟦⟧
+> edit.paste "See [l](http://u)"
+A.
+
+See [l](http://u)⟦⟧
+> edit.type "."
+A.
+
+See [l](http://u).⟦⟧
+⟨script⟩
+typing after a link pasted in an empty list item in faded mode
+
+- a
+- ⟦⟧
+> view.faded
+- a
+- ⟦⟧
+> edit.paste "[l](http://u)"
+- a
+- [l](http://u)⟦⟧
+> edit.type "."
+- a
+- [l](http://u).⟦⟧
+⟨script⟩
+bold text pasted in an empty paragraph in faded mode
+
+A.
+
+⟦⟧
+> view.faded
+A.
+
+⟦⟧
+> edit.paste "**b**"
+A.
+
+**b**⟦⟧
+> edit.type "x"
+A.
+
+**b**x⟦⟧
+⟨script⟩
+code pasted in an empty paragraph in faded mode
+
+A.
+
+⟦⟧
+> view.faded
+A.
+
+⟦⟧
+> edit.paste "`c`"
+A.
+
+`c`⟦⟧
+> edit.type "x"
+A.
+
+`c`x⟦⟧
+⟨script⟩
+a bold link pasted in an empty paragraph in faded mode
+
+A.
+
+⟦⟧
+> view.faded
+A.
+
+⟦⟧
+> edit.paste "[**b**](http://u)"
+A.
+
+[**b**](http://u)⟦⟧
+⟨script⟩
+code with a backtick pasted in an empty paragraph in faded mode
+
+A.
+
+⟦⟧
+> view.faded
+A.
+
+⟦⟧
+> edit.paste "`` a` ``"
+A.
+
+`` a` ``⟦⟧
+> edit.type "x"
+A.
+
+`` a` ``x⟦⟧
+⟨script⟩
+a paragraph that ends in a link pasted in the middle of a link in faded mode
+
+[a⟦⟧b](http://u)
+> view.faded
+[a⟦⟧b](http://u)
+> edit.paste "x⟨U+000A⟩⟨U+000A⟩[y](http://v)"
+[ax](http://u)
+
+[y](http://v)⟦⟧[b](http://u)
+⟨script⟩
+bold text pasted in an empty paragraph with italic turned on in faded mode
+
+A.
+
+⟦⟧
+> view.faded
+A.
+
+⟦⟧
+> format.italic
+A.
+
+⟦⟧
+> edit.paste "**b**"
+A.
+
+***b**⟦⟧*
+> edit.type "x"
+A.
+
+***b**x⟦⟧*
+⟨script⟩
+a reference pasted in an empty paragraph in faded mode
+
+⟦⟧
+
+[1]: http://u
+> view.faded
+⟦⟧
+
+[1]: http://u
+> edit.paste "[l][1]"
+[l][1]⟦⟧
+
+[1]: http://u
+⟨script⟩
+italic text pasted in an empty paragraph with bold turned on in faded mode
+
+A.
+
+⟦⟧
+> view.faded
+A.
+
+⟦⟧
+> format.bold
+A.
+
+⟦⟧
+> edit.paste "*b*"
+A.
+
+***b***⟦⟧
+> edit.type "x"
+A.
+
+***b*****x⟦⟧**

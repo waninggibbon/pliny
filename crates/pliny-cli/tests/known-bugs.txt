@@ -1692,7 +1692,7 @@ Text pasted beside bold text in a link without an address, in faded mode, takes 
 > view.faded
 [⟦⟧**a**]()
 > edit.paste "a **bold** word and a [link](https://example.com)"
-**a bold word and a [link⟦⟧](https://example.com)[a]()**
+**a bold word and a [link](https://example.com)⟦⟧[a]()**
 ⟨script⟩
 Text pasted beside bold text in a link without an address, in faded mode, takes over its symbols. The text of the link should stay bold.
 
@@ -1700,7 +1700,7 @@ Text pasted beside bold text in a link without an address, in faded mode, takes 
 > view.faded
 [**a**⟦⟧]()
 > edit.paste "a **bold** word and a [link](https://example.com)"
-**[a]()a bold word and a [link⟦⟧](https://example.com)**
+**[a]()a bold word and a [link](https://example.com)⟦⟧**
 ⟨script⟩
 Code pasted after inline code, in faded mode, is part of that. It should be a block of its own.
 

@@ -6,7 +6,7 @@ use crate::{
     blocks::{can_join, has_marker, is_cell, starts_in},
     formatting::{Replacement, Section, Typed, smallest_edit, stop_at},
     inline::{Atom, AtomKind, Inline, InlineLink},
-    markdown::{self, Block, BlockKind, Format, Formats, Shown, Span},
+    markdown::{self, Block, BlockKind, Format, Formats, NodeKind, Shown, Span},
 };
 
 /// What's pasted, with line feeds, and how to write it.
@@ -28,6 +28,14 @@ impl Paste<'_> {
             mode: ViewMode::Hidden,
             ..self
         }
+    }
+
+    /// The last character on screen, if it's in a paragraph.
+    fn last_atom(self, definitions: &str) -> Option<Atom> {
+        let blocks = Blocks::new(trimmed(self.text), false);
+        let paragraph = blocks.text(blocks.last.clone()?);
+        let pasted = Pasted::inline(paragraph, false, "", self.ending, definitions)?;
+        pasted.atoms.into_iter().next_back()
     }
 }
 
@@ -639,21 +647,57 @@ impl Section {
             around
         };
         let after = self.with_edits(&pasted.edits);
-        let own = after.formats_at(pasted.cursor, mode);
+        let cursor = match mode {
+            ViewMode::Hidden => pasted.cursor,
+            ViewMode::Faded => after.after_pasted_symbols(pasted.cursor, paste, is_own_block),
+        };
+        let own = after.formats_at(cursor, mode);
         let formats = if own.contains(Format::Code) {
             around
         } else {
             around.without(Format::Code)
         };
         // In faded mode, more symbols can do harm if the ones there already format what's typed.
-        let place = pasted.cursor..pasted.cursor;
+        let place = cursor..cursor;
         let is_formatted =
             || mode == ViewMode::Faded && after.formats_of_letter(&place, mode, None) == formats;
-        let is_other = formats != own && after.can_format_at(pasted.cursor) && !is_formatted();
+        let is_other = formats != own && after.can_format_at(cursor) && !is_formatted();
         Some(Replacement {
+            cursor,
             formats: is_other.then_some(formats),
             ..pasted
         })
+    }
+
+    /// The end of the paste's own symbols that end formatting and links right after a place. Where
+    /// only hidden mode's way to write a paste works, the cursor is before those.
+    fn after_pasted_symbols(&self, offset: usize, paste: Paste<'_>, is_own_block: bool) -> usize {
+        let Some(block) = self.blocks.get(self.block_at(offset)) else {
+            return offset;
+        };
+        let spans = block.spans.iter();
+        let spans = spans.skip_while(|span| span.source.start < offset);
+        let mut closing = spans
+            .map_while(|span| match span.shown {
+                Shown::Close(node) => Some((block.nodes.get(node)?.kind, span.source.end)),
+                _ => None,
+            })
+            .peekable();
+        if closing.peek().is_none() {
+            return offset;
+        }
+        let last = paste.last_atom(&self.text);
+        let is_pasted = |kind| {
+            last.as_ref().is_some_and(|last| match kind {
+                NodeKind::Format(format) => {
+                    last.formats.contains(format) && !paste.around.contains(format)
+                }
+                NodeKind::Link => last.link.is_some(),
+                NodeKind::Literal => last.literal.is_some(),
+            })
+        };
+        let closing = closing.filter(|(kind, _)| is_own_block || is_pasted(*kind));
+        closing.last().map_or(offset, |(_, end)| end)
     }
 
     /// The formatting that a letter gets in place of a range. Symbols around a cursor can format
