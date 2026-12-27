@@ -470,6 +470,48 @@ Enter after hiding the symbols around the cursor, before a space in an item
 - ⟦⟧now
   - socks
 ⟨script⟩
+Enter before a space and a comment in an item
+
+- pack⟦⟧ <!-- c --> bags
+  - socks
+- go
+> edit.new_line
+- pack
+- ⟦⟧&#32;<!-- c --> bags
+  - socks
+- go
+> edit.backspace
+- pack⟦⟧ <!-- c --> bags
+  - socks
+- go
+⟨script⟩
+Enter before a space and a tag that ends an item
+
+- pack⟦⟧ <br>
+- go
+> edit.new_line
+- pack
+- ⟦⟧&#32;<br>
+- go
+⟨script⟩
+Enter before a space and a line break with a backslash in an item in faded mode
+
+- pack⟦⟧ \
+  bags
+  - socks
+- go
+> view.faded
+- pack⟦⟧ \
+  bags
+  - socks
+- go
+> edit.new_line
+- pack⟨U+0020⟩
+- ⟦⟧\
+  bags
+  - socks
+- go
+⟨script⟩
 Enter before a space in a paragraph leaves it with the text
 
 one⟦⟧ two
