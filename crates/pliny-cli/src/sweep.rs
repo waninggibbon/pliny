@@ -324,10 +324,12 @@ fn formats() -> impl Iterator<Item = Command> {
     Format::ALL.into_iter().map(Command::Format)
 }
 
-pub const PASTES: [&str; 7] = [
+pub const PASTES: [&str; 9] = [
     "word",
     "a **bold** word and a [link](https://example.com)",
-    "one\n\ntwo",
+    "\n",
+    "\n\none\n\n",
+    "one\n\nsee [two](https://example.com) x",
     "## Title\n\ntext",
     "- one\n  - two\n- three",
     "> quote",
