@@ -226,10 +226,10 @@ An indented empty line below a list item is part of that item, so text typed the
 | Empty draft | Gives exactly its text, frontmatter included. With some formatting turned on, a single paragraph gets that. In hidden mode, a lone `-`, `#`, `*`, `+`, `>` or `1.` gets a backslash, because it would vanish from the screen |
 | Paragraph | The first pasted paragraph joins the text before the cursor, and the last one the text after it. Any other block stands on its own, with what's before and after the cursor as paragraphs, and with no empty ones |
 | Blank line, empty paragraph | The pasted blocks take its place |
-| List item, if the paste starts with an item | The items go in that list with its kind of marker, or keep their own if they're pasted over all of its items. They go between the text before the cursor and an item with the text after it. In an empty item they take its place. They keep their nesting and check boxes. On a blank line between two paragraphs of an item, they're a list in that item. What comes after the items in the paste goes right below them, in what the list is in, and then the list goes on |
+| List item, if the paste starts with an item, or is some text and then items | The items go in that list with its kind of marker, or keep their own if they're pasted over all of its items. Text at the start of the paste joins the text before the cursor. They go between the text before the cursor and an item with the text after it. In an empty item they take its place. They keep their nesting and check boxes. On a blank line between two paragraphs of an item, they're a list in that item. What comes after the items in the paste goes right below them, in what the list is in, and then the list goes on |
 | List item, quote, footnote | Everything goes in it. A quote pasted in a quote joins that |
 | Heading | The first pasted paragraph joins it, with spaces for line breaks. What's after the cursor becomes a paragraph, unless the paste is only one |
-| Table cell, inline code | The text goes in on one line, with spaces for line breaks. In a cell its formatting works, and a list marker is text. Several blocks pasted at the edge of inline code go beside it, as if it were other text |
+| Table cell, inline code | The text goes in on one line, with spaces for line breaks. Inline code pasted inside other inline code becomes part of that, and its backticks go. In a cell its formatting works, and a list marker is text. Several blocks pasted at the edge of inline code go beside it, as if it were other text |
 | Code, frontmatter, raw source | The text goes in as it is, with the marks of the quote or item around it. A fence gets longer if the text would close it |
 
 - **Line endings become the draft's.** Indentation that all lines of the text share goes, except in code. In an empty draft it goes only if every line has some.
@@ -243,8 +243,29 @@ An indented empty line below a list item is part of that item, so text typed the
 - **Over a selection,** a paste does what it does at the place where a letter typed over that would go. A paste of only spaces does what typing them does. In faded mode, items pasted over whole items leave the ones around them as they are.
 - The cursor ends up after the last pasted character, and in faded mode also after the symbols that end the paste's own formatting and link. If the paste ends in a paragraph that joins the text at the cursor, what's typed next has the formatting that it would have had without the paste. If it ends in a block of its own, such as a list, heading, quote or code, what's typed next is plain.
 - Frontmatter pasted in a draft that has some text is what markdown makes of it there, such as a scene break and a heading.
-- **In faded mode, nothing in the source outside the paste changes,** apart from the symbols of formatting that the paste splits, which end and start again. The exception is where only other symbols can give the right blocks. Then it does what hidden mode does.
+- **In faded mode, nothing in the source outside the paste changes,** apart from the symbols of formatting that the paste splits, which end and start again. The exceptions are where only other symbols can give the right blocks, and where text pasted in the same formatting would end that, such as a part of a bold word pasted back into it. Then it does what hidden mode does.
 - **A paste is an undo step of its own, and its edits are always labelled as a paste.** If markdown can't write it in that place, nothing changes and the command says so. It never leaves out a part.
+
+**Copied text is markdown that stands on its own.** The clipboard gets one string, with line feeds between its lines, so other apps get readable text and a paste in Pliny keeps the formatting.
+
+- In one block it's only the text: part of a bold phrase as bold, part of a link with its address, and text that would start a list or heading on its own with a backslash.
+- Over several blocks, each has its marker, the first only if it's selected from its start. Items lose the indentation of the ones they're in.
+- A link that has its address from a definition gets it in the copy, unless the definition is copied too.
+- A footnote reference stays one, such as `[^1]`, without its note. It works again when it's pasted in the same draft, and is text in one without that note.
+- Raw HTML in a paragraph is copied as it is. Alone it can be a block, so a paste joins it to the text before the cursor on that line, and only without such text makes a block of it.
+- Part of a table is its cells, with a tab between two of them and a line for each row.
+- In faded mode, a selection that starts or ends inside some symbols, code or raw source is copied as it is.
+- The copy of the text in one block is read back and compared with what's selected: the text, its formatting, links and footnotes. If it's not the same, the clipboard gets only the words. No draft in the tests gets there.
+
+`edit.cut` deletes the selection as Backspace does, in an undo step of its own. The app puts the copy on the clipboard. A paste right after it gives the same draft, except in these cases, where no text is lost:
+
+- The selection starts in the middle of a list item, quote or heading and ends in another kind of block, or it ends in the middle of one. The cut joins what's left to the block above, so after the paste that's a paragraph, item or heading of its own.
+- The selection ends right above a nested item or on a blank line.
+- A word pasted between two others in bold gets its own `**` inside the ones there. It looks the same.
+
+**Deleting more than a character** is `edit.delete_word_before`, `edit.delete_word_after` and `edit.delete_to`, whose argument is a byte offset in the section. The editor finds the offset where a row starts, because only it knows the layout. Each does what selecting that text and pressing Backspace does, and is an undo step of its own. A word goes with the spaces and symbols between it and the cursor. Words are split by Unicode's rules, so Japanese goes a few characters at a time. At the edge of a block, a word command joins it to the next one as Backspace and Delete do.
+
+**Unfinished text from an input method isn't in the draft,** so a save doesn't have it. Closing and quitting type it in first. When another app's change comes in, it stays at the cursor.
 
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
@@ -275,7 +296,10 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 - **A save replaces the whole file in one step,** so a crash leaves the old draft or the new one. The new text is written in a temporary folder on the same disk, and nothing else appears beside the draft. Permissions, the group, tags and other extended attributes, access control lists and the creation date stay. If your account can't give a file to its old group, the file gets a new one, and nobody can do more with it than before. A link stays a link, and the file it leads to is saved. If the file has a second name through a hard link, that name keeps the old text.
 - **Before it replaces the file, Pliny compares it with what it last saw there,** by its contents and not its date.
 - **If a save fails, Pliny says why.** The text stays unsaved, and it tries again after the next pause and on Cmd-S. If the file is gone, only you can have it created again.
-- **Closing saves first.** If that can't be done, Pliny asks. Closing anyway keeps the text as a copy.
+- **Closing saves first,** and so do quitting and opening another draft in its place. If that can't be done, Pliny asks. Closing anyway keeps the text as a copy.
+- **Pliny can't refuse when the system quits it,** at a logout or from the Dock. It writes a recovery copy before anything else, and then has 200 ms to save. The copy goes again if the save works.
+- **A new file gets `.md`** unless its name already ends like a text file, with `.md`, `.markdown`, `.mdown`, `.mkd`, `.mdx`, `.txt` or `.text`. Any other ending can be part of the title, such as "Why I left Next.js". If there's already a file with the longer name, Pliny asks.
+- **You can keep typing while a file panel is open,** and saving to the draft's own file goes on. If a command has to wait for the panel, the bottom line says so.
 
 **Recovery.** A crash loses at most two seconds of writing. It can lose more only if another app replaces what Pliny just saved, and Pliny crashes before it has looked at the file again. While there's unsaved text, Pliny starts a recovery copy 1.5 seconds after the first change that the last one doesn't have. That leaves half a second for writing it. There's also one before every save. They go away once the text is in the file.
 
@@ -284,7 +308,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 - After a crash, Pliny offers the text if the file doesn't have it already. That includes new drafts and ones whose file is gone. If you don't want it, it becomes a copy.
 - If a recovery copy can't be written or read, Pliny says so.
 
-**Changes by other apps.** Pliny looks at the file when its window becomes active and when the system says that it changed. With nothing unsaved, it first copies the text you had and the new one, and then takes in the new one as an edit that undo can take back. If it can't write those copies, it keeps your text and says why.
+**Changes by other apps.** Pliny looks at the file when its window becomes active and before each save. With nothing unsaved, it first copies the text you had and the new one, and then takes in the new one as an edit that undo can take back. If it can't write those copies, it keeps your text and says why.
 
 If both changed, it asks, and saves nothing until you answer. The recovery copies go on. The version you don't keep becomes a copy. If the other app replaces or deletes its own text before you answer, Pliny has no copy of the earlier one. Pliny also asks if the file was gone and comes back with other text, or if it isn't UTF-8 any more. You can't take in a file that isn't UTF-8, but if you keep your own text, the file's exact bytes become a copy.
 
@@ -300,6 +324,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   files/<file-id>/                 comments, and later sessions
 
 <app folder>/
+  lock                             held by the Pliny that's open
   profile/                         habits, skills, progress
   recovery/<id> <number>.recovery  unsaved text of one draft, the highest number is the newest
   copies/<folder>, <draft> <hash of its path>/
@@ -307,6 +332,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   index.sqlite                     search and window state, safe to delete
 ```
 
+- **Only one Pliny can be open.** A second one would take the first one's recovery copies for text from a crash, so it says that Pliny is open and quits. The system ends the lock when Pliny quits or is killed.
 - **Only your own account can read what's in the app folder.** A new draft's copies are in `copies/Untitled <hash of its id>/`.
 - **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
 - **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until blog publishing adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
@@ -314,7 +340,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 - **Each draft file has a random id,** kept with its last path and a hash of its contents. If another app renames a file, Pliny matches the hash, then close similarity, then asks.
 - **Habits and anything the tutor infers about you go only in the profile,** never in a project.
 
-**The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. In the app folder it can list, read, create and remove. Projects will add listing, moving, deleting and watching. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
+**The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. In the app folder it can list, read, create and remove. Projects will add listing, moving and deleting. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
 
 **A draft's saving state has no clock or threads either.** The app tells it the time and that the text changed. It answers with a piece of work when something is due, and the app runs that in the background while you type on. Only one runs at a time for each draft.
 
@@ -408,6 +434,7 @@ A script starts with a title and a blank line. Another command can follow the te
 | `> edit.type "hello"` | five separate key presses |
 | `> edit.paste "one⟨U+000A⟩two"` | a paste of two lines |
 | `> test.select` | the same text follows, with what the writer selects now. In hidden mode, more can end up selected, and the text after the next command shows it |
+| `> test.copied "**one**"` | nothing changes. This is what a copy of the selection gives |
 | `> test.pause` | the writer pauses |
 | `> test.refused` | nothing changes. The command before it, a deletion, some formatting or a paste, said that it can't be done |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
@@ -418,11 +445,11 @@ A script starts with a title and a blank line. Another command can follow the te
 
 **Every edit has to work at every place in a fixed set of drafts.** They're in `crates/pliny-cli/tests/drafts`. Each is a few lines long and has one or two features beside plain paragraphs, or something the editor itself leaves behind, such as an empty list item. A folder there is one draft of several sections. `pliny-cli sweep` goes through all of it in both view modes:
 
-- At every place where the cursor can go: a letter, a space, Enter, Shift+Enter, Backspace, Delete, Tab, Shift+Tab, each kind of formatting followed by a letter, a heading, both lists, a quote and a plain paragraph. After each of those, each of them again.
+- At every place where the cursor can go: a letter, a space, Enter, Shift+Enter, Backspace, Delete, both word deletions, Tab, Shift+Tab, each kind of formatting followed by a letter, a heading, both lists, a quote and a plain paragraph. After each of those, each of them again.
 - At the start of every paragraph and on every empty line: `#`, `-`, `1.` and `>`, each typed with a space after it. After each, all of the above.
 - After each of the first eight, the cursor moves to every other place in the same block and the ones right above and below, and each of the eight runs there.
 - At every place, and over every selection that isn't backwards, nine pastes: a word, a sentence with bold and a link, a line break, a paragraph with blank lines around it, two paragraphs with a link in the last, a heading with a paragraph, a nested list, a quote and code.
-- Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete, Tab, Shift+Tab, each kind of formatting and each of the block commands above. Backwards, a letter, bold and a bulleted list.
+- Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete, a cut, Tab, Shift+Tab, each kind of formatting and each of the block commands above. Backwards, a letter, bold and a bulleted list.
 
 After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. In faded mode it also types a letter and then Enter in front of every line. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
 
@@ -447,6 +474,8 @@ After each sequence, undo has to lead back to the exact text and selection, and 
   - **Not compared:** the formatting and links of a paste that's on screen as its source, as in code.
   - In faded mode and in table cells, neither the draft's formatting and links nor the paste's are compared if the paste has symbols or brackets that are text, or if the paragraph at the cursor had `*`, `_` or `~` that are text before the paste, one of those on each side of the cursor, or `****`. The edit can change which ones markdown pairs. In faded mode, what's typed next isn't compared in such a paragraph either, and neither is its formatting where the paste leaves symbols that are text. Elsewhere, the draft's plain text can still gain formatting or a link, and its other text can change as it does when a letter is typed there.
   - In faded mode, nothing but what's typed next is compared if the cursor is inside some symbols or an empty link, if the symbols beside it start a block of their own, or if a pasted paragraph gives the same source as typing it.
+- **A deletion of a word or part of a row that isn't the same as selecting that and pressing Backspace.**
+- **A cut and a paste of it that lose a letter,** or in hidden mode move one. A cut of a part of one line also has to come back with the same text, blocks, formatting, links, images and footnotes. In faded mode that's only compared if the cut left everything else as it was, because it can take half a pair of symbols, and not if it took the symbols that a list item, quote or heading starts with.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**
@@ -476,6 +505,7 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 - Tab over an empty footnote and the paragraph right below it moves the paragraph into the footnote.
 - In faded mode, Enter after an unfinished code block in frontmatter without an end adds two lines.
 - Text typed on the blank line below an unfinished HTML comment goes in the comment.
+- Deleting all the text before an HTML comment in a paragraph makes raw source of the line, without the formatting it had. Blocks pasted right before such a comment are refused.
 - A paste is refused right after a check box at the end of a draft without a space after it, unless it's a paragraph without blank lines around it. The same goes for some places in empty items with something indented below them, and in quotes in items with extra spaces. Over the end of a link whose text is on two lines, blocks are refused.
 - A list pasted at the start of an item whose text is on the line below its marker is nested in that item.
 - In faded mode, blocks pasted in the label of one of two references without a space between them can make the first a link of its own.

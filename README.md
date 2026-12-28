@@ -2,7 +2,7 @@
 
 Pliny is an open source markdown word processor with a writing tutor in it. The tutor reads your drafts and responds to them. It never writes for you.
 
-It's in early development and there's nothing to use yet. [docs/scope.md](docs/scope.md) describes what it will do, and [docs/plan.md](docs/plan.md) the order it's being built in.
+It's in early development. On a Mac you can write, save and reopen one markdown draft at a time. There's no tutor yet, and no app to download. [docs/scope.md](docs/scope.md) describes what it will do, and [docs/plan.md](docs/plan.md) the order it's being built in.
 
 ## Set up
 
@@ -21,6 +21,23 @@ sudo apt-get install build-essential pkg-config libfontconfig-dev libxcb1-dev li
 ```
 
 **Windows.** Install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with the "Desktop development with C++" workload, which includes the Windows SDK.
+
+## Start Pliny
+
+After the setup above, run this in this folder:
+
+```sh
+cargo run --release --package pliny-app
+```
+
+The first build takes a few minutes. Quit Pliny with Cmd+Q. Stopping the command or closing its terminal ends it before it can save, so the last second or two of typing can be lost.
+
+This works only on a Mac for now. On Linux and Windows you get an empty window.
+
+Your drafts are ordinary files where you save them. Pliny keeps its own data in `~/Library/Application Support/Pliny`:
+
+- `recovery/` has text that isn't in a file yet. Pliny offers it the next time it starts.
+- `copies/` has older versions, such as each draft as it was when you opened it. You can read them in any text editor. Pliny never deletes one.
 
 ## Check your work
 

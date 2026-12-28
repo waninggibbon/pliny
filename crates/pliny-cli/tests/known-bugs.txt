@@ -46,6 +46,17 @@ Deleting up to the first item of a list in a quote moves what's in that item one
 ⟦⟧
 > a
 ⟨script⟩
+The same with code in the item.
+
+⟦⟧
+>2.
+>    ```
+>    a
+> edit.delete
+⟦⟧
+>    ```
+>    a
+⟨script⟩
 Typing in indented lines between ``` that are part of the paragraph above splits the paragraph. It should stay one paragraph.
 
 one

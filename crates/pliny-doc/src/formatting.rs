@@ -1395,10 +1395,10 @@ impl Section {
 
     /// Finds the plainest markdown for a plan.
     ///
-    /// If there is none, code beside it that has only indentation gets fences. If that doesn't help,
-    /// the text that changes loses its formatting and links. After that, the blocks that change can
-    /// become others. No words are lost, no symbols show and no other blocks change, or this returns
-    /// `None`.
+    /// If there is none, what's left of a cut address becomes text, and then code beside it that has
+    /// only indentation gets fences. If that doesn't help, the text that changes loses its formatting
+    /// and links. After that, the blocks that change can become others. No words are lost, no symbols
+    /// show and no other blocks change, or this returns `None`.
     pub fn write_plan(
         &self,
         plan_for: impl Fn(&Self, &Range<usize>) -> Option<Plan>,
@@ -1417,6 +1417,12 @@ impl Section {
         let exact = write(&mut as_planned, Leeway::None);
         if exact.is_some() {
             return exact;
+        }
+        let cut_addresses = plan.without_cut_addresses();
+        let as_text = cut_addresses.as_ref();
+        let as_text = as_text.and_then(|plan| write(&mut way(plan, formats), Leeway::None));
+        if as_text.is_some() {
+            return as_text;
         }
         let nearby = plan.region.start.saturating_sub(1)
             ..(self.next_shown(plan.region.end) + 1).min(self.blocks.len());

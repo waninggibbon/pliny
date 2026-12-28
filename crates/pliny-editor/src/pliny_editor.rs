@@ -16,11 +16,16 @@ mod editor_element;
 mod frame;
 mod input;
 mod layout;
+mod moving;
 mod piece;
 #[cfg(test)]
 mod tests;
 mod tokens;
 
-pub use editor::{Direction, Editor, Move, Passage, PassageLook, Problem, RunCommand, bind_keys};
+pub use editor::{
+    Copy, Cut, Editor, EditorEvent, Passage, PassageLook, Paste, Problem, RunCommand, SelectAll,
+    SwitchView, bind_keys,
+};
+pub use moving::{DeleteTo, Direction, Move, ScrollTo};
 pub use piece::Pictures;
 pub use tokens::Tokens;

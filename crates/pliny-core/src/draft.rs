@@ -58,6 +58,8 @@ pub struct Draft {
     recovery_failed: Option<Instant>,
     /// Oldest first. Some can be from before a crash, under another id.
     recovery_files: Vec<String>,
+    /// Written by `record_now` while other work was running, which knows nothing of them.
+    recorded_meanwhile: Vec<String>,
     next_recovery: u64,
     /// Some recovery copies that aren't needed any more couldn't be removed.
     cleanup_failed: bool,
@@ -229,6 +231,7 @@ impl Draft {
             first_unrecorded: None,
             recovery_failed: None,
             recovery_files: Vec::new(),
+            recorded_meanwhile: Vec::new(),
             next_recovery: 1,
             cleanup_failed: false,
             requests: VecDeque::new(),
@@ -487,32 +490,72 @@ impl Draft {
         if is_saving && (is_save_due || matches!(task, Task::Save)) {
             self.last_change = None;
         }
-        let first_unrecorded = self.first_unrecorded.take();
         let has_nothing_to_do = match task {
-            Task::Record => first_unrecorded.is_none(),
+            Task::Record => self.first_unrecorded.is_none(),
             Task::CleanUp => self.recovery_files.is_empty(),
             _ => false,
         };
         if has_nothing_to_do && request.is_none() {
+            self.first_unrecorded = None;
             return None;
         }
+        self.is_working = true;
+        Some(self.work(text.into(), is_unsaved, request, task))
+    }
+
+    fn work(
+        &mut self,
+        text: Arc<str>,
+        is_unsaved: bool,
+        request: Option<Request>,
+        task: Task,
+    ) -> Work {
         let next_recovery = self.next_recovery;
         self.next_recovery = next_recovery.saturating_add(Work::MOST_RECOVERY_COPIES);
-        self.is_working = true;
-        Some(Work {
+        Work {
             id: self.id,
             file: self.file.clone(),
             uncopied: self.uncopied.clone(),
-            text: text.into(),
+            text,
             is_unsaved,
             changes: self.changes,
-            first_unrecorded,
+            first_unrecorded: self.first_unrecorded.take(),
             next_recovery,
             recovery_files: self.recovery_files.clone(),
             recording: None,
             request,
             task,
-        })
+        }
+    }
+
+    /// Writes a recovery copy before it returns, for when the system quits the app and nothing
+    /// says how long that takes. Other work can still be running. It writes nothing if all of the
+    /// text is saved.
+    ///
+    /// The draft can go on after this, to try to save as well. That removes the copy if it works.
+    pub fn record_now(
+        &mut self,
+        document: &Document,
+        files: &dyn FileAccess,
+    ) -> Result<(), FileError> {
+        let Some(text) = document.file_text(0) else {
+            return Err(FileError::Other("the document has no text".into()));
+        };
+        // Work that's running can still put older text in the file.
+        let could_be_unsaved = self.is_working || self.is_unsaved(&text);
+        if !could_be_unsaved || (self.file.is_none() && text.is_empty()) {
+            return Ok(());
+        }
+        let mut work = self.work(text.into(), true, None, Task::Record);
+        work.record(files);
+        work.recording.unwrap_or(Ok(()))?;
+        let recorded = work.recovery_files.pop();
+        if self.is_working {
+            self.recorded_meanwhile.extend(recorded);
+        } else {
+            self.recovery_files.extend(recorded);
+        }
+        Ok(())
     }
 
     fn save_task(&self) -> Task {
@@ -535,6 +578,7 @@ impl Draft {
         self.is_working = false;
         self.cleanup_failed = finished.tried_cleanup && !finished.recovery_files.is_empty();
         self.recovery_files = finished.recovery_files;
+        self.recovery_files.append(&mut self.recorded_meanwhile);
         self.uncopied = finished.uncopied;
         let is_recorded = matches!(finished.recording, Some(Ok(())));
         match finished.recording {

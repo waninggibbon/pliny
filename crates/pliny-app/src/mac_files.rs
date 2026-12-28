@@ -136,6 +136,19 @@ impl FileAccess for MacFiles {
     }
 }
 
+/// The path without links in it, so that one file always has the same one. The file itself doesn't
+/// have to be there.
+pub(crate) fn real_path(path: &Path) -> Result<PathBuf, FileError> {
+    match fs::canonicalize(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let place = path.parent().zip(path.file_name());
+            let (folder, name) = place.ok_or(FileError::Gone)?;
+            Ok(fs::canonicalize(folder).map_err(reading)?.join(name))
+        }
+        path => path.map_err(reading),
+    }
+}
+
 /// Creates a file that has all of its contents from the first moment on.
 fn create(path: &Path, contents: &[u8], options: &OpenOptions) -> Result<(), FileError> {
     let temporary = TemporaryFile::beside(path)?;

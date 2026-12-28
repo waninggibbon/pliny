@@ -1,0 +1,338 @@
+use std::{
+    env,
+    fs::{DirBuilder, File, OpenOptions, TryLockError},
+    io,
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::Context as _;
+use gpui::{
+    Action, App, AppContext as _, Context, EmptyView, Global, KeyBinding, Menu, MenuItem, OsAction,
+    PromptButton, PromptLevel, QuitMode, Task, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, actions,
+};
+use pliny_core::{FileAccess, Recoverable, find_recoverable};
+use pliny_doc::{BlockFormat, Command, Format};
+use pliny_editor::{Copy, Cut, Paste, RunCommand, SelectAll, SwitchView};
+
+use crate::{
+    MacFiles,
+    bars::{self, WindowTokens},
+    draft_window::DraftWindow,
+};
+
+actions!(
+    pliny,
+    [
+        /// Closes the draft and starts an empty one.
+        NewDraft,
+        /// Closes the draft and opens another.
+        OpenDraft,
+        SaveDraft,
+        SaveDraftAs,
+        CloseWindow,
+        MinimizeWindow,
+        HidePliny,
+        HideOthers,
+        ShowAll,
+        Quit,
+        /// Goes to the question about a conflict, or back to the text.
+        FocusBar,
+    ]
+);
+
+/// A Pliny that's quitting can still have the app folder for a moment.
+const LOCK_TRIES: usize = 10;
+const LOCK_PAUSE: Duration = Duration::from_millis(100);
+
+/// Where Pliny keeps its own data, and where it suggests to save drafts.
+#[derive(Clone, Debug)]
+pub struct Folders {
+    pub app: PathBuf,
+    pub documents: PathBuf,
+}
+
+impl Folders {
+    pub fn of_this_account() -> anyhow::Result<Self> {
+        let home = env::home_dir().context("this account has no home folder")?;
+        Ok(Self {
+            app: home.join("Library/Application Support/Pliny"),
+            documents: home.join("Documents"),
+        })
+    }
+}
+
+/// Opens Pliny's window, or says that it's already open.
+pub fn launch(folders: Folders, cx: &mut App) {
+    launch_with(Arc::new(MacFiles::new(folders.app.clone())), folders, cx);
+}
+
+pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut App) {
+    cx.set_quit_mode(QuitMode::LastWindowClosed);
+    pliny_editor::bind_keys(cx);
+    bars::bind_keys(cx);
+    bind_keys(cx);
+    add_actions(cx);
+    cx.set_menus(menus());
+    cx.spawn(async move |cx| {
+        let looking = cx.background_spawn({
+            let files = files.clone();
+            let executor = cx.background_executor().clone();
+            async move {
+                let is_open = |lock: &Result<_, _>| matches!(lock, Err(TryLockError::WouldBlock));
+                let mut lock = lock_folder(&folders.app);
+                for _ in 0..LOCK_TRIES {
+                    if is_open(&lock) {
+                        executor.timer(LOCK_PAUSE).await;
+                        lock = lock_folder(&folders.app);
+                    }
+                }
+                (!is_open(&lock)).then(|| (lock, find_recoverable(&*files)))
+            }
+        });
+        let opening = match looking.await {
+            Some((lock, found)) => {
+                cx.update(|cx| open_window(files, folders.documents, lock, found, cx))
+            }
+            None => cx.update(say_already_open),
+        };
+        match opening.await {
+            Ok(()) => cx.update(|cx| cx.activate(true)),
+            Err(error) => {
+                eprintln!("Pliny couldn't open its window: {error:#}");
+                cx.update(|cx| cx.quit());
+            }
+        }
+    })
+    .detach();
+}
+
+/// Pliny has the app folder to itself for as long as this is open. The system closes it even if
+/// Pliny is killed.
+pub(crate) struct Lock {
+    pub _file: File,
+}
+
+impl Global for Lock {}
+
+pub(crate) fn lock_folder(app_folder: &Path) -> Result<File, TryLockError> {
+    let open = || {
+        let mut folders = DirBuilder::new();
+        folders.recursive(true).mode(0o700).create(app_folder)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false).mode(0o600);
+        options.open(app_folder.join("lock"))
+    };
+    let file = open().map_err(TryLockError::Error)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+fn open_window(
+    files: Arc<dyn FileAccess>,
+    documents: PathBuf,
+    lock: Result<File, TryLockError>,
+    found: Recoverable,
+    cx: &mut App,
+) -> Task<anyhow::Result<()>> {
+    // Without its folder Pliny has no recovery copies that a second one could take, so it can open.
+    let problem = match lock {
+        Ok(file) => {
+            cx.set_global(Lock { _file: file });
+            None
+        }
+        Err(error) => Some(io::Error::from(error).to_string()),
+    };
+    let tokens = WindowTokens::light();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, tokens.window_size, cx)),
+        window_min_size: Some(tokens.smallest_window),
+        ..window_options()
+    };
+    let opening = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| DraftWindow::new(files, documents, found, problem, tokens, window, cx))
+    });
+    cx.foreground_executor()
+        .spawn(async move { opening.await.map(|_| ()) })
+}
+
+fn window_options() -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Pliny".into()),
+            ..TitlebarOptions::default()
+        }),
+        ..WindowOptions::default()
+    }
+}
+
+fn say_already_open(cx: &mut App) -> Task<anyhow::Result<()>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(
+            None,
+            WindowTokens::light().smallest_window,
+            cx,
+        )),
+        ..window_options()
+    };
+    let opening = cx.open_window(options, |_, cx| cx.new(|_| EmptyView));
+    cx.spawn(async move |cx| {
+        let window = opening.await?;
+        let answer = window.update(cx, |_, window, cx| {
+            window.prompt(
+                PromptLevel::Info,
+                "Pliny is already open",
+                Some("Only one can be open at a time. Look for its window, or for Pliny in the Dock."),
+                &[PromptButton::ok("Quit")],
+                cx,
+            )
+        })?;
+        cx.spawn(async move |cx| {
+            // Closing the window answers it too.
+            if answer.await.is_err() {
+                eprintln!("Pliny is already open");
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+        Ok(())
+    })
+}
+
+type InWindow = fn(&mut DraftWindow, &mut Window, &mut Context<DraftWindow>);
+
+/// These work whatever has the focus, and after something that had it is gone.
+fn add_actions(cx: &mut App) {
+    fn add<A: Action>(act: InWindow, cx: &mut App) {
+        cx.on_action(move |_: &A, cx| {
+            // The window is still busy with the key press.
+            cx.defer(move |cx| {
+                in_window(act, cx);
+            });
+        });
+    }
+    add::<NewDraft>(DraftWindow::start_new, cx);
+    add::<OpenDraft>(DraftWindow::choose_draft, cx);
+    add::<SaveDraft>(DraftWindow::save, cx);
+    add::<SaveDraftAs>(DraftWindow::save_as_another, cx);
+    add::<CloseWindow>(DraftWindow::close, cx);
+    add::<FocusBar>(DraftWindow::focus_bar, cx);
+    add::<MinimizeWindow>(|_, window, _| window.minimize_window(), cx);
+    cx.on_action(|_: &HidePliny, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Quit, cx| {
+        cx.defer(|cx| {
+            if !in_window(DraftWindow::close, cx) {
+                cx.quit();
+            }
+        });
+    });
+}
+
+/// Returns whether there's a window.
+fn in_window(act: InWindow, cx: &mut App) -> bool {
+    let mut windows = cx.windows().into_iter();
+    let Some(window) = windows.find_map(|window| window.downcast::<DraftWindow>()) else {
+        return false;
+    };
+    if let Err(error) = window.update(cx, act) {
+        eprintln!("Pliny's window can't be reached: {error:#}");
+        return false;
+    }
+    true
+}
+
+fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-n", NewDraft, None),
+        KeyBinding::new("cmd-o", OpenDraft, None),
+        KeyBinding::new("cmd-s", SaveDraft, None),
+        KeyBinding::new("cmd-shift-s", SaveDraftAs, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
+        KeyBinding::new("cmd-h", HidePliny, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("f6", FocusBar, None),
+    ]);
+}
+
+fn menus() -> Vec<Menu> {
+    let run = |name: &'static str, command| MenuItem::action(name, RunCommand(command));
+    let format = |name, format| run(name, Command::Format(format));
+    let block = |name, format| run(name, Command::Block(format));
+    let menu = |name: &'static str, items| Menu {
+        name: name.into(),
+        items,
+        disabled: false,
+    };
+    vec![
+        menu(
+            "Pliny",
+            vec![
+                MenuItem::action("Hide Pliny", HidePliny),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
+                MenuItem::separator(),
+                MenuItem::action("Quit Pliny", Quit),
+            ],
+        ),
+        menu(
+            "File",
+            vec![
+                MenuItem::action("New", NewDraft),
+                MenuItem::action("Open…", OpenDraft),
+                MenuItem::separator(),
+                MenuItem::action("Close", CloseWindow),
+                MenuItem::action("Save", SaveDraft),
+                MenuItem::action("Save As…", SaveDraftAs),
+            ],
+        ),
+        menu(
+            "Edit",
+            vec![
+                run("Undo", Command::Undo),
+                run("Redo", Command::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+        ),
+        menu(
+            "Format",
+            vec![
+                format("Bold", Format::Bold),
+                format("Italic", Format::Italic),
+                format("Strikethrough", Format::Strikethrough),
+                format("Code", Format::Code),
+                MenuItem::separator(),
+                block("Paragraph", BlockFormat::Paragraph),
+                block("Heading 1", BlockFormat::Heading(1)),
+                block("Heading 2", BlockFormat::Heading(2)),
+                block("Heading 3", BlockFormat::Heading(3)),
+                block("Heading 4", BlockFormat::Heading(4)),
+                block("Heading 5", BlockFormat::Heading(5)),
+                block("Heading 6", BlockFormat::Heading(6)),
+                MenuItem::separator(),
+                block("Numbered List", BlockFormat::NumberedList),
+                block("Bulleted List", BlockFormat::BulletedList),
+                block("Quote", BlockFormat::Quote),
+            ],
+        ),
+        menu(
+            "View",
+            vec![MenuItem::action(
+                "Show or Hide Markdown Symbols",
+                SwitchView,
+            )],
+        ),
+        // GPUI gives the menu with this name to the system, which lists the window in it.
+        menu("Window", vec![MenuItem::action("Minimize", MinimizeWindow)]),
+    ]
+}

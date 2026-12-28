@@ -451,7 +451,21 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
         69..75 => RandomCommand::Run(Command::Undo),
         75..79 => RandomCommand::Run(Command::Redo),
         79..82 => RandomCommand::Pause,
-        82..95 => RandomCommand::Select(text.selection(rng, draft, mode)?),
+        82..92 => RandomCommand::Select(text.selection(rng, draft, mode)?),
+        92..95 => {
+            let place = text.selection(rng, draft, mode)?.end;
+            let is_beside = place.section == model.viewpoint.selection().head.section;
+            RandomCommand::Run(rng.choice([
+                Command::Cut,
+                Command::DeleteWordBefore,
+                Command::DeleteWordAfter,
+                if is_beside {
+                    Command::DeleteTo(place.offset)
+                } else {
+                    Command::Cut
+                },
+            ])?)
+        }
         _ => {
             let mut after = draft.clone();
             let has_windows_line_endings = text != Text::Hard
@@ -505,6 +519,9 @@ impl Text {
         let mut draft = String::new();
         for _ in 0..count {
             draft.push_str(&block(rng, words));
+        }
+        if draft.contains("[^1]") {
+            draft.push_str("[^1]: a note\n");
         }
         if has_windows_line_endings {
             draft = draft.replace('\n', "\r\n");
@@ -910,6 +927,14 @@ impl Model {
             RandomCommand::Run(Command::Type(text)) => {
                 let keys = text.graphemes(true).map(|key| Command::Type(key.into()));
                 return keys.map(|key| self.edit(&key)).last();
+            }
+            RandomCommand::Run(Command::DeleteTo(offset))
+                if !self.draft.holds(Position {
+                    offset: *offset,
+                    ..self.viewpoint.selection().head
+                }) =>
+            {
+                return None;
             }
             RandomCommand::Run(command) => return Some(self.edit(command)),
             RandomCommand::Pause => self.run = None,

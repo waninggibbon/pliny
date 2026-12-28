@@ -43,6 +43,7 @@ pub(crate) struct Piece {
 }
 
 /// What an edit should leave of some blocks.
+#[derive(Clone)]
 pub(crate) struct Plan {
     pub region: Range<usize>,
     pub draft: Inline,
@@ -319,6 +320,29 @@ impl Plan {
         if is_whole { gaps } else { &[] }
     }
 
+    /// The same with text for what an edit leaves of an address between `<` and `>` that isn't one
+    /// any more. Returns `None` if there is none.
+    pub fn without_cut_addresses(&self) -> Option<Self> {
+        let mut wanted = self.wanted.clone();
+        let is_cut = |(index, link): &(usize, &InlineLink)| {
+            let own = wanted.atoms.iter().filter(|atom| atom.link == Some(*index));
+            let text: String = own.map(|atom| atom.shown.as_str()).collect();
+            link.is_address && !text.is_empty() && !markdown::is_address(&text)
+        };
+        let links = wanted.links.iter().enumerate().filter(is_cut);
+        let links: BTreeSet<usize> = links.map(|(index, _)| index).collect();
+        for atom in &mut wanted.atoms {
+            if atom.link.is_some_and(|link| links.contains(&link)) {
+                (atom.link, atom.literal) = (None, None);
+            }
+        }
+        (!links.is_empty()).then(|| Self {
+            wanted,
+            link: self.link.filter(|link| !links.contains(link)),
+            ..self.clone()
+        })
+    }
+
     /// The same without the formatting and links of the blocks that change. Returns `None` if they
     /// have none.
     pub fn without_formatting(&self) -> Option<Self> {
@@ -335,19 +359,11 @@ impl Plan {
             }
         }
         has_formatting.then(|| Self {
-            region: self.region.clone(),
-            draft: self.draft.clone(),
             wanted,
-            pieces: self.pieces.clone(),
-            removed: self.removed.clone(),
-            added: self.added.clone(),
-            typed: self.typed.clone(),
             pasted: self.pasted.as_ref().map(|_| Vec::new()),
             spaces: self.typed.start..self.typed.start,
             link: None,
-            is_short: self.is_short,
-            is_tidy: self.is_tidy,
-            ending: self.ending.clone(),
+            ..self.clone()
         })
     }
 }

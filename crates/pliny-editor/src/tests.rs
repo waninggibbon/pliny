@@ -10,9 +10,9 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Bounds, Entity, EntityInputHandler as _, Focusable as _, HeadlessAppContext,
-    Hsla, Modifiers, MouseButton, Pixels, ScaledPixels, ScrollDelta, ScrollEvent, Size,
-    TestAppContext, TestDispatcher, VisualTestContext,
+    AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _, Focusable as _,
+    HeadlessAppContext, Hsla, Modifiers, MouseButton, MouseDownEvent, Pixels, ScaledPixels,
+    ScrollDelta, ScrollEvent, Size, TestAppContext, TestDispatcher, VisualTestContext,
     accesskit::{ActionData, TextPosition, TextSelection},
     point, px, size,
 };
@@ -20,7 +20,7 @@ use pliny_doc::{Command, Document, Format, Position, Selection, ViewMode};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    Editor, Passage, PassageLook, Problem, Tokens,
+    Editor, EditorEvent, Passage, PassageLook, Problem, Tokens,
     accessibility::TextRuns,
     bind_keys,
     editor::{changes, follow},
@@ -968,6 +968,581 @@ fn keys_break_lines_and_format() {
         page.press(keys);
         assert_eq!(page.text(), expected, "{keys}");
     }
+}
+
+/// Opens a draft with the selection or cursor between `⟦` and `⟧`.
+fn open_at(marked: &str, mode: ViewMode, window: Size<Pixels>) -> Page {
+    let start = marked.find('⟦').unwrap();
+    let end = marked.find('⟧').unwrap() - '⟦'.len_utf8();
+    let mut page = Page::open(&marked.replace(['⟦', '⟧'], ""), mode, window);
+    page.select(start..end);
+    page
+}
+
+/// The draft with `⟦` and `⟧` around the selection.
+fn marked(page: &mut Page) -> String {
+    let selection = page.selection();
+    let mut text = page.text();
+    text.insert(selection.end().offset, '⟧');
+    text.insert(selection.start().offset, '⟦');
+    text
+}
+
+fn check_keys(mode: ViewMode, cases: &[(&str, &str, &str)]) {
+    for (before, keys, after) in cases {
+        let mut page = open_at(before, mode, WINDOW);
+        page.press(keys);
+        assert_eq!(marked(&mut page), *after, "{mode:?}, {keys} in {before:?}");
+    }
+}
+
+#[test]
+fn keys_move_by_words_paragraphs_and_the_draft() {
+    let cases = [
+        ("one two, th⟦⟧ree\n", "alt-left", "one two, ⟦⟧three\n"),
+        ("one two, ⟦⟧three\n", "alt-left", "one ⟦⟧two, three\n"),
+        ("one⟦⟧ two, three\n", "alt-right", "one two⟦⟧, three\n"),
+        ("one two⟦⟧, three\n", "alt-shift-left", "one ⟦two⟧, three\n"),
+        ("one ⟦⟧two\n", "alt-shift-right", "one ⟦two⟧\n"),
+        (
+            "one ⟦two three⟧ four\n",
+            "alt-left",
+            "⟦⟧one two three four\n",
+        ),
+        ("one ⟦two⟧ three\n", "alt-right", "one two three⟦⟧\n"),
+        ("one⟦⟧\n\ntwo three\n", "alt-right", "one\n\ntwo⟦⟧ three\n"),
+        ("one\n\n⟦⟧two\n", "alt-left", "⟦⟧one\n\ntwo\n"),
+        ("one two⟦⟧", "alt-right", "one two⟦⟧"),
+        ("one\n\ntwo th⟦⟧ree\n", "alt-up", "one\n\n⟦⟧two three\n"),
+        ("one\n\n⟦⟧two\n", "alt-up", "⟦⟧one\n\ntwo\n"),
+        ("on⟦⟧e\n\ntwo\n", "alt-down", "one⟦⟧\n\ntwo\n"),
+        ("one⟦⟧\n\ntwo\n", "alt-down", "one\n\ntwo⟦⟧\n"),
+        (
+            "one\n\ntwo th⟦⟧ree\n",
+            "alt-shift-up",
+            "one\n\n⟦two th⟧ree\n",
+        ),
+        ("on⟦⟧e two\n", "alt-shift-down", "on⟦e two⟧\n"),
+        ("one two⟦⟧\n", "ctrl-a", "⟦⟧one two\n"),
+        ("one\n\n⟦⟧two\n", "ctrl-a", "one\n\n⟦⟧two\n"),
+        ("⟦⟧one two\n", "ctrl-e", "one two⟦⟧\n"),
+        ("one\n\nt⟦⟧wo\n\nthree", "cmd-up", "⟦⟧one\n\ntwo\n\nthree"),
+        ("one\n\nt⟦⟧wo\n\nthree", "cmd-down", "one\n\ntwo\n\nthree⟦⟧"),
+        (
+            "one\n\nt⟦⟧wo\n\nthree",
+            "cmd-shift-up",
+            "⟦one\n\nt⟧wo\n\nthree",
+        ),
+        (
+            "one\n\nt⟦⟧wo\n\nthree",
+            "cmd-shift-down",
+            "one\n\nt⟦wo\n\nthree⟧",
+        ),
+        (
+            "one\n\nt⟦⟧wo\n\nthree",
+            "shift-home",
+            "⟦one\n\nt⟧wo\n\nthree",
+        ),
+        (
+            "one\n\nt⟦⟧wo\n\nthree",
+            "shift-end",
+            "one\n\nt⟦wo\n\nthree⟧",
+        ),
+        ("one\n\nt⟦⟧wo\n", "home end", "one\n\nt⟦⟧wo\n"),
+        ("one\n\nt⟦⟧wo\n\nthree", "cmd-a", "⟦one\n\ntwo\n\nthree⟧"),
+        ("on⟦⟧e\n\ntwo\n", "ctrl-f", "one⟦⟧\n\ntwo\n"),
+        ("on⟦⟧e\n\ntwo\n", "ctrl-b", "o⟦⟧ne\n\ntwo\n"),
+        ("⟦⟧one\n\ntwo\n", "ctrl-n ctrl-n", "one\n\n⟦⟧two\n"),
+        ("one\n\n⟦⟧two\n", "ctrl-p ctrl-p", "⟦⟧one\n\ntwo\n"),
+    ];
+    for mode in MODES {
+        check_keys(mode, &cases);
+    }
+    check_keys(
+        ViewMode::Hidden,
+        &[
+            (
+                "one **tw⟦⟧o** three\n",
+                "alt-shift-left",
+                "one ⟦**tw⟧o** three\n",
+            ),
+            ("- one\n- ⟦⟧two\n", "alt-up", "- ⟦⟧one\n- two\n"),
+        ],
+    );
+    let code = "```\none two\nthr⟦⟧ee\n```\n";
+    for mode in MODES {
+        check_keys(mode, &[(code, "alt-up", "```\none two\n⟦⟧three\n```\n")]);
+    }
+}
+
+#[test]
+fn keys_delete_words_and_rows() {
+    let cases = [
+        ("one two⟦⟧ three\n", "alt-backspace", "one ⟦⟧ three\n"),
+        ("one⟦⟧ two three\n", "alt-delete", "one⟦⟧ three\n"),
+        ("one t⟦wo⟧ three\n", "alt-backspace", "one t⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "cmd-backspace", "⟦⟧ three\n"),
+        ("one t⟦wo⟧ three\n", "cmd-backspace", "one t⟦⟧ three\n"),
+        ("# ⟦⟧one\n", "cmd-backspace", "⟦⟧one\n"),
+        ("one⟦⟧ two\n", "ctrl-k", "one⟦⟧\n"),
+        ("one⟦⟧ two\n", "ctrl-d", "one⟦⟧two\n"),
+        ("one⟦⟧ two\n", "ctrl-h", "on⟦⟧ two\n"),
+    ];
+    let joined = [
+        ("one\n\n⟦⟧two\n", "cmd-backspace", "one⟦⟧two\n"),
+        ("one⟦⟧\n\ntwo\n", "ctrl-k", "one⟦⟧two\n"),
+    ];
+    check_keys(ViewMode::Hidden, &joined);
+    for mode in MODES {
+        check_keys(mode, &cases);
+        for (before, keys, _) in &cases {
+            let keys = [keys, " cmd-z"].concat();
+            check_keys(mode, &[(before, &keys, before)]);
+        }
+    }
+}
+
+#[test]
+fn shift_makes_no_difference_to_keys_that_delete() {
+    let cases = [
+        ("one two⟦⟧ three\n", "shift-backspace", "one tw⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "shift-delete", "one two⟦⟧three\n"),
+        ("one two⟦⟧ three\n", "alt-shift-backspace", "one ⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "alt-shift-delete", "one two⟦⟧\n"),
+        ("one two⟦⟧ three\n", "cmd-shift-backspace", "⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "ctrl-shift-h", "one tw⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "ctrl-shift-d", "one two⟦⟧three\n"),
+        ("one two⟦⟧ three\n", "ctrl-shift-k", "one two⟦⟧\n"),
+        ("one two⟦⟧ three\n", "ctrl-backspace", "one tw⟦⟧ three\n"),
+        ("one t⟦wo⟧ three\n", "shift-backspace", "one t⟦⟧ three\n"),
+    ];
+    for mode in MODES {
+        check_keys(mode, &cases);
+    }
+}
+
+#[test]
+fn enter_works_with_option_and_control() {
+    let cases = [
+        ("one⟦⟧two\n", "alt-enter", "one\n\n⟦⟧two\n"),
+        ("one⟦⟧two\n", "alt-shift-enter", "one\n\n⟦⟧two\n"),
+        ("one⟦⟧two\n", "ctrl-enter", "one\n⟦⟧two\n"),
+        ("one⟦⟧two\n", "ctrl-shift-enter", "one\n⟦⟧two\n"),
+    ];
+    for mode in MODES {
+        check_keys(mode, &cases);
+    }
+}
+
+#[test]
+fn control_and_shift_select() {
+    let cases = [
+        ("one two⟦⟧\n", "ctrl-shift-a", "⟦one two⟧\n"),
+        ("⟦⟧one two\n", "ctrl-shift-e", "⟦one two⟧\n"),
+        ("one ⟦⟧two\n", "ctrl-shift-f", "one ⟦t⟧wo\n"),
+        ("one ⟦⟧two\n", "ctrl-shift-b", "one⟦ ⟧two\n"),
+        ("- ⟦⟧one\n- two\n", "ctrl-shift-n", "- ⟦one\n- ⟧two\n"),
+        ("- one\n- ⟦⟧two\n", "ctrl-shift-p", "- ⟦one\n- ⟧two\n"),
+    ];
+    check_keys(ViewMode::Hidden, &cases);
+}
+
+#[test]
+fn deleting_to_the_start_of_a_row_stops_where_the_text_wraps() {
+    let sentence = "The kettle clicked off and nobody in the workshop looked up from the bench. ";
+    let draft = sentence.repeat(4);
+    for mode in MODES {
+        let mut page = Page::open(&draft, mode, size(px(600.), px(400.)));
+        let first = page.rows()[0].0.clone();
+        let second = page.rows()[1].0.clone();
+        let place = first.len() + second.find(' ').unwrap();
+        page.select(place..place);
+        page.press("cmd-backspace");
+        assert_eq!(
+            page.text(),
+            [&draft[..first.len()], &draft[place..]].concat()
+        );
+        assert_eq!(page.selection().head.offset, first.len());
+        page.press("cmd-z");
+        assert_eq!(page.text(), draft);
+
+        page.press("cmd-right cmd-backspace");
+        let after = [&draft[..first.len()], &draft[first.len() + second.len()..]].concat();
+        assert_eq!(page.text(), after);
+    }
+}
+
+#[test]
+fn keys_change_blocks_and_the_view() {
+    let cases = [
+        ("cmd-alt-1", "# one\n"),
+        ("cmd-alt-2", "## one\n"),
+        ("cmd-alt-3", "### one\n"),
+        ("cmd-alt-4", "#### one\n"),
+        ("cmd-alt-5", "##### one\n"),
+        ("cmd-alt-6", "###### one\n"),
+        ("cmd-alt-2 cmd-alt-0", "one\n"),
+        ("cmd-shift-7", "1. one\n"),
+        ("cmd-&", "1. one\n"),
+        ("cmd-shift-8", "- one\n"),
+        ("cmd-*", "- one\n"),
+        ("cmd-shift-9", "> one\n"),
+        ("cmd-(", "> one\n"),
+    ];
+    for mode in MODES {
+        for (keys, after) in cases {
+            let mut page = Page::open("one\n", mode, WINDOW);
+            page.press(keys);
+            assert_eq!(page.text(), after, "{keys}");
+        }
+    }
+    let mut page = Page::open("**one**\n", ViewMode::Hidden, WINDOW);
+    let shown = page.rows()[0].0.clone();
+    page.press("cmd-/");
+    assert_eq!(page.rows()[0].0, "**one**");
+    page.press("cmd-/");
+    assert_eq!(page.rows()[0].0, shown);
+}
+
+impl Page {
+    fn copied(&self) -> Option<String> {
+        self.cx.read_from_clipboard()?.text()
+    }
+
+    fn events(&mut self) -> Rc<RefCell<Vec<EditorEvent>>> {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        self.cx.update(|_, cx| {
+            let events = events.clone();
+            let subscription = cx.subscribe(&self.editor, move |_, event: &EditorEvent, _| {
+                events.borrow_mut().push(*event);
+            });
+            subscription.detach();
+        });
+        events
+    }
+}
+
+#[test]
+fn keys_copy_cut_and_paste() {
+    for mode in MODES {
+        let mut page = open_at("one **two ⟦three⟧ four**\n", mode, WINDOW);
+        page.press("cmd-c");
+        assert_eq!(page.copied().as_deref(), Some("**three**"));
+        assert_eq!(marked(&mut page), "one **two ⟦three⟧ four**\n");
+
+        page.press("cmd-x");
+        assert_eq!(page.copied().as_deref(), Some("**three**"));
+        assert_eq!(page.text(), "one **two  four**\n");
+        page.press("cmd-z");
+        assert_eq!(marked(&mut page), "one **two ⟦three⟧ four**\n");
+
+        page.press("cmd-up cmd-c cmd-x");
+        assert_eq!(
+            page.copied().as_deref(),
+            Some("**three**"),
+            "nothing was selected"
+        );
+        assert_eq!(page.text(), "one **two three four**\n");
+
+        page.press("cmd-v");
+        assert_eq!(page.text(), "**three**one **two three four**\n");
+        page.press("cmd-z");
+        assert_eq!(
+            page.text(),
+            "one **two three four**\n",
+            "a paste is one step"
+        );
+    }
+}
+
+#[test]
+fn a_clipboard_without_text_pastes_nothing() {
+    let mut page = open_at("one ⟦two⟧\n", ViewMode::Hidden, WINDOW);
+    page.press("cmd-v");
+    page.cx
+        .write_to_clipboard(ClipboardItem::new_string(String::new()));
+    page.press("cmd-v");
+    assert_eq!(marked(&mut page), "one ⟦two⟧\n");
+}
+
+#[test]
+fn a_cut_that_markdown_cannot_write_leaves_the_clipboard_alone() {
+    let draft = "One[^1]⟦ two ⟧[three](a.md)\n\n[^1]: Four\n";
+    let mut page = open_at(draft, ViewMode::Hidden, WINDOW);
+    page.cx
+        .write_to_clipboard(ClipboardItem::new_string("before".into()));
+    let problems = page.problems();
+    page.press("cmd-x");
+    assert_eq!(*problems.borrow(), ["CannotDelete"]);
+    assert_eq!(page.copied().as_deref(), Some("before"));
+    assert_eq!(marked(&mut page), draft);
+}
+
+const LONG_PARAGRAPH: &str =
+    "The kettle clicked off and nobody in the workshop looked up from the bench.\n\n";
+
+#[test]
+fn page_keys_move_by_what_fits_in_the_window() {
+    let window = size(px(600.), px(400.));
+    for mode in MODES {
+        let mut page = Page::open(&LONG_PARAGRAPH.repeat(40), mode, window);
+        page.press("right right right");
+        let mut before = page.cursor();
+        let start = page.selection().head;
+        let mut offsets = vec![start.offset];
+        loop {
+            page.press("pagedown");
+            let cursor = page.cursor();
+            let offset = page.selection().head.offset;
+            if offset == *offsets.last().unwrap() {
+                break;
+            }
+            assert!(offset > *offsets.last().unwrap());
+            assert!(px(0.) <= cursor.top() && cursor.bottom() <= window.height);
+            offsets.push(offset);
+            before = cursor;
+        }
+        assert!((8..40).contains(&offsets.len()), "{}", offsets.len());
+        assert_eq!(*offsets.last().unwrap(), page.text().len());
+        assert_eq!(page.cursor(), before);
+
+        page.press("pageup shift-pageup");
+        let selection = page.selection();
+        assert!(selection.head < selection.anchor && selection.anchor.offset < page.text().len());
+        for _ in 0..offsets.len() {
+            page.press("pageup");
+        }
+        assert_eq!(page.selection().head.offset, 0);
+    }
+}
+
+#[test]
+fn home_and_end_scroll_and_leave_the_cursor() {
+    let window = size(px(600.), px(400.));
+    let draft = LONG_PARAGRAPH.repeat(20) + &"a line of code. ".repeat(200);
+    let mut page = Page::open(&draft, ViewMode::Hidden, window);
+    page.press("end");
+    assert_eq!(page.selection().head.offset, 0);
+    let margin = Tokens::light().page_margin;
+    let bottom = page.rows().last().unwrap().1.bottom();
+    assert!(close(bottom, window.height - margin), "{bottom}");
+    page.press("home");
+    assert!(close(page.rows()[0].1.top(), margin));
+}
+
+impl Page {
+    /// Where the middle of a letter is.
+    fn letter(&mut self, words: &str) -> gpui::Point<Pixels> {
+        let start = self.text().find(words).unwrap();
+        self.select(start..start);
+        let left = self.cursor();
+        self.press("right");
+        let right = self.cursor();
+        point((left.left() + right.left()) / 2., left.center().y)
+    }
+
+    fn press_mouse(&mut self, position: gpui::Point<Pixels>, click_count: usize) {
+        self.cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count,
+            ..MouseDownEvent::default()
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn drag_mouse(&mut self, position: gpui::Point<Pixels>) {
+        let none = Modifiers::none();
+        self.cx
+            .simulate_mouse_move(position, MouseButton::Left, none);
+    }
+
+    fn release_mouse(&mut self, position: gpui::Point<Pixels>) {
+        let none = Modifiers::none();
+        self.cx.simulate_mouse_up(position, MouseButton::Left, none);
+    }
+}
+
+#[test]
+fn two_clicks_select_a_word_and_three_a_paragraph() {
+    for mode in MODES {
+        let mut page = Page::open("One two, three.\n\nFour five\n", mode, WINDOW);
+        for letter in ["two", "wo,", "o, "] {
+            let place = page.letter(letter);
+            page.press_mouse(place, 2);
+            assert_eq!(page.selected_text(), "two", "a click on {letter:?}");
+            page.release_mouse(place);
+        }
+        let place = page.letter("wo,");
+        page.press_mouse(place, 3);
+        assert_eq!(page.selected_text(), "One two, three.");
+        page.release_mouse(place);
+        page.press("cmd-c");
+        assert_eq!(page.copied().as_deref(), Some("One two, three."));
+    }
+}
+
+#[test]
+fn a_drag_after_two_clicks_selects_whole_words() {
+    let mut page = Page::open("One two three four five\n", ViewMode::Hidden, WINDOW);
+    let [first, middle, last] = ["ne two", "hree", "our"].map(|letter| page.letter(letter));
+    page.press_mouse(middle, 2);
+    page.drag_mouse(last);
+    assert_eq!(page.selected_text(), "three four");
+    page.drag_mouse(first);
+    assert_eq!(page.selected_text(), "One two three");
+    page.drag_mouse(middle);
+    assert_eq!(page.selected_text(), "three");
+    page.release_mouse(middle);
+}
+
+#[test]
+fn dragging_past_the_edge_scrolls_until_the_button_is_up() {
+    let window = size(px(600.), px(400.));
+    let mut page = Page::open(&LONG_PARAGRAPH.repeat(40), ViewMode::Hidden, window);
+    let start = page.letter("kettle");
+    page.press_mouse(start, 1);
+    page.drag_mouse(point(px(300.), window.height + px(60.)));
+    let wait = |page: &mut Page, milliseconds| {
+        let duration = std::time::Duration::from_millis(milliseconds);
+        page.cx.executor().advance_clock(duration);
+        page.cx.run_until_parked();
+    };
+    let mut selected = page.selected_text().len();
+    for _ in 0..5 {
+        for _ in 0..20 {
+            wait(&mut page, 30);
+        }
+        let now = page.selected_text().len();
+        assert!(now > selected, "it didn't scroll on");
+        selected = now;
+    }
+    let inside = point(px(300.), px(200.));
+    page.drag_mouse(inside);
+    let still = page.rows();
+    wait(&mut page, 300);
+    assert_eq!(
+        page.rows(),
+        still,
+        "it scrolled with the mouse in the window"
+    );
+
+    page.drag_mouse(point(px(300.), px(-500.)));
+    for _ in 0..200 {
+        wait(&mut page, 30);
+    }
+    assert!(close(page.rows()[0].1.top(), Tokens::light().page_margin));
+    page.release_mouse(inside);
+    page.press("cmd-down");
+    let still = page.rows();
+    wait(&mut page, 300);
+    assert_eq!(page.rows(), still, "it scrolled after the button was up");
+}
+
+#[test]
+fn an_editor_says_when_the_draft_changes() {
+    for mode in MODES {
+        let mut page = open_at("one ⟦two⟧ three\n", mode, WINDOW);
+        let events = page.events();
+        let happened = || events.borrow_mut().split_off(0);
+
+        page.compose("に");
+        page.compose("にほ");
+        assert_eq!(happened(), [], "unfinished text isn't in the draft");
+        page.compose("");
+        assert_eq!(happened(), []);
+        page.compose("にほ");
+        page.with_input(|editor, window, cx| {
+            editor.replace_text_in_range(None, "日本", window, cx);
+        });
+        assert_eq!(happened(), [EditorEvent::TextChanged]);
+
+        for keys in [
+            "x",
+            "enter",
+            "backspace",
+            "cmd-z",
+            "cmd-shift-z",
+            "cmd-alt-1",
+        ] {
+            page.press(keys);
+            assert_eq!(happened(), [EditorEvent::TextChanged], "{keys}");
+        }
+        for keys in ["left", "cmd-a", "cmd-down", "up"] {
+            page.press(keys);
+            assert_eq!(happened(), [EditorEvent::CursorMoved], "{keys}");
+        }
+        page.press("cmd-/ cmd-c");
+        assert_eq!(happened(), []);
+        page.update(|editor, cx| editor.reload(0, "four\n", cx).unwrap());
+        assert_eq!(happened(), [], "the app knows what it put there");
+    }
+}
+
+#[test]
+fn a_reloaded_draft_keeps_the_page_the_cursor_and_the_passages() {
+    let window = size(px(600.), px(400.));
+    for mode in MODES {
+        let draft = LONG_PARAGRAPH.repeat(20) + "Rain moved over the roof.\n";
+        let mut page = Page::open(&draft, mode, window);
+        page.go_to("moved");
+        let range = draft.find("roof").unwrap()..draft.len() - 2;
+        let passage = Passage {
+            section: 0,
+            range,
+            look: PassageLook::Tint,
+        };
+        page.update(|editor, cx| editor.set_passages(vec![passage], cx));
+        page.scroll(px(100.));
+        let seen = page.cursor();
+
+        let theirs = ["A line from another app.\n\n", &draft].concat();
+        page.update(|editor, cx| editor.reload(0, &theirs, cx).unwrap());
+        assert_eq!(page.text(), theirs);
+        assert_eq!(page.selection().head.offset, theirs.find("moved").unwrap());
+        assert!(close(page.cursor().top(), seen.top()), "the page moved");
+        let passage = page.update(|editor, _| editor.passages()[0].range.clone());
+        assert_eq!(&theirs[passage], "roof");
+
+        page.press("cmd-z");
+        assert_eq!(page.text(), draft, "undo brings back the draft from before");
+    }
+}
+
+#[test]
+fn a_reload_keeps_unfinished_text() {
+    for mode in MODES {
+        for (before, finished) in [
+            ("one ⟦⟧two\n", "zero one 日本two\n"),
+            ("one ⟦two⟧\n", "zero one 日本\n"),
+        ] {
+            let mut page = open_at(before, mode, WINDOW);
+            page.compose("にほ");
+            page.update(|editor, cx| editor.reload(0, "zero one two\n", cx).unwrap());
+            assert_eq!(page.text(), "zero one two\n");
+            let shown: String = page.rows().into_iter().map(|(text, _)| text).collect();
+            assert_eq!(shown, finished.trim().replace("日本", "にほ"));
+            page.compose("にほん");
+            page.with_input(|editor, window, cx| {
+                editor.replace_text_in_range(None, "日本", window, cx);
+            });
+            assert_eq!(page.text(), finished);
+        }
+        let mut page = open_at("one ⟦two⟧\n", mode, WINDOW);
+        page.compose("に");
+        page.update(|editor, cx| editor.reload(0, "one\n", cx).unwrap());
+        page.compose("");
+        assert_eq!(page.text(), "one\n", "what another app deleted came back");
+    }
+}
+
+#[test]
+fn a_pause_ends_an_undo_step() {
+    let mut page = open_at("one⟦⟧\n", ViewMode::Hidden, WINDOW);
+    page.press("x x");
+    page.update(|editor, _| editor.end_run());
+    page.press("y y cmd-z");
+    assert_eq!(page.text(), "onexx\n");
 }
 
 #[test]

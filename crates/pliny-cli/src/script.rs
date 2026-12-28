@@ -44,6 +44,8 @@ pub enum Action {
     Pause,
     /// Checks that the command before it said it couldn't format the selection.
     Refused,
+    /// Checks what a copy of the selection puts on the clipboard.
+    Copied(String),
     /// Turns the text into the one that follows. When a section keeps its number of lines, each
     /// line that differs is a separate edit. Otherwise the section gets one edit.
     Change(Origin),
@@ -249,6 +251,9 @@ impl Action {
             "test.select" => Self::Select,
             "test.pause" => Self::Pause,
             "test.refused" => Self::Refused,
+            "test.copied" => {
+                return Ok(Self::Copied(text.context("it needs the copied text")?));
+            }
             "test.change" => {
                 return Ok(Self::Change(match text.as_deref() {
                     Some("command") => Origin::Command,
@@ -319,6 +324,10 @@ impl Action {
             }
             Self::Pause => document.end_run(),
             Self::Refused => {}
+            Self::Copied(text) => {
+                let copied = viewpoint.copy(document)?.unwrap_or_default();
+                ensure!(copied == *text, "it copied {copied:?}");
+            }
             Self::Change(origin) => {
                 let selection_after = document_selection(document, after.file_selection)?;
                 document.apply(Change {
@@ -524,23 +533,32 @@ impl fmt::Display for Script {
     }
 }
 
+fn write_quoted(formatter: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    let mut encoded = String::new();
+    for character in text.chars() {
+        write_character(&mut encoded, character)?;
+    }
+    write!(formatter, " \"{encoded}\"")
+}
+
 impl fmt::Display for Action {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Run(command) => {
                 formatter.write_str(command.name())?;
-                if let Command::Type(text) | Command::Paste(text) = command {
-                    let mut encoded = String::new();
-                    for character in text.chars() {
-                        write_character(&mut encoded, character)?;
-                    }
-                    write!(formatter, " \"{encoded}\"")?;
+                match command {
+                    Command::Type(text) | Command::Paste(text) => write_quoted(formatter, text),
+                    Command::DeleteTo(offset) => write!(formatter, " \"{offset}\""),
+                    _ => Ok(()),
                 }
-                Ok(())
             }
             Self::Select => formatter.write_str("test.select"),
             Self::Pause => formatter.write_str("test.pause"),
             Self::Refused => formatter.write_str("test.refused"),
+            Self::Copied(text) => {
+                formatter.write_str("test.copied")?;
+                write_quoted(formatter, text)
+            }
             Self::Change(origin) => {
                 let origin = match origin {
                     Origin::Substitution => "substitution",
