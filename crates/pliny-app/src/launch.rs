@@ -34,6 +34,10 @@ actions!(
         SaveDraft,
         SaveDraftAs,
         CloseWindow,
+        MinimizeWindow,
+        HidePliny,
+        HideOthers,
+        ShowAll,
         Quit,
         /// Goes to the question about a conflict, or back to the text.
         FocusBar,
@@ -216,6 +220,10 @@ fn add_actions(cx: &mut App) {
     add::<SaveDraftAs>(DraftWindow::save_as_another, cx);
     add::<CloseWindow>(DraftWindow::close, cx);
     add::<FocusBar>(DraftWindow::focus_bar, cx);
+    add::<MinimizeWindow>(|_, window, _| window.minimize_window(), cx);
+    cx.on_action(|_: &HidePliny, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Quit, cx| {
         cx.defer(|cx| {
             if !in_window(DraftWindow::close, cx) {
@@ -245,6 +253,9 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", SaveDraft, None),
         KeyBinding::new("cmd-shift-s", SaveDraftAs, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
+        KeyBinding::new("cmd-h", HidePliny, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("f6", FocusBar, None),
     ]);
@@ -260,7 +271,16 @@ fn menus() -> Vec<Menu> {
         disabled: false,
     };
     vec![
-        menu("Pliny", vec![MenuItem::action("Quit Pliny", Quit)]),
+        menu(
+            "Pliny",
+            vec![
+                MenuItem::action("Hide Pliny", HidePliny),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
+                MenuItem::separator(),
+                MenuItem::action("Quit Pliny", Quit),
+            ],
+        ),
         menu(
             "File",
             vec![
@@ -312,5 +332,7 @@ fn menus() -> Vec<Menu> {
                 SwitchView,
             )],
         ),
+        // GPUI gives the menu with this name to the system, which lists the window in it.
+        menu("Window", vec![MenuItem::action("Minimize", MinimizeWindow)]),
     ]
 }

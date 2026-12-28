@@ -1570,6 +1570,9 @@ fn a_post_is_written_from_an_empty_draft_to_the_end() {
     mac.press("cmd-/");
     mac.wait(LONG_ENOUGH);
     let saved = mac.text();
+        "Pliny: Hide Pliny cmd-h",
+        "Pliny: Hide Others alt-cmd-h",
+        "Pliny: Show All ",
     assert_eq!(mac.file("rye.md").unwrap(), saved);
 
     mac.type_text(" Let it cool");
@@ -1597,6 +1600,7 @@ fn a_post_is_written_from_an_empty_draft_to_the_end() {
     assert_eq!(mac.file("rye.md").unwrap(), expected);
     assert_eq!(mac.app_files("recovery"), [""; 0]);
 }
+        "Window: Minimize cmd-m",
 
 const DRAFT: &str = "# Rye bread for beginners\n\nMy first loaf was a **brick**. The \
     [starter](https://example.com/starter) takes a week, and nothing about it is *hard*.\n\n\
