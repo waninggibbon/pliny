@@ -1,5 +1,6 @@
 #![cfg_attr(test, allow(clippy::disallowed_macros))]
 
+pub mod planets;
 #[cfg(test)]
 mod tests;
 pub mod tokens;
