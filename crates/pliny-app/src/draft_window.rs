@@ -19,7 +19,7 @@ use pliny_core::{
 };
 use pliny_doc::ViewMode;
 use pliny_editor::{Editor, EditorEvent, Tokens};
-use pliny_theme::{Colors, Shade};
+use pliny_theme::{Colors, Reading, Shade};
 
 use crate::{
     bars::{self, ConflictButtons, WindowTokens},
@@ -300,7 +300,9 @@ impl DraftWindow {
         });
         for draft in self.drafts() {
             let editor = draft.read(cx).editor().clone();
-            editor.update(cx, |editor, cx| editor.set_tokens(Tokens::new(colors), cx));
+            editor.update(cx, |editor, cx| {
+                editor.set_tokens(Tokens::new(colors, Reading::default()), cx)
+            });
         }
         cx.notify();
     }

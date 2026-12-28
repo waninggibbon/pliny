@@ -1,6 +1,6 @@
 use gpui::{Hsla, Pixels, SharedString, px, rgb};
 use pliny_theme::{
-    Color, Colors, Heading,
+    Color, Colors, Heading, Reading,
     tokens::{editor, fonts},
 };
 
@@ -55,9 +55,12 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    pub fn new(colors: Colors) -> Self {
+    pub fn new(colors: Colors, reading: Reading) -> Self {
         let Colors { greys, planet, .. } = colors;
         let color = |Color(color)| rgb(color).into();
+        let text_size = f32::from(reading.size.get());
+        let scaled = |size: f32| px(size * text_size / f32::from(editor::TEXT_SIZE));
+        let line_height = reading.line_height();
         Self {
             page: color(greys.page),
             text: color(greys.text),
@@ -71,22 +74,25 @@ impl Tokens {
             selection: color(planet.selection),
             passage_tint: color(planet.tint),
             passage_line: color(planet.line),
-            reading_font: fonts::READING.into(),
+            reading_font: reading.face.font().family.into(),
             code_font: fonts::CODE.into(),
             reference_font: fonts::INTERFACE.into(),
-            text_size: px(editor::TEXT_SIZE),
-            code_size: px(editor::CODE_SIZE),
-            reference_size: px(editor::REFERENCE_SIZE),
+            text_size: px(text_size),
+            code_size: scaled(editor::CODE_SIZE),
+            reference_size: scaled(editor::REFERENCE_SIZE),
             reference_weight: editor::REFERENCE_WEIGHT,
-            headings: editor::HEADINGS,
-            line_height: editor::LINE_HEIGHT,
-            blank_line_height: px(editor::BLANK_LINE_HEIGHT),
-            column_width: px(editor::COLUMN_WIDTH),
+            headings: editor::HEADINGS.map(|heading| Heading {
+                line_height: heading.line_height.min(line_height),
+                ..heading
+            }),
+            line_height,
+            blank_line_height: scaled(editor::BLANK_LINE_HEIGHT).round(),
+            column_width: px(reading.column_width()),
             side_margin: px(editor::SIDE_MARGIN),
             page_margin: px(editor::PAGE_MARGIN),
-            indent: px(editor::INDENT),
-            marker_gap: px(editor::MARKER_GAP),
-            cell_padding: px(editor::CELL_PADDING),
+            indent: scaled(editor::INDENT).round(),
+            marker_gap: scaled(editor::MARKER_GAP).round(),
+            cell_padding: scaled(editor::CELL_PADDING).round(),
             line_width: px(editor::LINE_WIDTH),
             cursor_width: px(editor::CURSOR_WIDTH),
             cursor_height: editor::CURSOR_HEIGHT,

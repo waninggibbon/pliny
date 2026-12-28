@@ -11,7 +11,7 @@ use gpui::{
 };
 use pliny_doc::{Command, Document, Outcome, Position, Selection, View, ViewMode, Viewpoint};
 use pliny_editor::{Editor, Tokens};
-use pliny_theme::{Shade, Theme};
+use pliny_theme::{Reading, Shade, Theme};
 
 use crate::{native, sample};
 
@@ -231,7 +231,8 @@ impl TestWindow {
             };
             anyhow::Ok(cx.open_window(options, move |window, cx| {
                 let editor = cx.new(|cx| {
-                    let tokens = Tokens::new(Theme::default().colors(Shade::Light));
+                    let tokens =
+                        Tokens::new(Theme::default().colors(Shade::Light), Reading::default());
                     let mut editor = Editor::new(document, mode, tokens, pictures, cx);
                     editor.select(selection, cx);
                     editor

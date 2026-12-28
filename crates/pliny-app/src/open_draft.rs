@@ -20,7 +20,7 @@ use pliny_doc::{
     Selection, ViewMode, Viewpoint, Words,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Tokens};
-use pliny_theme::Colors;
+use pliny_theme::{Colors, Reading};
 
 use crate::bars::WordCount;
 
@@ -140,8 +140,15 @@ impl OpenDraft {
         cx: &mut Context<Self>,
     ) -> Self {
         let document = Document::new([text]);
-        let editor =
-            cx.new(|cx| Editor::new(document, mode, Tokens::new(colors), Rc::new(|_| None), cx));
+        let editor = cx.new(|cx| {
+            Editor::new(
+                document,
+                mode,
+                Tokens::new(colors, Reading::default()),
+                Rc::new(|_| None),
+                cx,
+            )
+        });
         let editor_events = [
             cx.subscribe(&editor, Self::on_editor_event),
             cx.subscribe(&editor, Self::on_editor_problem),

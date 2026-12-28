@@ -16,7 +16,7 @@ use gpui::{
 };
 use pliny_doc::{Command, Document, ViewMode};
 use pliny_editor::{Editor, Problem, RunCommand, Tokens};
-use pliny_theme::{Shade, Theme};
+use pliny_theme::{Reading, Shade, Theme};
 
 #[path = "../sample/sample.rs"]
 mod sample;
@@ -46,7 +46,7 @@ fn open_window(choices: Choices, cx: &mut App) -> Task<anyhow::Result<WindowHand
             let mut editor = Editor::new(
                 document,
                 mode,
-                Tokens::new(Theme::default().colors(Shade::Light)),
+                Tokens::new(Theme::default().colors(Shade::Light), Reading::default()),
                 pictures,
                 cx,
             );

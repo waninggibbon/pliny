@@ -8,7 +8,7 @@ use gpui::{
 };
 use pliny_core::Theirs;
 use pliny_theme::{
-    Color, Colors, SheerColor,
+    Color, Colors, Reading, SheerColor,
     tokens::{editor, fonts, window},
 };
 
@@ -168,7 +168,7 @@ impl WindowTokens {
             ],
             near_shadows: vec![shadow(window::NEAR_SHADOW, overlays.near_shadow)],
             font: fonts::INTERFACE.into(),
-            reading_font: fonts::READING.into(),
+            reading_font: Reading::default().face.font().family.into(),
             text_size: px(window::TEXT_SIZE),
             small_text_size: px(window::SMALL_TEXT_SIZE),
             title_weight: FontWeight(window::TITLE_WEIGHT),
@@ -213,7 +213,7 @@ impl WindowTokens {
             button_padding: px(window::BUTTON_PADDING),
             corner: px(window::CORNER),
             line_width: px(window::LINE_WIDTH),
-            column_width: px(editor::COLUMN_WIDTH),
+            column_width: px(Reading::default().column_width()),
             page_margin: px(editor::PAGE_MARGIN),
             toolbar_height: px(window::TOOLBAR_HEIGHT),
             toolbar_least_width: px(window::TOOLBAR_LEAST_WIDTH),

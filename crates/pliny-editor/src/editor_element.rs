@@ -110,10 +110,12 @@ impl Element for EditorElement {
 impl Editor {
     fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         self.bounds = bounds;
+        let is_moving_held = self.held.is_some_and(|held| held.anchor.is_none());
         for attempt in 1..=ATTEMPTS {
             let placed = window.transact(|window| {
                 let frame = self.try_to_lay_out(bounds, window);
-                match self.better_anchor(&frame, bounds) {
+                let anchor = self.anchor_for_held(&frame, bounds);
+                match anchor.or_else(|| self.better_anchor(&frame, bounds)) {
                     Some(anchor) if attempt < ATTEMPTS => Err(anchor),
                     _ => Ok(frame),
                 }
@@ -121,6 +123,9 @@ impl Editor {
             match placed {
                 Ok(frame) => {
                     self.keep_still(&frame, bounds);
+                    if let Some(held) = self.held.as_mut().filter(|_| is_moving_held) {
+                        held.anchor = Some(self.anchor);
+                    }
                     self.frame = Some(frame);
                     self.is_frame_current = true;
                     self.should_show_cursor = false;
@@ -266,6 +271,37 @@ impl Editor {
             blocks: piece_around(&view, block),
             view,
         })
+    }
+
+    /// Returns another anchor if this frame moves the row that has to stay where it is.
+    fn anchor_for_held(&mut self, frame: &Frame, bounds: Bounds<Pixels>) -> Option<Anchor> {
+        let held = self.held.filter(|held| held.anchor.is_none())?;
+        let position = held.row_start.map_or(held.cursor, |start| start.position);
+        let place = match held.row_start {
+            None => self.cursor_place(position, frame),
+            Some(start) => {
+                let screen = self.screen_position(position)?;
+                let unfinished = start.unfinished;
+                frame.place(&self.layout, position.section, screen, unfinished, false)
+            }
+        };
+        let Some(row) = place.and_then(|place| frame.row_bounds(&self.layout, place)) else {
+            return Some(Anchor {
+                position: self.piece_start(position)?,
+                top: held.top,
+            });
+        };
+        let shift = held.top - (row.top() - bounds.top());
+        if shift.abs() > px(0.5) {
+            return Some(Anchor {
+                top: self.anchor.top + shift,
+                ..self.anchor
+            });
+        }
+        if let Some(held) = &mut self.held {
+            held.anchor = Some(self.anchor);
+        }
+        None
     }
 
     /// Returns another anchor if this frame leaves a gap at the start or end of the document, or

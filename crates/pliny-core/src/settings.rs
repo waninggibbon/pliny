@@ -1,6 +1,7 @@
 use std::{fmt, path::PathBuf};
 
-use pliny_theme::{Appearance, Planet, Side, Theme};
+use pliny_doc::ViewMode;
+use pliny_theme::{Appearance, Column, Face, LineSpacing, Planet, Reading, Side, TextSize, Theme};
 
 use crate::{
     FileAccess, FileError,
@@ -18,6 +19,9 @@ const FILES: NumberedFiles = NumberedFiles {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub theme: Theme,
+    pub reading: Reading,
+    /// Whether a new tab shows the markdown symbols.
+    pub mode: ViewMode,
     pub window: Option<WindowPlace>,
     /// The folder whose drafts are in the sidebar.
     pub folder: Option<PathBuf>,
@@ -73,8 +77,9 @@ struct Setting {
 }
 
 const HIDDEN: &str = "hidden";
+const FADED: &str = "faded";
 
-const SETTINGS: [Setting; 6] = [
+const SETTINGS: [Setting; 11] = [
     Setting {
         name: "appearance",
         write: |settings| Some(settings.theme.appearance.name().into()),
@@ -123,7 +128,55 @@ const SETTINGS: [Setting; 6] = [
             Some(())
         },
     },
+    Setting {
+        name: "reading font",
+        write: |settings| unless_default(settings.reading.face, |face| face.name().into()),
+        read: |settings, value| {
+            settings.reading.face = named(Face::ALL, Face::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "text size",
+        write: |settings| unless_default(settings.reading.size, |size| size.get().to_string()),
+        read: |settings, value| {
+            settings.reading.size = TextSize::new(value.parse().ok()?)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "line spacing",
+        write: |settings| {
+            unless_default(settings.reading.line_spacing, |spacing| {
+                spacing.name().into()
+            })
+        },
+        read: |settings, value| {
+            settings.reading.line_spacing = named(LineSpacing::ALL, LineSpacing::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "column",
+        write: |settings| unless_default(settings.reading.column, |column| column.name().into()),
+        read: |settings, value| {
+            settings.reading.column = named(Column::ALL, Column::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "symbols",
+        write: |settings| (settings.mode == ViewMode::Faded).then(|| FADED.into()),
+        read: |settings, value| {
+            settings.mode = (value == FADED).then_some(ViewMode::Faded)?;
+            Some(())
+        },
+    },
 ];
+
+fn unless_default<T: Default + PartialEq>(value: T, write: fn(T) -> String) -> Option<String> {
+    (value != T::default()).then(|| write(value))
+}
 
 fn named<T: Copy, const N: usize>(all: [T; N], name: fn(T) -> &'static str, it: &str) -> Option<T> {
     all.into_iter().find(|choice| name(*choice) == it)
@@ -226,6 +279,44 @@ mod tests {
         }
     }
 
+    fn with_reading() -> Settings {
+        Settings {
+            reading: Reading {
+                face: Face::Typewriter,
+                size: TextSize::LARGEST,
+                line_spacing: LineSpacing::Open,
+                column: Column::Wide,
+            },
+            mode: ViewMode::Faded,
+            ..dark_mars()
+        }
+    }
+
+    fn every_reading() -> impl Iterator<Item = Settings> {
+        let sizes = TextSize::SMALLEST.get()..=TextSize::LARGEST.get();
+        let faces = Face::ALL.map(|face| Reading {
+            face,
+            ..Reading::default()
+        });
+        let sizes = sizes.map(|size| Reading {
+            size: TextSize::new(size).unwrap(),
+            ..Reading::default()
+        });
+        let spacings = LineSpacing::ALL.map(|line_spacing| Reading {
+            line_spacing,
+            ..Reading::default()
+        });
+        let columns = Column::ALL.map(|column| Reading {
+            column,
+            ..Reading::default()
+        });
+        let readings = faces.into_iter().chain(sizes).chain(spacings);
+        readings.chain(columns).map(|reading| Settings {
+            reading,
+            ..Settings::default()
+        })
+    }
+
     fn found(settings: Settings, problem: Option<SavedFileProblem>) -> FoundSettings {
         FoundSettings { settings, problem }
     }
@@ -238,7 +329,13 @@ mod tests {
         if let Some(window) = &mut without_display.window {
             window.display.clear();
         }
-        for settings in every_theme().chain([with_window(), without_display, with_sidebar()]) {
+        let others = [
+            with_window(),
+            without_display,
+            with_sidebar(),
+            with_reading(),
+        ];
+        for settings in every_theme().chain(every_reading()).chain(others) {
             settings.save(&files).unwrap();
             assert_eq!(find_settings(&files), found(settings, None));
             assert_eq!(files.disk().app.len(), 1, "older ones go");
@@ -265,6 +362,10 @@ mod tests {
         let with_sidebar = words(with_sidebar());
         let sidebar = "\nfolder: /blog/two\\nlines, 日本語 \r\nsidebar: hidden\n";
         assert!(with_sidebar.ends_with(sidebar), "{with_sidebar}");
+        let with_reading = words(with_reading());
+        let reading = "\nreading font: Typewriter\ntext size: 26\nline spacing: Open\n\
+                       column: Wide\nsymbols: faded\n";
+        assert!(with_reading.ends_with(reading), "{with_reading}");
     }
 
     #[test]
@@ -292,6 +393,12 @@ mod tests {
         let unknown_sidebar = "sidebar: right\n";
         let unknown_folder = "folder: /a\\b\n";
         for lines in [
+            "text size: 27\n",
+            "text size: large\n",
+            "reading font: Script\n",
+            "line spacing: Double\n",
+            "column: 620\n",
+            "symbols: shown\n",
             unknown,
             unknown_name,
             unknown_window,

@@ -17,7 +17,7 @@ use gpui::{
     point, px, size,
 };
 use pliny_doc::{Command, Document, Format, Position, Selection, ViewMode};
-use pliny_theme::{Planet, Shade, Theme};
+use pliny_theme::{Column, Face, LineSpacing, Planet, Reading, Shade, TextSize, Theme};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
@@ -36,7 +36,7 @@ const WINDOW: Size<Pixels> = size(px(760.), px(1600.));
 const MODES: [ViewMode; 2] = [ViewMode::Hidden, ViewMode::Faded];
 
 fn tokens() -> Tokens {
-    Tokens::new(Theme::default().colors(Shade::Light))
+    Tokens::new(Theme::default().colors(Shade::Light), Reading::default())
 }
 
 /// An editor in a window that's never on screen, with the Mac's real fonts.
@@ -2550,7 +2550,7 @@ fn dark_mars() -> Tokens {
         planet: Planet::Mars,
         ..Theme::default()
     };
-    Tokens::new(theme.colors(Shade::Dark))
+    Tokens::new(theme.colors(Shade::Dark), Reading::default())
 }
 
 #[test]
@@ -2577,26 +2577,176 @@ fn other_colors_move_nothing() {
     }
 }
 
-#[test]
-fn larger_text_leaves_the_top_of_the_page_where_it_is() {
-    for mode in MODES {
-        let window = size(px(760.), px(500.));
-        let mut page = Page::open(&"A line of text.\n\n".repeat(80), mode, window);
-        page.go_to("A line");
-        page.scroll(px(-900.));
-        let top = |page: &mut Page| {
-            page.update(|editor, _| (editor.anchor, editor.frame.as_ref().unwrap().pieces.len()))
-        };
-        let (anchor, count) = top(&mut page);
-        let larger = Tokens {
-            text_size: tokens().text_size * 2.,
-            ..tokens()
-        };
-        page.update(|editor, cx| editor.set_tokens(larger, cx));
-        let (new_anchor, new_count) = top(&mut page);
-        assert_eq!(new_anchor, anchor);
-        assert!(new_count < count, "less fits on the page");
+/// Every choice for the text, a step at a time, and back to the first.
+fn readings() -> Vec<Reading> {
+    let mut readings = vec![Reading::default()];
+    let mut add = |change: &dyn Fn(&mut Reading)| {
+        let mut reading = *readings.last().unwrap();
+        change(&mut reading);
+        readings.push(reading);
+    };
+    for _ in 0..8 {
+        add(&|reading| reading.size = reading.size.larger());
     }
+    for face in [Face::Clear, Face::Typewriter] {
+        add(&|reading| reading.face = face);
+    }
+    for line_spacing in [LineSpacing::Tight, LineSpacing::Open] {
+        add(&|reading| reading.line_spacing = line_spacing);
+    }
+    for column in [Column::Narrow, Column::Wide] {
+        add(&|reading| reading.column = column);
+    }
+    add(&|reading| *reading = Reading::default());
+    readings
+}
+
+fn long_paragraphs() -> String {
+    let words: Vec<String> = (0..1500).map(|number| format!("word{number}")).collect();
+    let paragraphs = words.chunks(300).map(|words| words.join(" "));
+    paragraphs
+        .collect::<Vec<_>>()
+        .join("\n\n## A **bold** heading\n\n")
+}
+
+#[test]
+fn other_text_settings_keep_the_line_that_the_writer_looks_at() {
+    let window = size(px(900.), px(500.));
+    for mode in MODES {
+        for shows_cursor in [false, true] {
+            let mut page = Page::open(&long_paragraphs(), mode, window);
+            page.go_to("word700");
+            page.scroll(px(if shows_cursor { -47. } else { -900. }));
+            let looked_at = |page: &mut Page| {
+                if shows_cursor {
+                    return ("word700".to_owned(), page.cursor().center().y);
+                }
+                let rows = page.rows();
+                let row = rows.iter().find(|(_, row)| row.top() >= px(0.)).unwrap();
+                let word = row.0.split(' ').next().unwrap();
+                (word.to_owned(), row.1.top())
+            };
+            let before = page.rows();
+            let (word, top) = looked_at(&mut page);
+            for reading in readings() {
+                let new = Tokens::new(Theme::default().colors(Shade::Light), reading);
+                let line_height = new.text_size * new.line_height;
+                page.update(|editor, cx| editor.set_tokens(new, cx));
+                let rows = page.rows();
+                let row = rows.iter().find(|(text, _)| text.contains(&word)).unwrap();
+                let distance = if shows_cursor {
+                    page.cursor().center().y - top
+                } else {
+                    row.1.top() - top
+                };
+                assert!(distance.abs() < line_height / 2., "{reading:?}: {distance}");
+            }
+            let after = page.rows();
+            assert_eq!(after.len(), before.len());
+            for (before, after) in before.iter().zip(&after) {
+                assert_eq!(after.0, before.0);
+                assert!(close(after.1.top(), before.1.top()));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_page_can_still_scroll_after_the_text_gets_larger() {
+    let mut page = Page::open(&long_paragraphs(), ViewMode::Hidden, WINDOW);
+    let reading = Reading {
+        size: TextSize::LARGEST,
+        ..Reading::default()
+    };
+    let larger = Tokens::new(Theme::default().colors(Shade::Light), reading);
+    page.update(|editor, cx| editor.set_tokens(larger.clone(), cx));
+    let before = page.rows();
+    page.scroll(px(-100.));
+    assert_eq!(page.rows()[0].1.top(), before[0].1.top() - px(100.));
+
+    let first_seen = |page: &mut Page| {
+        let mut rows = page.rows().into_iter();
+        rows.find(|(_, row)| row.top() >= px(0.)).unwrap().1.top()
+    };
+    page.scroll(px(-800.));
+    let top = first_seen(&mut page);
+    page.update(|editor, cx| editor.set_tokens(tokens(), cx));
+    let words = page.rows();
+    assert!(words.iter().any(|(_, row)| close(row.top(), top)));
+}
+
+#[test]
+fn everything_in_the_draft_gets_larger_with_its_text() {
+    let reading = Reading {
+        size: TextSize::LARGEST,
+        ..Reading::default()
+    };
+    let larger = Tokens::new(Theme::default().colors(Shade::Light), reading);
+    let ratio = larger.text_size / tokens().text_size;
+    assert!(ratio > 1.3);
+    for (one, other) in [
+        (tokens().code_size, larger.code_size),
+        (tokens().reference_size, larger.reference_size),
+        (tokens().blank_line_height, larger.blank_line_height),
+        (tokens().indent, larger.indent),
+        (tokens().marker_gap, larger.marker_gap),
+        (tokens().cell_padding, larger.cell_padding),
+        (tokens().column_width, larger.column_width),
+    ] {
+        assert!(close(one * ratio, other), "{one} and {other}");
+    }
+    let mut page = Page::open(
+        "# One\n\n> two\n\n```\nthree\n```\n",
+        ViewMode::Hidden,
+        WINDOW,
+    );
+    let before = page.rows();
+    page.update(|editor, cx| editor.set_tokens(larger, cx));
+    for ((text, before), (_, after)) in before.into_iter().zip(page.rows()) {
+        assert!(after.size.height > before.size.height * 1.3, "{text}");
+    }
+}
+
+#[test]
+fn symbols_can_show_and_hide_in_the_middle_of_unfinished_text() {
+    for (before, after) in [
+        ("*a* one ⟦⟧two\n", "*a* one 日本two\n"),
+        ("*a* one ⟦two⟧\n", "*a* one 日本\n"),
+    ] {
+        let mut page = open_at(before, ViewMode::Hidden, WINDOW);
+        let text = page.text();
+        page.compose("にほ");
+        for (mode, shown) in [
+            (ViewMode::Faded, "*a* one にほ"),
+            (ViewMode::Hidden, "a one にほ"),
+        ] {
+            page.update(|editor, cx| editor.set_mode(mode, cx));
+            assert!(page.rows()[0].0.starts_with(shown), "{:?}", page.rows());
+            assert_eq!(page.text(), text);
+            page.update(|editor, _| assert_eq!(editor.viewpoint().mode(), mode));
+        }
+        page.with_input(|editor, window, cx| {
+            editor.replace_text_in_range(None, "日本", window, cx);
+        });
+        assert_eq!(page.text(), after);
+        page.press("cmd-z");
+        assert_eq!(marked(&mut page), before);
+    }
+}
+
+#[test]
+fn symbols_that_show_or_hide_leave_the_page_where_it_is() {
+    let mut page = Page::open(
+        &long_paragraphs(),
+        ViewMode::Hidden,
+        size(px(900.), px(500.)),
+    );
+    page.go_to("word700");
+    page.scroll(px(-900.));
+    let before = page.rows();
+    page.press("cmd-/");
+    page.press("cmd-/");
+    assert_eq!(page.rows(), before);
 }
 
 #[test]

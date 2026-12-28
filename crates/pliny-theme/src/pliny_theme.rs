@@ -13,7 +13,7 @@ pub struct Color(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SheerColor(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shade {
     Light,
     Dark,
@@ -131,7 +131,7 @@ impl Appearance {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Planet {
     #[default]
     Terra,
@@ -200,8 +200,13 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The one that shows when the system has this one.
+    pub fn shade(self, system: Shade) -> Shade {
+        self.appearance.fixed_shade().unwrap_or(system)
+    }
+
     pub fn colors(self, system: Shade) -> Colors {
-        let shade = self.appearance.fixed_shade().unwrap_or(system);
+        let shade = self.shade(system);
         let planet = match (self.planet, self.side) {
             (Planet::Terra, Side::Sea) => tokens::TERRA_SEA,
             (Planet::Terra, Side::Land) => tokens::TERRA_LAND,
@@ -218,5 +223,154 @@ impl Theme {
             overlays: tokens::OVERLAYS.get(shade),
             planet: planet.get(shade),
         }
+    }
+}
+
+/// What a reading font is for. Which font that is comes from the tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Face {
+    #[default]
+    Book,
+    Clear,
+    Typewriter,
+}
+
+impl Face {
+    pub const ALL: [Self; 3] = [Self::Book, Self::Clear, Self::Typewriter];
+
+    /// Saved settings have this too, so it has to stay the same.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Book => "Book",
+            Self::Clear => "Clear",
+            Self::Typewriter => "Typewriter",
+        }
+    }
+
+    pub fn font(self) -> &'static ReadingFont {
+        match self {
+            Self::Book => &tokens::fonts::BOOK,
+            Self::Clear => &tokens::fonts::CLEAR,
+            Self::Typewriter => &tokens::fonts::TYPEWRITER,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReadingFont {
+    pub family: &'static str,
+    /// What the writer sees.
+    pub name: &'static str,
+    pub description: &'static str,
+    /// The width of the narrow, medium and wide columns, as multiples of the text's size. Letters
+    /// aren't equally wide in every font.
+    pub(crate) column_widths: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineSpacing {
+    Tight,
+    #[default]
+    Normal,
+    Open,
+}
+
+impl LineSpacing {
+    pub const ALL: [Self; 3] = [Self::Tight, Self::Normal, Self::Open];
+
+    /// Saved settings have this too, so it has to stay the same.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tight => "Tight",
+            Self::Normal => "Normal",
+            Self::Open => "Open",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Column {
+    Narrow,
+    #[default]
+    Medium,
+    Wide,
+}
+
+impl Column {
+    pub const ALL: [Self; 3] = [Self::Narrow, Self::Medium, Self::Wide];
+
+    /// Saved settings have this too, so it has to stay the same.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Narrow => "Narrow",
+            Self::Medium => "Medium",
+            Self::Wide => "Wide",
+        }
+    }
+}
+
+/// The size of the draft's text, in pixels that don't depend on the screen's scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSize(u16);
+
+impl TextSize {
+    pub const SMALLEST: Self = Self(tokens::editor::TEXT_SIZES.0);
+    pub const LARGEST: Self = Self(tokens::editor::TEXT_SIZES.1);
+
+    /// Returns nothing for a size that can't be chosen.
+    pub fn new(size: u16) -> Option<Self> {
+        let sizes = Self::SMALLEST.0..=Self::LARGEST.0;
+        sizes.contains(&size).then_some(Self(size))
+    }
+
+    pub fn get(self) -> u16 {
+        self.0
+    }
+
+    /// The next larger size, or the same if this is the largest.
+    pub fn larger(self) -> Self {
+        Self::new(self.0.saturating_add(1)).unwrap_or(self)
+    }
+
+    /// The next smaller size, or the same if this is the smallest.
+    pub fn smaller(self) -> Self {
+        Self::new(self.0.saturating_sub(1)).unwrap_or(self)
+    }
+}
+
+impl Default for TextSize {
+    fn default() -> Self {
+        Self(tokens::editor::TEXT_SIZE)
+    }
+}
+
+/// How the draft's text is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub face: Face,
+    pub size: TextSize,
+    pub line_spacing: LineSpacing,
+    pub column: Column,
+}
+
+impl Reading {
+    /// A multiple of the text's size.
+    pub fn line_height(self) -> f32 {
+        let [tight, normal, open] = tokens::editor::LINE_HEIGHTS;
+        match self.line_spacing {
+            LineSpacing::Tight => tight,
+            LineSpacing::Normal => normal,
+            LineSpacing::Open => open,
+        }
+    }
+
+    pub fn column_width(self) -> f32 {
+        let [narrow, medium, wide] = self.face.font().column_widths;
+        let width = match self.column {
+            Column::Narrow => narrow,
+            Column::Medium => medium,
+            Column::Wide => wide,
+        };
+        (width * f32::from(self.size.0)).round()
     }
 }

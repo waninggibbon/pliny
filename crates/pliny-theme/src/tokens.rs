@@ -2,7 +2,7 @@
 //!
 //! Sizes and spaces are in pixels that don't depend on the screen's scale.
 
-use crate::{Color, Greys, Heading, Overlays, PlanetColors, Shades, SheerColor};
+use crate::{Color, Greys, Heading, Overlays, PlanetColors, ReadingFont, Shades, SheerColor};
 
 pub(crate) const GREYS: Shades<Greys> = Shades {
     light: Greys {
@@ -202,8 +202,27 @@ pub(crate) const LUNA: Shades<PlanetColors> = Shades {
 };
 
 pub mod fonts {
+    use super::ReadingFont;
+
     pub const INTERFACE: &str = ".SystemUIFont";
-    pub const READING: &str = "Georgia";
+    pub const BOOK: ReadingFont = ReadingFont {
+        family: "Georgia",
+        name: "Georgia",
+        description: "A book face",
+        column_widths: [28., 32.63, 37.5],
+    };
+    pub const CLEAR: ReadingFont = ReadingFont {
+        family: "Verdana",
+        name: "Verdana",
+        description: "Clear and open",
+        column_widths: [32., 37., 42.5],
+    };
+    pub const TYPEWRITER: ReadingFont = ReadingFont {
+        family: "Courier",
+        name: "Courier",
+        description: "A typewriter",
+        column_widths: [34., 39., 44.],
+    };
     pub const CODE: &str = "Menlo";
 }
 
@@ -211,12 +230,16 @@ pub mod fonts {
 pub mod editor {
     use super::Heading;
 
-    pub const TEXT_SIZE: f32 = 19.;
+    /// The size of the text until the writer chooses another one. The other sizes here go with this
+    /// one, and get larger and smaller with it.
+    pub const TEXT_SIZE: u16 = 19;
+    /// The smallest and the largest that the writer can choose.
+    pub const TEXT_SIZES: (u16, u16) = (15, 26);
     pub const CODE_SIZE: f32 = 16.;
     pub const REFERENCE_SIZE: f32 = 12.5;
     pub const REFERENCE_WEIGHT: f32 = 600.;
-    /// A multiple of the text's size.
-    pub const LINE_HEIGHT: f32 = 1.62;
+    /// For tight, normal and open lines, as multiples of the text's size.
+    pub const LINE_HEIGHTS: [f32; 3] = [1.45, 1.62, 1.85];
     pub const BLANK_LINE_HEIGHT: f32 = 18.;
     /// From level 1 to 6.
     pub const HEADINGS: [Heading; 6] = [
@@ -253,7 +276,6 @@ pub mod editor {
         space_below: 0.,
     };
 
-    pub const COLUMN_WIDTH: f32 = 620.;
     /// The least space beside the text.
     pub const SIDE_MARGIN: f32 = 52.;
     /// The space above and below the text.

@@ -23,7 +23,7 @@ use gpui::{
 use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
 use pliny_doc::{Command, Position, Selection, ViewMode};
 use pliny_editor::Tokens;
-use pliny_theme::{Appearance, Colors, Planet, Shade, Side, Theme};
+use pliny_theme::{Appearance, Colors, Planet, Reading, Shade, Side, Theme};
 use tempfile::TempDir;
 
 use crate::{
@@ -402,7 +402,7 @@ impl Mac {
     fn check_colors(&self, colors: Colors) {
         let tokens = self.read(|window, _| window.tokens.clone());
         assert_eq!(tokens, WindowTokens::new(colors));
-        let tokens = Tokens::new(colors);
+        let tokens = Tokens::new(colors, Reading::default());
         let is_painted = self.window_context().update(|window, _| {
             let quads = window.painted_quads();
             let is_page = quads.iter().any(|it| it.background == tokens.page.into());

@@ -14,7 +14,7 @@ use pliny_doc::{
 use crate::{
     accessibility::TextRuns,
     editor_element::EditorElement,
-    frame::{Anchor, Frame, Place},
+    frame::{Anchor, Frame, Held, Place, RowStart},
     layout::TextLayout,
     moving::{DeleteTo, Direction, Dragging, Move, ScrollTo},
     piece::{Pictures, Unfinished, piece_around},
@@ -118,6 +118,7 @@ pub struct Editor {
     pub(crate) layout: TextLayout,
     pub(crate) focus: FocusHandle,
     pub(crate) anchor: Anchor,
+    pub(crate) held: Option<Held>,
     pub(crate) frame: Option<Frame>,
     /// Whether the text is still what the frame shows.
     pub(crate) is_frame_current: bool,
@@ -291,6 +292,7 @@ impl Editor {
             pictures,
             focus: cx.focus_handle(),
             anchor,
+            held: None,
             frame: None,
             is_frame_current: false,
             should_show_cursor: false,
@@ -426,13 +428,76 @@ impl Editor {
         self.composition.as_ref()?.replacing.as_ref()
     }
 
-    /// Changes how the draft looks. The cursor, the page, undo and unfinished text from an input
-    /// method stay as they are.
+    /// Changes how the draft looks. The cursor, undo and unfinished text from an input method stay
+    /// as they are. The row with the cursor stays in its place, or the first one if that can't be
+    /// seen.
     pub fn set_tokens(&mut self, tokens: Tokens, cx: &mut Context<Self>) {
+        self.hold_row();
         self.tokens = Rc::new(tokens);
         self.layout.set_tokens(self.tokens.clone());
         self.is_frame_current = false;
         cx.notify();
+    }
+
+    /// Hides the markdown symbols or fades them. What `set_tokens` keeps stays here too.
+    pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if mode == self.viewpoint.mode() {
+            return;
+        }
+        self.hold_row();
+        let command = Command::View(mode);
+        self.act(cx, |editor, cx| {
+            let composition = editor.composition.as_mut();
+            if let Some(replacing) = composition.and_then(|it| it.replacing.as_mut()) {
+                let changed = command.run(&mut replacing.document, &mut replacing.viewpoint);
+                if let Err(error) = changed {
+                    cx.emit(Problem::CannotEdit(error));
+                }
+                replacing.chosen = replacing.viewpoint.selection();
+            }
+            editor.run_quietly(&command, cx)
+        });
+        self.should_show_cursor = self.held.is_none();
+    }
+
+    fn hold_row(&mut self) {
+        let cursor = self.viewpoint.selection().head;
+        let is_still_there = |held: &Held| {
+            held.cursor == cursor && held.anchor.is_none_or(|anchor| anchor == self.anchor)
+        };
+        if let Some(held) = self.held.as_mut().filter(|held| is_still_there(held)) {
+            held.anchor = None;
+            return;
+        }
+        self.held = None;
+        if !self.is_frame_current {
+            return;
+        }
+        self.held = self.with_last_frame(|editor, frame| editor.row_to_hold(frame, cursor));
+    }
+
+    fn row_to_hold(&mut self, frame: &Frame, cursor: Position) -> Option<Held> {
+        let bounds = self.bounds;
+        let held = |row: Bounds<Pixels>, row_start| Held {
+            row_start,
+            cursor,
+            top: row.top() - bounds.top(),
+            anchor: None,
+        };
+        let with_cursor = self.cursor_place(cursor, frame);
+        let with_cursor = with_cursor.and_then(|place| frame.row_bounds(&self.layout, place));
+        if let Some(row) = with_cursor.filter(|row| row.intersects(&bounds)) {
+            return Some(held(row, None));
+        }
+        let place = frame.first_row(&self.layout, bounds)?;
+        let row = frame.row_bounds(&self.layout, place)?;
+        let (section, screen, unfinished) = frame.screen_position(place, &self.layout)?;
+        let offset = self.view(section)?.source_offset(screen)?;
+        let row_start = RowStart {
+            position: Position { section, offset },
+            unfinished,
+        };
+        Some(held(row, Some(row_start)))
     }
 
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
@@ -618,7 +683,7 @@ impl Editor {
             ViewMode::Hidden => ViewMode::Faded,
             ViewMode::Faded => ViewMode::Hidden,
         };
-        self.run(&Command::View(mode), cx);
+        self.set_mode(mode, cx);
     }
 
     fn read_sections(&mut self, cx: &mut Context<Self>) {
@@ -657,6 +722,7 @@ impl Editor {
                 continue;
             }
             has_changed = true;
+            self.held = None;
             section.text = text;
             section.forget_view(cx);
             if self.anchor.position.section == index {
