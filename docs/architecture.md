@@ -336,6 +336,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
     <draft> <number> (<why>).md    such as "post 3 (when opened).md"
   settings/<number>.settings       the highest number is the newest
   tabs/<number>.tabs               the open tabs, saved the same way
+  fonts/<family>/                  Pliny's own fonts, safe to delete
   index.sqlite                     search and the rest of the window's state, safe to delete
 ```
 
@@ -376,7 +377,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 - **An open draft shows the count of its text,** also before that's saved.
 - **It draws again only when something in it changes,** so typing doesn't cost more with a large folder.
 
-**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in one file, `crates/pliny-theme/src/tokens.rs`. It's a list of Rust constants, so a value that's missing or misspelled stops the build and nothing can fail when Pliny opens. Tests compare the colors with [design.md](design.md#planet-colors) and check their contrast. No view contains a literal color. 0.5 ships a light and a dark theme with accent colors from a planet the user picks, plus settings for font, size, line spacing and column width. The reading fonts are a list in that file too, with a name, a font family and column widths for each. Each planet is a fixed set of colors in that file, listed in [design.md](design.md#planet-colors). Custom themes can follow without touching the views.
+**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in one file, `crates/pliny-theme/src/tokens.rs`. It's a list of Rust constants, so a value that's missing or misspelled stops the build and nothing can fail when Pliny opens. Tests compare the colors with [design.md](design.md#planet-colors) and check their contrast. No view contains a literal color. 0.5 ships a light and a dark theme with accent colors from a planet the user picks, plus settings for font, size, line spacing and column width. The reading fonts are a list in that file too, with a name, a font family and column widths for each. The font files are built into that crate. macOS finds all the weights of a variable font only if it's registered from a file, so Pliny writes the fonts to its app folder and registers them from there, for itself only, before the window opens. If that fails, Pliny says so and the text shows in a font from the system. Each planet is a fixed set of colors in that file, listed in [design.md](design.md#planet-colors). Custom themes can follow without touching the views.
 
 **The planets are drawn from data in the repo,** in `crates/pliny-theme/src/planets.rs`. It gives a color for each drawn pixel. `pliny-app` makes a picture of that in the screen's own pixels, because GPUI blurs a picture that it has to stretch. It keeps each icon, and the last large planet, so typing never draws one again.
 

@@ -2,7 +2,9 @@
 //!
 //! Sizes and spaces are in pixels that don't depend on the screen's scale.
 
-use crate::{Color, Greys, Heading, Overlays, PlanetColors, ReadingFont, Shades, SheerColor};
+use crate::{
+    Color, FontFile, Greys, Heading, Overlays, PlanetColors, ReadingFont, Shades, SheerColor,
+};
 
 pub(crate) const GREYS: Shades<Greys> = Shades {
     light: Greys {
@@ -202,9 +204,10 @@ pub(crate) const LUNA: Shades<PlanetColors> = Shades {
 };
 
 pub mod fonts {
-    use super::ReadingFont;
+    use super::{FontFile, ReadingFont};
 
-    pub const INTERFACE: &str = ".SystemUIFont";
+    pub const INTERFACE: &str = "Schibsted Grotesk";
+    /// It comes with macOS.
     pub const BOOK: ReadingFont = ReadingFont {
         family: "Georgia",
         name: "Georgia",
@@ -212,18 +215,40 @@ pub mod fonts {
         column_widths: [23.65, 27.95, 32.25],
     };
     pub const CLEAR: ReadingFont = ReadingFont {
-        family: "Verdana",
-        name: "Verdana",
+        family: "Atkinson Hyperlegible Next",
+        name: "Atkinson",
         description: "Clear and open",
-        column_widths: [27.6, 32.6, 37.6],
+        column_widths: [23.65, 27.95, 32.25],
     };
     pub const TYPEWRITER: ReadingFont = ReadingFont {
-        family: "Courier",
-        name: "Courier",
+        family: "Courier Prime",
+        name: "Courier Prime",
         description: "A typewriter",
         column_widths: [33., 39., 45.],
     };
+    /// It comes with macOS.
     pub const CODE: &str = "Menlo";
+
+    macro_rules! font_file {
+        ($path:literal) => {
+            FontFile {
+                path: $path,
+                contents: include_bytes!(concat!("../fonts/", $path)),
+            }
+        };
+    }
+
+    /// Every font above that doesn't come with the system.
+    pub static FILES: [FontFile; 8] = [
+        font_file!("schibstedgrotesk/SchibstedGrotesk[wght].ttf"),
+        font_file!("schibstedgrotesk/SchibstedGrotesk-Italic[wght].ttf"),
+        font_file!("atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext[wght].ttf"),
+        font_file!("atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext-Italic[wght].ttf"),
+        font_file!("courierprime/CourierPrime-Regular.ttf"),
+        font_file!("courierprime/CourierPrime-Bold.ttf"),
+        font_file!("courierprime/CourierPrime-Italic.ttf"),
+        font_file!("courierprime/CourierPrime-BoldItalic.ttf"),
+    ];
 }
 
 /// The draft.

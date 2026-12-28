@@ -20,8 +20,8 @@ use pliny_core::{
     find_last_tabs, find_recoverable, find_settings,
 };
 use pliny_doc::{BlockFormat, Command, Format};
-use pliny_editor::{Copy, Cut, Paste, RunCommand, SelectAll, SwitchView};
-use pliny_theme::{Appearance, Planet, Reading, Shade, Side, Theme};
+use pliny_editor::{Copy, Cut, Paste, RunCommand, SelectAll, SwitchView, register_font};
+use pliny_theme::{Appearance, FontFile, Planet, Reading, Shade, Side, Theme, tokens::fonts};
 
 use crate::{
     MacFiles,
@@ -100,7 +100,30 @@ pub fn launch(folders: Folders, cx: &mut App) {
         }
     })
     .detach();
-    launch_with(Arc::new(MacFiles::new(folders.app.clone())), folders, cx);
+    let files = Arc::new(MacFiles::new(folders.app.clone()));
+    let load_fonts = {
+        let (files, app_folder) = (files.clone(), folders.app.clone());
+        move || load_fonts(&*files, &app_folder)
+    };
+    launch_with(files, load_fonts, folders, cx);
+}
+
+/// Puts the fonts in the app folder, because macOS takes them only from files, and lets this
+/// process use them. One that can't be used doesn't stop the others. The error is the first one.
+pub(crate) fn load_fonts(files: &dyn FileAccess, app_folder: &Path) -> anyhow::Result<()> {
+    let load = |font: &FontFile| {
+        let path = format!("fonts/{}", font.path);
+        let is_there = files
+            .read_app_file(&path)
+            .is_ok_and(|contents| contents == font.contents);
+        if !is_there {
+            files.remove_app_file(&path)?;
+            files.create_app_file(&path, font.contents)?;
+        }
+        register_font(&app_folder.join(path))
+    };
+    let results: Vec<_> = fonts::FILES.iter().map(load).collect();
+    results.into_iter().collect()
 }
 
 /// Whether the Mac's Reduce Motion setting is on. GPUI doesn't ask the system.
@@ -113,7 +136,13 @@ fn reduces_motion() -> bool {
     }
 }
 
-pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut App) {
+/// `load_fonts` runs away from the thread that draws the window, and before there is one.
+pub(crate) fn launch_with(
+    files: Arc<dyn FileAccess>,
+    load_fonts: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    folders: Folders,
+    cx: &mut App,
+) {
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     pliny_editor::bind_keys(cx);
     bars::bind_keys(cx);
@@ -142,6 +171,7 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
                         recoverable: find_recoverable(&*files),
                         settings: find_settings(&*files),
                         last_tabs: find_last_tabs(&*files),
+                        fonts: load_fonts(),
                     };
                     (lock, found)
                 })
@@ -168,6 +198,7 @@ struct Found {
     recoverable: Recoverable,
     settings: FoundSettings,
     last_tabs: (LastTabs, Option<SavedFileProblem>),
+    fonts: anyhow::Result<()>,
 }
 
 /// Pliny has the app folder to itself for as long as this is open. The system closes it even if
@@ -213,12 +244,15 @@ fn open_window(
     };
     let (last_tabs, tabs_problem) = found.last_tabs;
     let recoverable = found.recoverable;
+    // The others all follow from a folder that can't be used.
     let problem = folder_problem.or_else(|| {
         let text = recoverable
             .problem
             .map(|error| format!("Text from before a crash can't be read: {error}"));
         let tabs = tabs_problem.map(|it| format!("The last open tabs can't be read: {it}"));
-        let problems: Vec<String> = text.into_iter().chain(tabs).collect();
+        let fonts = found.fonts.err();
+        let fonts = fonts.map(|error| format!("Pliny's fonts can't be used: {error:#}"));
+        let problems: Vec<String> = text.into_iter().chain(tabs).chain(fonts).collect();
         (!problems.is_empty()).then(|| problems.join(". "))
     });
     let settings = found.settings;

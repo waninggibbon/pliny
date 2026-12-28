@@ -10,15 +10,17 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _, Focusable as _,
-    HeadlessAppContext, Hsla, IntoElement, Modifiers, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Render, ScaledPixels, ScrollDelta, ScrollEvent, Size, Styled as _,
-    TestAppContext, TestDispatcher, VisualTestContext, Window,
+    AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _, Focusable as _, Font,
+    FontStyle, FontWeight, HeadlessAppContext, Hsla, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Render, ScaledPixels, ScrollDelta, ScrollEvent,
+    Size, Styled as _, TestAppContext, TestDispatcher, VisualTestContext, Window,
     accesskit::{ActionData, TextPosition, TextSelection},
-    div, point, px, size,
+    div, font, point, px, size,
 };
 use pliny_doc::{Command, Document, Format, Position, Selection, ViewMode};
-use pliny_theme::{Column, Face, LineSpacing, Planet, Reading, Shade, TextSize, Theme};
+use pliny_theme::{
+    Column, Face, LineSpacing, Planet, Reading, Shade, TextSize, Theme, tokens::fonts,
+};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
@@ -40,7 +42,13 @@ fn tokens() -> Tokens {
     Tokens::new(Theme::default().colors(Shade::Light), Reading::default())
 }
 
-/// An editor in a window that's never on screen, with the Mac's real fonts.
+/// The Mac's real fonts, and Pliny's own.
+fn text_system() -> Arc<gpui_platform_apple::AppleTextSystem> {
+    sample::register_fonts().unwrap();
+    Arc::new(gpui_platform_apple::AppleTextSystem::new())
+}
+
+/// An editor in a window that's never on screen, with real fonts.
 struct Page {
     editor: Entity<Editor>,
     mode: ViewMode,
@@ -59,7 +67,7 @@ fn new_editor(draft: &str, mode: ViewMode, cx: &mut gpui::Context<Editor>) -> Ed
 
 impl Page {
     fn open(draft: &str, mode: ViewMode, window: Size<Pixels>) -> Self {
-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let text_system = text_system();
         let mut cx =
             TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
         cx.update(bind_keys);
@@ -331,6 +339,65 @@ fn up_and_down_go_through_a_table_by_its_rows() {
         page.press("left down shift-right");
         assert!("the **good** screws".contains(&page.selected_text()));
     });
+}
+
+#[test]
+fn every_weight_and_slant_is_a_face_of_its_own() {
+    let text_system = text_system();
+    let cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+    let text_system = cx.text_system();
+    let interface = (fonts::INTERFACE, &[400., 500., 600., 700.][..]);
+    let reading = Face::ALL.map(|face| (face.font().family, &[400., 700.][..]));
+    let heading = (Face::Clear.font().family, &[600., 700.][..]);
+    for (family, weights) in reading.into_iter().chain([heading, interface]) {
+        assert!(text_system.all_font_names().iter().any(|it| it == family));
+        let mut looks = Vec::new();
+        for weight in [&[400.], weights].concat() {
+            for style in [FontStyle::Normal, FontStyle::Italic] {
+                let font = Font {
+                    weight: FontWeight(weight),
+                    style,
+                    ..font(family)
+                };
+                let id = text_system.resolve_font(&font);
+                let look = text_system.typographic_bounds(id, px(100.), 'a').unwrap();
+                looks.push((weight, style, look));
+            }
+        }
+        for (index, (weight, style, look)) in looks.iter().enumerate() {
+            for (other_weight, other_style, other) in &looks[..index] {
+                let is_same = weight == other_weight && style == other_style;
+                assert_eq!(look == other, is_same, "{family} {weight} {style:?}");
+            }
+        }
+    }
+}
+
+/// Fonts that join letters, such as "fi", would leave the cursor no place inside a pair.
+#[test]
+fn the_cursor_has_a_place_after_every_letter_in_every_font() {
+    let words = "The first official waffle fjord";
+    let draft = format!("{words}\n\n*{words}*\n\n**{words}**\n\n***{words}***\n\n# {words}\n");
+    for face in Face::ALL {
+        let mut page = Page::open(&draft, ViewMode::Hidden, WINDOW);
+        let reading = Reading {
+            face,
+            ..Reading::default()
+        };
+        let tokens = Tokens::new(Theme::default().colors(Shade::Light), reading);
+        page.update(|editor, cx| editor.set_tokens(tokens, cx));
+        page.cx.run_until_parked();
+        for (start, _) in draft.match_indices(words) {
+            page.select(start..start);
+            let mut last = page.cursor().left();
+            for letter in words.chars() {
+                page.press("right");
+                let next = page.cursor().left();
+                assert!(next > last + px(1.), "{face:?}: {letter} in {words:?}");
+                last = next;
+            }
+        }
+    }
 }
 
 #[test]
@@ -2564,7 +2631,7 @@ const PIXEL_TOLERANCE: usize = 100;
 #[test]
 fn looks_the_same_as_its_screenshots() {
     for mode in MODES {
-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let text_system = text_system();
         let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
             gpui_platform::current_headless_renderer()
         });

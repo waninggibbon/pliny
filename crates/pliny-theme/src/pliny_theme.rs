@@ -267,6 +267,13 @@ pub struct ReadingFont {
     pub(crate) column_widths: [f32; 3],
 }
 
+/// A font that's built into Pliny.
+pub struct FontFile {
+    /// Its folder and name, with `/` between them.
+    pub path: &'static str,
+    pub contents: &'static [u8],
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineSpacing {
     Tight,

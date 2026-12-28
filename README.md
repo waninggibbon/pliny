@@ -55,4 +55,4 @@ cargo run --package pliny-editor --example window
 
 ## License
 
-[MPL 2.0](LICENSE)
+[MPL 2.0](LICENSE). The fonts in `crates/pliny-theme/fonts/` have their own license, the SIL Open Font License, beside each one.

@@ -88,6 +88,7 @@ pub fn run() -> anyhow::Result<()> {
     );
     let drafts = choose(DRAFTS.map(|draft| (draft.name, draft)), &arguments);
     set_trace_enabled(true);
+    sample::register_fonts()?;
 
     gpui_platform::application().run(move |cx| {
         let activity = native::stay_awake();

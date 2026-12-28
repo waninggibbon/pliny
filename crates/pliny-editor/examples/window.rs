@@ -82,6 +82,8 @@ fn choices(arguments: impl Iterator<Item = String>) -> anyhow::Result<Choices> {
 
 fn main() -> anyhow::Result<()> {
     let choices = choices(std::env::args().skip(1))?;
+    #[cfg(target_os = "macos")]
+    sample::register_fonts()?;
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {

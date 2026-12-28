@@ -16,6 +16,8 @@ mod editor_element;
 mod frame;
 mod input;
 mod layout;
+#[cfg(target_os = "macos")]
+mod mac_fonts;
 mod moving;
 mod piece;
 #[cfg(test)]
@@ -26,6 +28,8 @@ pub use editor::{
     Copy, Cut, Editor, EditorEvent, EditorPlace, KEY_CONTEXT, Passage, PassageLook, Paste, Problem,
     Reach, RunCommand, SelectAll, SwitchView, bind_keys,
 };
+#[cfg(target_os = "macos")]
+pub use mac_fonts::register_font;
 pub use moving::{DeleteTo, Direction, Move, ScrollTo};
 pub use piece::Pictures;
 pub use tokens::Tokens;

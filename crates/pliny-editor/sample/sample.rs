@@ -1,9 +1,20 @@
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{App, Image, ImageFormat};
 use pliny_editor::{Passage, PassageLook, Pictures};
+#[cfg(target_os = "macos")]
+use pliny_theme::tokens::fonts;
 
 pub const DRAFT: &str = include_str!("draft.md");
+
+#[cfg(target_os = "macos")]
+pub fn register_fonts() -> gpui::Result<()> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pliny-theme/fonts");
+    let mut files = fonts::FILES.iter();
+    files.try_for_each(|file| pliny_editor::register_font(&folder.join(file.path)))
+}
 
 pub fn pictures(cx: &App) -> gpui::Result<Pictures> {
     let lamp = Image::from_bytes(ImageFormat::Png, include_bytes!("lamp.png").to_vec());

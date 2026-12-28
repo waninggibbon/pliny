@@ -2,12 +2,12 @@ use gpui::{
     Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Context, Deferred, Div, ElementId,
     FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
     Pixels, Point, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, accesskit::Toggled, actions, anchored, deferred, div, point,
+    Styled as _, Window, accesskit::Toggled, actions, anchored, deferred, div, font, point,
     prelude::FluentBuilder as _, px,
 };
 use pliny_core::Settings;
 use pliny_doc::ViewMode;
-use pliny_theme::{Appearance, Column, Face, LineSpacing, Planet, Side, TextSize};
+use pliny_theme::{Appearance, Column, Face, LineSpacing, Planet, Side, TextSize, tokens::fonts};
 
 use crate::{
     bars,
@@ -712,6 +712,13 @@ impl DraftWindow {
     fn fonts(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let tokens = &self.tokens;
         let ring = self.focus_ring(Setting::Font, window);
+        let baseline = |family: &'static str| {
+            let text_system = window.text_system();
+            let font = text_system.resolve_font(&font(family));
+            let ascent = text_system.ascent(font, tokens.font_sample_size);
+            let descent = text_system.descent(font, tokens.font_sample_size).abs();
+            (tokens.font_sample_height + ascent - descent) / 2.
+        };
         let choices = self.each_choice(Setting::Font, cx, |choice, index, name, is_chosen| {
             let font = Face::ALL.get(index).map(|face| face.font());
             choice
@@ -730,7 +737,10 @@ impl DraftWindow {
                     }
                 })
                 .children(font.map(|font| {
+                    // Each font puts its baseline somewhere else in the same height.
                     div()
+                        .relative()
+                        .top(baseline(fonts::INTERFACE) - baseline(font.family))
                         .font_family(font.family)
                         .text_size(tokens.font_sample_size)
                         .line_height(tokens.font_sample_height)

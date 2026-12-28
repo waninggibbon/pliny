@@ -1,7 +1,11 @@
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{
+    ops::Range,
+    rc::Rc,
+    sync::{Arc, LazyLock},
+};
 
 use gpui::{
-    Bounds, Corners, Font, FontWeight, LineLayout, Pixels, Point, SharedString, Size,
+    Bounds, Corners, Font, FontFeatures, FontWeight, LineLayout, Pixels, Point, SharedString, Size,
     StrikethroughStyle, TextRun, Window, fill, font, point, px, size,
 };
 use pliny_doc::Alignment;
@@ -18,6 +22,10 @@ const REFERENCE_RISE: f32 = 0.35;
 
 /// How far a line through text is above the baseline, as a part of the text's size.
 const STRIKETHROUGH_RISE: f32 = 0.28;
+
+/// The cursor has no place inside letters that a font draws as one, such as "fi".
+static LETTERS_APART: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("liga".into(), 0)])));
 
 /// Lays out the pieces of a document that are on screen, or near it.
 ///
@@ -433,6 +441,7 @@ impl Shaper<'_> {
             &self.family
         };
         let mut font = font(family.clone());
+        font.features = LETTERS_APART.clone();
         font.weight = self.weight;
         if span.is_bold {
             font = font.bold();

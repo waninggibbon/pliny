@@ -18,16 +18,17 @@ use gpui::{
     AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, EntityInputHandler as _,
     HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseUpEvent, OperatingSystem, OwnedMenuItem, ParentElement as _, Pixels,
-    Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TestDispatcher,
-    VisualTestContext, Window, WindowAppearance, WindowHandle, div, font, point, px, size,
+    Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TestDispatcher, TextRun,
+    VisualTestContext, Window, WindowAppearance, WindowHandle, WindowTextSystem, div, font, point,
+    px, size,
 };
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
 use pliny_doc::{Command, Position, Selection, ViewMode};
-use pliny_editor::Tokens;
+use pliny_editor::{Tokens, register_font};
 use pliny_theme::{
-    Appearance, Column, Face, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
-    planets::HORIZON_HEIGHT,
+    Appearance, Column, Face, FontFile, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
+    planets::HORIZON_HEIGHT, tokens::fonts,
 };
 use tempfile::TempDir;
 
@@ -35,7 +36,9 @@ use crate::{
     Folders, MacFiles,
     bars::{WindowTokens, WordCount},
     draft_window::{DraftWindow, file_name, untitled},
-    launch::{CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, lock_folder},
+    launch::{
+        CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
+    },
     open_draft::OpenDraft,
     planets::{self, Pictures},
     settings::{
@@ -51,7 +54,16 @@ use crate::{
 const POST: &str = "# Rye bread\n\nMix the flour and the water.\n";
 const THEIRS: &str = "# Rye bread\n\nMix the flour, the water and the salt.\n";
 const LONG_ENOUGH: Duration = Duration::from_secs(5);
+const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../pliny-theme/fonts");
 const RANDOM_SESSIONS: u64 = 10;
+
+/// The Mac's real fonts, and Pliny's own.
+fn text_system() -> Arc<gpui_platform_apple::AppleTextSystem> {
+    for file in &fonts::FILES {
+        register_font(&Path::new(FONTS).join(file.path)).unwrap();
+    }
+    Arc::new(gpui_platform_apple::AppleTextSystem::new())
+}
 
 /// The real files in a temporary folder, with problems on request.
 struct Files {
@@ -68,6 +80,7 @@ struct Problems {
     reading: Option<FileError>,
     writing: Option<FileError>,
     app_folder: Option<FileError>,
+    fonts: Option<FileError>,
     /// The name of the only file that can't be written.
     unwritable: Option<&'static str>,
 }
@@ -197,14 +210,16 @@ impl Mac {
 
     /// Nothing that takes time has started yet. The seed decides the order of what does.
     fn start_seeded(&self, seed: u64) -> TestAppContext {
-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let text_system = text_system();
         let dispatcher = TestDispatcher::new(seed);
         let app = TestAppContext::build_with_text_system(dispatcher, None, text_system);
         let folders = Folders {
             app: self.folder.path().join("app"),
             documents: self.folder.path().join("blog"),
         };
-        app.update(|cx| launch_with(self.files.clone(), folders, cx));
+        let problem = self.files.problems.lock().unwrap().fonts.clone();
+        let load_fonts = || problem.map_or(Ok(()), |error| Err(error.into()));
+        app.update(|cx| launch_with(self.files.clone(), load_fonts, folders, cx));
         app
     }
 
@@ -1717,6 +1732,53 @@ fn a_second_pliny_says_that_one_is_open() {
 }
 
 #[test]
+fn pliny_opens_without_its_fonts_and_says_so() {
+    let mut mac = Mac::new();
+    mac.set_problems(|it| it.fonts = Some(FileError::DiskFull));
+    mac.launch();
+    assert!(
+        mac.problem().contains("fonts can't be used"),
+        "{}",
+        mac.problem()
+    );
+    mac.type_text("Bread");
+    assert_eq!(mac.text(), "Bread");
+}
+
+#[test]
+fn the_fonts_are_in_the_app_folder() {
+    // macOS uses the first file that has a font, and the ones in this test go away.
+    text_system();
+    let mac = Mac::new();
+    let app_folder = mac.folder.path().join("app");
+    let load = || load_fonts(&*mac.files, &app_folder);
+    let is_there = |file: &FontFile| {
+        let contents = fs::read(app_folder.join("fonts").join(file.path));
+        contents.is_ok_and(|contents| contents == file.contents)
+    };
+    load().unwrap();
+    assert!(fonts::FILES.iter().all(is_there));
+
+    let written = || mac.files.written.lock().unwrap().len();
+    let before = written();
+    load().unwrap();
+    assert_eq!(written(), before, "they're only written once");
+
+    let place_of = |file: &FontFile| app_folder.join("fonts").join(file.path);
+    let [first, .., last] = &fonts::FILES;
+    fs::write(place_of(first), "not a font").unwrap();
+    load().unwrap();
+    assert!(fonts::FILES.iter().all(is_there));
+
+    let folder = place_of(first).parent().unwrap().to_path_buf();
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(folder, "not a folder").unwrap();
+    fs::remove_file(place_of(last)).unwrap();
+    load().unwrap_err();
+    assert!(is_there(last), "one problem doesn't stop the others");
+}
+
+#[test]
 fn pliny_opens_without_its_folder_and_says_so() {
     let mut mac = Mac::new();
     fs::write(mac.folder.path().join("app"), "not a folder").unwrap();
@@ -3021,7 +3083,7 @@ fn looks_the_same_as_its_screenshots() {
         } else {
             mac.write("rye.md", DRAFT);
         }
-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let text_system = text_system();
         let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
             gpui_platform::current_headless_renderer()
         });
@@ -3029,7 +3091,7 @@ fn looks_the_same_as_its_screenshots() {
             app: mac.folder.path().join("app"),
             documents: mac.path(""),
         };
-        cx.update(|cx| launch_with(mac.files.clone(), folders, cx));
+        cx.update(|cx| launch_with(mac.files.clone(), || Ok(()), folders, cx));
         cx.run_until_parked();
         let window = cx.update(|cx| cx.windows()[0].downcast::<DraftWindow>().unwrap());
         let path = mac.path("rye.md");
@@ -3230,7 +3292,7 @@ impl Render for PlanetSheet {
 
 #[test]
 fn every_planet_looks_the_same_as_its_screenshot() {
-    let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    let text_system = text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
         gpui_platform::current_headless_renderer()
     });
@@ -5173,7 +5235,7 @@ fn every_view_option_applies_at_once_and_comes_back() {
     assert!(mac.has_options() && mac.is_in_text());
     for name in [
         "Column Wide",
-        "Reading font Courier",
+        "Reading font Courier Prime",
         "Line spacing Open",
         "Markdown symbols Faded",
         "Appearance Dark",
@@ -5485,7 +5547,7 @@ fn a_planet_is_worked_out_once_and_not_while_typing() {
 /// The planets in a window whose size and scale don't suit them.
 #[test]
 fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
-    let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    let text_system = text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
         gpui_platform::current_headless_renderer()
     });
@@ -5499,7 +5561,7 @@ fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
         ..Settings::default()
     };
     settings.save(&*mac.files).unwrap();
-    cx.update(|cx| launch_with(mac.files.clone(), folders, cx));
+    cx.update(|cx| launch_with(mac.files.clone(), || Ok(()), folders, cx));
     cx.run_until_parked();
     let window = cx.update(|cx| cx.windows()[0]);
     let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
@@ -5561,21 +5623,22 @@ const PROSE: &str = "The kitchen is cold in the morning, so the first thing I do
 
 #[test]
 fn the_columns_hold_as_many_characters_in_every_font() {
-    let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    let text_system = text_system();
     let cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
-    let text_system = cx.text_system();
+    let text_system = WindowTextSystem::new(cx.text_system().clone());
     for face in Face::ALL {
-        let font = text_system.resolve_font(&font(face.font().family));
         let reading = Reading {
             face,
             ..Reading::default()
         };
         let size = px(f32::from(reading.size.get()));
-        let widths = PROSE.chars().map(|character| {
-            let advance = text_system.advance(font, size, character);
-            advance.unwrap().width.as_f32()
-        });
-        let average = widths.sum::<f32>() / PROSE.chars().count() as f32;
+        let run = TextRun {
+            len: PROSE.len(),
+            font: font(face.font().family),
+            ..TextRun::default()
+        };
+        let line = text_system.layout_line(PROSE, size, &[run], None);
+        let average = line.width.as_f32() / PROSE.chars().count() as f32;
         let columns = Column::ALL.map(|column| {
             let reading = Reading { column, ..reading };
             (reading.column_width() / average).round()
