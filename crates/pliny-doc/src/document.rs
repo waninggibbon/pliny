@@ -1,7 +1,7 @@
 use std::{error::Error, fmt, ops::Range};
 
 use ropey::Rope;
-use unicode_segmentation::UnicodeSegmentation as _;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
@@ -304,6 +304,58 @@ impl Document {
         Ok(())
     }
 
+    /// Takes in what another app wrote to a section's file, as one change with `Origin::Outside`,
+    /// and returns where the selection is after it. `file_text` then gives exactly this text.
+    ///
+    /// The change covers only what's between the start and the end that both texts have. An end of
+    /// the selection in there stays as far from the start of the draft as it was, or goes to the
+    /// end of the change if that's shorter now. Undo doesn't bring back a byte order mark, because
+    /// the writer can't see one.
+    pub fn reload(
+        &mut self,
+        section: usize,
+        file_text: &str,
+        selection: Selection,
+    ) -> Result<Selection, EditError> {
+        self.check_selection(selection)?;
+        let old = self
+            .section_text(section)
+            .ok_or(EditError::NoSuchPosition(Position { section, offset: 0 }))?;
+        let without_mark = file_text.strip_prefix(BYTE_ORDER_MARK);
+        let new = without_mark.unwrap_or(file_text);
+
+        let mut selection_after = selection;
+        if old != new {
+            let start = common_start(&old, new);
+            let shared_end = common_end(&old, new, start);
+            let range = start..old.len().saturating_sub(shared_end);
+            let new_end = new.len().saturating_sub(shared_end);
+            for position in [&mut selection_after.anchor, &mut selection_after.head] {
+                if position.section != section || position.offset <= range.start {
+                    continue;
+                }
+                position.offset = match position.offset.checked_sub(range.end) {
+                    Some(past_change) => new_end.saturating_add(past_change),
+                    None => character_start(new, position.offset.min(new_end)),
+                };
+            }
+            self.apply(Change {
+                edits: vec![Edit {
+                    section,
+                    text: new.get(start..new_end).unwrap_or_default().into(),
+                    range,
+                }],
+                origin: Origin::Outside,
+                selection_before: selection,
+                selection_after,
+            })?;
+        }
+        if let Some(section) = self.sections.get_mut(section) {
+            section.has_byte_order_mark = without_mark.is_some();
+        }
+        Ok(selection_after)
+    }
+
     pub(crate) fn line_start(&mut self) -> LineStart {
         self.end_run();
         LineStart {
@@ -457,6 +509,47 @@ impl Document {
             .get(position.section)
             .ok_or(EditError::NoSuchPosition(position))
     }
+}
+
+/// How many bytes two texts have in common at their start, without cutting a character of either.
+fn common_start(one: &str, other: &str) -> usize {
+    let pairs = one.bytes().zip(other.bytes());
+    let mut length = pairs.take_while(|(one, other)| one == other).count();
+    while !(is_between_characters(one, length) && is_between_characters(other, length)) {
+        length = length.saturating_sub(1);
+    }
+    length
+}
+
+/// The same at their end, without going back into the first `start` bytes.
+fn common_end(one: &str, other: &str, start: usize) -> usize {
+    let shorter = one.len().min(other.len());
+    let pairs = one.bytes().rev().zip(other.bytes().rev());
+    let pairs = pairs.take(shorter.saturating_sub(start));
+    let mut length = pairs.take_while(|(one, other)| one == other).count();
+    let is_apart = |text: &str, length| {
+        let offset = text.len().saturating_sub(length);
+        is_between_characters(text, offset)
+    };
+    while !(is_apart(one, length) && is_apart(other, length)) {
+        length = length.saturating_sub(1);
+    }
+    length
+}
+
+fn character_start(text: &str, mut offset: usize) -> usize {
+    while !is_between_characters(text, offset) {
+        offset = offset.saturating_sub(1);
+    }
+    offset
+}
+
+/// Always true at both ends of the text.
+fn is_between_characters(text: &str, offset: usize) -> bool {
+    offset == 0
+        || offset == text.len()
+        || text.is_char_boundary(offset)
+            && GraphemeCursor::new(offset, text.len(), true).is_boundary(text, 0) == Ok(true)
 }
 
 /// Makes a change and returns the one that takes it back.
@@ -775,6 +868,91 @@ mod tests {
         document.apply(change(vec![edit(0, 0..3, "")])).unwrap();
 
         assert_eq!(document.file_text(0).unwrap(), "\u{feff}");
+    }
+
+    #[test]
+    fn a_reload_changes_only_what_differs() {
+        for (before, after, edited) in [
+            ("one two three", "one 2 three", edit(0, 4..7, "2")),
+            ("one three", "one two three", edit(0, 5..5, "wo t")),
+            ("one", "one\n", edit(0, 3..3, "\n")),
+            ("aaa", "aa", edit(0, 2..3, "")),
+            ("", "one", edit(0, 0..0, "one")),
+            ("one", "", edit(0, 0..3, "")),
+            ("caf\u{e9}", "caf\u{e8}", edit(0, 3..5, "\u{e8}")),
+            ("e", "e\u{301}", edit(0, 0..1, "e\u{301}")),
+            ("👍🏽 a", "👍🏿 a", edit(0, 0..8, "👍🏿")),
+            ("a\r\nb", "a\nb", edit(0, 1..3, "\n")),
+            ("a\rb", "a\r\nb", edit(0, 1..2, "\r\n")),
+        ] {
+            let mut document = Document::new([before]);
+            let start = Selection::cursor(position(0, 0));
+
+            assert_eq!(document.reload(0, after, start), Ok(start));
+
+            assert_eq!(document.file_text(0).unwrap(), after);
+            assert_eq!(document.origins, [Origin::Outside]);
+            document.undo().unwrap();
+            assert_eq!(document.file_text(0).unwrap(), before);
+            assert_eq!(document.redo().unwrap()[0].edits, [edited], "{before:?}");
+        }
+    }
+
+    #[test]
+    fn a_reload_keeps_the_selection_on_its_text() {
+        for (before, after, selected, kept) in [
+            ("one two three", "one 2 three", (1, 2), (1, 2)),
+            ("one two three", "one 2 three", (8, 13), (6, 11)),
+            ("one two three", "one 2 three", (13, 8), (11, 6)),
+            ("one two three", "zero one two three", (4, 7), (9, 12)),
+            ("one two three", "one", (13, 13), (3, 3)),
+            ("one two", "one 👍🏽!", (4, 6), (4, 4)),
+        ] {
+            let selection = |(anchor, head)| Selection {
+                anchor: position(0, anchor),
+                head: position(0, head),
+            };
+            let mut document = Document::new([before, "four"]);
+
+            let result = document.reload(0, after, selection(selected));
+
+            assert_eq!(result, Ok(selection(kept)), "{before:?} to {after:?}");
+            let elsewhere = Selection::cursor(position(1, 4));
+            assert_eq!(document.reload(0, before, elsewhere), Ok(elsewhere));
+        }
+    }
+
+    #[test]
+    fn a_reload_takes_the_byte_order_mark_of_the_file() {
+        let mut cursor = Selection::cursor(position(0, 1));
+        let mut document = Document::new(["one"]);
+        for text in [
+            "\u{feff}one",
+            "one",
+            "\u{feff}\u{feff}one",
+            "\u{feff}two",
+            "o",
+        ] {
+            cursor = document.reload(0, text, cursor).unwrap();
+            assert_eq!(document.file_text(0).unwrap(), text);
+        }
+
+        let mut document = Document::new(["\u{feff}one"]);
+        document.reload(0, "one", cursor).unwrap();
+        assert_eq!(document.undo(), Ok(vec![]));
+        assert_eq!(document.file_text(0).unwrap(), "one");
+    }
+
+    #[test]
+    fn a_reload_that_fails_changes_nothing() {
+        let mut document = Document::new(["one"]);
+        let missing = Selection::cursor(position(0, 9));
+        let result = document.reload(0, "\u{feff}two", missing);
+        assert_eq!(result, Err(EditError::NoSuchPosition(position(0, 9))));
+        let cursor = Selection::cursor(position(0, 0));
+        let result = document.reload(1, "two", cursor);
+        assert_eq!(result, Err(EditError::NoSuchPosition(position(1, 0))));
+        assert_eq!(document.file_text(0).unwrap(), "one");
     }
 
     #[test]

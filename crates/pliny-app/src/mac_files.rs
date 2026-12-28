@@ -1,0 +1,743 @@
+use std::{
+    ffi::CString,
+    fs::{self, DirBuilder, FileTimes, Metadata, OpenOptions, Permissions},
+    io::{self, Write as _},
+    os::{
+        darwin::fs::FileTimesExt as _,
+        fd::AsRawFd as _,
+        unix::{
+            ffi::OsStrExt as _,
+            fs::{
+                DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+                chown,
+            },
+        },
+    },
+    path::{Path, PathBuf},
+    ptr,
+};
+
+use objc2::rc::autoreleasepool;
+use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSURL};
+use pliny_core::{FileAccess, FileError};
+
+/// Drafts anywhere on the Mac, and an app folder at a path that the app chooses.
+#[derive(Clone, Debug)]
+pub struct MacFiles {
+    app_folder: PathBuf,
+}
+
+impl MacFiles {
+    /// The folder doesn't have to exist yet.
+    pub fn new(app_folder: PathBuf) -> Self {
+        Self { app_folder }
+    }
+}
+
+impl FileAccess for MacFiles {
+    fn read_draft(&self, draft: &Path) -> Result<Vec<u8>, FileError> {
+        fs::read(draft).map_err(reading)
+    }
+
+    fn replace_draft(
+        &self,
+        draft: &Path,
+        expected: &[u8],
+        contents: &[u8],
+    ) -> Result<(), FileError> {
+        // The swap would replace a link itself.
+        let draft = fs::canonicalize(draft).map_err(reading)?;
+        if fs::read(&draft).map_err(reading)? != expected {
+            return Err(FileError::ChangedElsewhere);
+        }
+        // Replacing a file needs no permission to write it, so this has to ask.
+        let is_writable = OpenOptions::new().write(true).open(&draft);
+        is_writable.map_err(writing)?;
+
+        let temporary = TemporaryFile::beside(&draft)?;
+        copy_whole(&draft, &temporary.path).map_err(writing)?;
+        let old = fs::metadata(&draft).map_err(reading)?;
+        keep_group(&old, &temporary.path).map_err(writing)?;
+        checkpoint();
+        // Only a disk that can share contents between two files copies this date too.
+        let times = FileTimes::new().set_created(old.created().map_err(reading)?);
+        let mut options = OpenOptions::new();
+        options.write(true).truncate(true);
+        write(&temporary.path, &options, contents, times).map_err(writing)?;
+        checkpoint();
+
+        match rename(&temporary.path, &draft, libc::RENAME_SWAP) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(libc::ENOTSUP) => {
+                if fs::read(&draft).map_err(reading)? != expected {
+                    return Err(FileError::ChangedElsewhere);
+                }
+                fs::rename(&temporary.path, &draft).map_err(writing)?;
+                return Ok(());
+            }
+            Err(error) => return Err(writing(error)),
+        }
+        checkpoint();
+        // The old file is the temporary one now, with anything that another app wrote since.
+        if fs::read(&temporary.path).is_ok_and(|old| old == expected) {
+            return Ok(());
+        }
+        if let Err(error) = rename(&temporary.path, &draft, libc::RENAME_SWAP) {
+            let theirs = temporary.keep();
+            let theirs = theirs.display();
+            let message = format!("what another app wrote to it is now at {theirs} ({error})");
+            return Err(FileError::Other(message));
+        }
+        Err(FileError::ChangedElsewhere)
+    }
+
+    fn create_draft(&self, draft: &Path, contents: &[u8]) -> Result<(), FileError> {
+        let mut options = OpenOptions::new();
+        create(draft, contents, options.write(true).create_new(true))
+    }
+
+    fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
+        let entries = match fs::read_dir(self.app_folder.join(folder)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(reading(error)),
+        };
+        entries
+            .filter_map(|entry| match entry {
+                Ok(entry) => entry.file_name().into_string().ok().map(Ok),
+                Err(error) => Some(Err(reading(error))),
+            })
+            .collect()
+    }
+
+    fn read_app_file(&self, path: &str) -> Result<Vec<u8>, FileError> {
+        fs::read(self.app_folder.join(path)).map_err(reading)
+    }
+
+    fn create_app_file(&self, path: &str, contents: &[u8]) -> Result<(), FileError> {
+        let path = self.app_folder.join(path);
+        let mut folders = DirBuilder::new();
+        folders.recursive(true).mode(0o700);
+        let folder = path.parent().map_or(Ok(()), |it| folders.create(it));
+        folder.map_err(writing)?;
+        let mut options = OpenOptions::new();
+        create(
+            &path,
+            contents,
+            options.write(true).create_new(true).mode(0o600),
+        )
+    }
+
+    fn remove_app_file(&self, path: &str) -> Result<(), FileError> {
+        match fs::remove_file(self.app_folder.join(path)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(writing(error)),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Creates a file that has all of its contents from the first moment on.
+fn create(path: &Path, contents: &[u8], options: &OpenOptions) -> Result<(), FileError> {
+    let temporary = TemporaryFile::beside(path)?;
+    write(&temporary.path, options, contents, FileTimes::new()).map_err(writing)?;
+    checkpoint();
+    match rename(&temporary.path, path, libc::RENAME_EXCL) {
+        Err(error) if error.raw_os_error() == Some(libc::ENOTSUP) => {
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(FileError::AlreadyExists);
+            }
+            fs::rename(&temporary.path, path).map_err(writing)
+        }
+        result => result.map_err(writing),
+    }
+}
+
+/// Returns once the contents are on the disk and not only in memory, so that a rename can't get
+/// there before them.
+fn write(path: &Path, options: &OpenOptions, contents: &[u8], times: FileTimes) -> io::Result<()> {
+    let mut file = options.open(path)?;
+    checkpoint();
+    file.write_all(contents)?;
+    file.set_times(times)?;
+    // Some network drives can't do what `sync_all` asks for, but can do this.
+    file.sync_all().or_else(|_| {
+        // SAFETY: the descriptor belongs to the open file.
+        succeeded(unsafe { libc::fsync(file.as_raw_fd()) })
+    })
+}
+
+/// A place for a file on the same disk as another one, but not in its folder. It goes away with
+/// everything in it. After a crash, macOS clears it.
+struct TemporaryFile {
+    folder: PathBuf,
+    path: PathBuf,
+    is_kept: bool,
+}
+
+impl TemporaryFile {
+    fn beside(path: &Path) -> Result<Self, FileError> {
+        let parent = path.parent().ok_or(FileError::Gone)?;
+        fs::metadata(parent).map_err(reading)?;
+        let folder = autoreleasepool(|_| {
+            let parent = NSURL::from_directory_path(parent).ok_or(FileError::Gone)?;
+            let folder = NSFileManager::defaultManager()
+                .URLForDirectory_inDomain_appropriateForURL_create_error(
+                    NSSearchPathDirectory::ItemReplacementDirectory,
+                    NSSearchPathDomainMask::UserDomainMask,
+                    Some(&parent),
+                    true,
+                )
+                .map_err(|error| FileError::Other(error.localizedDescription().to_string()))?;
+            folder.to_file_path().ok_or(FileError::Gone)
+        })?;
+        Ok(Self {
+            path: folder.join("draft"),
+            folder,
+            is_kept: false,
+        })
+    }
+
+    fn keep(mut self) -> PathBuf {
+        self.is_kept = true;
+        self.path.clone()
+    }
+}
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        if self.is_kept {
+            return;
+        }
+        if let Err(error) = fs::remove_dir_all(&self.folder) {
+            eprintln!("Pliny couldn't remove {}: {error}", self.folder.display());
+        }
+    }
+}
+
+/// Copies a file with its permissions, extended attributes, access control list and flags.
+fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // Where the disk can share the contents between both files, `COPYFILE_CLONE` leaves out the
+    // access control list.
+    [libc::COPYFILE_CLONE, libc::COPYFILE_ACL]
+        .into_iter()
+        .try_for_each(|flags| {
+            // SAFETY: both paths are C strings that outlive the call, and it accepts no state.
+            succeeded(unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), ptr::null_mut(), flags) })
+        })
+}
+
+/// Gives a copy the group of the old file, because a new file gets the one of its folder. Only an
+/// administrator can give a file to a group they aren't in. Without that, members of either group
+/// could end up with the access that was meant for the other or for everyone else, so both get only
+/// what everybody had.
+fn keep_group(old: &Metadata, copy: &Path) -> io::Result<()> {
+    if fs::metadata(copy)?.gid() == old.gid() || chown(copy, None, Some(old.gid())).is_ok() {
+        return Ok(());
+    }
+    let mode = old.mode();
+    let shared = (mode >> 6) & (mode >> 3) & mode & 0o7;
+    let mode = (mode & 0o700) | (shared << 3) | shared;
+    fs::set_permissions(copy, Permissions::from_mode(mode))
+}
+
+fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+    #[cfg(test)]
+    if flags == libc::RENAME_SWAP && !tests::CAN_SWAP.get() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+    }
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both paths are C strings that outlive the call.
+    succeeded(unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) })
+}
+
+fn c_path(path: &Path) -> io::Result<CString> {
+    Ok(CString::new(path.as_os_str().as_bytes())?)
+}
+
+fn succeeded(result: libc::c_int) -> io::Result<()> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn reading(error: io::Error) -> FileError {
+    match error.raw_os_error() {
+        Some(libc::EACCES | libc::EPERM) => FileError::NoPermission,
+        _ => writing(error),
+    }
+}
+
+fn writing(error: io::Error) -> FileError {
+    match error.raw_os_error() {
+        Some(libc::ENOENT | libc::ENOTDIR) => FileError::Gone,
+        Some(libc::EACCES | libc::EPERM | libc::EROFS) => FileError::ReadOnly,
+        Some(libc::ENOSPC | libc::EDQUOT) => FileError::DiskFull,
+        Some(libc::EEXIST) => FileError::AlreadyExists,
+        _ => FileError::Other(error.to_string()),
+    }
+}
+
+/// A place between two steps where a test can end the process.
+#[cfg(not(test))]
+fn checkpoint() {}
+
+#[cfg(test)]
+use tests::checkpoint;
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        env,
+        os::unix::{fs::symlink, process::ExitStatusExt as _},
+        process::{self, Command},
+        thread,
+        time::{Duration, Instant, SystemTime},
+    };
+
+    use pliny_core::{Draft, Event, FileSince, RECOVERY_INTERVAL, SAVE_PAUSE, find_recoverable};
+    use pliny_doc::{Document, Position, Selection};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const OLD: &[u8] = b"\xef\xbb\xbfOne\r\n";
+    const NEW: &[u8] = b"\xef\xbb\xbfOne two\r\n";
+
+    type Action = Box<dyn FnOnce()>;
+
+    thread_local! {
+        /// What happens at one of the next checkpoints.
+        static NEXT: RefCell<Option<(usize, Action)>> = RefCell::default();
+        /// Some disks can't swap two files.
+        pub static CAN_SWAP: Cell<bool> = const { Cell::new(true) };
+    }
+
+    pub fn checkpoint() {
+        let next = NEXT.with_borrow_mut(Option::take);
+        match next {
+            Some((0, action)) => action(),
+            Some((count, action)) => at_checkpoint(count - 1, action),
+            None => {}
+        }
+    }
+
+    fn at_checkpoint(count: usize, action: impl FnOnce() + 'static) {
+        NEXT.set(Some((count, Box::new(action))));
+    }
+
+    /// Fails if the action even starts to write.
+    fn without_writing<T>(action: impl FnOnce() -> T) -> T {
+        at_checkpoint(0, || panic!("it started to write"));
+        let result = action();
+        NEXT.set(None);
+        result
+    }
+
+    struct Place {
+        folder: TempDir,
+        files: MacFiles,
+        draft: PathBuf,
+    }
+
+    fn place() -> Place {
+        place_in(TempDir::new().unwrap())
+    }
+
+    fn place_in(folder: TempDir) -> Place {
+        fs::create_dir(folder.path().join("blog")).unwrap();
+        let draft = folder.path().join("blog/post.md");
+        fs::write(&draft, OLD).unwrap();
+        Place {
+            files: MacFiles::new(folder.path().join("app")),
+            draft,
+            folder,
+        }
+    }
+
+    impl Place {
+        /// The only file in the draft's folder is the draft.
+        fn check(&self, contents: &[u8]) {
+            assert_eq!(fs::read(&self.draft).unwrap(), contents);
+            let folder = fs::read_dir(self.folder.path().join("blog")).unwrap();
+            let names: Vec<_> = folder.map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(names, ["post.md"]);
+        }
+    }
+
+    fn output(program: &str, arguments: &[&str], path: &Path) -> String {
+        let output = Command::new(program).args(arguments).arg(path).output();
+        let output = output.unwrap();
+        assert!(
+            output.status.success(),
+            "{program} {arguments:?}: {output:?}"
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Gives the draft some of everything that a save has to keep.
+    fn decorate(draft: &Path) -> String {
+        output("/usr/bin/chgrp", &["everyone"], draft);
+        let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let file = OpenOptions::new().write(true).open(draft).unwrap();
+        file.set_times(FileTimes::new().set_created(created))
+            .unwrap();
+        output("/bin/chmod", &["640"], draft);
+        output("/bin/chmod", &["+a", "everyone allow read"], draft);
+        output("/usr/bin/chflags", &["hidden"], draft);
+        let tags = "com.apple.metadata:_kMDItemUserTags";
+        output("/usr/bin/xattr", &["-w", tags, "(\"Red\\n6\")"], draft);
+        output("/usr/bin/xattr", &["-w", "org.pliny.test", "one"], draft);
+        let decorations = decorations(draft);
+        for part in ["-rw-r-----", "1000000000", "hidden", "allow read", tags] {
+            assert!(decorations.contains(part), "{decorations}");
+        }
+        decorations
+    }
+
+    fn decorations(draft: &Path) -> String {
+        let stat = output("/usr/bin/stat", &["-f", "%Sp %Su %Sg %B %Sf"], draft);
+        let list = output("/bin/ls", &["-le"], draft);
+        let access = list.lines().skip(1).collect::<String>();
+        stat + &access + &output("/usr/bin/xattr", &["-lx"], draft)
+    }
+
+    #[test]
+    fn a_save_changes_only_the_contents() {
+        let place = place();
+        let before = decorate(&place.draft);
+
+        place.files.replace_draft(&place.draft, OLD, NEW).unwrap();
+
+        assert_eq!(decorations(&place.draft), before);
+        place.check(NEW);
+    }
+
+    #[test]
+    fn a_group_that_cannot_be_kept_gives_nobody_more_access() {
+        for (mode, expected) in [
+            ("640", 0o600),
+            ("604", 0o600),
+            ("664", 0o644),
+            ("777", 0o777),
+        ] {
+            // Files in this folder are in a group that only an administrator can give them.
+            let place = place_in(TempDir::new_in("/private/tmp").unwrap());
+            output("/bin/chmod", &[mode], &place.draft);
+            let before = fs::metadata(&place.draft).unwrap();
+            assert_eq!(before.gid(), 0);
+
+            place.files.replace_draft(&place.draft, OLD, NEW).unwrap();
+
+            place.check(NEW);
+            let after = fs::metadata(&place.draft).unwrap();
+            assert_ne!(after.gid(), before.gid());
+            assert_eq!(after.mode() & 0o777, expected, "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_temporary_file_goes_away() {
+        let place = place();
+        let temporary = TemporaryFile::beside(&place.draft).unwrap();
+        let folder = temporary.folder.clone();
+        fs::write(&temporary.path, NEW).unwrap();
+        drop(temporary);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_save_through_a_link_keeps_the_link() {
+        let place = place();
+        let folder = place.folder.path();
+        symlink("blog/post.md", folder.join("one.md")).unwrap();
+        symlink(folder.join("one.md"), folder.join("two.md")).unwrap();
+
+        let link = folder.join("two.md");
+        place.files.replace_draft(&link, OLD, NEW).unwrap();
+
+        assert_eq!(fs::read_link(&link).unwrap(), folder.join("one.md"));
+        let first = fs::read_link(folder.join("one.md")).unwrap();
+        assert_eq!(first, Path::new("blog/post.md"));
+        place.check(NEW);
+    }
+
+    #[test]
+    fn a_draft_that_cannot_be_written_stays_as_it_is() {
+        for (program, lock, unlock) in [
+            ("/bin/chmod", "444", "644"),
+            ("/usr/bin/chflags", "uchg", "nouchg"),
+        ] {
+            let place = place();
+            output(program, &[lock], &place.draft);
+            let before = fs::metadata(&place.draft).unwrap().modified().unwrap();
+
+            let save = || place.files.replace_draft(&place.draft, OLD, NEW);
+            let result = without_writing(save);
+
+            assert_eq!(result, Err(FileError::ReadOnly), "{program} {lock}");
+            place.check(OLD);
+            let after = fs::metadata(&place.draft).unwrap().modified().unwrap();
+            assert_eq!(after, before);
+            output(program, &[unlock], &place.draft);
+            place.files.replace_draft(&place.draft, OLD, NEW).unwrap();
+            place.check(NEW);
+        }
+    }
+
+    #[test]
+    fn a_read_only_folder_is_told_apart() {
+        let place = place();
+        let folder = place.draft.parent().unwrap();
+        output("/bin/chmod", &["555"], folder);
+
+        let replaced = place.files.replace_draft(&place.draft, OLD, NEW);
+        let created = place.files.create_draft(&folder.join("new.md"), NEW);
+
+        output("/bin/chmod", &["755"], folder);
+        assert_eq!(replaced, Err(FileError::ReadOnly));
+        assert_eq!(created, Err(FileError::ReadOnly));
+        place.check(OLD);
+    }
+
+    #[test]
+    fn errors_say_what_is_wrong() {
+        let place = place();
+        let files = &place.files;
+        let missing = place.folder.path().join("gone/post.md");
+        assert_eq!(files.read_draft(&missing), Err(FileError::Gone));
+        let replaced = files.replace_draft(&missing, OLD, NEW);
+        assert_eq!(replaced, Err(FileError::Gone));
+        assert_eq!(files.create_draft(&missing, NEW), Err(FileError::Gone));
+
+        let changed = without_writing(|| files.replace_draft(&place.draft, NEW, OLD));
+        assert_eq!(changed, Err(FileError::ChangedElsewhere));
+        let exists = files.create_draft(&place.draft, NEW);
+        assert_eq!(exists, Err(FileError::AlreadyExists));
+        output("/bin/chmod", &["200"], &place.draft);
+        let unreadable = files.read_draft(&place.draft);
+        assert_eq!(unreadable, Err(FileError::NoPermission));
+        output("/bin/chmod", &["644"], &place.draft);
+        place.check(OLD);
+    }
+
+    #[test]
+    fn a_change_right_before_the_swap_stays() {
+        let place = place();
+        for (count, can_swap) in (0..3).flat_map(|count| [(count, true), (count, false)]) {
+            CAN_SWAP.set(can_swap);
+            let draft = place.draft.clone();
+            at_checkpoint(count, move || fs::write(draft, "theirs").unwrap());
+
+            let result = place.files.replace_draft(&place.draft, OLD, NEW);
+
+            let case = (count, can_swap);
+            assert_eq!(result, Err(FileError::ChangedElsewhere), "{case:?}");
+            place.check(b"theirs");
+            fs::write(&place.draft, OLD).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_disk_that_cannot_swap_saves_too() {
+        let place = place();
+        let before = decorate(&place.draft);
+        CAN_SWAP.set(false);
+
+        place.files.replace_draft(&place.draft, OLD, NEW).unwrap();
+
+        assert_eq!(decorations(&place.draft), before);
+        place.check(NEW);
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_put_back_is_still_somewhere() {
+        let place = place();
+        let draft = place.draft.clone();
+        let folder = draft.parent().unwrap().to_owned();
+        let lock = |mode, folder: &Path| output("/bin/chmod", &[mode], folder);
+        at_checkpoint(2, {
+            let folder = folder.clone();
+            move || {
+                fs::write(draft, "theirs").unwrap();
+                at_checkpoint(0, move || drop(lock("555", &folder)));
+            }
+        });
+
+        let result = place.files.replace_draft(&place.draft, OLD, NEW);
+
+        lock("755", &folder);
+        let Err(FileError::Other(message)) = result else {
+            panic!("{result:?}");
+        };
+        let folder = message.split_once("now at ").unwrap().1;
+        let folder = Path::new(folder.split_once("/draft (").unwrap().0);
+        let path = folder.join("draft");
+        assert_eq!(fs::read(path).unwrap(), b"theirs");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_draft_created_in_the_meantime_stays() {
+        let place = place();
+        fs::remove_file(&place.draft).unwrap();
+        let draft = place.draft.clone();
+        at_checkpoint(1, move || fs::write(draft, "theirs").unwrap());
+
+        let result = place.files.create_draft(&place.draft, NEW);
+
+        assert_eq!(result, Err(FileError::AlreadyExists));
+        place.check(b"theirs");
+    }
+
+    #[test]
+    fn only_the_writer_can_read_the_app_folder() {
+        let place = place();
+        let app = place.folder.path().join("app");
+        assert_eq!(place.files.app_files("copies/post"), Ok(vec![]));
+
+        let create = |contents| place.files.create_app_file("copies/post/1.md", contents);
+        create(OLD).unwrap();
+
+        assert_eq!(create(NEW), Err(FileError::AlreadyExists));
+        assert_eq!(place.files.read_app_file("copies/post/1.md").unwrap(), OLD);
+        let files = place.files.app_files("copies/post");
+        assert_eq!(files, Ok(vec!["1.md".into()]));
+        let mode = |path: &str| output("/usr/bin/stat", &["-f", "%Lp"], &app.join(path));
+        assert_eq!(mode("copies/post/1.md"), "600\n");
+        assert_eq!(
+            mode("copies/post") + &mode("copies") + &mode(""),
+            "700\n".repeat(3)
+        );
+        for _ in 0..2 {
+            place.files.remove_app_file("copies/post/1.md").unwrap();
+        }
+        assert_eq!(place.files.app_files("copies/post"), Ok(vec![]));
+    }
+
+    /// Does all work that's due by then, and returns the last event.
+    fn work(place: &Place, draft: &mut Draft, document: &Document, now: Instant) -> Option<Event> {
+        let mut event = None;
+        while let Some(work) = draft.next_work(now, document) {
+            event = draft.finish(work.run(&place.files), now, document);
+        }
+        event
+    }
+
+    fn append(document: &mut Document, text: &str) {
+        let whole = document.file_text(0).unwrap() + text;
+        let start = Selection::cursor(Position {
+            section: 0,
+            offset: 0,
+        });
+        document.reload(0, &whole, start).unwrap();
+    }
+
+    #[test]
+    fn a_draft_is_saved_and_recovered_on_a_real_disk() {
+        let place = place();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        let file = OpenOptions::new().write(true).open(&place.draft).unwrap();
+        file.set_times(FileTimes::new().set_modified(old)).unwrap();
+        let open = |id| Draft::open(id, place.draft.clone(), &place.files).unwrap();
+        let start = Instant::now();
+
+        let mut opened = open(1);
+        let mut document = Document::new([&*opened.text]);
+        opened.draft.close();
+        let event = work(&place, &mut opened.draft, &document, start);
+        assert_eq!(event, Some(Event::Closed));
+        let modified = fs::metadata(&place.draft).unwrap().modified().unwrap();
+        assert_eq!(modified, old);
+        place.check(OLD);
+
+        let mut draft = open(2).draft;
+        append(&mut document, "two");
+        draft.changed(start);
+        work(&place, &mut draft, &document, start + SAVE_PAUSE);
+        let saved = document.file_text(0).unwrap();
+        place.check(saved.as_bytes());
+        assert_eq!(place.files.app_files("recovery"), Ok(vec![]));
+
+        append(&mut document, " three");
+        let mut now = start + SAVE_PAUSE;
+        draft.changed(now);
+        now += RECOVERY_INTERVAL;
+        draft.changed(now);
+        work(&place, &mut draft, &document, now);
+        drop(draft);
+        place.check(saved.as_bytes());
+
+        let found = find_recoverable(&place.files);
+        assert_eq!(found.problem, None);
+        assert_eq!(found.drafts.len(), 1);
+        let recovered = &open(3).recovered[0];
+        assert_eq!(*recovered.text, document.file_text(0).unwrap());
+        assert_eq!(recovered.file, FileSince::Unchanged);
+    }
+
+    const DRAFT: &str = "PLINY_TEST_DRAFT";
+    const CHECKPOINT: &str = "PLINY_TEST_CHECKPOINT";
+
+    /// `a_crash_leaves_a_whole_draft_and_nothing_else` runs this in a process of its own.
+    #[test]
+    #[ignore = "it ends the process"]
+    fn save_and_die() {
+        let draft = PathBuf::from(env::var_os(DRAFT).unwrap());
+        let checkpoint = env::var(CHECKPOINT).unwrap().parse().unwrap();
+        at_checkpoint(checkpoint, || {
+            // SAFETY: it only ends this process.
+            unsafe { libc::kill(process::id().cast_signed(), libc::SIGKILL) };
+            // The process can go on for a moment before it ends.
+            loop {
+                thread::park();
+            }
+        });
+        let files = MacFiles::new(draft.with_file_name("app"));
+        if draft.exists() {
+            files.replace_draft(&draft, OLD, NEW).unwrap();
+        } else {
+            files.create_draft(&draft, NEW).unwrap();
+        }
+    }
+
+    /// Returns whether it got to the checkpoint.
+    fn die(place: &Place, checkpoint: usize) -> bool {
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "mac_files::tests::save_and_die", "--ignored"])
+            .env(DRAFT, &place.draft)
+            .env(CHECKPOINT, checkpoint.to_string())
+            .env("TMPDIR", place.folder.path())
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success() || status.signal() == Some(libc::SIGKILL));
+        !status.success()
+    }
+
+    #[test]
+    fn a_crash_leaves_a_whole_draft_and_nothing_else() {
+        let place = place();
+        let before = decorate(&place.draft);
+        let mut contents = Vec::new();
+        while die(&place, contents.len()) {
+            assert_eq!(decorations(&place.draft), before);
+            contents.push(fs::read(&place.draft).unwrap());
+            place.check(contents.last().unwrap());
+            fs::write(&place.draft, OLD).unwrap();
+        }
+        assert_eq!(contents, [OLD, OLD, OLD, NEW]);
+        place.check(NEW);
+
+        for checkpoint in 0..2 {
+            fs::remove_file(&place.draft).unwrap();
+            assert!(die(&place, checkpoint));
+            assert!(!place.draft.exists());
+            fs::write(&place.draft, OLD).unwrap();
+            place.check(OLD);
+        }
+    }
+}

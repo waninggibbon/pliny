@@ -12,5 +12,8 @@ path = "src/pliny_core.rs"
 [dependencies]
 pliny-doc.workspace = true
 
+[dev-dependencies]
+fastrand.workspace = true
+
 [lints]
 workspace = true
