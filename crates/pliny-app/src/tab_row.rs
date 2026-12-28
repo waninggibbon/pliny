@@ -207,11 +207,15 @@ impl DraftWindow {
         let margins = start + tokens.side_padding;
         let taken = margins + tokens.window_handle_width + tokens.view_button_width;
         let space = self.draft_width(window, cx) - taken;
-        let menu =
-            (self.least_tabs_width() > space).then(|| self.tab_menu_control(&looks, window, cx));
+        let menu_width = tokens.tab_gap + tokens.tool_size;
+        let has_menu = self.least_width(self.tabs.len()) > space;
+        let has_only_active = has_menu && self.least_width(2) > space - menu_width;
+        let menu = has_menu.then(|| self.tab_menu_control(&looks, window, cx));
+        let active = self.active_index();
         let tabs = looks
             .iter()
             .enumerate()
+            .filter(|(index, _)| !has_only_active || Some(*index) == active)
             .map(|(index, look)| self.tab(index, look, cx));
         row.child(
             div()
@@ -238,10 +242,14 @@ impl DraftWindow {
         .child(self.view_button(cx))
     }
 
-    /// How wide the tabs are when none of them can get narrower.
-    fn least_tabs_width(&self) -> Pixels {
+    fn active_index(&self) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.draft == self.draft)
+    }
+
+    /// How wide this many tabs are when none of them can get narrower. One of them is active.
+    fn least_width(&self, count: usize) -> Pixels {
         let tokens = &self.tokens;
-        let others = self.tabs.len().saturating_sub(1) as f32;
+        let others = count.saturating_sub(1) as f32;
         tokens.active_tab_least_width + (tokens.tab_least_width + tokens.tab_gap) * others
     }
 
@@ -419,7 +427,7 @@ impl DraftWindow {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let tokens = &self.tokens;
-        let active = self.tabs.iter().position(|tab| tab.draft == self.draft);
+        let active = self.active_index();
         let rows = looks.iter().enumerate().map(|(index, look)| {
             let row = MenuRow {
                 label: look.name.to_string().into(),

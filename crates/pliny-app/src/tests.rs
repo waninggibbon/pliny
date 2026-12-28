@@ -5268,6 +5268,32 @@ fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
     }
 }
 
+#[test]
+fn no_tab_is_cut_off_in_the_smallest_window() {
+    let mac = with_drafts(&THREE);
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    mac.resize(tokens.smallest_window.width, tokens.smallest_window.height);
+    for (keys, active) in [("cmd-1", 0), ("cmd-2", 1), ("cmd-3", 2)] {
+        mac.press(keys);
+        let menu = mac.place_of("all tabs").unwrap();
+        for (index, name) in ["tab 0", "tab 1", "tab 2"].into_iter().enumerate() {
+            let place = mac.place_of(name);
+            assert_eq!(place.is_some(), index == active, "{name}");
+            if let Some(place) = place {
+                let close = tokens.tab_close_size + tokens.tab_close_margin;
+                assert!(place.size.width + close >= tokens.active_tab_least_width);
+                assert!(place.right() + close <= menu.left());
+            }
+        }
+        let handle = mac.place_of("window handle").unwrap();
+        assert!(handle.size.width >= tokens.window_handle_width);
+        assert!(menu.right() <= handle.left());
+        let view = mac.place_of("view").unwrap();
+        assert!(handle.right() <= view.left());
+        assert!(view.right() <= tokens.smallest_window.width - tokens.side_padding);
+    }
+}
+
 const PROSE: &str = "The kitchen is cold in the morning, so the first thing I do is put the jar on the \
     shelf over the radiator. By nine there are bubbles at the edge, and by noon the whole thing has \
     doubled. I used to weigh the flour to the gram and write the numbers in a notebook. Now I go by \
