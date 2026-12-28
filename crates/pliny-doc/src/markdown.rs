@@ -475,7 +475,6 @@ pub(crate) fn read(
 }
 
 impl Surroundings<'_> {
-    /// The definitions outside the part, with their indexes.
     fn outer_definitions(&self) -> impl Iterator<Item = (usize, &Definition)> {
         let definitions = self.definitions.iter().enumerate();
         definitions.filter(|(index, _)| !self.own_definitions.contains(index))

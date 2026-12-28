@@ -240,7 +240,6 @@ impl<'a, T: Placed> IntoIterator for &'a BlockList<T> {
     }
 }
 
-/// Some of the blocks in a list.
 #[derive(Debug)]
 pub struct Blocks<'a, T: Placed> {
     list: &'a BlockList<T>,
