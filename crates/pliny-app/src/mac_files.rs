@@ -1,13 +1,16 @@
 use std::{
     ffi::CString,
-    fs::{self, DirBuilder, FileTimes, OpenOptions},
+    fs::{self, DirBuilder, FileTimes, Metadata, OpenOptions, Permissions},
     io::{self, Write as _},
     os::{
         darwin::fs::FileTimesExt as _,
         fd::AsRawFd as _,
         unix::{
             ffi::OsStrExt as _,
-            fs::{DirBuilderExt as _, OpenOptionsExt as _},
+            fs::{
+                DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+                chown,
+            },
         },
     },
     path::{Path, PathBuf},
@@ -53,10 +56,11 @@ impl FileAccess for MacFiles {
 
         let temporary = TemporaryFile::beside(&draft)?;
         copy_whole(&draft, &temporary.path).map_err(writing)?;
+        let old = fs::metadata(&draft).map_err(reading)?;
+        keep_group(&old, &temporary.path).map_err(writing)?;
         checkpoint();
         // Only a disk that can share contents between two files copies this date too.
-        let created = fs::metadata(&draft).and_then(|it| it.created());
-        let times = FileTimes::new().set_created(created.map_err(reading)?);
+        let times = FileTimes::new().set_created(old.created().map_err(reading)?);
         let mut options = OpenOptions::new();
         options.write(true).truncate(true);
         write(&temporary.path, &options, contents, times).map_err(writing)?;
@@ -223,6 +227,20 @@ fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
         })
 }
 
+/// Gives a copy the group of the old file, because a new file gets the one of its folder. Only an
+/// administrator can give a file to a group they aren't in. Without that, members of either group
+/// could end up with the access that was meant for the other or for everyone else, so both get only
+/// what everybody had.
+fn keep_group(old: &Metadata, copy: &Path) -> io::Result<()> {
+    if fs::metadata(copy)?.gid() == old.gid() || chown(copy, None, Some(old.gid())).is_ok() {
+        return Ok(());
+    }
+    let mode = old.mode();
+    let shared = (mode >> 6) & (mode >> 3) & mode & 0o7;
+    let mode = (mode & 0o700) | (shared << 3) | shared;
+    fs::set_permissions(copy, Permissions::from_mode(mode))
+}
+
 fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     let (from, to) = (c_path(from)?, c_path(to)?);
     // SAFETY: both paths are C strings that outlive the call.
@@ -320,7 +338,10 @@ mod tests {
     }
 
     fn place() -> Place {
-        let folder = TempDir::new().unwrap();
+        place_in(TempDir::new().unwrap())
+    }
+
+    fn place_in(folder: TempDir) -> Place {
         fs::create_dir(folder.path().join("blog")).unwrap();
         let draft = folder.path().join("blog/post.md");
         fs::write(&draft, OLD).unwrap();
@@ -353,6 +374,7 @@ mod tests {
 
     /// Gives the draft some of everything that a save has to keep.
     fn decorate(draft: &Path) -> String {
+        output("/usr/bin/chgrp", &["everyone"], draft);
         let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         let file = OpenOptions::new().write(true).open(draft).unwrap();
         file.set_times(FileTimes::new().set_created(created))
@@ -386,6 +408,39 @@ mod tests {
 
         assert_eq!(decorations(&place.draft), before);
         place.check(NEW);
+    }
+
+    #[test]
+    fn a_group_that_cannot_be_kept_gives_nobody_more_access() {
+        for (mode, expected) in [
+            ("640", 0o600),
+            ("604", 0o600),
+            ("664", 0o644),
+            ("777", 0o777),
+        ] {
+            // Files in this folder are in a group that only an administrator can give them.
+            let place = place_in(TempDir::new_in("/private/tmp").unwrap());
+            output("/bin/chmod", &[mode], &place.draft);
+            let before = fs::metadata(&place.draft).unwrap();
+            assert_eq!(before.gid(), 0);
+
+            place.files.replace_draft(&place.draft, OLD, NEW).unwrap();
+
+            place.check(NEW);
+            let after = fs::metadata(&place.draft).unwrap();
+            assert_ne!(after.gid(), before.gid());
+            assert_eq!(after.mode() & 0o777, expected, "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_temporary_file_goes_away() {
+        let place = place();
+        let temporary = TemporaryFile::beside(&place.draft).unwrap();
+        let folder = temporary.folder.clone();
+        fs::write(&temporary.path, NEW).unwrap();
+        drop(temporary);
+        assert!(!folder.exists());
     }
 
     #[test]
