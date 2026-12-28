@@ -1,8 +1,9 @@
 use std::ops::Range;
 
 use crate::{
-    Document, Position,
+    Document, Outline, Position,
     markdown::{self, Block, BlockKind, NodeKind, RunKind, Shown},
+    outline,
 };
 
 /// Where the words of a document are. It describes the text at the time it was made.
@@ -30,10 +31,25 @@ impl Words {
     /// Takes the text of every section, for finding words on another thread without a copy of the
     /// whole document.
     pub fn of_sections(texts: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        let sections = texts.into_iter().map(|text| words_in(text.as_ref()));
+        let words = |text: &str| words_in(text, &markdown::parse(text));
+        let sections = texts.into_iter().map(|text| words(text.as_ref()));
         Self {
             sections: sections.collect(),
         }
+    }
+
+    /// Reads the text only once for both.
+    pub fn with_outline(texts: impl IntoIterator<Item = impl AsRef<str>>) -> (Self, Outline) {
+        let mut words = Self::default();
+        let mut headings = Vec::new();
+        for (section, text) in texts.into_iter().enumerate() {
+            let text = text.as_ref();
+            let blocks = markdown::parse(text);
+            words.sections.push(words_in(text, &blocks));
+            headings.extend(outline::headings(section, text, &blocks));
+        }
+        let outline = Outline::new(headings, &words);
+        (words, outline)
     }
 
     pub fn count(&self) -> usize {
@@ -63,13 +79,27 @@ impl Words {
         });
         counts.sum()
     }
+
+    /// Where the first word starts that's after one place and before another.
+    pub(crate) fn first_between(&self, start: Position, end: Position) -> Option<Position> {
+        let sections = self.sections.iter().enumerate();
+        let mut starts = sections.flat_map(|(section, words)| {
+            words.iter().map(move |word| Position {
+                section,
+                offset: word.start,
+            })
+        });
+        starts
+            .find(|word| *word >= start)
+            .filter(|word| *word < end)
+    }
 }
 
-fn words_in(text: &str) -> Vec<Range<usize>> {
+fn words_in(text: &str, blocks: &[Block]) -> Vec<Range<usize>> {
     let mut finder = Finder::default();
-    for block in markdown::parse(text) {
+    for block in blocks {
         if !matches!(block.kind, BlockKind::Properties | BlockKind::Source) {
-            finder.read(text, &block);
+            finder.read(text, block);
         }
         finder.end_word();
     }
@@ -170,7 +200,7 @@ mod tests {
 
     #[track_caller]
     fn check(text: &str, expected: &[&str]) {
-        let words = words_in(text);
+        let words = words_in(text, &markdown::parse(text));
         let words: Vec<&str> = words.into_iter().map(|word| &text[word]).collect();
         assert_eq!(words, expected, "{text:?}");
     }

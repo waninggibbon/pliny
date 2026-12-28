@@ -15,6 +15,7 @@ mod document;
 mod formatting;
 mod inline;
 mod markdown;
+mod outline;
 mod pasting;
 mod symbols;
 mod view;
@@ -28,5 +29,6 @@ pub use document::{Change, Document, Edit, EditError, Origin, Position, Selectio
 pub use markdown::{
     Alignment, BlockKind, Container, ContainerKind, Format, Formats, Link, RunKind,
 };
+pub use outline::{Outline, Part};
 pub use view::{Run, ScreenPosition, View, ViewBlock, ViewMode};
 pub use words::Words;
