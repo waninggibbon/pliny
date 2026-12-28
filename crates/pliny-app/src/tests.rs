@@ -164,15 +164,45 @@ impl Mac {
     }
 
     fn start(&self) -> TestAppContext {
+        let app = self.start_seeded(0);
+        app.run_until_parked();
+        app
+    }
+
+    /// Nothing that takes time has started yet. The seed decides the order of what does.
+    fn start_seeded(&self, seed: u64) -> TestAppContext {
         let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
-        let app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
+        let dispatcher = TestDispatcher::new(seed);
+        let app = TestAppContext::build_with_text_system(dispatcher, None, text_system);
         let folders = Folders {
             app: self.folder.path().join("app"),
             documents: self.folder.path().join("blog"),
         };
         app.update(|cx| launch_with(self.files.clone(), folders, cx));
-        app.run_until_parked();
         app
+    }
+
+    /// Stops as soon as the window is there, while the last tabs are still opening.
+    fn launch_seeded(&mut self, seed: u64) {
+        assert!(self.app.is_none(), "Pliny is open");
+        let app = self.start_seeded(seed);
+        while app.windows().is_empty() {
+            assert!(app.executor().tick(), "the window doesn't open");
+        }
+        self.app = Some(app);
+    }
+
+    /// Does this many of the things that wait to be done.
+    fn go_on(&self, steps: usize) {
+        for _ in 0..steps {
+            self.app().executor().tick();
+        }
+    }
+
+    /// Does something in the window, and leaves what follows from it for later.
+    fn act(&self, act: impl FnOnce(&mut DraftWindow, &mut Window, &mut Context<DraftWindow>)) {
+        let window = self.window();
+        self.app().update(|cx| window.update(cx, act)).unwrap();
     }
 
     fn app(&self) -> &TestAppContext {
@@ -3129,6 +3159,119 @@ fn text_typed_into_a_closed_draft_while_others_close_is_kept() {
     assert_eq!(mac.file("a.md").unwrap(), "Aone");
     assert!(mac.has_copy("Btwo"));
     mac.check_is_closed();
+}
+
+#[test]
+fn a_close_goes_on_after_a_file_that_was_saved_is_gone() {
+    let changes: [fn(&Mac); 3] = [
+        |mac| fs::rename(mac.path("a.md"), mac.path("z.md")).unwrap(),
+        |mac| fs::remove_file(mac.path("a.md")).unwrap(),
+        |mac| mac.write("a.md", b"\xff\xfe"),
+    ];
+    for change in changes {
+        let start = || {
+            let mac = with_drafts(&THREE[..1]);
+            mac.press("cmd-n");
+            mac.type_text("Salt");
+            mac.press("cmd-q");
+            mac
+        };
+        for answer in ["Close Without Saving", "Save as Another File…", "Cancel"] {
+            let mut mac = start();
+            change(&mac);
+            mac.become_active();
+            mac.answer("save this draft?", "Don't Save");
+            assert_eq!(mac.tabs(), "[a.md] Untitled", "it's about this one");
+            mac.answer("“a.md”", answer);
+            match answer {
+                "Cancel" => {
+                    assert_eq!((mac.question(), mac.is_closed()), (None, false));
+                    mac.wait(LONG_ENOUGH);
+                    assert!(mac.has_recovery_copy("one") && mac.has_recovery_copy("Salt"));
+                    mac.press("cmd-n");
+                    assert_eq!(mac.tabs(), "a.md Untitled [Untitled 2]");
+                    continue;
+                }
+                "Save as Another File…" => {
+                    mac.choose("d.md");
+                    assert_eq!(mac.file("d.md").unwrap(), "one");
+                }
+                _ => assert!(mac.has_copy("one")),
+            }
+            assert!(mac.has_copy("Salt"));
+            mac.check_is_closed();
+        }
+
+        let mut mac = start();
+        mac.answer("save this draft?", "Save…");
+        change(&mac);
+        mac.become_active();
+        mac.choose("salt.md");
+        assert_eq!(mac.file("salt.md").unwrap(), "Salt");
+        mac.answer("“a.md”", "Close Without Saving");
+        assert!(mac.has_copy("one"));
+        mac.check_is_closed();
+    }
+}
+
+#[test]
+fn a_close_goes_on_while_a_file_opens() {
+    let closes: [fn(&mut DraftWindow, &mut Window, &mut Context<DraftWindow>); 2] =
+        [DraftWindow::close, DraftWindow::close_tab];
+    for (steps, close) in (0..12).flat_map(|steps| closes.map(|close| (steps, close))) {
+        for is_last_tab in [false, true] {
+            let mut mac = Mac::new();
+            mac.write("a.md", "one");
+            if is_last_tab {
+                mac.launch();
+                mac.open("a.md");
+                mac.press("cmd-q");
+                mac.check_is_closed();
+            }
+            mac.launch_seeded(steps as u64);
+            if !is_last_tab {
+                mac.app().run_until_parked();
+                let path = mac.path("a.md");
+                mac.act(|window, view, cx| window.open(path, view, cx));
+            }
+            mac.go_on(steps);
+            mac.act(close);
+            mac.app().run_until_parked();
+            if !mac.is_closed() {
+                assert_eq!(mac.tabs(), "[a.md]", "{steps} {is_last_tab}");
+                mac.press("cmd-w");
+            }
+            mac.check_is_closed();
+            assert_eq!(mac.file("a.md").unwrap(), "one");
+        }
+    }
+}
+
+/// The recovered text belongs to the file that another draft is just being saved as.
+#[test]
+fn a_close_goes_on_while_a_draft_gets_a_file_and_recovered_text() {
+    for steps in 1..12 {
+        let (mut mac, recovered) = crashed(false);
+        fs::remove_file(mac.path("post.md")).unwrap();
+        mac.launch();
+        mac.app().simulate_prompt_answer("Recover");
+        mac.go_on(steps);
+        let path = mac.path("post.md");
+        mac.act(|window, view, cx| {
+            let draft = window.draft.clone();
+            if draft.read(cx).path().is_none() {
+                draft.update(cx, |draft, cx| draft.save_as(path, false, cx));
+            }
+            window.close(view, cx);
+        });
+        mac.app().run_until_parked();
+        if mac.question().is_some() {
+            mac.answer("post.md", "Close Without Saving");
+        }
+        mac.check_is_closed();
+        let is_kept = mac.has_copy(&recovered) || mac.has_recovery_copy(&recovered);
+        assert!(is_kept || mac.file("post.md") == Some(recovered), "{steps}");
+    }
 }
 
 #[test]

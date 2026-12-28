@@ -23,7 +23,7 @@ use pliny_theme::{Colors, Shade};
 use crate::{
     bars::{self, ConflictButtons, WindowTokens},
     mac_files::real_path,
-    open_draft::{DraftEvent, OpenDraft, Pending, log},
+    open_draft::{CloseState, DraftEvent, OpenDraft, Pending, log},
     settings::{OpenSettings, SavingTabs, TabMemory},
     tab_row::TabRow,
     toolbar::{Tools, step},
@@ -68,6 +68,8 @@ pub(crate) struct DraftWindow {
     tab_memory: Entity<TabMemory>,
     remembering: Option<Task<()>>,
 
+    /// While there's one, at least one of its drafts is `CloseState::Asked`. That draft's next event
+    /// goes on with it, and so does the writer's answer to a question.
     closing: Option<Closing>,
     /// Whether a question or a file panel is open.
     is_asking: bool,
@@ -308,13 +310,8 @@ impl DraftWindow {
 
     /// The draft that has a file, or is being saved as that file.
     fn draft_with(&self, path: &Path, cx: &App) -> Option<Entity<OpenDraft>> {
-        let has_it = |draft: &OpenDraft| {
-            let next = match draft.pending() {
-                Some(Pending::SaveAs(path)) => Some(path.as_path()),
-                _ => None,
-            };
-            draft.path() == Some(path) || next == Some(path)
-        };
+        let has_it =
+            |draft: &OpenDraft| draft.path() == Some(path) || draft.next_path() == Some(path);
         let mut drafts = self.tabs.iter().map(|tab| &tab.draft);
         drafts.find(|draft| has_it(draft.read(cx))).cloned()
     }
@@ -412,7 +409,7 @@ impl DraftWindow {
 
     /// The same for something that only the draft that shows has to be ready for.
     fn is_draft_busy(&mut self, cx: &mut Context<Self>) -> bool {
-        self.is_busy(cx) || self.draft.read(cx).pending().is_some()
+        self.is_busy(cx) || self.draft.read(cx).has_pending()
     }
 
     fn point_to_panel(&mut self, cx: &mut Context<Self>) {
@@ -477,8 +474,9 @@ impl DraftWindow {
         }
     }
 
-    /// Asks each draft to close that wasn't asked yet, or that changed after its answer. They all
-    /// stay until the last one is closed, so that Cancel can go back to every one of them.
+    /// Closes once every draft can go at the same moment, and asks the ones that can't yet. That
+    /// includes a draft that changed after its answer, or whose tab was just added. They all stay
+    /// until then, so that Cancel can go back to every one of them.
     fn go_on_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(closing) = self.closing.clone() else {
             return;
@@ -491,10 +489,10 @@ impl DraftWindow {
         for draft in &drafts {
             draft.update(cx, |draft, cx| {
                 draft.finish_composition(cx);
-                if !draft.is_closing() {
+                if draft.close_state() == CloseState::Open {
                     draft.close(cx);
                 }
-                are_closed &= draft.is_closed();
+                are_closed &= draft.close_state() == CloseState::Closed;
             });
         }
         if !are_closed {
@@ -1214,7 +1212,7 @@ impl DraftWindow {
     /// text before it is where it belongs.
     fn next_offer(&mut self, cx: &App) -> Option<Question> {
         let is_opening = |path: &Path| self.openings.iter().any(|it| it.path == path);
-        let is_pending = |tab: &Tab| tab.draft.read(cx).pending().is_some();
+        let is_pending = |tab: &Tab| tab.draft.read(cx).has_pending();
         if self.closing.is_some()
             || self.tabs.iter().any(is_pending)
             || self.openings.iter().any(|it| it.recovered.is_some())

@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex},
@@ -52,8 +53,8 @@ pub(crate) struct OpenDraft {
     /// Ends the run of typing that one undo takes back.
     pause: Option<Task<()>>,
 
-    /// What the draft was asked and hasn't answered yet.
-    pending: Option<Pending>,
+    /// What the draft was asked and hasn't answered yet. It answers in this order.
+    pending: VecDeque<Pending>,
     closing: Option<Closing>,
     /// Goes away with the next edit or move.
     passing_problem: Option<SharedString>,
@@ -72,14 +73,27 @@ pub(crate) enum Pending {
     Recover(Box<Recovered>),
 }
 
-/// How far a draft is with closing. It can still change until it's gone.
+/// The last answer of a draft that's closing. The draft can still change until it's gone, so only
+/// `close_state` says whether the answer still counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Closing {
-    /// It has no answer yet, or the writer has to say what to do about the answer.
+    /// There's none yet, or it was `Refused`.
     Asked,
     Saved,
     /// Only a copy in the app folder has the text.
     WithoutSaving,
+}
+
+/// How far a draft is with closing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseState {
+    /// Nobody asked it to close, or it changed since it said that it could.
+    Open,
+    /// `Closed` or `Refused` follows. After `Refused`, the writer has to choose what's next, with
+    /// `close`, `close_without_saving`, `save_as` or `stay_open`.
+    Asked,
+    /// Nothing is lost if it goes now.
+    Closed,
 }
 
 #[derive(Clone, Debug)]
@@ -88,7 +102,7 @@ pub(crate) enum DraftEvent {
     Edited(EditorEvent),
     /// The draft has this file now.
     SavedAs(PathBuf),
-    /// `is_closed` is true now, until the text changes.
+    /// `close_state` is `Closed` now, until the draft changes.
     Closed,
     /// See `Event::Refused`. A conflict's own bar shows why an answer to it was refused, so that
     /// isn't an event.
@@ -141,7 +155,7 @@ impl OpenDraft {
             working: None,
             next_due: None,
             pause: None,
-            pending: None,
+            pending: VecDeque::new(),
             closing: None,
             passing_problem: None,
             conflict_problem: None,
@@ -170,13 +184,14 @@ impl OpenDraft {
         self.draft.conflict()
     }
 
-    /// Whether this is a new draft in which nobody has done anything.
+    /// Whether this is a new draft in which nobody has done anything, not even close it.
     pub fn is_untouched(&self, cx: &App) -> bool {
         let editor = self.editor.read(cx);
         let document = editor.document();
         self.draft.path().is_none()
             && self.draft.is_saved()
-            && self.pending.is_none()
+            && self.pending.is_empty()
+            && self.closing.is_none()
             && !editor.is_composing()
             && !document.can_undo()
             && !document.can_redo()
@@ -196,8 +211,16 @@ impl OpenDraft {
         &self.formats
     }
 
-    pub fn pending(&self) -> Option<&Pending> {
-        self.pending.as_ref()
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// The file it's being saved as.
+    pub fn next_path(&self) -> Option<&Path> {
+        self.pending.iter().find_map(|pending| match pending {
+            Pending::SaveAs(path) => Some(path.as_path()),
+            _ => None,
+        })
     }
 
     pub fn saved_state(&self) -> &'static str {
@@ -336,13 +359,13 @@ impl OpenDraft {
         match self.draft.finish(finished, now, document) {
             None => {}
             Some(Event::Reload(text)) => {
-                let is_answer = match &self.pending {
+                let is_answer = match self.pending.front() {
                     Some(Pending::KeepTheirs) => true,
                     Some(Pending::Recover(recovered)) => recovered.text == text,
                     _ => false,
                 };
                 if is_answer {
-                    self.pending = None;
+                    self.pending.pop_front();
                 }
                 self.text_changes();
                 let reloaded = self
@@ -354,7 +377,7 @@ impl OpenDraft {
                 self.read_text(cx);
             }
             Some(Event::SavedAs) => {
-                if let Some(Pending::SaveAs(path)) = self.pending.take() {
+                if let Some(Pending::SaveAs(path)) = self.pending.pop_front() {
                     if self.closing.is_some() {
                         self.draft.close();
                     }
@@ -378,7 +401,7 @@ impl OpenDraft {
     fn refused(&mut self, asked: Asked, problem: Problem, cx: &mut Context<Self>) {
         let pending = match asked {
             Asked::SaveAs | Asked::KeepMine | Asked::KeepTheirs | Asked::Recover => {
-                self.pending.take()
+                self.pending.pop_front()
             }
             Asked::Close | Asked::CloseWithoutSaving => None,
         };
@@ -486,20 +509,20 @@ impl OpenDraft {
 
     /// The answer is `SavedAs` or `Refused`.
     pub fn save_as(&mut self, path: PathBuf, can_replace: bool, cx: &mut Context<Self>) {
-        self.pending = Some(Pending::SaveAs(path.clone()));
+        self.pending.push_back(Pending::SaveAs(path.clone()));
         self.draft.save_as(path, can_replace);
         self.go_on(cx);
     }
 
     pub fn keep_mine(&mut self, cx: &mut Context<Self>) {
-        self.pending = Some(Pending::KeepMine);
+        self.pending.push_back(Pending::KeepMine);
         self.conflict_problem = None;
         self.draft.keep_mine();
         self.go_on(cx);
     }
 
     pub fn keep_theirs(&mut self, cx: &mut Context<Self>) {
-        self.pending = Some(Pending::KeepTheirs);
+        self.pending.push_back(Pending::KeepTheirs);
         self.conflict_problem = None;
         self.draft.keep_theirs();
         self.go_on(cx);
@@ -508,7 +531,8 @@ impl OpenDraft {
     /// Goes on with text from before a crash. The answer is `Refused`, or the text is there.
     pub fn recover(&mut self, recovered: Recovered, cx: &mut Context<Self>) {
         self.draft.recover(&recovered);
-        self.pending = Some(Pending::Recover(Box::new(recovered)));
+        self.pending
+            .push_back(Pending::Recover(Box::new(recovered)));
         self.go_on(cx);
     }
 
@@ -517,23 +541,18 @@ impl OpenDraft {
         self.finish_composition(cx);
         self.closing = Some(Closing::Asked);
         // A draft that's being saved as another file closes after that.
-        if !matches!(self.pending, Some(Pending::SaveAs(_))) {
+        if self.next_path().is_none() {
             self.draft.close();
         }
         self.go_on(cx);
     }
 
-    /// Whether `close` was called and this draft can still have an answer to that.
-    pub fn is_closing(&self) -> bool {
-        self.closing.is_some()
-    }
-
-    /// Whether nothing is lost if this draft goes now.
-    pub fn is_closed(&self) -> bool {
+    pub fn close_state(&self) -> CloseState {
         match self.closing {
-            Some(Closing::Saved) => self.draft.is_saved(),
-            Some(Closing::WithoutSaving) => true,
-            Some(Closing::Asked) | None => false,
+            Some(Closing::Asked) => CloseState::Asked,
+            Some(Closing::WithoutSaving) => CloseState::Closed,
+            Some(Closing::Saved) if self.draft.is_saved() => CloseState::Closed,
+            Some(Closing::Saved) | None => CloseState::Open,
         }
     }
 
