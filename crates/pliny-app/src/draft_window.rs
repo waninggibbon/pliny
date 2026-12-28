@@ -7,10 +7,10 @@ use std::{
 
 use futures_util::future::join_all;
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Pixels, PlatformDisplay, PromptButton, PromptLevel,
-    Render, SharedString, Styled as _, Subscription, Task, TaskExt as _, Window, WindowAppearance,
-    div,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels,
+    PlatformDisplay, PromptButton, PromptLevel, Render, SharedString, Styled as _, Subscription,
+    Task, TaskExt as _, WeakEntity, Window, WindowAppearance, div,
 };
 use pliny_core::{
     Asked, Draft, FileAccess, FileError, FileSince, LastTab, LastTabs, Opened, Problem, Recovered,
@@ -120,7 +120,7 @@ struct Opening {
 
 enum Found {
     Opened(Box<Opened>),
-    InTab(PathBuf),
+    InTab(Entity<OpenDraft>),
 }
 
 /// What closes once every draft in it is closed.
@@ -308,12 +308,52 @@ impl DraftWindow {
         untitled(index.map_or(1, |tab| tab.number))
     }
 
-    /// The draft that has a file, or is being saved as that file.
-    fn draft_with(&self, path: &Path, cx: &App) -> Option<Entity<OpenDraft>> {
-        let has_it =
-            |draft: &OpenDraft| draft.path() == Some(path) || draft.next_path() == Some(path);
-        let mut drafts = self.tabs.iter().map(|tab| &tab.draft);
-        drafts.find(|draft| has_it(draft.read(cx))).cloned()
+    /// Every file that a draft has, or is being saved as.
+    fn draft_files(&self, cx: &App) -> Vec<(Entity<OpenDraft>, PathBuf)> {
+        let mut files = Vec::new();
+        for tab in &self.tabs {
+            let draft = tab.draft.read(cx);
+            let paths = draft.path().into_iter().chain(draft.next_path());
+            files.extend(paths.map(|path| (tab.draft.clone(), path.to_path_buf())));
+        }
+        files
+    }
+
+    /// The draft whose path is spelled exactly like this. Another one can still have the file, which
+    /// `draft_with` finds out.
+    fn draft_at(&self, path: &Path, cx: &App) -> Option<Entity<OpenDraft>> {
+        let files = self.draft_files(cx);
+        let found = files.into_iter().find(|(_, file)| file == path);
+        found.map(|(draft, _)| draft)
+    }
+
+    /// The draft that has a file, or is being saved as that file. It asks the disk on another
+    /// thread, and is right until the next `await`.
+    async fn draft_with(
+        this: &WeakEntity<Self>,
+        path: &Path,
+        other_than: Option<&Entity<OpenDraft>>,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<Option<Entity<OpenDraft>>> {
+        let mut drafts = this.read_with(cx, |this, cx| this.draft_files(cx))?;
+        loop {
+            let others = drafts.iter().filter(|(draft, _)| Some(draft) != other_than);
+            let others: Vec<_> = others.cloned().collect();
+            let paths: Vec<_> = others.iter().map(|(_, path)| path.clone()).collect();
+            let files = this.read_with(cx, |this, _| this.files.clone())?;
+            let path = path.to_path_buf();
+            let finding = cx.background_spawn(async move {
+                let mut paths = paths.iter();
+                paths.position(|other| files.is_same_draft(&path, other))
+            });
+            let found = finding.await;
+            let drafts_now = this.read_with(cx, |this, cx| this.draft_files(cx))?;
+            if drafts_now == drafts {
+                let found = found.and_then(|index| others.into_iter().nth(index));
+                return Ok(found.map(|(draft, _)| draft));
+            }
+            drafts = drafts_now;
+        }
     }
 
     pub fn problem(&self, cx: &App) -> Option<SharedString> {
@@ -790,11 +830,15 @@ impl DraftWindow {
                 Ok(Err(error)) => Err(error),
                 Ok(Ok(None)) | Err(_) => Ok(None),
             };
+            let mut other = None;
+            if let Ok(Some((path, _))) = &chosen {
+                other = Self::draft_with(&this, path, Some(&draft), cx).await?;
+            }
             this.update_in(cx, |this, window, cx| {
                 this.panel_closed(cx);
                 match chosen {
                     Ok(Some((path, can_replace))) => {
-                        this.save_as(draft, path, can_replace, window, cx);
+                        this.save_as(draft, path, can_replace, other.is_some(), window, cx);
                         this.ask_next(window, cx);
                         return;
                     }
@@ -811,7 +855,8 @@ impl DraftWindow {
         .detach_and_log_err(cx);
     }
 
-    fn save_as(
+    /// Saves a draft as the file of an answer, unless another one has that by now.
+    fn save_as_answered(
         &mut self,
         draft: Entity<OpenDraft>,
         path: PathBuf,
@@ -819,7 +864,28 @@ impl DraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.draft_with(&path, cx).is_some_and(|it| it != draft) {
+        self.is_asking = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let other = Self::draft_with(&this, &path, Some(&draft), cx).await?;
+            this.update_in(cx, |this, window, cx| {
+                this.is_asking = false;
+                this.save_as(draft, path, can_replace, other.is_some(), window, cx);
+                this.ask_next(window, cx);
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn save_as(
+        &mut self,
+        draft: Entity<OpenDraft>,
+        path: PathBuf,
+        can_replace: bool,
+        is_in_other_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_in_other_tab {
             let question = Question {
                 draft: Some(draft),
                 message: format!("“{}” is open in another tab", file_name(&path)),
@@ -889,7 +955,8 @@ impl DraftWindow {
         }
     }
 
-    /// Reads a file on another thread. A slow disk doesn't hold up any other file.
+    /// Reads a file on another thread. A slow disk holds up other files only while a draft from it is
+    /// open, because that could be the same file.
     fn start_opening(
         &mut self,
         path: PathBuf,
@@ -900,26 +967,15 @@ impl DraftWindow {
     ) {
         let id = self.next_id();
         let files = self.files.clone();
-        let open_paths: Vec<PathBuf> = self
-            .tabs
-            .iter()
-            .filter_map(|tab| tab.draft.read(cx).path().map(Into::into))
-            .collect();
-        let reading = cx.background_spawn({
-            let path = path.clone();
-            async move {
-                let path = real_path(&path)?;
-                if open_paths.contains(&path) {
-                    return Ok(Found::InTab(path));
-                }
-                let opened = Draft::open(id, path, &*files)?;
-                Ok(Found::Opened(Box::new(opened)))
-            }
-        });
         let shows = last.is_none();
-        let reading = cx.spawn_in(window, async move |this, cx| {
-            let found = reading.await;
-            log(this.update_in(cx, |this, window, cx| this.opened(id, found, window, cx)));
+        let reading = cx.spawn_in(window, {
+            let path = path.clone();
+            async move |this, cx| {
+                let found = Self::find_draft(&this, id, path, files, cx).await;
+                log(found.and_then(|found| {
+                    this.update_in(cx, |this, window, cx| this.opened(id, found, window, cx))
+                }));
+            }
         });
         self.openings.push(Opening {
             id,
@@ -929,6 +985,29 @@ impl DraftWindow {
             shows,
             _reading: reading,
         });
+    }
+
+    /// The tab that has a file, or else the file itself. It's right until the next `await`.
+    async fn find_draft(
+        this: &WeakEntity<Self>,
+        id: u64,
+        path: PathBuf,
+        files: Arc<dyn FileAccess>,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Result<Result<Found, FileError>> {
+        if let Some(draft) = Self::draft_with(this, &path, None, cx).await? {
+            return Ok(Ok(Found::InTab(draft)));
+        }
+        let opening = cx.background_spawn({
+            let path = path.clone();
+            async move { Draft::open(id, real_path(&path)?, &*files) }
+        });
+        let opened = opening.await;
+        // Another tab can have got the file while this one was read.
+        Ok(match Self::draft_with(this, &path, None, cx).await? {
+            Some(draft) => Ok(Found::InTab(draft)),
+            None => opened.map(|opened| Found::Opened(Box::new(opened))),
+        })
     }
 
     fn opened(
@@ -942,20 +1021,13 @@ impl DraftWindow {
             return;
         };
         let opening = self.openings.remove(index);
-        let path = match &found {
-            Ok(Found::Opened(opened)) => opened.draft.path(),
-            Ok(Found::InTab(path)) => Some(path.as_path()),
-            Err(_) => Some(opening.path.as_path()),
-        };
-        // Another tab can have got the file while this one was read.
-        let in_tab = path.and_then(|path| self.draft_with(path, cx));
-        let is_added = in_tab.is_none() && opening.last.is_none();
-        let (draft, recovered) = match (in_tab, found, opening.recovered) {
-            (Some(draft), _, recovered) => {
+        let is_added = !matches!(found, Ok(Found::InTab(_))) && opening.last.is_none();
+        let (draft, recovered) = match (found, opening.recovered) {
+            (Ok(Found::InTab(draft)), recovered) => {
                 draft.update(cx, OpenDraft::check_file);
                 (draft, recovered)
             }
-            (None, Ok(Found::Opened(opened)), recovered) => {
+            (Ok(Found::Opened(opened)), recovered) => {
                 let Opened {
                     draft,
                     text,
@@ -964,20 +1036,12 @@ impl DraftWindow {
                 self.add_offers(offers, cx);
                 (self.add(draft, &text, opening.last, window, cx), recovered)
             }
-            // The tab is closed by now.
-            (None, Ok(Found::InTab(path)), recovered) => {
-                self.start_opening(path, opening.last, recovered, window, cx);
-                if let Some(again) = self.openings.last_mut() {
-                    again.shows |= opening.shows;
-                }
-                return;
-            }
-            (None, Err(_), Some(recovered)) => {
+            (Err(_), Some(recovered)) => {
                 let now = cx.background_executor().now();
                 let draft = Draft::from_recovered(id, &recovered, now);
                 (self.add(draft, &recovered.text, None, window, cx), None)
             }
-            (None, Err(error), None) => {
+            (Err(error), None) => {
                 self.cannot_open(&opening.path, &error, opening.last.is_some());
                 cx.notify();
                 self.show_last(window, cx);
@@ -1179,7 +1243,7 @@ impl DraftWindow {
         match answer {
             Answer::ChooseFile => self.choose_file(draft, window, cx),
             Answer::SaveAs { path, can_replace } => {
-                self.save_as(draft, path, can_replace, window, cx);
+                self.save_as_answered(draft, path, can_replace, window, cx);
             }
             Answer::Close => draft.update(cx, OpenDraft::close),
             Answer::CloseWithoutSaving => draft.update(cx, OpenDraft::close_without_saving),
@@ -1224,14 +1288,14 @@ impl DraftWindow {
         let recovered = self.offers.remove(index)?;
         self.offered.insert(recovered.id());
         let path = recovered.path.as_deref();
-        let draft = path.and_then(|path| self.draft_with(path, cx));
+        let draft = path.and_then(|path| self.draft_at(path, cx));
         Some(recovery_question(recovered, draft, self.offers.len()))
     }
 
     fn recover(&mut self, recovered: Recovered, window: &mut Window, cx: &mut Context<Self>) {
         let path = recovered.path.clone();
         if let Some(path) = path {
-            if let Some(draft) = self.draft_with(&path, cx) {
+            if let Some(draft) = self.draft_at(&path, cx) {
                 self.show(&draft, window, cx);
                 draft.update(cx, |draft, cx| draft.recover(recovered, cx));
             } else {

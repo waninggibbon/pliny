@@ -96,6 +96,21 @@ impl FileAccess for MacFiles {
         create(draft, contents, options.write(true).create_new(true))
     }
 
+    fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
+        if one == other {
+            return true;
+        }
+        let (Ok(one), Ok(other)) = (real_path(one), real_path(other)) else {
+            return false;
+        };
+        let is_there = |path: &Path| fs::symlink_metadata(path).is_ok();
+        one == other
+            || one.parent() == other.parent()
+                && !is_there(&one)
+                && !is_there(&other)
+                && is_same_name(&one, &other)
+    }
+
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
         let entries = match fs::read_dir(self.app_folder.join(folder)) {
             Ok(entries) => entries,
@@ -136,8 +151,8 @@ impl FileAccess for MacFiles {
     }
 }
 
-/// The path without links in it, so that one file always has the same one. The file itself doesn't
-/// have to be there.
+/// The path without links in it, spelled as on the disk. The file itself doesn't have to be there,
+/// and then its name stays as it is.
 pub(crate) fn real_path(path: &Path) -> Result<PathBuf, FileError> {
     match fs::canonicalize(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -147,6 +162,18 @@ pub(crate) fn real_path(path: &Path) -> Result<PathBuf, FileError> {
         }
         path => path.map_err(reading),
     }
+}
+
+/// Whether a disk takes the names of two files for the same one, which depends on how it was
+/// formatted. The files aren't there, so this asks with an empty one in a temporary folder.
+fn is_same_name(one: &Path, other: &Path) -> bool {
+    let (Some(one_name), Some(other_name)) = (one.file_name(), other.file_name()) else {
+        return false;
+    };
+    TemporaryFile::beside(one).is_ok_and(|temporary| {
+        fs::write(temporary.folder.join(one_name), "").is_ok()
+            && fs::symlink_metadata(temporary.folder.join(other_name)).is_ok()
+    })
 }
 
 /// Creates a file that has all of its contents from the first moment on.
@@ -604,6 +631,45 @@ mod tests {
 
         assert_eq!(result, Err(FileError::AlreadyExists));
         place.check(b"theirs");
+    }
+
+    #[test]
+    fn a_draft_is_the_same_under_every_name_of_its_file() {
+        let place = place();
+        let blog = place.draft.parent().unwrap();
+        fs::create_dir(blog.join("drafts")).unwrap();
+        for name in ["one.md", "caf\u{e9}.md", "drafts/one.md", "other.md"] {
+            fs::write(blog.join(name), OLD).unwrap();
+        }
+        symlink("one.md", blog.join("link.md")).unwrap();
+        fs::hard_link(blog.join("one.md"), blog.join("hard.md")).unwrap();
+        let is_same = |one: &str, other: &str| {
+            let (one, other) = (blog.join(one), blog.join(other));
+            let is_same = place.files.is_same_draft(&one, &other);
+            assert_eq!(place.files.is_same_draft(&other, &one), is_same);
+            is_same
+        };
+        let is_insensitive = fs::metadata(blog.join("ONE.md")).is_ok();
+        let check = || {
+            assert!(is_same("one.md", "drafts/../one.md"));
+            assert_eq!(is_same("one.md", "One.md"), is_insensitive);
+            assert!(is_same("caf\u{e9}.md", "cafe\u{301}.md"));
+            assert!(!is_same("one.md", "drafts/one.md"));
+            assert!(!is_same("one.md", "other.md"));
+        };
+        check();
+        assert!(is_same("one.md", "link.md"));
+        assert!(!is_same("one.md", "hard.md"));
+        fs::rename(blog.join("one.md"), blog.join("One.md")).unwrap();
+        assert_eq!(is_same("one.md", "One.md"), is_insensitive);
+
+        for name in ["One.md", "caf\u{e9}.md", "drafts/one.md"] {
+            fs::remove_file(blog.join(name)).unwrap();
+        }
+        check();
+        assert!(is_same("gone/one.md", "gone/one.md"));
+        assert!(!is_same("gone/one.md", "gone/other.md"));
+        assert!(!is_same("gone/one.md", "one.md"));
     }
 
     #[test]

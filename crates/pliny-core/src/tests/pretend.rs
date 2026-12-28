@@ -228,6 +228,10 @@ impl FileAccess for Files {
         self.operation(true, WRITE_TIME, create, |_| {})
     }
 
+    fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
+        one == other
+    }
+
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
         let list = |disk: &mut Disk| {
             let names = disk.app.keys().filter_map(|path| {

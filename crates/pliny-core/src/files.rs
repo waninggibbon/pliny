@@ -28,6 +28,13 @@ pub trait FileAccess: Send + Sync {
     /// or nothing.
     fn create_draft(&self, draft: &Path, contents: &[u8]) -> Result<(), FileError>;
 
+    /// Whether two paths lead to the same draft, also through a link or in another spelling that the
+    /// disk takes for the same name. Neither has to be there, and then this says whether they would.
+    /// If it can't tell, because a folder is gone or can't be read, only the same path is the same.
+    ///
+    /// Two hard links are two drafts, because `replace_draft` changes only the one it gets.
+    fn is_same_draft(&self, one: &Path, other: &Path) -> bool;
+
     /// The names of the files in one folder of the app folder. There are none if it doesn't exist.
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError>;
 

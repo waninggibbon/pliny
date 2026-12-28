@@ -96,6 +96,10 @@ impl FileAccess for Files {
         self.files.create_draft(draft, contents)
     }
 
+    fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
+        self.files.is_same_draft(one, other)
+    }
+
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
         self.files.app_files(folder)
     }
@@ -3340,6 +3344,68 @@ fn a_file_is_open_in_only_one_tab() {
         .unwrap();
     mac.app().run_until_parked();
     assert_eq!(mac.tabs(), "b.md [a.md]", "at the same time");
+}
+
+/// Names that a Mac's disk takes for the same one.
+const SPELLINGS: [(&str, &str); 2] = [("post.md", "Post.md"), ("caf\u{e9}.md", "cafe\u{301}.md")];
+
+#[test]
+fn a_file_with_another_spelling_is_open_in_only_one_tab() {
+    for (before, after) in SPELLINGS {
+        let mac = with_drafts(&[(before, "one"), ("b.md", "two")]);
+        fs::rename(mac.path(before), mac.path(after)).unwrap();
+        mac.open(after);
+        assert_eq!(mac.tabs(), format!("[{before}] b.md"));
+        mac.type_text("Good ");
+        mac.press("cmd-2 cmd-shift-s");
+        mac.choose(after);
+        mac.answer("is open in another tab", "Cancel");
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file(after).unwrap(), "Good one");
+        assert_eq!(mac.file("b.md").unwrap(), "two");
+        let names = fs::read_dir(mac.path("")).unwrap();
+        let mut names = names.map(|entry| entry.unwrap().file_name());
+        assert!(names.any(|name| name == after), "a save keeps the new name");
+    }
+}
+
+#[test]
+fn a_draft_is_not_saved_as_a_gone_file_of_another_tab() {
+    for (before, after) in SPELLINGS {
+        let mac = with_drafts(&[(before, "one"), ("b.md", "two")]);
+        fs::remove_file(mac.path(before)).unwrap();
+        mac.become_active();
+        for name in [before, after] {
+            mac.press("cmd-shift-s");
+            mac.choose(name);
+            mac.answer("is open in another tab", "Cancel");
+            assert_eq!((mac.file(name), mac.is_closed()), (None, false));
+        }
+        mac.press("cmd-shift-s");
+        mac.choose("other.md");
+        assert_eq!(mac.file("other.md").unwrap(), "two");
+
+        mac.press("cmd-1 cmd-shift-s");
+        mac.choose(after);
+        assert_eq!(mac.question(), None, "it's this tab's own file");
+        assert_eq!(mac.file(after).unwrap(), "one");
+    }
+}
+
+#[test]
+fn two_hard_links_are_two_drafts() {
+    let mac = with_drafts(&THREE[..1]);
+    fs::hard_link(mac.path("a.md"), mac.path("link.md")).unwrap();
+    mac.open("link.md");
+    assert_eq!(mac.tabs(), "a.md [link.md]");
+    mac.type_text("Link ");
+    mac.press("cmd-1");
+    mac.type_text("Good ");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("a.md").unwrap(), "Good one");
+    assert_eq!(mac.file("link.md").unwrap(), "Link one");
+    mac.become_active();
+    assert_eq!((mac.text().as_str(), mac.state()), ("Good one", "Saved"));
 }
 
 #[test]
