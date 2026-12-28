@@ -1,6 +1,6 @@
 # Pliny build plan
 
-Status: written 2026-12-23 from agreed decisions, updated 2026-12-24 to make the editor its own release and to focus v1 on the Mac and iPhone, and 2026-12-26 to build everyday writing before fixing rare cases. The design is in [architecture.md](architecture.md).
+Status: written 2026-12-23 from agreed decisions, updated 2026-12-24 to make the editor its own release and to focus v1 on the Mac and iPhone, 2026-12-26 to build everyday writing before fixing rare cases, and 2026-12-28 to say which parts of the window came early. The design is in [architecture.md](architecture.md).
 
 | Version | What it is |
 | --- | --- |
@@ -117,6 +117,8 @@ Then the window, in our own layout:
 
 The maintainer starts writing in it at step 7. What gets in the way there comes before steps 8 to 10.
 
+Steps 8 and 9 are built. The maintainer asked for the rest of the window at the same time, so parts of milestones 2, 3 and 5 are built too. Each of those says which.
+
 **Done when** the maintainer has written a real post in it from an empty file to the finished draft, and killing the app mid-sentence loses at most two seconds.
 
 **Then we design the writing record,** which lets a writer show how a piece was written. The design settles what it records, where that's kept, and what it can honestly claim. It can't fully prove who wrote something, because a person can retype text from anywhere. It holds every sentence the writer deleted, so it stays private unless they share it.
@@ -132,6 +134,8 @@ The maintainer starts writing in it at step 7. What gets in the way there comes 
 - pasting from Word, Google Docs and web pages
 - find and replace
 
+The selection bar is built, with bold and italic. The rest is left.
+
 **Done when** every markdown file in the maintainer's blog opens, displays sensibly and saves back unchanged.
 
 ### Milestone 3: a place to work
@@ -141,6 +145,8 @@ The maintainer starts writing in it at step 7. What gets in the way there comes 
 - your own comments in the margin, and the detached list
 - word count
 - settings for font, size, line spacing, column width and default view mode
+
+The sidebar, word count and settings are built. Drag to reorder, quick open, back and forward, the second pane and comments are left.
 
 **Done when** the maintainer moves their daily writing into Pliny. From here on, problems found while writing come before new features.
 
@@ -168,6 +174,8 @@ There's no Pliny sync. The cloud folder carries drafts between devices. If both 
 - speed on 150,000 words. One file that long takes about 20 ms a letter in `pliny-doc` alone, over the 16 ms limit. Draw only the rows on screen, so that long paragraphs are fast too
 - focus mode
 - word targets
+
+Focus mode is built. The rest is left.
 
 These are Mac features. The iPhone opens sections one at a time.
 
