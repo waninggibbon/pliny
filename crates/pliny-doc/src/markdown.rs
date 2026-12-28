@@ -223,7 +223,15 @@ pub(crate) fn block_at(blocks: &[Block], offset: usize) -> usize {
 
 const IMAGE: &str = "\u{fffc}";
 
+#[cfg(test)]
+thread_local! {
+    /// How many bytes each call of the parser got on this thread.
+    pub(crate) static PARSED: std::cell::RefCell<Vec<usize>> = std::cell::RefCell::default();
+}
+
 pub(crate) fn parse(text: &str) -> Vec<Block> {
+    #[cfg(test)]
+    PARSED.with_borrow_mut(|parsed| parsed.push(text.len()));
     let mut builder = Builder {
         text,
         base: 0,
@@ -274,6 +282,8 @@ pub(crate) fn is_address(text: &str) -> bool {
 
 /// Whether some markdown has a definition for the links with a label.
 pub(crate) fn defines(text: &str, label: &str) -> bool {
+    #[cfg(test)]
+    PARSED.with_borrow_mut(|parsed| parsed.push(text.len()));
     let base = frontmatter(text).map_or(0, |frontmatter| frontmatter.end);
     let parser = Parser::new_ext(text.get(base..).unwrap_or(""), options());
     parser.reference_definitions().get(label).is_some()

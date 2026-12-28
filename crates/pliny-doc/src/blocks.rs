@@ -930,7 +930,7 @@ impl Section {
         if edits.is_empty() {
             return BTreeSet::new();
         }
-        let left = self.with_edits(&edits).text;
+        let left = self.text_with(&edits);
         let links = plan.draft.links.iter().enumerate();
         let lost = links.filter(|(_, link)| {
             let reference = link.reference.as_ref();

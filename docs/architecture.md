@@ -271,7 +271,7 @@ An indented empty line below a list item is part of that item, so text typed the
 
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
-**Libraries.** `pulldown-cmark` for parsing and `ropey` 1.6 for storing text, both behind our own types. At first we parse a whole section after each change. If a 150,000-word project misses the speed limit, we parse only the blocks around the edit, and tests compare that with a full parse.
+**Libraries.** `pulldown-cmark` for parsing and `ropey` 1.6 for storing text, both behind our own types. We parse a whole section after each change, once. The command that makes the change, the view, the toolbar and the word count all read the same result, and so does work on another thread.
 
 **No CRDT.** Pliny never merges prose, and changes made in other apps arrive as whole files, which a CRDT doesn't help with. We'd reconsider only if live collaboration entered the scope.
 

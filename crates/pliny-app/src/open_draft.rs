@@ -39,7 +39,7 @@ pub(crate) struct OpenDraft {
     /// The draft's sections, which can be from right before the last change.
     outline: Arc<Outline>,
     /// The text that the outline is from.
-    outline_texts: Vec<String>,
+    outlined: Document,
     /// The section with the cursor. It's an index into the parts of the outline.
     part: Option<usize>,
     /// The section that the writer chose while `words` wasn't known, and the space above the draft.
@@ -151,7 +151,7 @@ impl OpenDraft {
             _editor_events: editor_events,
             words: None,
             outline: Arc::default(),
-            outline_texts: Vec::new(),
+            outlined: Document::new([]),
             part: None,
             next_part: None,
             counting: None,
@@ -319,20 +319,20 @@ impl OpenDraft {
     /// the window. This has to follow every change to the text.
     fn read_text(&mut self, cx: &mut Context<Self>) {
         self.words = None;
-        let texts = texts(self.editor.read(cx).document());
+        let document = self.editor.read(cx).document().without_history();
         let counting = cx.background_spawn(async move {
-            let (words, outline) = Words::with_outline(&texts);
-            (texts, words, outline)
+            let (words, outline) = Words::with_outline(&document);
+            (document, words, outline)
         });
         self.counting = Some(cx.spawn(async move |this, cx| {
-            let (texts, words, outline) = counting.await;
+            let (document, words, outline) = counting.await;
             log(this.update(cx, |this, cx| {
                 this.words = Some(words);
                 let next_part = this.next_part.take().and_then(|(part, page_margin)| {
-                    let part = outline.find_again(&part, &this.outline_texts, &texts)?;
+                    let part = outline.find_again(&part, &this.outlined, &document)?;
                     Some((part.clone(), page_margin))
                 });
-                this.outline_texts = texts;
+                this.outlined = document;
                 if *this.outline != outline {
                     this.outline = Arc::new(outline);
                     cx.notify();
@@ -380,12 +380,8 @@ impl OpenDraft {
     fn read_formats(&mut self, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
         let viewpoint: Viewpoint = editor.viewpoint().clone();
-        let texts = texts(editor.document());
-        let reading = cx.background_spawn(async move {
-            // A copy of the draft itself would take its whole undo history along.
-            let document = Document::new(texts.iter().map(String::as_str));
-            viewpoint.format_state(&document)
-        });
+        let document = editor.document().without_history();
+        let reading = cx.background_spawn(async move { viewpoint.format_state(&document) });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let state = reading.await;
             log(this.update(cx, |this, cx| match state {
@@ -691,12 +687,6 @@ impl OpenDraft {
             }
         })
     }
-}
-
-fn texts(document: &Document) -> Vec<String> {
-    (0..document.section_count())
-        .filter_map(|section| document.section_text(section))
-        .collect()
 }
 
 /// Goes on until the draft says whether it could close.

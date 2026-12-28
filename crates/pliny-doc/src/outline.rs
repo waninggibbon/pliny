@@ -1,5 +1,5 @@
 use crate::{
-    Position, Words,
+    Document, Position, Words,
     document::{common_end, common_start},
     markdown::{Block, BlockKind, RunKind, Shown},
 };
@@ -133,11 +133,11 @@ impl Outline {
     }
 
     /// Finds the part that a part of an earlier outline is now, or the one that has its place if
-    /// it's gone. `before` has the texts of all sections of the document at that time, and `now` the
-    /// ones of this outline.
-    pub fn find_again(&self, part: &Part, before: &[String], now: &[String]) -> Option<&Part> {
+    /// it's gone. `before` is the document at that time, and `now` the one of this outline.
+    pub fn find_again(&self, part: &Part, before: &Document, now: &Document) -> Option<&Part> {
         let Position { section, offset } = part.start;
-        let (before, now) = (before.get(section)?, now.get(section)?);
+        let (before, now) = (before.parsed(section)?, now.parsed(section)?);
+        let (before, now) = (before.text.as_str(), now.text.as_str());
         let end = common_end(before, now, 0);
         let is_after_change = offset >= before.len().saturating_sub(end);
         let is_before_change = offset <= common_start(before, now);
@@ -166,15 +166,15 @@ impl Outline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Document;
 
     #[track_caller]
     fn check_again(before: &str, title: &str, now: &str, expected: &str) {
-        let (_, earlier) = Words::with_outline([before]);
+        let (before, after) = (Document::new([before]), Document::new([now]));
+        let (_, earlier) = Words::with_outline(&before);
         let has_title = |part: &&Part| part.title.as_deref() == Some(title);
         let part = earlier.parts().iter().find(has_title).unwrap();
-        let (_, outline) = Words::with_outline([now]);
-        let found = outline.find_again(part, &[before.into()], &[now.into()]);
+        let (_, outline) = Words::with_outline(&after);
+        let found = outline.find_again(part, &before, &after);
         let found = found.map_or("", |found| &now[found.start.offset..]);
         assert_eq!(found, expected);
     }
@@ -221,7 +221,7 @@ mod tests {
     /// Each part with its depth as spaces, its words, and the text that the cursor goes in front of.
     #[track_caller]
     fn check(text: &str, expected: &[&str]) {
-        let (words, outline) = Words::with_outline([text]);
+        let (words, outline) = Words::with_outline(&Document::new([text]));
         let parts = outline.parts().iter().map(|part| {
             let title = part.title.as_deref().unwrap_or("(start)");
             let after = &text[part.cursor.offset..];
@@ -323,8 +323,7 @@ mod tests {
     fn a_position_is_in_the_part_that_starts_before_it() {
         let text = "a\n\n# B\n\nc\n\n# D";
         let document = Document::new([text]);
-        let texts = (0..document.section_count()).filter_map(|it| document.section_text(it));
-        let (_, outline) = Words::with_outline(texts);
+        let (_, outline) = Words::with_outline(&document);
         let at = |offset| outline.part_at(Position { section: 0, offset });
         assert_eq!(
             [at(0), at(2), at(3), at(9), at(11), at(99)],

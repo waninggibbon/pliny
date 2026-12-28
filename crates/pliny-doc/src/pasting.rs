@@ -241,7 +241,7 @@ impl Blocks {
         // Without a closing fence, the code would take in what's below.
         if fence.is_some_and(|fence| fence.close.is_none()) {
             let closed = section.with_fences(last..last + 1, true);
-            let closed = closed.map(|(closed, _)| closed.text);
+            let closed = closed.map(|(closed, _)| closed.text.clone());
             section = closed.map_or(section, Section::new);
         }
         let own = |block: Option<&Block>| {
@@ -414,11 +414,11 @@ fn trimmed(text: &str) -> String {
 fn as_paragraph(text: &str) -> Option<String> {
     let own = Section::new(trimmed(text));
     if is_only_symbols(&own) {
-        return Some(own.text);
+        return Some(own.text.clone());
     }
     let is_text = |own: &Block| own.kind == BlockKind::Paragraph && own.containers.is_empty();
     let is_one = own.blocks.len() == 1 && own.blocks.iter().all(is_text);
-    is_one.then_some(own.text)
+    is_one.then(|| own.text.clone())
 }
 
 /// A letter if some text is raw HTML that would start a block of its own without text before it.

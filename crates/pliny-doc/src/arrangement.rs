@@ -1457,7 +1457,7 @@ impl Section {
         };
         let is_above = gone.end <= deletion.cursor;
         let cursor = deletion.cursor - if is_above { gone.len() } else { 0 };
-        let text = after.with_edits(&vec![(gone, String::new())]).text;
+        let text = after.text_with(&vec![(gone, String::new())]);
         Replacement {
             edits: vec![smallest_edit(0, &self.text, &text)],
             cursor,
@@ -1523,7 +1523,7 @@ impl Section {
         let (edits, cursor) = if inline.atoms.get(line_break).is_some_and(Atom::is_break) {
             let without_symbol = after.with_empty_line(index, &inline, line_break)?;
             let (edits, cursor) = start(&without_symbol, 0)?;
-            let text = without_symbol.with_edits(&edits).text;
+            let text = without_symbol.text_with(&edits);
             (vec![smallest_edit(0, &after.text, &text)], cursor)
         } else {
             start(&after, length + 1)?

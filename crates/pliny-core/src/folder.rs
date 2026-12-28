@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pliny_doc::Words;
+use pliny_doc::{Document, Words};
 
 use crate::{EntryKind, FileAccess, FileError, FileVersion};
 
@@ -143,8 +143,7 @@ fn is_markdown(path: &Path) -> bool {
 pub fn count_words(files: &dyn FileAccess, draft: &Path) -> Result<usize, FileError> {
     let contents = files.read_draft(draft)?;
     let text = str::from_utf8(&contents).map_err(|_| FileError::NotText)?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    Ok(Words::of_sections([text]).count())
+    Ok(Words::new(&Document::new([text])).count())
 }
 
 #[cfg(test)]

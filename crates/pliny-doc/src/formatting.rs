@@ -1,8 +1,9 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
-    ops::Range,
+    ops::{Deref, Range},
     rc::Rc,
+    sync::Arc,
 };
 
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -16,6 +17,7 @@ use crate::{
     document::EmptyLine,
     inline::{self, Atom, AtomKind, Inline, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, NodeKind, RunKind, Shown, Span},
+    parsed::Parsed,
     pasting::Pasted,
     symbols::{self, Loss},
 };
@@ -69,10 +71,9 @@ pub(crate) struct Replacement {
     pub formats: Option<Formats>,
 }
 
-/// One section's text, parsed.
+/// One section as a command reads it.
 pub(crate) struct Section {
-    pub text: String,
-    pub blocks: Vec<Block>,
+    parsed: Arc<Parsed>,
     /// Whether the selection goes on in another section.
     pub is_selected_beyond: bool,
     /// The empty line that the cursor is on.
@@ -147,12 +148,22 @@ pub(crate) struct WrittenBlocks {
     pub atoms: Vec<Range<usize>>,
 }
 
+impl Deref for Section {
+    type Target = Parsed;
+
+    fn deref(&self) -> &Parsed {
+        &self.parsed
+    }
+}
+
 impl Section {
     pub fn new(text: String) -> Self {
-        let blocks = markdown::parse(&text);
+        Self::of(Parsed::new(text))
+    }
+
+    pub fn of(parsed: Arc<Parsed>) -> Self {
         Self {
-            text,
-            blocks,
+            parsed,
             is_selected_beyond: false,
             line: EmptyLine::Blank,
             tried: RefCell::default(),
@@ -558,7 +569,7 @@ impl Section {
                 let mut ways = ways.iter();
                 ways.find_map(|way| self.type_in_source(place, typed, way, Some(formats)))
             });
-            let text = |typed: &Replacement| self.with_edits(&typed.edits).text;
+            let text = |typed: &Replacement| self.text_with(&typed.edits);
             let formatted = formatted.filter(|formatted| text(formatted) != text(&as_typed));
             return formatted.unwrap_or(as_typed);
         }
@@ -1012,7 +1023,7 @@ impl Section {
                     *section = section.with_edits(&deletion.edits);
                 }
             };
-            section = Self::new(self.text.clone());
+            section = Self::of(Arc::clone(&self.parsed));
             delete(&mut section, last);
             let ends = self.blocks.get(blocks.start).zip(self.blocks.get(last));
             let between = ends.map_or(0..0, |(first, last)| first.source.end..last.source.start);
@@ -1490,7 +1501,7 @@ impl Section {
         if before.ends_with(char::is_alphanumeric) || !markdown::is_blank(line) {
             return EmptyLine::Blank;
         }
-        let after = Self::new(after);
+        let after = Self::of(self.parsed.with_text(after));
         let line = after.block_at(edit.cursor);
         let is_marker = after.is_empty_marker(line);
         let is_empty = is_marker || after.blocks.get(line).is_some_and(is_blank);
@@ -1654,7 +1665,8 @@ impl Section {
             return plain(offset..offset, Typed::Text(&text));
         }
         let line_break = Typed::LineBreak(line_ending);
-        let before = Self::new(self.text.get(..offset).unwrap_or("").into());
+        let before = self.text.get(..offset).unwrap_or("");
+        let before = Self::of(self.parsed.with_text(before.into()));
         let is_source = |section: &Self| {
             let block = section.blocks.get(section.block_at(offset));
             block.is_some_and(|block| {
@@ -1850,7 +1862,7 @@ impl Section {
         let (close, open) = self.split_symbols(offset, "");
         let (above, below) = self.text.split_at_checked(offset).unwrap_or_default();
         let line = below.split(['\n', '\r']).next().unwrap_or("");
-        let before = Self::new(above.into());
+        let before = Self::of(self.parsed.with_text(above.into()));
         let added = || {
             let started = before.start_line(offset, line_ending, ViewMode::Faded, None);
             let started = started.filter(|started| before.keeps_source(offset, &started.edits))?;
@@ -2430,10 +2442,10 @@ impl Section {
     }
 
     pub fn with_edits(&self, edits: &Edits) -> Self {
-        Self::new(self.text_with(edits))
+        Self::of(self.parsed.with_text(self.text_with(edits)))
     }
 
-    fn text_with(&self, edits: &Edits) -> String {
+    pub fn text_with(&self, edits: &Edits) -> String {
         let mut text = String::new();
         let mut end = 0;
         for (range, new) in edits {
@@ -2457,7 +2469,7 @@ impl Section {
         let mut tried = self.tried.borrow_mut();
         let section = tried
             .entry(text)
-            .or_insert_with_key(|text| Rc::new(Self::new(text.clone())));
+            .or_insert_with_key(|text| Rc::new(Self::of(self.parsed.with_text(text.clone()))));
         Rc::clone(section)
     }
 

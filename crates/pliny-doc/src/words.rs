@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use crate::{
     Document, Outline, Position,
-    markdown::{self, Block, BlockKind, NodeKind, RunKind, Shown},
+    markdown::{Block, BlockKind, NodeKind, RunKind, Shown},
     outline,
 };
 
@@ -25,29 +25,21 @@ pub struct Words {
 impl Words {
     pub fn new(document: &Document) -> Self {
         let sections = 0..document.section_count();
-        Self::of_sections(sections.filter_map(|section| document.section_text(section)))
-    }
-
-    /// Takes the text of every section, for finding words on another thread without a copy of the
-    /// whole document.
-    pub fn of_sections(texts: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        let words = |text: &str| words_in(text, &markdown::parse(text));
-        let sections = texts.into_iter().map(|text| words(text.as_ref()));
+        let parsed = sections.filter_map(|section| document.parsed(section));
+        let words = parsed.map(|parsed| words_in(&parsed.text, &parsed.blocks));
         Self {
-            sections: sections.collect(),
+            sections: words.collect(),
         }
     }
 
-    /// Reads the text only once for both.
-    pub fn with_outline(texts: impl IntoIterator<Item = impl AsRef<str>>) -> (Self, Outline) {
-        let mut words = Self::default();
-        let mut headings = Vec::new();
-        for (section, text) in texts.into_iter().enumerate() {
-            let text = text.as_ref();
-            let blocks = markdown::parse(text);
-            words.sections.push(words_in(text, &blocks));
-            headings.extend(outline::headings(section, text, &blocks));
-        }
+    pub fn with_outline(document: &Document) -> (Self, Outline) {
+        let words = Self::new(document);
+        let sections = 0..document.section_count();
+        let headings = sections.filter_map(|section| {
+            let parsed = document.parsed(section)?;
+            Some(outline::headings(section, &parsed.text, &parsed.blocks))
+        });
+        let headings = headings.flatten().collect();
         let outline = Outline::new(headings, &words);
         (words, outline)
     }
@@ -196,7 +188,7 @@ fn is_word_by_itself(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{View, ViewMode};
+    use crate::{View, ViewMode, markdown};
 
     #[track_caller]
     fn check(text: &str, expected: &[&str]) {

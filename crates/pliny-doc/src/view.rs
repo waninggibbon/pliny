@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     Document,
-    markdown::{self, Block, BlockKind, Container, Formats, Link, RunKind, Shown},
+    markdown::{Block, BlockKind, Container, Formats, Link, RunKind, Shown},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -68,11 +68,12 @@ struct Place {
 impl View {
     /// Returns `None` if the section doesn't exist.
     pub fn new(document: &Document, section: usize, mode: ViewMode) -> Option<Self> {
-        let text = document.section_text(section)?;
-        let blocks = markdown::parse(&text)
-            .into_iter()
+        let parsed = document.parsed(section)?;
+        let blocks = parsed
+            .blocks
+            .iter()
             .filter(|block| mode == ViewMode::Faded || block.kind != BlockKind::TableRule)
-            .map(|block| ViewBlock::new(&text, block, mode))
+            .map(|block| ViewBlock::new(&parsed.text, block, mode))
             .collect();
         Some(Self { blocks })
     }
@@ -151,11 +152,11 @@ impl View {
 }
 
 impl ViewBlock {
-    fn new(text: &str, block: Block, mode: ViewMode) -> Self {
+    fn new(text: &str, block: &Block, mode: ViewMode) -> Self {
         let mut shown = String::new();
         let mut runs = Vec::new();
         let mut places = Vec::new();
-        for span in block.spans {
+        for span in &block.spans {
             let start = shown.len();
             let source = text.get(span.source.clone()).unwrap_or("");
             match (&span.shown, mode) {
@@ -171,8 +172,8 @@ impl ViewBlock {
             if !screen.is_empty() {
                 runs.push(Run {
                     screen,
-                    source: span.source,
-                    kind: span.kind,
+                    source: span.source.clone(),
+                    kind: span.kind.clone(),
                     formats: span.formats,
                     link: span.link,
                 });
@@ -185,12 +186,12 @@ impl ViewBlock {
             }];
         }
         Self {
-            kind: block.kind,
-            containers: block.containers,
-            source: block.source,
+            kind: block.kind.clone(),
+            containers: block.containers.clone(),
+            source: block.source.clone(),
             text: shown,
             runs,
-            links: block.links,
+            links: block.links.clone(),
             places,
         }
     }
