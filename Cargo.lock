@@ -4042,8 +4042,11 @@ name = "pliny-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "gpui",
  "gpui_platform",
+ "gpui_platform_apple",
+ "image",
  "libc",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",

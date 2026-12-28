@@ -322,13 +322,16 @@ impl Editor {
         self.run_now(command, cx);
     }
 
-    pub(crate) fn run_now(&mut self, command: &Command, cx: &mut Context<Self>) {
+    /// Returns whether the text changed.
+    pub(crate) fn run_now(&mut self, command: &Command, cx: &mut Context<Self>) -> bool {
         let before = self.viewpoint.selection();
-        if self.run_quietly(command, cx) {
+        let has_changed = self.run_quietly(command, cx);
+        if has_changed {
             cx.emit(EditorEvent::TextChanged);
         } else if self.viewpoint.selection() != before {
             cx.emit(EditorEvent::CursorMoved);
         }
+        has_changed
     }
 
     /// Runs a command without saying what it did, unless it can't. Returns whether the text
@@ -779,13 +782,12 @@ impl Editor {
         cx.notify();
     }
 
-    /// Types unfinished text into the draft as it is.
-    pub(crate) fn finish_composition(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.end_composition(cx)
-            && !text.is_empty()
-        {
-            self.run_now(&Command::Type(text), cx);
-        }
+    /// Types unfinished text from an input method into the draft as it is, such as before the draft
+    /// closes. Returns whether the draft changed.
+    pub fn finish_composition(&mut self, cx: &mut Context<Self>) -> bool {
+        self.end_composition(cx)
+            .filter(|text| !text.is_empty())
+            .is_some_and(|text| self.run_now(&Command::Type(text), cx))
     }
 
     /// Starts showing unfinished text at the cursor, or in place of the selection. If the selection

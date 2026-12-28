@@ -17,6 +17,7 @@ pliny-editor = { path = "crates/pliny-editor" }
 anyhow = "1"
 block2 = "0.6"
 fastrand = "2.5"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }

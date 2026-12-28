@@ -27,11 +27,13 @@ The rest of this page describes how the chosen mock-up does it. Treat that as th
 | Toolbar | Paragraph style, bold, italic, strikethrough, link, lists, Insert, Comment, undo and redo |
 | Draft | One continuous column. Note markers sit in the right margin. |
 | Side panel | Review, Comments, Checks, Outline or Snapshots, one at a time. "Ask for a review" is always above it. |
-| Bottom row | Word count and target, sentence lengths, session name, saved state |
+| Bottom row | Word count and target, sentence lengths, session name, saved state, the last problem |
 
 This is the v1 window. 0.5 has no Progress, Practice, Export, Review, Checks, Snapshots, session name or "Ask for a review", and shows nothing in their place.
 
 The sidebar and side panel both collapse. Research opens in a second pane beside the draft, and the sidebar closes to make room when the window is narrow.
+
+**If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes to its buttons and back.
 
 **The toolbar holds only what markdown can store.** View settings are kept apart from it, under a line that says they change how the text looks and not the file.
 

@@ -8,7 +8,17 @@
 )]
 
 #[cfg(target_os = "macos")]
+mod bars;
+#[cfg(target_os = "macos")]
+mod draft_window;
+#[cfg(target_os = "macos")]
+mod launch;
+#[cfg(target_os = "macos")]
 mod mac_files;
+#[cfg(test)]
+mod tests;
 
+#[cfg(target_os = "macos")]
+pub use launch::{Folders, launch};
 #[cfg(target_os = "macos")]
 pub use mac_files::MacFiles;

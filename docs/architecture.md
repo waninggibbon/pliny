@@ -262,6 +262,8 @@ An indented empty line below a list item is part of that item, so text typed the
 
 **Deleting more than a character** is `edit.delete_word_before`, `edit.delete_word_after` and `edit.delete_to`, whose argument is a byte offset in the section. The editor finds the offset where a row starts, because only it knows the layout. Each does what selecting that text and pressing Backspace does, and is an undo step of its own. A word goes with the spaces and symbols between it and the cursor. Words are split by Unicode's rules, so Japanese goes a few characters at a time. At the edge of a block, a word command joins it to the next one as Backspace and Delete do.
 
+**Unfinished text from an input method isn't in the draft,** so a save doesn't have it. Closing and quitting type it in first. When another app's change comes in, it stays at the cursor.
+
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
 **Libraries.** `pulldown-cmark` for parsing and `ropey` 1.6 for storing text, both behind our own types. At first we parse a whole section after each change. If a 150,000-word project misses the speed limit, we parse only the blocks around the edit, and tests compare that with a full parse.
@@ -291,7 +293,8 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 - **A save replaces the whole file in one step,** so a crash leaves the old draft or the new one. The new text is written in a temporary folder on the same disk, and nothing else appears beside the draft. Permissions, the group, tags and other extended attributes, access control lists and the creation date stay. If your account can't give a file to its old group, the file gets a new one, and nobody can do more with it than before. A link stays a link, and the file it leads to is saved. If the file has a second name through a hard link, that name keeps the old text.
 - **Before it replaces the file, Pliny compares it with what it last saw there,** by its contents and not its date.
 - **If a save fails, Pliny says why.** The text stays unsaved, and it tries again after the next pause and on Cmd-S. If the file is gone, only you can have it created again.
-- **Closing saves first.** If that can't be done, Pliny asks. Closing anyway keeps the text as a copy.
+- **Closing saves first,** and so do quitting and opening another draft in its place. If that can't be done, Pliny asks. Closing anyway keeps the text as a copy.
+- **Pliny can't refuse when the system quits it,** at a logout or from the Dock. It writes a recovery copy before anything else, and then has 200 ms to save.
 
 **Recovery.** A crash loses at most two seconds of writing. It can lose more only if another app replaces what Pliny just saved, and Pliny crashes before it has looked at the file again. While there's unsaved text, Pliny starts a recovery copy 1.5 seconds after the first change that the last one doesn't have. That leaves half a second for writing it. There's also one before every save. They go away once the text is in the file.
 
@@ -300,7 +303,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 - After a crash, Pliny offers the text if the file doesn't have it already. That includes new drafts and ones whose file is gone. If you don't want it, it becomes a copy.
 - If a recovery copy can't be written or read, Pliny says so.
 
-**Changes by other apps.** Pliny looks at the file when its window becomes active and when the system says that it changed. With nothing unsaved, it first copies the text you had and the new one, and then takes in the new one as an edit that undo can take back. If it can't write those copies, it keeps your text and says why.
+**Changes by other apps.** Pliny looks at the file when its window becomes active and before each save. With nothing unsaved, it first copies the text you had and the new one, and then takes in the new one as an edit that undo can take back. If it can't write those copies, it keeps your text and says why.
 
 If both changed, it asks, and saves nothing until you answer. The recovery copies go on. The version you don't keep becomes a copy. If the other app replaces or deletes its own text before you answer, Pliny has no copy of the earlier one. Pliny also asks if the file was gone and comes back with other text, or if it isn't UTF-8 any more. You can't take in a file that isn't UTF-8, but if you keep your own text, the file's exact bytes become a copy.
 
@@ -316,6 +319,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   files/<file-id>/                 comments, and later sessions
 
 <app folder>/
+  lock                             held by the Pliny that's open
   profile/                         habits, skills, progress
   recovery/<id> <number>.recovery  unsaved text of one draft, the highest number is the newest
   copies/<folder>, <draft> <hash of its path>/
@@ -323,6 +327,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   index.sqlite                     search and window state, safe to delete
 ```
 
+- **Only one Pliny can be open.** A second one would take the first one's recovery copies for text from a crash, so it says that Pliny is open and quits. The system ends the lock when Pliny quits or is killed.
 - **Only your own account can read what's in the app folder.** A new draft's copies are in `copies/Untitled <hash of its id>/`.
 - **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
 - **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until blog publishing adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
@@ -330,7 +335,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 - **Each draft file has a random id,** kept with its last path and a hash of its contents. If another app renames a file, Pliny matches the hash, then close similarity, then asks.
 - **Habits and anything the tutor infers about you go only in the profile,** never in a project.
 
-**The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. In the app folder it can list, read, create and remove. Projects will add listing, moving, deleting and watching. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
+**The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. In the app folder it can list, read, create and remove. Projects will add listing, moving and deleting. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
 
 **A draft's saving state has no clock or threads either.** The app tells it the time and that the text changed. It answers with a piece of work when something is due, and the app runs that in the background while you type on. Only one runs at a time for each draft.
 
