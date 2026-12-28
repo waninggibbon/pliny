@@ -1,0 +1,744 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use fastrand::Rng;
+use pliny_doc::{Change, Document, Edit, Origin, Position, Selection};
+
+use crate::{
+    Draft, Event, FileAccess, FileError, FileSince, Finished, Recovered, find_recoverable,
+    recovery::{Copy, parse_name},
+};
+
+/// What the plan allows a crash to lose.
+const ALLOWED_LOSS: Duration = Duration::from_secs(2);
+const KEY: Duration = Duration::from_millis(90);
+const WRITE_TIME: Duration = Duration::from_millis(300);
+const READ_TIME: Duration = Duration::from_millis(20);
+pub const POST: &str = "/blog/post.md";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moment {
+    Before,
+    Middle,
+    After,
+}
+
+pub const MOMENTS: [Moment; 3] = [Moment::Before, Moment::Middle, Moment::After];
+
+/// A pretend disk. Reading and writing takes time and can fail or crash.
+#[derive(Default)]
+pub struct Disk {
+    pub drafts: BTreeMap<PathBuf, Vec<u8>>,
+    pub app: BTreeMap<String, Vec<u8>>,
+    pub operations: usize,
+    /// Counts operations since the start.
+    pub crashes: Vec<(usize, Moment)>,
+    has_crashed: bool,
+    /// How long the current work has taken.
+    elapsed: Duration,
+    pub draft_problem: Option<FileError>,
+    pub app_problem: Option<FileError>,
+    /// Makes one of this many operations fail.
+    pub random_failures: Option<(Rng, u32)>,
+    app_has_failed: bool,
+    /// Another app writes this after so many more operations.
+    pub other_app: Option<(usize, Option<String>)>,
+    pub writes: usize,
+    /// The files that have what another app wrote.
+    by_others: BTreeSet<PathBuf>,
+    /// What another app wrote and the document then started from.
+    loaded: Option<Vec<u8>>,
+    /// What another app wrote over or deleted.
+    lost_by_others: Vec<Vec<u8>>,
+    mistakes: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct Files(Arc<Mutex<Disk>>);
+
+impl Files {
+    pub fn disk(&self) -> MutexGuard<'_, Disk> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Does what's asked, or only the part of it that a crash leaves.
+    fn operation<T>(
+        &self,
+        is_draft: bool,
+        time: Duration,
+        whole: impl FnOnce(&mut Disk) -> Result<T, FileError>,
+        half: impl FnOnce(&mut Disk),
+    ) -> Result<T, FileError> {
+        let mut disk = self.disk();
+        let crashed = Err(FileError::Other("crashed".into()));
+        if disk.has_crashed {
+            return crashed;
+        }
+        match disk.other_app.take() {
+            Some((0, text)) => disk.write_as_other(text.as_deref()),
+            Some((count, text)) => disk.other_app = Some((count - 1, text)),
+            None => {}
+        }
+        let number = disk.operations;
+        disk.operations += 1;
+        let crash = disk.crashes.iter().find(|crash| crash.0 == number);
+        let crash = crash.map(|crash| crash.1);
+        disk.has_crashed = crash.is_some();
+        match crash {
+            Some(Moment::Before) => return crashed,
+            Some(Moment::Middle) => {
+                disk.elapsed += time / 2;
+                half(&mut disk);
+                return crashed;
+            }
+            _ => disk.elapsed += time,
+        }
+        let is_unlucky = disk
+            .random_failures
+            .as_mut()
+            .is_some_and(|(random, one_in)| random.u32(0..*one_in) == 0);
+        let problem = if is_draft {
+            disk.draft_problem.clone()
+        } else {
+            disk.app_problem.clone()
+        };
+        let problem = problem.or(is_unlucky.then(|| FileError::Other("bad luck".into())));
+        if let Some(problem) = problem {
+            disk.app_has_failed |= !is_draft;
+            return Err(problem);
+        }
+        let result = whole(&mut disk);
+        if crash.is_some() { crashed } else { result }
+    }
+}
+
+impl Disk {
+    pub fn text(&self, path: &str) -> Option<&str> {
+        Some(str::from_utf8(self.drafts.get(Path::new(path))?).unwrap())
+    }
+
+    pub fn copies(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        let files = self.app.iter();
+        let copies = files.filter(|(path, _)| path.starts_with("copies/"));
+        copies.map(|(path, contents)| (path.as_str(), contents.as_slice()))
+    }
+
+    pub fn has_copy(&self, text: &str) -> bool {
+        self.copies()
+            .any(|(_, contents)| contents == text.as_bytes())
+    }
+
+    /// The newest of each draft. Leaves out the ones that a crash cut off, because nothing removes
+    /// those.
+    pub fn recovery_copies(&self) -> Vec<String> {
+        let files = self.app.iter().filter_map(|(path, contents)| {
+            let (id, number) = parse_name(path.strip_prefix("recovery/")?)?;
+            Some((id, number, Copy::decode(contents)?.text.to_string()))
+        });
+        let mut newest = BTreeMap::new();
+        for (id, number, text) in files {
+            let entry = newest.entry(id).or_insert((0, String::new()));
+            if number > entry.0 {
+                *entry = (number, text);
+            }
+        }
+        newest.into_values().map(|(_, text)| text).collect()
+    }
+
+    /// Writes the post, or deletes it.
+    pub fn write_as_other(&mut self, text: Option<&str>) {
+        let path = PathBuf::from(POST);
+        if self.text(POST) == text {
+            return;
+        }
+        let old = match text {
+            Some(text) => self.drafts.insert(path.clone(), text.into()),
+            None => self.drafts.remove(&path),
+        };
+        self.lost_by_others.extend(old);
+        self.by_others.insert(path);
+    }
+
+    fn write(&mut self, path: &Path, new: &[u8]) {
+        self.writes += 1;
+        let old = self.drafts.insert(path.into(), new.into());
+        let is_by_other = self.by_others.remove(path);
+        let Some(old) = old else { return };
+        if old == new {
+            self.mistakes.push("wrote the same text again".into());
+        }
+        let is_kept = self.copies().any(|(_, contents)| contents == old);
+        let is_loaded = self.loaded.as_ref() == Some(&old);
+        if is_by_other && !old.is_empty() && !is_loaded && !is_kept {
+            let text = String::from_utf8_lossy(&old);
+            self.mistakes
+                .push(format!("lost another app's text {text:?}"));
+        }
+    }
+}
+
+impl FileAccess for Files {
+    fn read_draft(&self, draft: &Path) -> Result<Vec<u8>, FileError> {
+        let read = |disk: &mut Disk| disk.drafts.get(draft).cloned().ok_or(FileError::Gone);
+        self.operation(true, READ_TIME, read, |_| {})
+    }
+
+    fn replace_draft(
+        &self,
+        draft: &Path,
+        expected: &[u8],
+        contents: &[u8],
+    ) -> Result<(), FileError> {
+        let replace = |disk: &mut Disk| {
+            let old = disk.drafts.get(draft).ok_or(FileError::Gone)?;
+            if old != expected {
+                return Err(FileError::ChangedElsewhere);
+            }
+            disk.write(draft, contents);
+            Ok(())
+        };
+        self.operation(true, WRITE_TIME, replace, |_| {})
+    }
+
+    fn create_draft(&self, draft: &Path, contents: &[u8]) -> Result<(), FileError> {
+        let create = |disk: &mut Disk| {
+            if disk.drafts.contains_key(draft) {
+                return Err(FileError::AlreadyExists);
+            }
+            disk.write(draft, contents);
+            Ok(())
+        };
+        self.operation(true, WRITE_TIME, create, |_| {})
+    }
+
+    fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
+        let list = |disk: &mut Disk| {
+            let names = disk.app.keys().filter_map(|path| {
+                let name = path.strip_prefix(folder)?.strip_prefix('/')?;
+                (!name.contains('/')).then(|| name.into())
+            });
+            Ok(names.collect())
+        };
+        self.operation(false, READ_TIME, list, |_| {})
+    }
+
+    fn read_app_file(&self, path: &str) -> Result<Vec<u8>, FileError> {
+        let read = |disk: &mut Disk| disk.app.get(path).cloned().ok_or(FileError::Gone);
+        self.operation(false, READ_TIME, read, |_| {})
+    }
+
+    fn create_app_file(&self, path: &str, contents: &[u8]) -> Result<(), FileError> {
+        let create = |disk: &mut Disk| {
+            if disk.app.contains_key(path) {
+                return Err(FileError::AlreadyExists);
+            }
+            disk.app.insert(path.into(), contents.into());
+            Ok(())
+        };
+        let half = |disk: &mut Disk| {
+            let half = contents[..contents.len() / 2].to_vec();
+            disk.app.insert(path.into(), half);
+        };
+        self.operation(false, WRITE_TIME, create, half)
+    }
+
+    fn remove_app_file(&self, path: &str) -> Result<(), FileError> {
+        let remove = |disk: &mut Disk| {
+            disk.app.remove(path);
+            Ok(())
+        };
+        self.operation(false, READ_TIME, remove, |_| {})
+    }
+}
+
+/// What the writer or another app does.
+#[derive(Clone, Debug)]
+pub enum Step {
+    /// This many keys, without a pause.
+    Type(usize),
+    /// Undoes this many of the last changes.
+    Undo(usize),
+    Wait(u64),
+    Save,
+    SaveAs(&'static str, bool),
+    /// Another app writes the post, or deletes it.
+    Other(Option<&'static str>),
+    /// The same after some of the next file operations.
+    OtherDuring(usize, Option<&'static str>),
+    /// The window becomes active.
+    Check,
+    KeepMine,
+    KeepTheirs,
+    /// Closes the draft, without saving if it has to, and opens it again.
+    Reopen,
+    DraftProblem(Option<FileError>),
+    AppProblem(Option<FileError>),
+}
+
+/// What the writer does with recovered text.
+#[derive(Clone, Copy, Debug)]
+pub enum Answer {
+    Recover,
+    Decline,
+    Later,
+}
+
+pub const ANSWERS: [Answer; 3] = [Answer::Recover, Answer::Decline, Answer::Later];
+
+#[derive(Debug)]
+pub struct Crashed;
+
+struct Version {
+    text: String,
+    /// When the writer typed it. It's nothing for text that was already safe somewhere.
+    typed: Option<Instant>,
+}
+
+/// The app with one draft open, the writer, and the checks that hold at any time.
+pub struct App {
+    pub files: Files,
+    pub now: Instant,
+    pub document: Document,
+    selection: Selection,
+    pub draft: Draft,
+    pub path: Option<PathBuf>,
+    /// The file that a new draft was last saved as, or would have been.
+    chosen_path: Option<PathBuf>,
+    /// The result of the work that's running, and when it ends.
+    working: Option<(Finished, Instant)>,
+    work_started: Instant,
+    /// Everything the document ever held.
+    versions: Vec<Version>,
+    /// No recovery copies can be written since then.
+    unprotected_since: Option<Instant>,
+    /// Text that was offered and has no answer yet.
+    unanswered: Vec<String>,
+    pub events: Vec<Event>,
+    pub answer: Answer,
+    next_id: u64,
+    keys: u32,
+    /// What happened, for a check that fails.
+    log: Vec<String>,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            eprintln!("{}", self.log.join("\n"));
+            let disk = self.files.disk();
+            for (path, contents) in &disk.app {
+                eprintln!("{path}: {:?}", String::from_utf8_lossy(contents));
+            }
+            eprintln!("{:?}", self.draft);
+        }
+    }
+}
+
+impl App {
+    pub fn new_draft() -> Self {
+        let now = Instant::now();
+        Self {
+            files: Files::default(),
+            now,
+            document: Document::new([""]),
+            selection: Selection::cursor(Position {
+                section: 0,
+                offset: 0,
+            }),
+            draft: Draft::new(1),
+            path: None,
+            chosen_path: None,
+            working: None,
+            work_started: now,
+            versions: vec![Version {
+                text: String::new(),
+                typed: None,
+            }],
+            unprotected_since: None,
+            unanswered: Vec::new(),
+            events: Vec::new(),
+            answer: Answer::Recover,
+            next_id: 1,
+            keys: 0,
+            log: Vec::new(),
+        }
+    }
+
+    pub fn open(text: &str) -> Self {
+        let mut app = Self::new_draft();
+        app.files.disk().write_as_other(Some(text));
+        app.path = Some(POST.into());
+        app
+    }
+
+    pub fn text(&self) -> String {
+        self.document.file_text(0).unwrap()
+    }
+
+    pub fn file(&self) -> Option<String> {
+        self.files.disk().text(POST).map(Into::into)
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Opens the draft as the app does at launch, and answers what to do with recovered text.
+    pub fn launch(&mut self) -> Result<(), Crashed> {
+        self.working = None;
+        let files = self.files.clone();
+        // The check of what's offered needs the file as it was read.
+        files.disk().other_app = None;
+        let found = find_recoverable(&files);
+        self.crash_check()?;
+        self.log
+            .push(format!("launch, {:?}: {found:?}", self.answer));
+        self.check_offers(&found.drafts);
+        let mut offers: Vec<String> = found.drafts.iter().map(|it| it.text.to_string()).collect();
+        if found.problem.is_some() {
+            // The app says that it can't read some, so the writer gets them another time.
+            let copies = files.disk().recovery_copies();
+            let missing = copies.iter().filter(|text| !self.is_on_disk(text));
+            let missing: Vec<_> = missing.cloned().collect();
+            self.unanswered.extend(missing);
+            offers.extend(copies);
+        }
+        self.check_nothing_is_lost(&offers);
+        // A new draft can have got its file right before the crash.
+        let chosen_path = self.chosen_path.clone();
+        let chosen_path = chosen_path.filter(|path| files.disk().drafts.contains_key(path));
+        self.path = self.path.take().or(chosen_path);
+        let id = self.id();
+        let opened = self.path.clone().map(|path| Draft::open(id, path, &files));
+        self.crash_check()?;
+        let is_open = matches!(opened, Some(Ok(_)));
+        let (mut same, others): (Vec<_>, Vec<_>) = found
+            .drafts
+            .into_iter()
+            .partition(|recovered| recovered.path == self.path);
+        let mut offers = Vec::new();
+        self.files.disk().loaded = None;
+        if let Some(Ok(opened)) = opened {
+            self.draft = opened.draft;
+            self.start_with(&opened.text);
+            self.check_offers(&opened.recovered);
+            offers = opened.recovered;
+            self.files.disk().loaded = Some(opened.text.as_bytes().into());
+        } else if !same.is_empty() {
+            let newest = same.remove(0);
+            self.draft = Draft::from_recovered(id, &newest, self.now);
+            self.start_with(&newest.text);
+            self.unanswered.retain(|text| **text != *newest.text);
+        } else {
+            self.path = None;
+            self.draft = Draft::new(id);
+            self.start_with("");
+        }
+        for recovered in others.iter().chain(same.iter().filter(|_| !is_open)) {
+            self.decline(recovered)?;
+        }
+        files.disk().app_has_failed = false;
+        let is_unprotected = self.draft.recovery_problem().is_some();
+        self.unprotected_since = is_unprotected.then_some(self.now);
+        for recovered in offers {
+            self.unanswered.retain(|text| **text != *recovered.text);
+            match self.answer {
+                Answer::Recover => {
+                    self.draft.recover(&recovered);
+                    self.unanswered.push(recovered.text.to_string());
+                }
+                Answer::Decline => self.decline(&recovered)?,
+                Answer::Later => self.unanswered.push(recovered.text.to_string()),
+            }
+        }
+        self.pass(Duration::ZERO)
+    }
+
+    fn decline(&mut self, recovered: &Recovered) -> Result<(), Crashed> {
+        if recovered.decline(&self.files).is_err() {
+            self.unanswered.push(recovered.text.to_string());
+        }
+        self.crash_check()
+    }
+
+    fn start_with(&mut self, text: &str) {
+        self.document = Document::new([text]);
+        self.selection = Selection::cursor(Position {
+            section: 0,
+            offset: 0,
+        });
+        self.versions.push(Version {
+            text: text.into(),
+            typed: None,
+        });
+    }
+
+    pub fn run(&mut self, steps: &[Step]) -> Result<(), Crashed> {
+        steps.iter().try_for_each(|step| self.step(step))
+    }
+
+    pub fn step(&mut self, step: &Step) -> Result<(), Crashed> {
+        self.log.push(format!("{step:?}"));
+        match step {
+            Step::Type(count) => {
+                for _ in 0..*count {
+                    self.type_key();
+                    self.pass(KEY)?;
+                }
+            }
+            Step::Undo(count) => {
+                for _ in 0..*count {
+                    self.document.undo().unwrap();
+                }
+                self.selection = Selection::cursor(Position {
+                    section: 0,
+                    offset: 0,
+                });
+                self.edited();
+            }
+            Step::Wait(milliseconds) => self.pass(Duration::from_millis(*milliseconds))?,
+            Step::Save => self.draft.save(),
+            Step::SaveAs(path, can_replace) => {
+                self.chosen_path = Some(path.into());
+                self.draft.save_as(path.into(), *can_replace);
+            }
+            Step::Other(text) => self.files.disk().write_as_other(*text),
+            Step::OtherDuring(count, text) => {
+                self.files.disk().other_app = Some((*count, text.map(Into::into)));
+            }
+            Step::Check => self.draft.check_file(),
+            Step::KeepMine => self.draft.keep_mine(),
+            Step::KeepTheirs => self.draft.keep_theirs(),
+            Step::Reopen => {
+                if self.close()? {
+                    self.launch()?;
+                }
+            }
+            Step::DraftProblem(problem) => self.files.disk().draft_problem = problem.clone(),
+            Step::AppProblem(problem) => self.files.disk().app_problem = problem.clone(),
+        }
+        self.pass(Duration::ZERO)
+    }
+
+    /// Returns whether the draft could be closed, if need be without saving.
+    fn close(&mut self) -> Result<bool, Crashed> {
+        for close in [Draft::close, Draft::close_without_saving] {
+            self.events.clear();
+            close(&mut self.draft);
+            for _ in 0..100 {
+                self.pass(Duration::from_millis(100))?;
+                match self.events.last() {
+                    Some(Event::Closed) => return Ok(true),
+                    Some(Event::Refused(_)) => break,
+                    _ => {}
+                }
+            }
+            assert!(!self.events.is_empty(), "no answer: {:?}", self.draft);
+        }
+        Ok(false)
+    }
+
+    pub fn type_key(&mut self) {
+        // Every key is another character, so that no two texts are the same by accident.
+        let key = char::from_u32(0x4e00 + self.keys % 0x5000).unwrap();
+        self.keys += 1;
+        let offset = self.document.section_text(0).unwrap().len();
+        let at = |offset| Selection::cursor(Position { section: 0, offset });
+        self.document
+            .apply(Change {
+                edits: vec![Edit {
+                    section: 0,
+                    range: offset..offset,
+                    text: key.into(),
+                }],
+                origin: Origin::Command,
+                selection_before: at(offset),
+                selection_after: at(offset + key.len_utf8()),
+            })
+            .unwrap();
+        self.selection = at(offset + key.len_utf8());
+        self.edited();
+    }
+
+    fn edited(&mut self) {
+        self.versions.push(Version {
+            text: self.text(),
+            typed: Some(self.now),
+        });
+        self.draft.changed(self.now);
+    }
+
+    /// Lets time go by, and does what the app does in that time.
+    pub fn pass(&mut self, time: Duration) -> Result<(), Crashed> {
+        let end = self.now + time;
+        loop {
+            self.start_work();
+            let next = match &self.working {
+                Some((_, end)) => Some(*end),
+                None => self.draft.next_due(),
+            };
+            let Some(next) = next.filter(|next| *next <= end) else {
+                self.now = end;
+                return Ok(());
+            };
+            assert!(
+                self.working.is_some() || next > self.now,
+                "something is due, but there's no work: {:?}",
+                self.draft
+            );
+            self.now = self.now.max(next);
+            if let Some((finished, _)) = self.working.take() {
+                self.crash_check()?;
+                self.finish(finished);
+            }
+        }
+    }
+
+    fn crash_check(&mut self) -> Result<(), Crashed> {
+        let mut disk = self.files.disk();
+        let mistakes = &disk.mistakes;
+        assert!(mistakes.is_empty(), "{mistakes:?}");
+        disk.elapsed = Duration::ZERO;
+        if disk.has_crashed {
+            disk.has_crashed = false;
+            return Err(Crashed);
+        }
+        Ok(())
+    }
+
+    fn start_work(&mut self) {
+        if self.working.is_some() {
+            return;
+        }
+        let Some(work) = self.draft.next_work(self.now, &self.document) else {
+            return;
+        };
+        self.files.disk().elapsed = Duration::ZERO;
+        self.work_started = self.now;
+        self.log.push(format!("{work:?}"));
+        let finished = work.run(&self.files);
+        let disk = self.files.disk();
+        if disk.app_has_failed {
+            self.unprotected_since.get_or_insert(self.now);
+        }
+        self.working = Some((finished, self.now + disk.elapsed));
+    }
+
+    fn finish(&mut self, finished: Finished) {
+        self.log.push(format!("{finished:?}"));
+        let event = self.draft.finish(finished, self.now, &self.document);
+        self.files.disk().app_has_failed = false;
+        if self.draft.recovery_problem().is_none() {
+            self.unprotected_since = None;
+        }
+        self.path = self.draft.path().map(Into::into);
+        if let Some(event) = event {
+            if let Event::Reload(text) = &event {
+                self.reload(text);
+            }
+            if event == Event::Closed {
+                self.check_is_kept("closing");
+            }
+            self.events.push(event);
+        }
+    }
+
+    fn reload(&mut self, text: &str) {
+        self.check_is_kept("a reload");
+        self.selection = self.document.reload(0, text, self.selection).unwrap();
+        assert_eq!(self.text(), text);
+        let mut disk = self.files.disk();
+        let mut files = disk.drafts.values().chain(&disk.lost_by_others);
+        let is_from_file = files.any(|file| file == text.as_bytes());
+        disk.loaded = is_from_file.then(|| text.into());
+        self.unanswered.retain(|unanswered| unanswered != text);
+        self.versions.push(Version {
+            text: text.into(),
+            typed: None,
+        });
+    }
+
+    fn is_on_disk(&self, text: &str) -> bool {
+        let disk = self.files.disk();
+        disk.has_copy(text)
+            || disk.drafts.values().any(|it| it == text.as_bytes())
+            || disk.lost_by_others.iter().any(|it| it == text.as_bytes())
+    }
+
+    fn check_is_kept(&self, what: &str) {
+        let text = self.text();
+        assert!(
+            text.is_empty() || self.is_on_disk(&text),
+            "{what} loses {text:?}"
+        );
+    }
+
+    fn check_nothing_is_lost(&self, offers: &[String]) {
+        let is_safe =
+            |text: &String| text.is_empty() || self.is_on_disk(text) || offers.contains(text);
+        let end = self.unprotected_since.unwrap_or(self.now);
+        let is_old = |version: &Version| {
+            version
+                .typed
+                .is_none_or(|typed| end.saturating_duration_since(typed) > ALLOWED_LOSS)
+        };
+        let oldest = self.versions.iter().rposition(is_old).unwrap();
+        assert!(
+            self.versions[oldest..].iter().any(|it| is_safe(&it.text)),
+            "{:?} is lost, and all that's typed since",
+            self.versions[oldest].text
+        );
+        for text in &self.unanswered {
+            assert!(is_safe(text), "{text:?} was offered before and is lost");
+        }
+    }
+
+    /// Text that's offered as newer than the file has to be a later version than the one that the
+    /// file has. If that's from another app, nothing is newer, unless the writer agreed to replace
+    /// it right before the crash.
+    fn check_offers(&self, offers: &[Recovered]) {
+        let disk = self.files.disk();
+        let Some(file) = self.path.as_ref().and_then(|path| disk.drafts.get(path)) else {
+            return;
+        };
+        let is_replaced = |(name, contents): (&str, &[u8])| {
+            name.ends_with("(replaced).md") && contents == file.as_slice()
+        };
+        if disk.copies().any(is_replaced) {
+            return;
+        }
+        let in_file = self
+            .versions
+            .iter()
+            .position(|version| version.text.as_bytes() == file);
+        for recovered in offers {
+            if recovered.path == self.path && recovered.file == FileSince::Unchanged {
+                let mut versions = self.versions.iter();
+                let offered = versions.rposition(|version| *version.text == *recovered.text);
+                assert!(
+                    in_file.is_some() && offered > in_file,
+                    "{:?} is older than the file",
+                    recovered.text
+                );
+            }
+        }
+    }
+
+    /// Everything has settled down: the file has the text and nothing is left to clean up.
+    pub fn check_is_saved(&self) {
+        let path = self.path.as_deref().expect("the draft has a file");
+        let disk = self.files.disk();
+        assert_eq!(disk.drafts[path], self.text().as_bytes());
+        assert_eq!(self.draft.save_problem(), None);
+        assert_eq!(self.draft.recovery_problem(), None);
+        if self.unanswered.is_empty() {
+            assert_eq!(disk.recovery_copies(), Vec::<String>::new());
+        }
+    }
+}
