@@ -268,7 +268,25 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 **Drafts** stay ordinary `.md` files where you put them. A piece is one file, or a folder of section files whose order Pliny stores in its own data. Pliny keeps each file's line endings, byte order mark, permissions and extended attributes.
 
-**Saving.** Pliny saves about a second after you pause, and Cmd-S saves right away. While you type without pausing, it writes a recovery copy every two seconds to its app folder. It also keeps a copy from when you opened the file, until snapshots arrive with blog publishing. If the file changed on disk and you have no unsaved text, it reloads. If both changed, it asks and keeps both.
+**Opening.** A file that isn't UTF-8 is refused, and Pliny never guesses at its text. Opening and closing a draft without changing it doesn't write the file.
+
+**Saving.** Pliny saves a second after you pause, and Cmd-S saves right away. It doesn't write a file that already has the same text.
+
+- **A save replaces the whole file in one step,** so a crash leaves the old draft or the new one. The new text is written in a temporary folder on the same disk, and nothing else appears beside the draft. Permissions, tags and other extended attributes, access control lists and the creation date stay. A link stays a link, and the file it leads to is saved.
+- **Before it replaces the file, Pliny compares it with what it last saw there,** by its contents and not its date.
+- **If a save fails, Pliny says why.** The text stays unsaved, and it tries again after the next pause and on Cmd-S. If the file is gone, only you can have it created again.
+- **Closing saves first.** If that can't be done, Pliny asks. Closing anyway keeps the text as a copy.
+
+**Recovery.** A crash loses at most two seconds of writing. While there's unsaved text, Pliny starts a recovery copy 1.5 seconds after the first change that the last one doesn't have. That leaves half a second for writing it. There's also one before every save. They go away once the text is in the file.
+
+- Each recovery copy is a new file with a checksum, and the one before goes only when the new one is complete. After a crash, the newest good one counts.
+- It holds the draft's path, the text, and a hash of what the file had when Pliny last saw it. That tells whether the file changed since.
+- After a crash, Pliny offers the text if the file doesn't have it already. That includes new drafts and ones whose file is gone. If you don't want it, it becomes a copy.
+- If a recovery copy can't be written or read, Pliny says so.
+
+**Changes by other apps.** Pliny looks at the file when its window becomes active and when the system says that it changed. With nothing unsaved, it takes in the new text as one edit that undo can take back. If both changed, it asks, and saves nothing until you answer. The recovery copies go on. The version you don't keep becomes a copy.
+
+**Copies.** Pliny keeps one of each draft as it was when you opened it, until snapshots arrive with blog publishing. It also keeps one of any text that would be lost otherwise. If the copy can't be written, that text isn't replaced. Copies are ordinary `.md` files, so you can find them in Finder without Pliny. It never deletes one, and it doesn't make one that's the same as the last.
 
 **Pliny's own data:**
 
@@ -281,17 +299,22 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 <app folder>/
   profile/                         habits, skills, progress
-  recovery/
+  recovery/<id> <number>.recovery  unsaved text of one draft, the highest number is the newest
+  copies/<folder>, <draft> <hash of its path>/
+    <draft> <number> (<why>).md    such as "post 3 (when opened).md"
   index.sqlite                     search and window state, safe to delete
 ```
 
+- **Only your own account can read what's in the app folder.** A new draft's copies are in `copies/Untitled <hash of its id>/`.
 - **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
 - **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until blog publishing adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
 - **Synced files are written once and never changed.** Each comment, reply, edit or deletion is a new small file with a unique name and a checksum. Two devices never rewrite the same file, and Pliny skips a half-synced one and tries again later. It writes a comment's new anchor only when the passage changed, at most once per stretch of writing.
 - **Each draft file has a random id,** kept with its last path and a hash of its contents. If another app renames a file, Pliny matches the hash, then close similarity, then asks.
 - **Habits and anything the tutor infers about you go only in the profile,** never in a project.
 
-**The app supplies file access.** `pliny-core` asks for project files through one interface: list, read, write if unchanged, create, move, delete and watch. It expects answers like "not downloaded yet", "permission lost" and "changed elsewhere". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
+**The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. In the app folder it can list, read, create and remove. Projects will add listing, moving, deleting and watching. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
+
+**A draft's saving state has no clock or threads either.** The app tells it the time and that the text changed. It answers with a piece of work when something is due, and the app runs that in the background while you type on. Only one runs at a time for each draft.
 
 ## Desktop app
 
@@ -473,11 +496,13 @@ A bug fix starts with a script that fails. The scripts also describe how the edi
 | Every edit at every place in the fixed drafts | lost words, stray symbols, blocks that change and broken undo, in ordinary drafts and without luck | one edit at each place on every change, all of it with `pliny-cli sweep` |
 | Random edits on `pliny-doc` | lost words, stray symbols, blocks that change, broken undo, lost comments. A failure prints a script that repeats it | every change, longer overnight |
 | `pliny-core` with pretend files and a pretend clock | lost work after a crash, a half-synced file, a file changed elsewhere | every change |
+| `pliny-app` with real files in temporary folders | permissions, tags or links lost in a save, a draft half-written when the process is killed | every change, on a Mac |
 | `pliny-editor` and `pliny-app` in GPUI's simulated windows | wrong layout, clicks, tabs and shortcuts. Screenshots compared for a few key screens | every change |
 | The iPhone app in the simulator | the phone and the core holding different text, an unreachable folder, a file that hasn't downloaded | every change |
 | Self-test in the real app | input methods, VoiceOver, speed | on a real Mac before each merge, on a real iPhone before each release |
 
 - **Real files as test data.** A set of difficult markdown files must always open and save back byte-for-byte.
+- **Writing sessions with a crash at every step.** The tests for `pliny-core` play a session and crash before, in the middle of and after each file operation. Then they open the draft again and check that nothing typed more than two seconds earlier is lost, and no other app's text either. They do the same with random sessions, where file operations also fail.
 - **Tests never wait on real time or the network.** The app supplies files, clock and network to the core, so tests can supply their own and get the same result every run.
 - **Speed is tracked,** and a merge that slows typing past its limit fails. Shared build machines are too uneven for this, which is why it runs on a real Mac.
 - **What still needs a person:** dictation, a real screen reader, and whether it feels good to write in.
