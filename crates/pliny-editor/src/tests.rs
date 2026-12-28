@@ -21,7 +21,7 @@ use pliny_theme::{Planet, Shade, Theme};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    Editor, EditorEvent, Passage, PassageLook, Problem, Tokens,
+    Editor, EditorEvent, EditorPlace, Passage, PassageLook, Problem, Tokens,
     accessibility::TextRuns,
     bind_keys,
     editor::{changes, follow},
@@ -1515,6 +1515,55 @@ fn a_reloaded_draft_keeps_the_page_the_cursor_and_the_passages() {
 
         page.press("cmd-z");
         assert_eq!(page.text(), draft, "undo brings back the draft from before");
+    }
+}
+
+#[test]
+fn an_editor_goes_back_to_a_place_from_another_one() {
+    let window = size(px(600.), px(400.));
+    for mode in MODES {
+        let draft = LONG_PARAGRAPH.repeat(20) + "Rain moved over the roof.\n";
+        let mut page = Page::open(&draft, mode, window);
+        page.go_to("moved");
+        page.press("shift-alt-right");
+        page.scroll(px(100.));
+        let (seen, place) = (
+            page.cursor(),
+            page.update(|editor, _| editor.writer_place()),
+        );
+
+        let mut again = Page::open(&draft, mode, window);
+        let events = Rc::new(RefCell::new(0));
+        let editor = again.editor.clone();
+        let _events = again.cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&editor, move |_, _: &EditorEvent, _| {
+                *events.borrow_mut() += 1
+            })
+        });
+        again.update(|editor, cx| editor.go_back_to(place, cx));
+        assert_eq!(again.selected_text(), "moved");
+        assert_eq!(again.update(|editor, _| editor.writer_place()), place);
+        assert!(close(again.cursor().top(), seen.top()), "the page moved");
+        assert_eq!(*events.borrow(), 0);
+
+        let mut shorter = Page::open("日本", mode, window);
+        shorter.update(|editor, cx| editor.go_back_to(place, cx));
+        assert_eq!(shorter.selection().head.offset, "日本".len());
+        let inside = Position {
+            section: 3,
+            offset: 4,
+        };
+        let place = EditorPlace {
+            selection: Selection {
+                anchor: inside,
+                head: inside,
+            },
+            page: inside,
+            page_top: px(0.),
+        };
+        shorter.update(|editor, cx| editor.go_back_to(place, cx));
+        assert_eq!(shorter.selection().head.offset, "日".len());
     }
 }
 

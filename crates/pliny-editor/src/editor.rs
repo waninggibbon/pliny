@@ -94,6 +94,16 @@ pub enum PassageLook {
     Underline,
 }
 
+/// Where the writer is in a draft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditorPlace {
+    pub selection: Selection,
+    /// The start of the first paragraph, or other piece, that can be seen.
+    pub page: Position,
+    /// How far that is below the top of the editor.
+    pub page_top: Pixels,
+}
+
 /// Shows a document and lets the writer edit it.
 pub struct Editor {
     document: Document,
@@ -319,6 +329,45 @@ impl Editor {
     /// Where the editor is in the window.
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
+    }
+
+    pub fn writer_place(&self) -> EditorPlace {
+        let (selection, anchor) = self
+            .replacing()
+            .map_or((self.chosen, self.anchor), |it| (it.chosen, it.anchor));
+        EditorPlace {
+            selection,
+            page: anchor.position,
+            page_top: anchor.top,
+        }
+    }
+
+    /// Goes back to a place from an earlier session. The text can be shorter since then, so this
+    /// goes as near as it can. It doesn't count as a move of the writer's, and emits nothing.
+    pub fn go_back_to(&mut self, place: EditorPlace, cx: &mut Context<Self>) {
+        let nearest = |position: Position| {
+            let section = position.section.min(self.sections.len().saturating_sub(1));
+            let text = self.section_text(section);
+            let mut offset = position.offset.min(text.len());
+            while !text.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            Position { section, offset }
+        };
+        let chosen = Selection {
+            anchor: nearest(place.selection.anchor),
+            head: nearest(place.selection.head),
+        };
+        let anchor = Anchor {
+            position: nearest(place.page),
+            top: place.page_top,
+        };
+        self.chosen = chosen;
+        self.anchor = anchor;
+        self.viewpoint.select(&self.document, self.chosen);
+        self.is_frame_current = false;
+        self.should_show_cursor = false;
+        cx.notify();
     }
 
     pub fn passages(&self) -> &[Passage] {

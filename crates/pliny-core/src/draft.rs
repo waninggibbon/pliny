@@ -133,6 +133,9 @@ pub struct Opened {
     /// Text from before a crash that isn't in the file, the newest first. Ask the writer about
     /// each, and answer with `Draft::recover` or `Recovered::decline`. What has no answer is found
     /// again the next time.
+    ///
+    /// Leave out what has the id of another open draft. That one can have tried to save as this
+    /// file, and its text isn't from before a crash.
     pub recovered: Vec<Recovered>,
 }
 
@@ -282,6 +285,10 @@ impl Draft {
             recovery_files: recovered.files.clone(),
             ..Self::new(id)
         }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn path(&self) -> Option<&Path> {

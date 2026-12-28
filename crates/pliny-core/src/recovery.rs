@@ -132,6 +132,11 @@ fn find(
 }
 
 impl Recovered {
+    /// The id of the draft it's from. The same text has the same one whenever it's found.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Keeps the text as a copy instead of using it. If this fails, the text can still be
     /// recovered.
     pub fn decline(&self, files: &dyn FileAccess) -> Result<(), FileError> {
