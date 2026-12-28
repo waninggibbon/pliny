@@ -4,7 +4,7 @@ use pliny_doc::ViewMode;
 
 use crate::{
     FileAccess, FileError,
-    numbered::{NumberedFiles, SavedFileProblem},
+    numbered::{NumberedFiles, SavedFileProblem, read_path, write_path},
 };
 
 const FILES: NumberedFiles = NumberedFiles {
@@ -78,7 +78,7 @@ impl LastTabs {
                 page,
                 page_top,
             } = place;
-            let path = escape(&path.to_string_lossy());
+            let path = write_path(path);
             lines.push_str(&format!(
                 "{TAB}: {mode} {anchor} {head} {page} {page_top} {path}\n"
             ));
@@ -113,30 +113,9 @@ impl LastTab {
             page: parts.next()?.parse().ok()?,
             page_top: parts.next()?.parse().ok()?,
         };
-        let path = unescape(parts.next()?)?.into();
+        let path = read_path(parts.next()?)?;
         Some(Self { path, mode, place })
     }
-}
-
-/// A name on a Mac can have line breaks in it.
-fn escape(path: &str) -> String {
-    path.replace('\\', "\\\\").replace('\n', "\\n")
-}
-
-fn unescape(path: &str) -> Option<String> {
-    let mut unescaped = String::new();
-    let mut characters = path.chars();
-    while let Some(character) = characters.next() {
-        unescaped.push(match character {
-            '\\' => match characters.next()? {
-                'n' => '\n',
-                '\\' => '\\',
-                _ => return None,
-            },
-            character => character,
-        });
-    }
-    Some(unescaped)
 }
 
 #[cfg(test)]

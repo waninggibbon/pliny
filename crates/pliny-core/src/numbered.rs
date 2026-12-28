@@ -1,4 +1,7 @@
-use std::fmt;
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     FileAccess, FileError,
@@ -128,4 +131,26 @@ impl NumberedFiles {
         numbers.sort_unstable();
         Ok(numbers)
     }
+}
+
+/// Writes a path on one line, because a name on a Mac can have line breaks in it.
+pub(crate) fn write_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    path.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+pub(crate) fn read_path(path: &str) -> Option<PathBuf> {
+    let mut unescaped = String::new();
+    let mut characters = path.chars();
+    while let Some(character) = characters.next() {
+        unescaped.push(match character {
+            '\\' => match characters.next()? {
+                'n' => '\n',
+                '\\' => '\\',
+                _ => return None,
+            },
+            character => character,
+        });
+    }
+    Some(unescaped.into())
 }

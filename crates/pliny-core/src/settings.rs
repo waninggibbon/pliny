@@ -1,10 +1,10 @@
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 use pliny_theme::{Appearance, Planet, Side, Theme};
 
 use crate::{
     FileAccess, FileError,
-    numbered::{NumberedFiles, SavedFileProblem},
+    numbered::{NumberedFiles, SavedFileProblem, read_path, write_path},
 };
 
 const FILES: NumberedFiles = NumberedFiles {
@@ -19,6 +19,9 @@ const FILES: NumberedFiles = NumberedFiles {
 pub struct Settings {
     pub theme: Theme,
     pub window: Option<WindowPlace>,
+    /// The folder whose drafts are in the sidebar.
+    pub folder: Option<PathBuf>,
+    pub is_sidebar_hidden: bool,
 }
 
 /// Where the window was. All numbers are in pixels that don't depend on the screen's scale.
@@ -69,7 +72,9 @@ struct Setting {
     read: fn(&mut Settings, &str) -> Option<()>,
 }
 
-const SETTINGS: [Setting; 4] = [
+const HIDDEN: &str = "hidden";
+
+const SETTINGS: [Setting; 6] = [
     Setting {
         name: "appearance",
         write: |settings| Some(settings.theme.appearance.name().into()),
@@ -99,6 +104,22 @@ const SETTINGS: [Setting; 4] = [
         write: |settings| settings.window.as_ref().map(WindowPlace::to_string),
         read: |settings, value| {
             settings.window = Some(WindowPlace::read(value)?);
+            Some(())
+        },
+    },
+    Setting {
+        name: "folder",
+        write: |settings| settings.folder.as_deref().map(write_path),
+        read: |settings, value| {
+            settings.folder = Some(read_path(value)?);
+            Some(())
+        },
+    },
+    Setting {
+        name: "sidebar",
+        write: |settings| settings.is_sidebar_hidden.then(|| HIDDEN.into()),
+        read: |settings, value| {
+            settings.is_sidebar_hidden = (value == HIDDEN).then_some(true)?;
             Some(())
         },
     },
@@ -139,7 +160,7 @@ impl Settings {
 
     fn read(lines: &str) -> Option<Self> {
         let mut settings = Self::default();
-        for line in lines.lines() {
+        for line in lines.split_terminator('\n') {
             settings.read_line(line)?;
         }
         Some(settings)
@@ -167,7 +188,7 @@ mod tests {
                         planet,
                         side,
                     },
-                    window: None,
+                    ..Settings::default()
                 })
             })
         })
@@ -180,7 +201,7 @@ mod tests {
                 planet: Planet::Mars,
                 side: Side::Land,
             },
-            window: None,
+            ..Settings::default()
         }
     }
 
@@ -197,6 +218,14 @@ mod tests {
         }
     }
 
+    fn with_sidebar() -> Settings {
+        Settings {
+            folder: Some("/blog/two\nlines, 日本語 \r".into()),
+            is_sidebar_hidden: true,
+            ..dark_mars()
+        }
+    }
+
     fn found(settings: Settings, problem: Option<SavedFileProblem>) -> FoundSettings {
         FoundSettings { settings, problem }
     }
@@ -209,7 +238,7 @@ mod tests {
         if let Some(window) = &mut without_display.window {
             window.display.clear();
         }
-        for settings in every_theme().chain([with_window(), without_display]) {
+        for settings in every_theme().chain([with_window(), without_display, with_sidebar()]) {
             settings.save(&files).unwrap();
             assert_eq!(find_settings(&files), found(settings, None));
             assert_eq!(files.disk().app.len(), 1, "older ones go");
@@ -233,6 +262,9 @@ mod tests {
         let with_window = words(with_window());
         let window = "\nwindow: -40 25 1080 820 37D8832A-2D66-02CA-B9F7-8F30A301B230\n";
         assert!(with_window.ends_with(window), "{with_window}");
+        let with_sidebar = words(with_sidebar());
+        let sidebar = "\nfolder: /blog/two\\nlines, 日本語 \r\nsidebar: hidden\n";
+        assert!(with_sidebar.ends_with(sidebar), "{with_sidebar}");
     }
 
     #[test]
@@ -257,7 +289,15 @@ mod tests {
         let unknown = "planet: Vulcan\n";
         let unknown_name = "moon: Titan\n";
         let unknown_window = "window: 40 25 wide 820 \n";
-        for lines in [unknown, unknown_name, unknown_window] {
+        let unknown_sidebar = "sidebar: right\n";
+        let unknown_folder = "folder: /a\\b\n";
+        for lines in [
+            unknown,
+            unknown_name,
+            unknown_window,
+            unknown_sidebar,
+            unknown_folder,
+        ] {
             let checksum = fingerprint(lines.as_bytes());
             let text = format!("pliny settings 1\n{checksum:016x}\n{lines}");
             cases.push((text.into(), SavedFileProblem::Newer));
