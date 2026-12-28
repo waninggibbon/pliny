@@ -242,6 +242,10 @@ fn keep_group(old: &Metadata, copy: &Path) -> io::Result<()> {
 }
 
 fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+    #[cfg(test)]
+    if flags == libc::RENAME_SWAP && !tests::CAN_SWAP.get() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+    }
     let (from, to) = (c_path(from)?, c_path(to)?);
     // SAFETY: both paths are C strings that outlive the call.
     succeeded(unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) })
@@ -286,7 +290,7 @@ use tests::checkpoint;
 #[cfg(test)]
 mod tests {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         env,
         os::unix::{fs::symlink, process::ExitStatusExt as _},
         process::{self, Command},
@@ -308,6 +312,8 @@ mod tests {
     thread_local! {
         /// What happens at one of the next checkpoints.
         static NEXT: RefCell<Option<(usize, Action)>> = RefCell::default();
+        /// Some disks can't swap two files.
+        pub static CAN_SWAP: Cell<bool> = const { Cell::new(true) };
     }
 
     pub fn checkpoint() {
@@ -521,16 +527,30 @@ mod tests {
     #[test]
     fn a_change_right_before_the_swap_stays() {
         let place = place();
-        for count in 0..3 {
+        for (count, can_swap) in (0..3).flat_map(|count| [(count, true), (count, false)]) {
+            CAN_SWAP.set(can_swap);
             let draft = place.draft.clone();
             at_checkpoint(count, move || fs::write(draft, "theirs").unwrap());
 
             let result = place.files.replace_draft(&place.draft, OLD, NEW);
 
-            assert_eq!(result, Err(FileError::ChangedElsewhere), "at {count}");
+            let case = (count, can_swap);
+            assert_eq!(result, Err(FileError::ChangedElsewhere), "{case:?}");
             place.check(b"theirs");
             fs::write(&place.draft, OLD).unwrap();
         }
+    }
+
+    #[test]
+    fn a_disk_that_cannot_swap_saves_too() {
+        let place = place();
+        let before = decorate(&place.draft);
+        CAN_SWAP.set(false);
+
+        place.files.replace_draft(&place.draft, OLD, NEW).unwrap();
+
+        assert_eq!(decorations(&place.draft), before);
+        place.check(NEW);
     }
 
     #[test]
