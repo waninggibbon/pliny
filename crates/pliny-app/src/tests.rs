@@ -3295,6 +3295,25 @@ fn a_place_in_a_shorter_file_is_as_near_as_it_can_be() {
 }
 
 #[test]
+fn a_place_is_never_inside_a_character_of_a_changed_file() {
+    for (theirs, saved) in [
+        ("ae\u{301}b", "aZe\u{301}b"),
+        ("a\r\nb", "aZ\r\nb"),
+        ("a👩‍👧b", "aZ👩‍👧b"),
+    ] {
+        let mut mac = with_drafts(&[("a.md", "one")]);
+        mac.select(2, 2);
+        mac.press("cmd-q");
+        mac.check_is_closed();
+        mac.write("a.md", theirs);
+        mac.launch();
+        mac.type_text("Z");
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file("a.md").unwrap(), saved);
+    }
+}
+
+#[test]
 fn tabs_are_not_saved_at_every_key() {
     let mac = with_drafts(&THREE[..1]);
     mac.wait(LONG_ENOUGH);

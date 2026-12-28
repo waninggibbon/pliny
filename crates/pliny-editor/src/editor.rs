@@ -342,32 +342,62 @@ impl Editor {
         }
     }
 
-    /// Goes back to a place from an earlier session. The text can be shorter since then, so this
-    /// goes as near as it can. It doesn't count as a move of the writer's, and emits nothing.
+    /// Goes back to a place from an earlier session. The text can be different since then, so this
+    /// goes to the nearest place that the cursor can go to. It doesn't count as a move of the
+    /// writer's, and emits no `EditorEvent`.
     pub fn go_back_to(&mut self, place: EditorPlace, cx: &mut Context<Self>) {
-        let nearest = |position: Position| {
-            let section = position.section.min(self.sections.len().saturating_sub(1));
-            let text = self.section_text(section);
-            let mut offset = position.offset.min(text.len());
-            while !text.is_char_boundary(offset) {
-                offset -= 1;
+        let nearest = |editor: &mut Self| {
+            Ok((
+                Selection {
+                    anchor: editor.nearest_place(place.selection.anchor)?,
+                    head: editor.nearest_place(place.selection.head)?,
+                },
+                editor.nearest_place(place.page)?,
+            ))
+        };
+        let (chosen, page) = match nearest(self) {
+            Ok(places) => places,
+            Err(error) => {
+                cx.emit(Problem::CannotEdit(error));
+                return;
             }
-            Position { section, offset }
-        };
-        let chosen = Selection {
-            anchor: nearest(place.selection.anchor),
-            head: nearest(place.selection.head),
-        };
-        let anchor = Anchor {
-            position: nearest(place.page),
-            top: place.page_top,
         };
         self.chosen = chosen;
-        self.anchor = anchor;
+        self.anchor = Anchor {
+            position: page,
+            top: place.page_top,
+        };
         self.viewpoint.select(&self.document, self.chosen);
         self.is_frame_current = false;
         self.should_show_cursor = false;
         cx.notify();
+    }
+
+    /// The start of the character at a position, or a place beside what's hidden there.
+    fn nearest_place(&mut self, position: Position) -> Result<Position, EditError> {
+        let section = position.section.min(self.sections.len().saturating_sub(1));
+        let text = self.section_text(section);
+        let mut offset = position.offset.min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let mut place = Position { section, offset };
+        let start = self.document.previous_character(place)?;
+        if self.document.next_character(start)? > place {
+            place = start;
+        }
+        let before = self.document.previous_character(place)?;
+        let after = self.document.next_character(place)?;
+        let screen = self.screen_position(place);
+        let is_beside_shown = [before, after]
+            .into_iter()
+            .any(|beside| beside == place || self.screen_position(beside) != screen);
+        if is_beside_shown {
+            return Ok(place);
+        }
+        let view = self.view(section);
+        let shown = view.and_then(|view| view.source_offset(screen?));
+        Ok(shown.map_or(place, |offset| Position { section, offset }))
     }
 
     pub fn passages(&self) -> &[Passage] {

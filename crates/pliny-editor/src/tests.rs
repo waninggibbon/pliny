@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -1564,6 +1564,52 @@ fn an_editor_goes_back_to_a_place_from_another_one() {
         };
         shorter.update(|editor, cx| editor.go_back_to(place, cx));
         assert_eq!(shorter.selection().head.offset, "日".len());
+    }
+}
+
+#[test]
+fn an_editor_goes_back_only_to_places_for_the_cursor() {
+    for draft in [
+        "one\r\ntwo\r\n",
+        "a👩‍👩‍👧b 🇯🇵🇫🇷",
+        "e\u{301}x\n\n日本",
+        "**bold** and *more*, `code` &amp; [a link](https://example.com)\n",
+        "- [ ] item\n\n> # quote\n\n```\ncode\n```\n",
+        "",
+    ] {
+        for mode in MODES {
+            let mut page = Page::open(draft, mode, WINDOW);
+            let mut places = BTreeSet::from([0, draft.len()]);
+            for (start, is_forward) in [(0, true), (draft.len(), false)] {
+                page.select(start..start);
+                for _ in draft.chars() {
+                    page.update(|editor, cx| editor.move_beside(is_forward, false, cx));
+                    places.insert(page.selection().head.offset);
+                }
+            }
+            for offset in 0..=draft.len() + 1 {
+                let position = |offset| Position { section: 0, offset };
+                for (anchor, head) in [(offset, offset), (0, offset), (offset, 0)] {
+                    let place = EditorPlace {
+                        selection: Selection {
+                            anchor: position(anchor),
+                            head: position(head),
+                        },
+                        page: position(offset),
+                        page_top: px(0.),
+                    };
+                    let selection = page.update(|editor, cx| {
+                        editor.go_back_to(place, cx);
+                        editor.writer_place().selection
+                    });
+                    for (wanted, end) in [(anchor, selection.anchor), (head, selection.head)] {
+                        let case = format!("{draft:?} {mode:?} {wanted} {end:?}");
+                        assert!(places.contains(&end.offset), "{case}");
+                        assert!(!places.contains(&wanted) || end.offset == wanted, "{case}");
+                    }
+                }
+            }
+        }
     }
 }
 
