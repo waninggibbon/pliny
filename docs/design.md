@@ -1,12 +1,13 @@
 # Pliny design direction
 
-Status: direction chosen 2026-12-24 after comparing nine mock-ups. What Pliny does is in [scope.md](scope.md), and how it's built is in [architecture.md](architecture.md).
+Status: direction chosen 2026-12-24 after comparing nine mock-ups. Planet colors added 2026-12-27. What Pliny does is in [scope.md](scope.md), and how it's built is in [architecture.md](architecture.md).
 
-Three things are decided:
+Four things are decided:
 
 - Pliny looks and works like a clean, modern word processor.
 - Dark mode is black and grayscale, with no tint.
-- The accent color is the user's choice.
+- The accent color is the user's choice, from a set of planets. Earth is the default.
+- Pixel-art planets are the one decorative touch. The rest of the window is plain.
 
 The rest of this page describes how the chosen mock-up does it. Treat that as the starting point for building, and change it when using the real app shows something better.
 
@@ -15,14 +16,14 @@ The rest of this page describes how the chosen mock-up does it. Treat that as th
 - **Someone who knows Word or Google Docs can find everything without help.** Someone who knows the shortcuts never needs the mouse.
 - **Tools are quiet until needed.** Common ones stay visible. The rest are one or two steps away, with plain names.
 - **Revising with the notes open is the main job.** You can edit the draft while a review is showing, and notes never push the text around.
-- **One color.** The interface is grey. The accent marks the tutor and the main action, and nothing else competes with it.
+- **Color is for the planet and the people.** The interface is grey in light and dark. The accent marks the tutor and the main action, and the writer's color marks the cursor and selection. Only Terra uses two different colors for these.
 - **Progress and Practice can have more personality.** You visit them, and don't work in them for hours.
 
 ## The window
 
 | Area | What's in it |
 | --- | --- |
-| Sidebar | Drafts with their sections and word counts, published pieces, notes and research. Progress and Practice sit at the bottom. |
+| Sidebar | Drafts with their sections and word counts, published pieces, notes and research. Progress and Practice sit near the bottom, with the planet rising below them. |
 | Top row | Tabs, search, focus mode, View, Export |
 | Toolbar | Paragraph style, bold, italic, strikethrough, link, lists, Insert, Comment, undo and redo |
 | Draft | One continuous column. Note markers sit in the right margin. |
@@ -79,28 +80,43 @@ Sentence length can also show as a strip of bars above the text.
 
 In dark mode the writing area is the darkest part of the window, and tools get lighter the closer they are to you. Text is off-white, because pure white on black is tiring to read for an hour.
 
-**Accent.** The user picks one of eight presets or any hue on a slider. Every shade comes from that one hue and one strength, with separate recipes for light and dark, so a new accent needs no hand-tuning. The formulas are at the end of this page.
+**Planets.** The user picks one of eight. Each has its own set of colors for light and dark, listed at the end of this page. There is no custom color.
 
-| Preset | Hue | Strength |
-| --- | --- | --- |
-| Mulberry | 352 | 0.85 |
-| Brick | 32 | 0.9 |
-| Marigold | 84 | 1 |
-| Moss | 137 | 0.72 |
-| Spruce | 182 | 0.75 |
-| Harbour | 248 | 0.9 |
-| Damson | 300 | 0.6 |
-| Graphite | none | 0 |
+| Planet | Color |
+| --- | --- |
+| Terra | Blue and green |
+| Mars | Rusty red |
+| Jupiter | Orange |
+| Saturn | Gold |
+| Uranus | Pale cyan |
+| Neptune | Deep blue |
+| Pluto | Rose |
+| Luna | None |
 
-A custom hue uses a strength of 0.85.
-
-- The accent colors the tutor, the main action, the cursor, selected text, and the large bands in Progress and Practice.
-- Yellows and limes get bright fills with dark text in light mode, because a dark yellow looks brown.
-- Graphite has no color, so it shows whether the interface works without any.
+- The accent colors the tutor, the main action, and the large banners in Progress and Practice.
+- The writer's color is for the cursor, selected text and the marker beside the current section.
+- On Terra the accent is blue, for sea, and the writer's color is green, for land. A Sea or Land setting swaps them. Every other planet uses one hue for both.
+- Jupiter, Saturn and Uranus get bright fills with dark text in light mode, because darker versions look brown or dull.
+- Luna has no color, so it shows whether the interface works without any.
 - Find highlights are grey, and the current match is inverted, so they never look like a tutor passage.
-- Text needs a contrast of at least 4.5:1 and markers at least 3:1, for every preset and across the slider, in both themes. This should be an automatic test.
+- Text needs a contrast of at least 4.5:1 and markers at least 3:1, for every planet in both themes. This should be an automatic test.
 
 **Appearance** is Light, Dark or Match system.
+
+## Pixel planets
+
+| Where | What it does |
+| --- | --- |
+| Beside the project name | Shows the chosen planet. Clicking it opens the color picker. |
+| Color picker | One icon for each planet, with its name |
+| Foot of the sidebar | The top of the planet, brightest at its edge and darker below. It's hidden when the window is short, so it never crowds the list of drafts. |
+| Beside the word count | Fills from a crescent to a full planet as the draft nears its word target. The count is always written next to it. |
+| Progress and Practice | The whole planet, large, on the banner |
+
+- Icons are drawn on a 16 by 16 grid. Large planets use bigger pixels and dithered shading.
+- Every drawn pixel covers a whole number of screen pixels, so edges stay sharp.
+- In light mode the planet at the foot of the sidebar has a thin darker edge, because pale planets fade into the grey.
+- The planets are decoration to a screen reader. The button and the word count carry the meaning.
 
 ## Type
 
@@ -116,44 +132,62 @@ The phone uses the same greys, accent and reading faces. It has three main scree
 
 ## Not settled
 
-- **Which accent is the default.** The mock-up uses mulberry.
+- **Focus mode on the planet's surface.** A mock-up put the planet's horizon along the bottom in focus mode, with the tools in a bar over it. It isn't part of the chosen direction for now.
 - **What the tutor sees when you edit a passage it marked.** The mock-up keeps the old wording beside the note, and nothing is sent.
 - **Outline, sentence lengths and command search** came from the mock-up and aren't in the plan's milestones yet.
 
-## Accent formulas
+## Planet colors
 
-These are copied from the mock-up, because the mock-ups aren't kept in this repo. Colors are OKLCH: lightness, color amount, hue. `--most` is the most color a hue can hold on screen. `--plain` is 1 when there's no color, so Graphite differs from the greys by lightness instead. `--lift` is 1 for yellow and lime.
+These are copied from the mock-up, because the mock-ups aren't kept in this repo. "Text", "Line", "Tint" and "Fill" are the accent. "Cursor" also colors the marker beside the current section. "Banner" is the large area in Progress and Practice.
 
-Light:
+### Light
 
-```css
-  --most: calc(.124 + .048 * cos((var(--hue) - 333) * 1deg) + .019 * cos((2 * var(--hue) + 80) * 1deg));
-  --plain: max(0, 1 - var(--strength) * 10);
-  --lift: calc(clamp(0, (38.5 - max(var(--hue) - 97, 97 - var(--hue))) * 999, 1) * (1 - var(--plain)));
-  --c: calc(var(--strength) * var(--most));
-  --accent: oklch(calc(.48 - .17 * var(--plain)) var(--c) var(--hue));
-  --accent-2: oklch(calc(.4 - .17 * var(--plain)) calc(var(--c) * .82) var(--hue));
-  --accent-line: oklch(calc(.61 - .1 * var(--plain)) calc(var(--c) * .85) var(--hue));
-  --accent-tint: oklch(calc(.952 - .02 * var(--plain)) calc(var(--c) * (.17 + .43 * var(--lift))) var(--hue));
-  --fill: oklch(calc(.48 - .17 * var(--plain) + .35 * var(--lift)) calc(var(--c) * (1 + .72 * var(--lift))) var(--hue));
-  --fill-2: oklch(calc(.4 - .17 * var(--plain) + .38 * var(--lift)) calc(var(--c) * (.82 + .78 * var(--lift))) var(--hue));
-  --on-accent: oklch(calc(1 - .85 * var(--lift)) 0 0);
-  --sel: oklch(calc(.875 - .03 * var(--plain)) calc(var(--c) * (.38 + .4 * var(--lift))) var(--hue));
-  --deep: oklch(calc(.3 - .04 * var(--plain) + .55 * var(--lift)) calc(var(--c) * (.56 + .94 * var(--lift))) var(--hue));
-  --deep-ink: oklch(calc(.9 - .53 * var(--lift)) calc(var(--c) * (.22 + .5 * var(--lift))) var(--hue)); --deep-hi: oklch(calc(1 - .83 * var(--lift)) 0 0);
-```
+| Planet | Text | Strong text | Line | Tint | Fill | Fill, hover | On fill |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Terra, sea | `#0067a9` | `#095083` | `#268bd9` | `#e3f0fd` | `#0067a9` | `#00538a` | `#ffffff` |
+| Terra, land | `#00783b` | `#0a5d2e` | `#299e57` | `#dff5e4` | `#007137` | `#005a2b` | `#ffffff` |
+| Mars | `#ae300c` | `#87270e` | `#df4f2b` | `#fceae5` | `#c63810` | `#a52d0b` | `#ffffff` |
+| Jupiter | `#90511e` | `#703f1a` | `#bc713a` | `#fbebe1` | `#f49248` | `#da7d34` | `#141414` |
+| Saturn | `#796017` | `#5e4a15` | `#a08234` | `#fbedcd` | `#fbca47` | `#e1b435` | `#141414` |
+| Uranus | `#2a6e7a` | `#22555f` | `#4793a1` | `#daf4fa` | `#57d1e7` | `#4cb9cd` | `#141414` |
+| Neptune | `#2949ea` | `#1a2ec8` | `#5b7fe5` | `#e9eefb` | `#2137e8` | `#1725c2` | `#ffffff` |
+| Pluto | `#ab275c` | `#852147` | `#dd457d` | `#fbe9ed` | `#c32d69` | `#a22456` | `#ffffff` |
+| Luna | `#2e2e2e` | `#242424` | `#696969` | `#e8e8e8` | `#262626` | `#161616` | `#ffffff` |
 
-Dark, where `--plain`, `--lift` and `--c` are the same as above:
+| Planet | Cursor | Selection | Banner | Banner text | Banner strong text |
+| --- | --- | --- | --- | --- | --- |
+| Terra, sea | `#00a149` | `#b8eec2` | `#004f89` | `#d2e0ef` | `#ffffff` |
+| Terra, land | `#008be2` | `#d2e0ed` | `#00542b` | `#b1f0c4` | `#ffffff` |
+| Mars | `#c63810` | `#edd9d4` | `#a2280a` | `#eed9d3` | `#ffffff` |
+| Jupiter | `#c16e2c` | `#ebdad0` | `#e49753` | `#492e17` | `#141414` |
+| Saturn | `#a38123` | `#ebddba` | `#f0cd74` | `#403415` | `#141414` |
+| Uranus | `#3b94a4` | `#c8e4ea` | `#81d3e2` | `#1d3b40` | `#141414` |
+| Neptune | `#2137e8` | `#d8deeb` | `#1825a0` | `#d8deec` | `#ffffff` |
+| Pluto | `#c32d69` | `#ebd8dd` | `#7d1947` | `#edd8de` | `#ffffff` |
+| Luna | `#262626` | `#d1d1d1` | `#262626` | `#dedede` | `#ffffff` |
 
-```css
-  --most: calc(.125 - .025 * cos((var(--hue) - 308) * 1deg) - .012 * cos((2 * var(--hue) - 117) * 1deg));
-  --accent: oklch(calc(.8 + .13 * var(--plain)) var(--c) var(--hue));
-  --accent-2: oklch(calc(.87 + .1 * var(--plain)) calc(var(--c) * .62) var(--hue));
-  --accent-line: oklch(calc(.58 + .06 * var(--plain)) calc(var(--c) * .75) var(--hue));
-  --accent-tint: oklch(calc(.27 + .02 * var(--plain)) calc(var(--c) * (.42 - .17 * var(--lift))) var(--hue));
-  --fill: oklch(calc(.78 + .15 * var(--plain) + .06 * var(--lift)) var(--c) var(--hue));
-  --fill-2: oklch(calc(.85 + .13 * var(--plain) + .04 * var(--lift)) calc(var(--c) * .7) var(--hue));
-  --on-accent: oklch(.18 calc(var(--c) * .2) var(--hue));
-  --sel: oklch(calc(.37 - .01 * var(--plain)) calc(var(--c) * (.62 - .2 * var(--lift))) var(--hue));
-  --deep: oklch(.24 calc(var(--c) * (.42 - .17 * var(--lift))) var(--hue)); --deep-ink: oklch(.84 calc(var(--c) * .3) var(--hue)); --deep-hi: oklch(.95 calc(var(--c) * .1) var(--hue));
-```
+### Dark
+
+| Planet | Text | Strong text | Line | Tint | Fill | Fill, hover | On fill |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Terra, sea | `#87c1f5` | `#b8d8f7` | `#2e85cb` | `#102b41` | `#5db2fb` | `#9acaf6` | `#141414` |
+| Terra, land | `#4bda80` | `#63f696` | `#319656` | `#12301c` | `#25cb6d` | `#4fe586` | `#141414` |
+| Mars | `#f3a38f` | `#f5c8bd` | `#d25030` | `#441a10` | `#f8866a` | `#f5b1a0` | `#141414` |
+| Jupiter | `#eea97a` | `#f2cbb2` | `#b16d3c` | `#392313` | `#f1944f` | `#f0b68f` | `#141414` |
+| Saturn | `#dcb654` | `#f3d07a` | `#987d37` | `#312812` | `#f8cb52` | `#f8dfa2` | `#141414` |
+| Uranus | `#6ccbde` | `#9ce1f0` | `#488c99` | `#182d31` | `#5fd0e5` | `#85deef` | `#141414` |
+| Neptune | `#a4baed` | `#c7d4f2` | `#5679de` | `#102160` | `#8ca9f0` | `#b1c4f0` | `#141414` |
+| Pluto | `#eea1b6` | `#f2c7d1` | `#cf4778` | `#431826` | `#f183a4` | `#f0afc0` | `#141414` |
+| Luna | `#e4e4e4` | `#eeeeee` | `#8c8c8c` | `#2e2e2e` | `#e4e4e4` | `#eeeeee` | `#141414` |
+
+| Planet | Cursor | Selection | Banner | Banner text | Banner strong text |
+| --- | --- | --- | --- | --- | --- |
+| Terra, sea | `#34c264` | `#1e4e2b` | `#0a2843` | `#b6cde5` | `#ffffff` |
+| Terra, land | `#53abf6` | `#1c4568` | `#0b2e19` | `#92dfab` | `#ffffff` |
+| Mars | `#f47e61` | `#6c2c1c` | `#44150a` | `#e5c1b9` | `#ffffff` |
+| Jupiter | `#e58b48` | `#5b3921` | `#36210e` | `#e2c4ad` | `#ffffff` |
+| Saturn | `#c4a041` | `#4e411f` | `#2f250d` | `#e0c890` | `#ffffff` |
+| Uranus | `#58b4c6` | `#27484f` | `#132b2f` | `#9ed6e0` | `#ffffff` |
+| Neptune | `#85a2eb` | `#1c3499` | `#0e1b62` | `#c1cae1` | `#ffffff` |
+| Pluto | `#ed7b9d` | `#6b283e` | `#421326` | `#e2c0ca` | `#ffffff` |
+| Luna | `#d4d4d4` | `#424242` | `#262626` | `#cacaca` | `#ffffff` |
