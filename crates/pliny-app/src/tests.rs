@@ -175,11 +175,11 @@ impl Mac {
     }
 
     fn text(&self) -> String {
-        self.read(|window, cx| window.editor.read(cx).document().file_text(0).unwrap())
+        self.read(|window, cx| window.editor(cx).read(cx).document().file_text(0).unwrap())
     }
 
     fn state(&self) -> &'static str {
-        self.read(|window, _| window.saved_state())
+        self.read(|window, cx| window.draft.read(cx).saved_state())
     }
 
     fn problem(&self) -> String {
@@ -196,7 +196,7 @@ impl Mac {
 
     fn word_count(&self) -> String {
         self.app().run_until_parked();
-        self.read(|window, _| window.word_count.unwrap().to_string())
+        self.read(|window, cx| window.draft.read(cx).word_count().unwrap().to_string())
     }
 
     fn window_bounds(&self) -> Bounds<Pixels> {
@@ -204,7 +204,7 @@ impl Mac {
     }
 
     fn has_conflict(&self) -> bool {
-        self.read(|window, _| window.draft.conflict().is_some())
+        self.read(|window, cx| window.draft.read(cx).conflict().is_some())
     }
 
     fn press(&self, keys: &'static str) {
@@ -231,7 +231,7 @@ impl Mac {
 
     /// Sets the unfinished text, as an input method does.
     fn compose(&self, text: &str) {
-        let editor = self.read(|window, _| window.editor.clone());
+        let editor = self.read(|window, cx| window.editor(cx));
         self.window_context().update(|window, cx| {
             editor.update(cx, |editor, cx| {
                 editor.replace_and_mark_text_in_range(None, text, None, window, cx);
@@ -249,13 +249,13 @@ impl Mac {
         let window = self.window();
         self.app().update(|cx| {
             window.update(cx, act).unwrap();
-            let editor = window.read(cx).unwrap().editor.clone();
+            let editor = window.read(cx).unwrap().editor(cx);
             editor.update(cx, |editor, cx| editor.run(&Command::Type(text.into()), cx));
         });
     }
 
     fn select(&self, start: usize, end: usize) {
-        let editor = self.read(|window, _| window.editor.clone());
+        let editor = self.read(|window, cx| window.editor(cx));
         let position = |offset| Position { section: 0, offset };
         let selection = Selection {
             anchor: position(start),
@@ -1560,7 +1560,8 @@ fn every_shortcut_works_in_the_window() {
         mac.press("cmd-n");
     }
     let mode = || {
-        let mode = |window: &DraftWindow, cx: &gpui::App| window.editor.read(cx).viewpoint().mode();
+        let mode =
+            |window: &DraftWindow, cx: &gpui::App| window.editor(cx).read(cx).viewpoint().mode();
         mac.read(mode)
     };
     assert_eq!(mode(), ViewMode::Hidden);
@@ -1891,11 +1892,11 @@ fn the_word_count_follows_the_text_and_the_selection() {
 fn typing_does_not_wait_for_the_word_count() {
     let mac = Mac::with_post();
     let window = mac.window();
-    let count = || mac.read(|window, _| window.word_count);
+    let count = || mac.read(|window, cx| window.draft.read(cx).word_count());
     mac.type_during("One two ", |_, _, _| {});
     assert_eq!(count(), Some(all(8)), "the last count stays until then");
     mac.app().update(|cx| {
-        let editor = window.read(cx).unwrap().editor.clone();
+        let editor = window.read(cx).unwrap().editor(cx);
         editor.update(cx, |editor, cx| {
             editor.run(&Command::Type("three ".into()), cx);
         });
@@ -2173,7 +2174,7 @@ impl Mac {
 
     /// The draft with its selection in `⟦⟧`.
     fn marked(&self) -> String {
-        let selection = self.read(|window, cx| window.editor.read(cx).viewpoint().selection());
+        let selection = self.read(|window, cx| window.editor(cx).read(cx).viewpoint().selection());
         let mut text = self.text();
         text.insert(selection.end().offset, '⟧');
         text.insert(selection.start().offset, '⟦');
@@ -2346,7 +2347,7 @@ fn undo_and_redo_are_dimmed_when_there_is_nothing_for_them() {
 #[test]
 fn the_toolbar_leaves_unfinished_text_alone_until_a_command_runs() {
     let mac = Mac::with_draft("one ⟦⟧");
-    let is_composing = || mac.read(|window, cx| window.editor.read(cx).is_composing());
+    let is_composing = || mac.read(|window, cx| window.editor(cx).read(cx).is_composing());
     mac.compose("にほ");
     mac.click("style");
     mac.press("escape");
@@ -2487,7 +2488,7 @@ fn selected_text_gets_a_bar_once_the_writer_is_done_selecting() {
     let mac = Mac::with_draft(&format!("⟦⟧{}", "one two three\n\n".repeat(4)));
     let bar = || mac.place_of("selection bar");
     let boxes = || {
-        let editor = mac.read(|window, _| window.editor.clone());
+        let editor = mac.read(|window, cx| window.editor(cx));
         let mut window = mac.window_context();
         window.update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()))
     };
@@ -2664,7 +2665,7 @@ fn looks_the_same_as_its_screenshots() {
                 head: position(end),
             };
             cx.update(|cx| {
-                let editor = window.read(cx).unwrap().editor.clone();
+                let editor = window.read(cx).unwrap().editor(cx);
                 editor.update(cx, |editor, cx| editor.select(selection, cx));
             });
             cx.run_until_parked();
@@ -2685,7 +2686,7 @@ fn looks_the_same_as_its_screenshots() {
             mac.write("rye.md", THEIRS);
             mac.set_problems(|it| it.app_folder = Some(FileError::DiskFull));
             cx.update(|cx| {
-                let editor = window.read(cx).unwrap().editor.clone();
+                let editor = window.read(cx).unwrap().editor(cx);
                 editor.update(cx, |editor, cx| {
                     editor.run(&Command::View(ViewMode::Faded), cx);
                     editor.run(&Command::Type("Good ".into()), cx);

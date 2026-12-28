@@ -1,15 +1,15 @@
 use std::{panic::Location, time::Duration};
 
 use gpui::{
-    AnyElement, App, AppContext as _, AvailableSpace, Bounds, ClickEvent, Context, Deferred, Div,
-    Element, ElementId, Entity, FocusHandle, FontWeight, GlobalElementId, InspectorElementId,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Deferred, Div, Element,
+    ElementId, Entity, FocusHandle, FontWeight, GlobalElementId, InspectorElementId,
     InteractiveElement as _, IntoElement, KeyBinding, LayoutId, MouseButton, MouseMoveEvent,
     ParentElement as _, Pixels, Point, Role, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Style, Styled as _, Task, Window, actions, deferred, div,
     point, prelude::FluentBuilder as _,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, Format, FormatState, Formats, ParagraphStyle, SelectedStyle,
+    BlockFormat, Command, Document, Format, FormatState, ParagraphStyle, SelectedStyle,
 };
 use pliny_editor::Editor;
 
@@ -19,7 +19,8 @@ use crate::{
         self, Icon, IconButton, MenuRow, control, floating, keep_focus, separator, shortcut,
         tooltip, with_focus, with_pointer,
     },
-    draft_window::{DraftWindow, log},
+    draft_window::DraftWindow,
+    open_draft::log,
 };
 
 const KEY_CONTEXT: &str = "Toolbar";
@@ -134,11 +135,6 @@ impl Tool {
 
 /// The toolbar and the bar on selected text, apart from the text they work on.
 pub(crate) struct Tools {
-    /// What the text at the cursor or in the selection has. It can be from right before the last
-    /// change.
-    pub state: FormatState,
-    /// Reads the state. The next change to the text or the selection cancels it.
-    pub reading: Option<Task<()>>,
     style_focus: FocusHandle,
     tool_focuses: [FocusHandle; TOOLS.len()],
     menu_focus: FocusHandle,
@@ -158,35 +154,11 @@ enum SelectionBarState {
 impl Tools {
     pub fn new(cx: &App) -> Self {
         Self {
-            state: FormatState {
-                formats: Formats::default(),
-                is_bulleted_list: false,
-                is_numbered_list: false,
-                style: SelectedStyle::Shared(ParagraphStyle::Text),
-            },
-            reading: None,
             style_focus: cx.focus_handle(),
             tool_focuses: [(); TOOLS.len()].map(|()| cx.focus_handle()),
             menu_focus: cx.focus_handle(),
             highlighted: None,
             selection_bar: SelectionBarState::Hidden,
-        }
-    }
-
-    /// The styles in the menu. The smaller headings are there only for a paragraph that is one.
-    fn styles(&self) -> Vec<ParagraphStyle> {
-        let mut styles = STYLES.to_vec();
-        if let SelectedStyle::Shared(style @ ParagraphStyle::Heading(4..)) = self.state.style {
-            styles.push(style);
-        }
-        styles
-    }
-
-    fn style_name(&self) -> &'static str {
-        match self.state.style {
-            SelectedStyle::Shared(style) => name(style),
-            SelectedStyle::Mixed => "Mixed",
-            SelectedStyle::Unavailable => "No style",
         }
     }
 
@@ -205,6 +177,23 @@ impl Tools {
         let tools = tools.filter(|(tool, _)| !tool.is_dimmed(document));
         let tools = tools.map(|(_, focus)| focus);
         [&self.style_focus].into_iter().chain(tools).collect()
+    }
+}
+
+/// The styles in the menu. The smaller headings are there only for a paragraph that is one.
+fn styles(state: &FormatState) -> Vec<ParagraphStyle> {
+    let mut styles = STYLES.to_vec();
+    if let SelectedStyle::Shared(style @ ParagraphStyle::Heading(4..)) = state.style {
+        styles.push(style);
+    }
+    styles
+}
+
+fn style_name(state: &FormatState) -> &'static str {
+    match state.style {
+        SelectedStyle::Shared(style) => name(style),
+        SelectedStyle::Mixed => "Mixed",
+        SelectedStyle::Unavailable => "No style",
     }
 }
 
@@ -231,37 +220,13 @@ fn command(style: ParagraphStyle) -> Command {
 }
 
 impl DraftWindow {
-    /// Reads what the buttons show, away from the thread that draws the window. This has to follow
-    /// every change to the text, the selection and what's typed next.
-    pub fn read_formats(&mut self, cx: &mut Context<Self>) {
-        let editor = self.editor.read(cx);
-        let viewpoint = editor.viewpoint().clone();
-        let document = editor.document();
-        let sections = 0..document.section_count();
-        let texts: Vec<String> = sections
-            .filter_map(|section| document.section_text(section))
-            .collect();
-        let reading = cx.background_spawn(async move {
-            // A copy of the draft itself would take its whole undo history along.
-            let document = Document::new(texts.iter().map(String::as_str));
-            viewpoint.format_state(&document)
-        });
-        self.tools.reading = Some(cx.spawn(async move |this, cx| {
-            let state = reading.await;
-            log(this.update(cx, |this, cx| match state {
-                Ok(state) if state != this.tools.state => {
-                    this.tools.state = state;
-                    cx.notify();
-                }
-                Ok(_) => {}
-                Err(error) => eprintln!("The toolbar can't show the format: {error}"),
-            }));
-        }));
+    fn formats<'a>(&self, cx: &'a App) -> &'a FormatState {
+        self.draft.read(cx).formats()
     }
 
     pub fn selection_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
-        let is_cursor = self.editor.read(cx).viewpoint().selection().is_cursor();
+        let is_cursor = self.editor(cx).read(cx).viewpoint().selection().is_cursor();
         self.tools.selection_bar = if is_cursor {
             SelectionBarState::Hidden
         } else {
@@ -278,13 +243,13 @@ impl DraftWindow {
     /// The bar stays after a change that leaves text selected, such as making it bold.
     pub fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
-        if self.editor.read(cx).viewpoint().selection().is_cursor() {
+        if self.editor(cx).read(cx).viewpoint().selection().is_cursor() {
             self.tools.selection_bar = SelectionBarState::Hidden;
         }
     }
 
     pub fn shows_selection_bar(&self, window: &Window, cx: &App) -> bool {
-        let editor = self.editor.read(cx);
+        let editor = self.editor(cx).read(cx);
         matches!(self.tools.selection_bar, SelectionBarState::Settled)
             && self.tools.highlighted.is_none()
             && !editor.viewpoint().selection().is_cursor()
@@ -303,7 +268,7 @@ impl DraftWindow {
     }
 
     fn step_tool(&mut self, is_next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let focuses = self.tools.focuses(self.editor.read(cx).document());
+        let focuses = self.tools.focuses(self.editor(cx).read(cx).document());
         let current = focuses.iter().position(|focus| focus.is_focused(window));
         let next = step(current.unwrap_or(0), focuses.len(), is_next);
         if let Some(focus) = focuses.get(next).copied().cloned() {
@@ -313,15 +278,16 @@ impl DraftWindow {
 
     fn run(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_editor(window, cx);
-        self.editor.update(cx, |editor, cx| editor.run(command, cx));
+        self.editor(cx)
+            .update(cx, |editor, cx| editor.run(command, cx));
     }
 
     /// With the keyboard, the menu takes the focus, so that a screen reader reads its rows.
     pub fn open_menu(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let styles = self.tools.styles();
+        let styles = styles(self.formats(cx));
         let chosen = styles
             .iter()
-            .position(|style| self.tools.state.style == SelectedStyle::Shared(*style));
+            .position(|style| self.formats(cx).style == SelectedStyle::Shared(*style));
         self.tools.highlighted = Some(chosen.unwrap_or(0));
         if matches!(event, ClickEvent::Keyboard(_)) {
             window.focus(&self.tools.menu_focus, cx);
@@ -340,7 +306,7 @@ impl DraftWindow {
     }
 
     fn step_style(&mut self, is_next: bool, cx: &mut Context<Self>) {
-        let count = self.tools.styles().len();
+        let count = styles(self.formats(cx)).len();
         if let Some(highlighted) = &mut self.tools.highlighted {
             *highlighted = step(*highlighted, count, is_next);
             cx.notify();
@@ -348,12 +314,12 @@ impl DraftWindow {
     }
 
     fn choose_style(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let style = self.tools.styles().get(index).copied();
+        let style = styles(self.formats(cx)).get(index).copied();
         self.tools.highlighted = None;
         self.focus_editor(window, cx);
         cx.notify();
         if let Some(style) = style {
-            self.editor
+            self.editor(cx)
                 .update(cx, |editor, cx| editor.choose_style(style, cx));
         }
     }
@@ -376,14 +342,14 @@ impl DraftWindow {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (icon, name) = tool.look();
-        let is_dimmed = tool.is_dimmed(self.editor.read(cx).document());
+        let is_dimmed = tool.is_dimmed(self.editor(cx).read(cx).document());
         let id = SharedString::from(format!("{place} {name}"));
         let button = IconButton {
             id: id.clone().into(),
             icon,
             name,
             shortcut: shortcut(&tool.command(), window, cx),
-            is_on: tool.is_on(&self.tools.state),
+            is_on: tool.is_on(self.formats(cx)),
             is_dimmed,
         };
         button
@@ -401,7 +367,7 @@ impl DraftWindow {
         let tools = TOOLS.iter().zip(&self.tools.tool_focuses);
         let buttons = tools.map(|(tool, focus)| {
             let button = self.tool_button(*tool, "toolbar", window, cx);
-            let button = if tool.is_dimmed(self.editor.read(cx).document()) {
+            let button = if tool.is_dimmed(self.editor(cx).read(cx).document()) {
                 button
             } else {
                 with_focus(button, focus, tokens)
@@ -460,7 +426,7 @@ impl DraftWindow {
     /// The button that names the style, and its menu while that's open.
     fn style_control(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let tokens = &self.tokens;
-        let name = self.tools.style_name();
+        let name = style_name(self.formats(cx));
         let is_open = self.tools.highlighted.is_some();
         let button = control("style", tokens)
             .debug_selector(|| "style".into())
@@ -494,12 +460,12 @@ impl DraftWindow {
 
     fn style_menu(&self, highlighted: usize, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let tokens = &self.tokens;
-        let styles = self.tools.styles().into_iter().enumerate();
+        let styles = styles(self.formats(cx)).into_iter().enumerate();
         let rows = styles.map(|(index, style)| {
             let label = name(style);
             let row = MenuRow {
                 label: label.into(),
-                is_chosen: self.tools.state.style == SelectedStyle::Shared(style),
+                is_chosen: self.formats(cx).style == SelectedStyle::Shared(style),
                 is_highlighted: index == highlighted,
                 shortcut: shortcut(&command(style), window, cx),
                 content: style_sample(style, tokens),
@@ -574,7 +540,7 @@ impl DraftWindow {
             .children(buttons);
         deferred(SelectionBar {
             bar: bar.into_any_element(),
-            editor: self.editor.clone(),
+            editor: self.editor(cx),
             distance: tokens.selection_bar_distance,
             margin: tokens.floating_margin,
         })

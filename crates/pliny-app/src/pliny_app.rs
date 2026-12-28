@@ -18,6 +18,8 @@ mod launch;
 #[cfg(target_os = "macos")]
 mod mac_files;
 #[cfg(target_os = "macos")]
+mod open_draft;
+#[cfg(target_os = "macos")]
 mod settings;
 #[cfg(test)]
 mod tests;

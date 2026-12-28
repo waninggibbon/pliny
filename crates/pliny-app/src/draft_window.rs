@@ -1,12 +1,10 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    rc::Rc,
-    sync::{Arc, Mutex},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use futures_util::{FutureExt as _, future::Shared};
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Pixels, PlatformDisplay, PromptButton, PromptLevel,
@@ -14,16 +12,17 @@ use gpui::{
     div,
 };
 use pliny_core::{
-    Asked, Draft, Event, FileAccess, FileError, FileSince, Finished, Opened, Problem, Recoverable,
-    Recovered, SAVE_PAUSE, WindowPlace,
+    Asked, Draft, FileAccess, FileError, FileSince, Opened, Problem, Recoverable, Recovered,
+    WindowPlace,
 };
-use pliny_doc::{Document, ViewMode, Words};
+use pliny_doc::ViewMode;
 use pliny_editor::{Editor, EditorEvent, Tokens};
 use pliny_theme::{Colors, Shade};
 
 use crate::{
-    bars::{self, ConflictButtons, WindowTokens, WordCount},
+    bars::{self, ConflictButtons, WindowTokens},
     mac_files::real_path,
+    open_draft::{DraftEvent, OpenDraft, Pending, log},
     settings::OpenSettings,
     toolbar::Tools,
 };
@@ -47,29 +46,14 @@ pub(crate) struct DraftWindow {
     /// system.
     shade: Shade,
     pub tokens: WindowTokens,
-    pub draft: Draft,
-    pub editor: Entity<Editor>,
-    editor_events: [Subscription; 2],
+    pub draft: Entity<OpenDraft>,
+    draft_events: [Subscription; 2],
     _window_events: [Subscription; 5],
     conflict_buttons: ConflictButtons,
     pub tools: Tools,
 
-    /// Where the draft's words are, unless that isn't known yet for the text as it is now.
-    words: Option<Words>,
-    /// Finds the words. The next change to the text cancels it.
-    counting: Option<Task<()>>,
-    /// What the bottom row shows, which can be from right before the last change.
-    pub word_count: Option<WordCount>,
-
-    working: Option<Working>,
-    /// Calls `go_on` when something is due.
-    next_due: Option<Task<()>>,
-    /// Ends the run of typing that one undo takes back.
-    pause: Option<Task<()>>,
     opening: Option<Task<()>>,
 
-    /// What the draft was asked and hasn't answered yet.
-    pending: Option<Pending>,
     /// What happens once the draft is closed.
     leaving: Option<Leaving>,
     /// Whether a question or a file panel is open.
@@ -81,21 +65,9 @@ pub(crate) struct DraftWindow {
 
     /// Goes away with the next edit or move.
     passing_problem: Option<SharedString>,
-    /// Why the last answer to a conflict didn't work.
-    conflict_problem: Option<Problem>,
     launch_problem: Option<SharedString>,
     /// The window's title, and whether the close button shows the unsaved dot.
     pub shown_title: Option<(SharedString, bool)>,
-}
-
-/// Work on another thread. The result stays here if the window goes before it's taken.
-type Working = Shared<Task<Arc<Mutex<Option<Finished>>>>>;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Pending {
-    SaveAs(PathBuf),
-    KeepMine,
-    KeepTheirs,
 }
 
 /// An open file panel. The writer can go back to the text without answering it.
@@ -145,13 +117,15 @@ impl DraftWindow {
         let id = new_id(0);
         let shade = shade_of(window.appearance());
         let colors = settings.read(cx).get().theme.colors(shade);
-        let (editor, editor_events) = new_editor("", ViewMode::Hidden, colors, window, cx);
-        window.focus(&editor.focus_handle(cx), cx);
+        let draft = Draft::new(id);
+        let draft =
+            cx.new(|cx| OpenDraft::new(files.clone(), draft, "", ViewMode::Hidden, colors, cx));
+        let draft_events = follow(&draft, window, cx);
+        window.focus(&draft.focus_handle(cx), cx);
         let window_events = [
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.draft.check_file();
-                    this.go_on(window, cx);
+                    this.draft.update(cx, OpenDraft::check_file);
                 }
             }),
             cx.on_app_quit(|this, cx| this.save_what_it_can(cx)),
@@ -179,30 +153,20 @@ impl DraftWindow {
             settings,
             shade,
             tokens: WindowTokens::new(colors),
-            draft: Draft::new(id),
-            editor,
-            editor_events,
+            draft,
+            draft_events,
             _window_events: window_events,
             conflict_buttons: ConflictButtons::new(cx),
             tools: Tools::new(cx),
-            words: None,
-            counting: None,
-            word_count: None,
-            working: None,
-            next_due: None,
-            pause: None,
             opening: None,
-            pending: None,
             leaving: None,
             is_asking: false,
             panel: None,
             offers: found.drafts.into(),
             passing_problem: None,
-            conflict_problem: None,
             launch_problem: folder_problem.or(found_problem),
             shown_title: None,
         };
-        this.read_text(cx);
         this.show_state(window, cx);
         this.offer_next(window, cx);
         this
@@ -221,7 +185,7 @@ impl DraftWindow {
         let colors = self.colors(cx);
         self.tokens = WindowTokens::new(colors);
         let tokens = Tokens::new(colors);
-        self.editor
+        self.editor(cx)
             .update(cx, |editor, cx| editor.set_tokens(tokens, cx));
         cx.notify();
     }
@@ -232,139 +196,29 @@ impl DraftWindow {
             .update(cx, |settings, cx| settings.window_moved(place, cx));
     }
 
-    /// Counts the words again and reads the formats, away from the thread that draws the window.
-    /// This has to follow every change to the text.
-    fn read_text(&mut self, cx: &mut Context<Self>) {
-        self.words = None;
-        let document = self.editor.read(cx).document();
-        let sections = 0..document.section_count();
-        let texts: Vec<String> = sections
-            .filter_map(|section| document.section_text(section))
-            .collect();
-        let counting = cx.background_spawn(async move { Words::of_sections(texts) });
-        self.counting = Some(cx.spawn(async move |this, cx| {
-            let words = counting.await;
-            log(this.update(cx, |this, cx| {
-                this.words = Some(words);
-                this.show_word_count(cx);
-            }));
-        }));
-        self.show_word_count(cx);
-        self.read_formats(cx);
-    }
-
-    fn show_word_count(&mut self, cx: &mut Context<Self>) {
-        let selection = self.editor.read(cx).viewpoint().selection();
-        let word_count = match &self.words {
-            Some(words) => Some(WordCount {
-                all: words.count(),
-                selected: (!selection.is_cursor())
-                    .then(|| words.count_between(selection.start(), selection.end())),
-            }),
-            None => self.word_count.map(|count| WordCount {
-                selected: count.selected.filter(|_| !selection.is_cursor()),
-                ..count
-            }),
-        };
-        if self.word_count != word_count {
-            self.word_count = word_count;
-            cx.notify();
-        }
-    }
-
-    /// Lets the draft do what's due. This has to follow every call to the draft.
-    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        let work = self.draft.next_work(now, self.editor.read(cx).document());
-        if let Some(work) = work {
-            let files = self.files.clone();
-            let working = cx
-                .background_spawn(async move { Arc::new(Mutex::new(Some(work.run(&*files)))) })
-                .shared();
-            self.working = Some(working.clone());
-            cx.spawn_in(window, async move |this, cx| {
-                let finished = take(&*working.await);
-                this.update_in(cx, |this, window, cx| this.finish(finished, window, cx))
-            })
-            .detach_and_log_err(cx);
-        }
-        self.next_due = self.draft.next_due().map(|due| {
-            let wait = due.saturating_duration_since(now);
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(wait).await;
-                log(this.update_in(cx, |this, window, cx| this.go_on(window, cx)));
-            })
-        });
-        self.show_state(window, cx);
-    }
-
-    fn finish(&mut self, finished: Option<Finished>, window: &mut Window, cx: &mut Context<Self>) {
-        self.working = None;
-        let Some(finished) = finished else {
-            return;
-        };
-        let now = cx.background_executor().now();
-        let document = self.editor.read(cx).document();
-        match self.draft.finish(finished, now, document) {
-            None => {}
-            Some(Event::Reload(text)) => {
-                if self.pending == Some(Pending::KeepTheirs) {
-                    self.pending = None;
-                }
-                let reloaded = self
-                    .editor
-                    .update(cx, |editor, cx| editor.reload(0, &text, cx));
-                if let Err(error) = reloaded {
-                    self.passing_problem = Some(format!("Nothing changed: {error}").into());
-                }
-                self.read_text(cx);
-            }
-            Some(Event::SavedAs) => {
-                if let Some(Pending::SaveAs(path)) = self.pending.take() {
-                    self.last_folder = path.parent().map(Into::into);
-                    if self.leaving.is_some() {
-                        self.draft.close();
-                    }
-                }
-            }
-            Some(Event::Closed) => self.leave(window, cx),
-            Some(Event::Refused { asked, problem }) => self.refused(asked, problem, window, cx),
-        }
-        self.go_on(window, cx);
-    }
-
     fn show_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = (self.name().into(), !self.draft.is_saved());
+        let draft = self.draft.read(cx);
+        let title = (self.name(cx).into(), !draft.is_saved());
         if self.shown_title.as_ref() != Some(&title) {
             window.set_window_title(&title.0);
             window.set_window_edited(title.1);
             self.shown_title = Some(title);
         }
-        let conflict = self.draft.conflict();
+        let conflict = draft.conflict();
         let is_focus_gone = self.conflict_buttons.have_lost_focus(conflict, window);
-        if conflict.is_none() {
-            self.conflict_problem = None;
-        }
         if is_focus_gone {
             self.focus_editor(window, cx);
         }
         cx.notify();
     }
 
-    fn name(&self) -> String {
-        self.draft.path().map_or_else(|| UNTITLED.into(), file_name)
+    pub fn editor(&self, cx: &App) -> Entity<Editor> {
+        self.draft.read(cx).editor().clone()
     }
 
-    pub fn saved_state(&self) -> &'static str {
-        match self.draft.path() {
-            None if self.draft.is_saved() => "New draft",
-            None => "Not in a file yet",
-            Some(_) if self.draft.is_saved() => "Saved",
-            Some(_) if self.draft.conflict().is_some() || self.draft.save_problem().is_some() => {
-                "Not saved"
-            }
-            Some(_) => "Not saved yet",
-        }
+    fn name(&self, cx: &App) -> String {
+        let path = self.draft.read(cx).path();
+        path.map_or_else(|| UNTITLED.into(), file_name)
     }
 
     pub fn problem(&self, cx: &App) -> Option<SharedString> {
@@ -387,22 +241,8 @@ impl DraftWindow {
         if let Some(problem) = &self.passing_problem {
             return Some(problem.clone());
         }
-        let save_problem = self.draft.save_problem();
-        if let Some(problem) = self.conflict_problem.as_ref().or(save_problem) {
-            return Some(match problem {
-                Problem::File(FileError::Gone) => {
-                    "The file or its folder is gone. Save to create it again.".into()
-                }
-                Problem::File(error) => format!("Not saved: {error}").into(),
-                problem => problem.to_string().into(),
-            });
-        }
-        if let Some(error) = self.draft.recovery_problem() {
-            return Some(format!("A crash could lose text now: {error}").into());
-        }
-        if let Some(error) = self.draft.copy_problem() {
-            let message = format!("Pliny has no copy of the draft as you opened it: {error}");
-            return Some(message.into());
+        if let Some(problem) = self.draft.read(cx).problem() {
+            return Some(problem);
         }
         let settings_problem = self.settings.read(cx).problem();
         match (&self.launch_problem, settings_problem) {
@@ -411,72 +251,50 @@ impl DraftWindow {
         }
     }
 
-    fn on_editor_event(
+    fn on_draft_event(
         &mut self,
-        _: &Entity<Editor>,
-        event: &EditorEvent,
+        _: &Entity<OpenDraft>,
+        event: &DraftEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.passing_problem.take().is_some() {
-            cx.notify();
-        }
         match event {
-            EditorEvent::CursorMoved => {
-                self.show_word_count(cx);
-                self.read_formats(cx);
-                self.selection_moved(window, cx);
+            DraftEvent::Edited(event) => {
+                self.passing_problem = None;
+                match event {
+                    EditorEvent::CursorMoved => self.selection_moved(window, cx),
+                    EditorEvent::TextChanged => self.text_changed(window, cx),
+                    EditorEvent::ViewpointChanged => {}
+                }
+                cx.notify();
             }
-            EditorEvent::ViewpointChanged => self.read_formats(cx),
-            EditorEvent::TextChanged => {
-                self.read_text(cx);
-                self.text_changed(window, cx);
-                self.draft.changed(cx.background_executor().now());
-                self.pause = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(SAVE_PAUSE).await;
-                    log(this.update(cx, |this, cx| {
-                        this.editor.update(cx, |editor, _| editor.end_run());
-                    }));
-                }));
-                self.go_on(window, cx);
+            DraftEvent::SavedAs(path) => {
+                self.last_folder = path.parent().map(Into::into);
+                if self.leaving.is_some() {
+                    self.draft.update(cx, OpenDraft::close);
+                }
             }
+            DraftEvent::Closed => self.leave(window, cx),
+            DraftEvent::Refused {
+                asked,
+                problem,
+                pending,
+            } => self.refused(*asked, problem, pending.as_ref(), window, cx),
         }
-    }
-
-    fn on_editor_problem(
-        &mut self,
-        _: &Entity<Editor>,
-        problem: &pliny_editor::Problem,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.passing_problem = Some(problem.to_string().into());
-        cx.notify();
-    }
-
-    /// Puts unfinished text from an input method in the draft. Returns whether there was some.
-    fn finish_composition(&mut self, cx: &mut Context<Self>) -> bool {
-        let editor = &self.editor;
-        let has_changed = editor.update(cx, |editor, cx| editor.finish_composition(cx));
-        if has_changed {
-            // The editor's own event comes only after this update.
-            self.draft.changed(cx.background_executor().now());
-        }
-        has_changed
     }
 
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.editor.focus_handle(cx), cx);
+        window.focus(&self.draft.focus_handle(cx), cx);
     }
 
     pub fn is_in_editor(&self, window: &Window, cx: &App) -> bool {
-        self.editor.focus_handle(cx).is_focused(window)
+        self.draft.focus_handle(cx).is_focused(window)
     }
 
     pub fn focus_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
         let is_in_editor = self.is_in_editor(window, cx);
-        if is_in_editor && self.draft.conflict().is_some() {
+        if is_in_editor && self.draft.read(cx).conflict().is_some() {
             window.focus(&self.conflict_buttons.keep_mine, cx);
         } else if is_in_editor || self.conflict_buttons.have_focus(window) {
             self.focus_toolbar(window, cx);
@@ -489,7 +307,10 @@ impl DraftWindow {
     /// question covers the window, but a panel can be behind it, so the bottom line names that.
     fn is_busy(&mut self, cx: &mut Context<Self>) -> bool {
         self.point_to_panel(cx);
-        self.is_asking || self.leaving.is_some() || self.pending.is_some() || self.opening.is_some()
+        self.is_asking
+            || self.leaving.is_some()
+            || self.draft.read(cx).pending().is_some()
+            || self.opening.is_some()
     }
 
     fn point_to_panel(&mut self, cx: &mut Context<Self>) {
@@ -513,35 +334,37 @@ impl DraftWindow {
         cx.notify();
     }
 
-    pub fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn start_new(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.is_busy(cx) {
-            self.close_for(Leaving::New, window, cx);
+            self.close_for(Leaving::New, cx);
         }
     }
 
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.point_to_panel(cx);
-        self.close_for(Leaving::Close, window, cx);
+        self.close_for(Leaving::Close, cx);
     }
 
-    fn close_for(&mut self, leaving: Leaving, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_for(&mut self, leaving: Leaving, cx: &mut Context<Self>) {
         if self.is_asking || self.leaving.is_some() {
             return;
         }
         self.opening = None;
         self.leaving = Some(leaving);
-        self.finish_composition(cx);
-        // A draft that's being saved as another file closes after that.
-        if !matches!(self.pending, Some(Pending::SaveAs(_))) {
-            self.draft.close();
-        }
-        self.go_on(window, cx);
+        self.draft.update(cx, |draft, cx| {
+            // A draft that's being saved as another file closes after that.
+            if matches!(draft.pending(), Some(Pending::SaveAs(_))) {
+                draft.finish_composition(cx);
+            } else {
+                draft.close(cx);
+            }
+        });
     }
 
     /// The draft is closed, so it can go.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finish_composition(cx) {
-            self.draft.close();
+        if self.draft.update(cx, OpenDraft::finish_composition) {
+            self.draft.update(cx, OpenDraft::close);
             return;
         }
         match self.leaving.take() {
@@ -559,7 +382,8 @@ impl DraftWindow {
             Some(Leaving::Recover(opened, recovered)) => {
                 self.show(opened.draft, &opened.text, window, cx);
                 if let Some(recovered) = recovered {
-                    self.draft.recover(&recovered);
+                    self.draft
+                        .update(cx, |draft, cx| draft.recover(&recovered, cx));
                     self.offers = [recovered].into();
                 }
             }
@@ -568,21 +392,19 @@ impl DraftWindow {
 
     /// Shows another draft in place of the one that's closed.
     fn show(&mut self, draft: Draft, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self.editor.read(cx).viewpoint().mode();
-        (self.editor, self.editor_events) = new_editor(text, mode, self.colors(cx), window, cx);
-        self.focus_editor(window, cx);
+        let mode = self.editor(cx).read(cx).viewpoint().mode();
         if let Some(path) = draft.path() {
             self.last_folder = path.parent().map(Into::into);
         }
-        self.draft = draft;
+        let (files, colors) = (self.files.clone(), self.colors(cx));
+        self.draft = cx.new(|cx| OpenDraft::new(files, draft, text, mode, colors, cx));
+        self.draft_events = follow(&self.draft, window, cx);
+        self.focus_editor(window, cx);
         // Another app can have changed the file while the last draft was closing.
-        self.draft.check_file();
-        self.pause = None;
+        self.draft.update(cx, OpenDraft::check_file);
         self.passing_problem = None;
-        self.word_count = None;
         self.close_menu(window, cx);
         self.selection_moved(window, cx);
-        self.read_text(cx);
     }
 
     fn next_id(&mut self) -> u64 {
@@ -591,8 +413,9 @@ impl DraftWindow {
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_gone = self.draft.save_problem() == Some(&Problem::File(FileError::Gone));
-        match self.draft.path().map(Path::to_path_buf) {
+        let draft = self.draft.read(cx);
+        let is_gone = draft.is_file_gone();
+        match draft.path().map(Path::to_path_buf) {
             None => self.save_as_another(window, cx),
             Some(path) if is_gone => {
                 if !self.is_busy(cx) {
@@ -616,10 +439,7 @@ impl DraftWindow {
                     self.ask(question, window, cx);
                 }
             }
-            Some(_) => {
-                self.draft.save();
-                self.go_on(window, cx);
-            }
+            Some(_) => self.draft.update(cx, OpenDraft::save),
         }
     }
 
@@ -631,14 +451,12 @@ impl DraftWindow {
 
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_opens("save");
-        let own_folder = self.draft.path().and_then(Path::parent);
+        let own_path = self.draft.read(cx).path();
+        let own_folder = own_path.and_then(Path::parent);
         let folder = own_folder
             .or(self.last_folder.as_deref())
             .unwrap_or(&self.documents);
-        let name = self
-            .draft
-            .path()
-            .map_or_else(|| format!("{UNTITLED}.md"), file_name);
+        let name = own_path.map_or_else(|| format!("{UNTITLED}.md"), file_name);
         let choosing = cx.prompt_for_new_path(folder, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let chosen = match choosing.await {
@@ -653,11 +471,11 @@ impl DraftWindow {
                 Ok(Err(error)) => Err(error),
                 Ok(Ok(None)) | Err(_) => Ok(None),
             };
-            this.update_in(cx, |this, window, cx| {
+            this.update_in(cx, |this, _, cx| {
                 this.panel_closed(cx);
                 match chosen {
                     Ok(Some((path, can_replace))) => {
-                        this.save_as(path, can_replace, window, cx);
+                        this.save_as(path, can_replace, cx);
                         return;
                     }
                     Ok(None) => {}
@@ -672,33 +490,20 @@ impl DraftWindow {
         .detach_and_log_err(cx);
     }
 
-    fn save_as(
-        &mut self,
-        path: PathBuf,
-        can_replace: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.pending = Some(Pending::SaveAs(path.clone()));
-        self.draft.save_as(path, can_replace);
-        self.go_on(window, cx);
+    fn save_as(&mut self, path: PathBuf, can_replace: bool, cx: &mut Context<Self>) {
+        self.draft
+            .update(cx, |draft, cx| draft.save_as(path, can_replace, cx));
     }
 
-    pub fn keep_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn keep_mine(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.is_busy(cx) {
-            self.pending = Some(Pending::KeepMine);
-            self.conflict_problem = None;
-            self.draft.keep_mine();
-            self.go_on(window, cx);
+            self.draft.update(cx, OpenDraft::keep_mine);
         }
     }
 
-    pub fn keep_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn keep_theirs(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.is_busy(cx) {
-            self.pending = Some(Pending::KeepTheirs);
-            self.conflict_problem = None;
-            self.draft.keep_theirs();
-            self.go_on(window, cx);
+            self.draft.update(cx, OpenDraft::keep_theirs);
         }
     }
 
@@ -737,7 +542,7 @@ impl DraftWindow {
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.next_id();
         let files = self.files.clone();
-        let own_path = self.draft.path().map(Path::to_path_buf);
+        let own_path = self.draft.read(cx).path().map(Path::to_path_buf);
         let name = file_name(&path);
         let reading = cx.background_spawn(async move {
             let path = real_path(&path)?;
@@ -748,11 +553,11 @@ impl DraftWindow {
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let opened = reading.await;
-            log(this.update_in(cx, |this, window, cx| {
+            log(this.update_in(cx, |this, _, cx| {
                 this.opening = None;
                 match opened {
                     Ok(Some(opened)) => {
-                        this.close_for(Leaving::Open(Box::new(opened)), window, cx);
+                        this.close_for(Leaving::Open(Box::new(opened)), cx);
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -768,26 +573,19 @@ impl DraftWindow {
     fn refused(
         &mut self,
         asked: Asked,
-        problem: Problem,
+        problem: &Problem,
+        pending: Option<&Pending>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = self.name();
-        let pending = match asked {
-            Asked::SaveAs | Asked::KeepMine | Asked::KeepTheirs => self.pending.take(),
-            _ => None,
-        };
+        let name = self.name(cx);
         let question = match (asked, problem) {
-            (Asked::KeepMine | Asked::KeepTheirs, Problem::NoConflict) => return,
-            (Asked::KeepMine | Asked::KeepTheirs, problem) => {
-                self.conflict_problem = Some(problem);
-                return;
-            }
+            (Asked::KeepMine | Asked::KeepTheirs, _) => return,
             (Asked::SaveAs, problem) => {
                 let Some(Pending::SaveAs(path)) = pending else {
                     return;
                 };
-                save_as_question(path, &problem)
+                save_as_question(path.clone(), problem)
             }
             (Asked::Recover, problem) => Question {
                 message: format!("The text of “{name}” can't be recovered now"),
@@ -864,9 +662,9 @@ impl DraftWindow {
     fn answer(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
         match answer {
             Answer::ChooseFile => self.choose_file(window, cx),
-            Answer::SaveAs { path, can_replace } => self.save_as(path, can_replace, window, cx),
-            Answer::Close => self.draft.close(),
-            Answer::CloseWithoutSaving => self.draft.close_without_saving(),
+            Answer::SaveAs { path, can_replace } => self.save_as(path, can_replace, cx),
+            Answer::Close => self.draft.update(cx, OpenDraft::close),
+            Answer::CloseWithoutSaving => self.draft.update(cx, OpenDraft::close_without_saving),
             Answer::Recover => self.recover(window, cx),
             Answer::Decline => self.decline(window, cx),
             Answer::DecideLater => {
@@ -875,7 +673,6 @@ impl DraftWindow {
             }
             Answer::Cancel => self.leaving = None,
         }
-        self.go_on(window, cx);
     }
 
     /// Asks about the next text from before a crash.
@@ -892,8 +689,10 @@ impl DraftWindow {
         let Some(recovered) = self.offers.front().cloned() else {
             return;
         };
-        if self.draft.path().is_some() && self.draft.path() == recovered.path.as_deref() {
-            self.draft.recover(&recovered);
+        let path = self.draft.read(cx).path();
+        if path.is_some() && path == recovered.path.as_deref() {
+            self.draft
+                .update(cx, |draft, cx| draft.recover(&recovered, cx));
             return;
         }
         self.is_asking = true;
@@ -905,7 +704,7 @@ impl DraftWindow {
                 async move { path.map(|path| Draft::open(id, path, &*files)) }
             });
             let opened = opening.await;
-            this.update_in(cx, |this, window, cx| {
+            this.update_in(cx, |this, _, cx| {
                 this.is_asking = false;
                 let (opened, recovered) = match opened {
                     Some(Ok(mut opened)) => {
@@ -924,7 +723,7 @@ impl DraftWindow {
                     }
                 };
                 // Something can be typed by now.
-                this.close_for(Leaving::Recover(Box::new(opened), recovered), window, cx);
+                this.close_for(Leaving::Recover(Box::new(opened), recovered), cx);
             })
         })
         .detach_and_log_err(cx);
@@ -963,63 +762,8 @@ impl DraftWindow {
     /// The system quits Pliny without asking, and doesn't wait long. The recovery copy is there
     /// before this returns, and saving gets the time that's left.
     pub fn save_what_it_can(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        self.finish_composition(cx);
-        let document = self.editor.read(cx).document().clone();
-        let recorded = self.draft.record_now(&document, &*self.files);
-        if let Err(error) = recorded {
-            eprintln!("Pliny couldn't write a recovery copy before it quit: {error}");
-        }
-        let mut draft = std::mem::replace(&mut self.draft, Draft::new(self.last_id));
-        let working = self.working.take();
-        let files = self.files.clone();
-        let now = cx.background_executor().now();
-        cx.background_spawn(async move {
-            if let Some(working) = working
-                && let Some(finished) = take(&*working.await)
-            {
-                save_and_close(&mut draft, Some(finished), now, &document, &*files);
-            } else {
-                save_and_close(&mut draft, None, now, &document, &*files);
-            }
-        })
-    }
-}
-
-/// Goes on until the draft says whether it could close.
-fn save_and_close(
-    draft: &mut Draft,
-    mut finished: Option<Finished>,
-    now: Instant,
-    document: &Document,
-    files: &dyn FileAccess,
-) {
-    draft.close();
-    loop {
-        let event = finished.and_then(|finished| draft.finish(finished, now, document));
-        if let Some(
-            Event::Closed
-            | Event::Refused {
-                asked: Asked::Close,
-                ..
-            },
-        ) = event
-        {
-            return;
-        }
-        let Some(work) = draft.next_work(now, document) else {
-            return;
-        };
-        finished = Some(work.run(files));
-    }
-}
-
-fn take(finished: &Mutex<Option<Finished>>) -> Option<Finished> {
-    finished.lock().ok()?.take()
-}
-
-pub(crate) fn log(result: anyhow::Result<()>) {
-    if let Err(error) = result {
-        eprintln!("Pliny's window is gone: {error:#}");
+        self.draft.update(cx, OpenDraft::record_now);
+        self.draft.update(cx, OpenDraft::save_and_go)
     }
 }
 
@@ -1060,21 +804,17 @@ fn place_of(window: &Window, cx: &App) -> WindowPlace {
     }
 }
 
-fn new_editor(
-    text: &str,
-    mode: ViewMode,
-    colors: Colors,
+fn follow(
+    draft: &Entity<OpenDraft>,
     window: &mut Window,
     cx: &mut Context<DraftWindow>,
-) -> (Entity<Editor>, [Subscription; 2]) {
-    let document = Document::new([text]);
-    let editor =
-        cx.new(|cx| Editor::new(document, mode, Tokens::new(colors), Rc::new(|_| None), cx));
-    let events = [
-        cx.subscribe_in(&editor, window, DraftWindow::on_editor_event),
-        cx.subscribe_in(&editor, window, DraftWindow::on_editor_problem),
-    ];
-    (editor, events)
+) -> [Subscription; 2] {
+    [
+        cx.subscribe_in(draft, window, DraftWindow::on_draft_event),
+        cx.observe_in(draft, window, |this, _, window, cx| {
+            this.show_state(window, cx);
+        }),
+    ]
 }
 
 fn file_name(path: &Path) -> String {
@@ -1195,8 +935,9 @@ fn beginning(text: &str) -> String {
 
 impl Render for DraftWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let conflict_bar = self.draft.conflict().map(|theirs| {
-            bars::conflict_bar(theirs, &self.conflict_buttons, &self.tokens, cx).into_any_element()
+        let draft = self.draft.clone();
+        let conflict_bar = draft.read(cx).conflict().cloned().map(|theirs| {
+            bars::conflict_bar(&theirs, &self.conflict_buttons, &self.tokens, cx).into_any_element()
         });
         let shows_selection_bar = self.shows_selection_bar(window, cx);
         let selection_bar = shows_selection_bar.then(|| self.selection_bar(window, cx));
@@ -1207,17 +948,17 @@ impl Render for DraftWindow {
             .flex()
             .flex_col()
             .child(bars::top_row(
-                self.name().into(),
+                self.name(cx).into(),
                 window.is_fullscreen(),
                 &self.tokens,
             ))
             .child(self.toolbar(window, cx))
             .children(conflict_bar)
-            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .child(div().flex_1().min_h_0().child(self.editor(cx)))
             .child(bars::bottom_row(
-                self.word_count,
+                draft.read(cx).word_count(),
                 self.problem(cx),
-                self.saved_state(),
+                draft.read(cx).saved_state(),
                 window.viewport_size().width,
                 &self.tokens,
             ))
