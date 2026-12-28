@@ -26,6 +26,7 @@ use crate::{
     bars::{self, WindowTokens},
     draft_window::{DraftWindow, display_name},
     settings::{OpenSettings, SetAppearance, SetPlanet, SetSide},
+    toolbar,
 };
 
 actions!(
@@ -43,7 +44,8 @@ actions!(
         HideOthers,
         ShowAll,
         Quit,
-        /// Goes to the question about a conflict, or back to the text.
+        /// Goes from the text to the question about a conflict if there is one, then to the
+        /// toolbar, and then back to the text.
         FocusBar,
     ]
 );
@@ -78,6 +80,7 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     pliny_editor::bind_keys(cx);
     bars::bind_keys(cx);
+    toolbar::bind_keys(cx);
     bind_keys(cx);
     add_actions(cx);
     cx.set_menus(menus(Theme::default()));

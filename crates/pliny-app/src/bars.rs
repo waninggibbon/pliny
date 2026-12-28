@@ -1,14 +1,15 @@
 use std::fmt;
 
 use gpui::{
-    App, ClickEvent, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, Window, actions, div, point, px, rgb, size,
+    App, BoxShadow, ClickEvent, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString,
+    Size, StatefulInteractiveElement as _, Styled, Window, actions, div, point, px, rgb, rgba,
+    size, transparent_black,
 };
 use pliny_core::Theirs;
 use pliny_theme::{
-    Color, Colors,
-    tokens::{fonts, window},
+    Color, Colors, SheerColor,
+    tokens::{editor, fonts, window},
 };
 
 use crate::draft_window::DraftWindow;
@@ -27,10 +28,21 @@ pub(crate) struct WindowTokens {
     pub quiet_text: Hsla,
     pub quietest_text: Hsla,
     pub line: Hsla,
+    /// Between groups of tools, and around things that float.
+    pub separator_line: Hsla,
     pub control_line: Hsla,
     pub focus_line: Hsla,
+    pub accent_text: Hsla,
+    pub hovered: Hsla,
+    pub on: Hsla,
+    pub pressed: Hsla,
+    pub clear: Hsla,
+    pub shadows: Vec<BoxShadow>,
+    /// Under something that floats right beside text, which a wide shadow would darken.
+    pub near_shadows: Vec<BoxShadow>,
 
     pub font: SharedString,
+    pub reading_font: SharedString,
     pub text_size: Pixels,
     pub small_text_size: Pixels,
     pub title_weight: FontWeight,
@@ -53,12 +65,47 @@ pub(crate) struct WindowTokens {
     pub button_padding: Pixels,
     pub corner: Pixels,
     pub line_width: Pixels,
+
+    /// How wide the text can get.
+    pub column_width: Pixels,
+    pub toolbar_height: Pixels,
+    pub toolbar_least_width: Pixels,
+    pub tool_size: Pixels,
+    pub tool_gap: Pixels,
+    pub tool_corner: Pixels,
+    pub icon_size: Pixels,
+    pub dimmed_opacity: f32,
+    pub style_button_width: Pixels,
+    pub style_button_padding: Pixels,
+    pub separator_height: Pixels,
+    pub separator_margin: Pixels,
+
+    pub floating_corner: Pixels,
+    pub floating_margin: Pixels,
+    pub menu_padding: Pixels,
+    pub menu_row_height: Pixels,
+    pub menu_row_padding: Pixels,
+    pub style_menu_width: Pixels,
+    pub style_menu_text_size: Pixels,
+    /// From heading level 1 to 6.
+    pub style_menu_headings: [(Pixels, FontWeight); 6],
+    pub selection_bar_padding: Pixels,
+    pub selection_bar_distance: Pixels,
+    pub tooltip_padding: Size<Pixels>,
 }
 
 impl WindowTokens {
     pub fn new(colors: Colors) -> Self {
-        let Colors { greys, planet } = colors;
+        let Colors {
+            greys,
+            overlays,
+            planet,
+        } = colors;
         let color = |Color(color)| rgb(color).into();
+        let sheer = |SheerColor(color)| rgba(color).into();
+        let shadow = |(drop, blur), color| {
+            BoxShadow::new(px(0.), px(drop), sheer(color)).blur_radius(px(blur))
+        };
         let (buttons_left, buttons_top) = window::SYSTEM_BUTTONS;
         let area = |(width, height)| size(px(width), px(height));
         Self {
@@ -69,9 +116,21 @@ impl WindowTokens {
             quiet_text: color(greys.secondary_text),
             quietest_text: color(greys.tertiary_text),
             line: color(greys.faint_line),
+            separator_line: color(greys.line),
             control_line: color(greys.strong_line),
             focus_line: color(planet.text),
+            accent_text: color(planet.text),
+            hovered: sheer(overlays.hovered),
+            on: sheer(overlays.on),
+            pressed: sheer(overlays.pressed),
+            clear: transparent_black(),
+            shadows: vec![
+                shadow(window::SHADOW, overlays.shadow),
+                shadow(window::NEAR_SHADOW, overlays.near_shadow),
+            ],
+            near_shadows: vec![shadow(window::NEAR_SHADOW, overlays.near_shadow)],
             font: fonts::INTERFACE.into(),
+            reading_font: fonts::READING.into(),
             text_size: px(window::TEXT_SIZE),
             small_text_size: px(window::SMALL_TEXT_SIZE),
             title_weight: FontWeight(window::TITLE_WEIGHT),
@@ -90,6 +149,30 @@ impl WindowTokens {
             button_padding: px(window::BUTTON_PADDING),
             corner: px(window::CORNER),
             line_width: px(window::LINE_WIDTH),
+            column_width: px(editor::COLUMN_WIDTH),
+            toolbar_height: px(window::TOOLBAR_HEIGHT),
+            toolbar_least_width: px(window::TOOLBAR_LEAST_WIDTH),
+            tool_size: px(window::TOOL_SIZE),
+            tool_gap: px(window::TOOL_GAP),
+            tool_corner: px(window::TOOL_CORNER),
+            icon_size: px(window::ICON_SIZE),
+            dimmed_opacity: window::DIMMED_OPACITY,
+            style_button_width: px(window::STYLE_BUTTON_WIDTH),
+            style_button_padding: px(window::STYLE_BUTTON_PADDING),
+            separator_height: px(window::SEPARATOR_HEIGHT),
+            separator_margin: px(window::SEPARATOR_MARGIN),
+            floating_corner: px(window::FLOATING_CORNER),
+            floating_margin: px(window::FLOATING_MARGIN),
+            menu_padding: px(window::MENU_PADDING),
+            menu_row_height: px(window::MENU_ROW_HEIGHT),
+            menu_row_padding: px(window::MENU_ROW_PADDING),
+            style_menu_width: px(window::STYLE_MENU_WIDTH),
+            style_menu_text_size: px(window::STYLE_MENU_TEXT_SIZE),
+            style_menu_headings: window::STYLE_MENU_HEADINGS
+                .map(|(size, weight)| (px(size), FontWeight(weight))),
+            selection_bar_padding: px(window::SELECTION_BAR_PADDING),
+            selection_bar_distance: px(window::SELECTION_BAR_DISTANCE),
+            tooltip_padding: area(window::TOOLTIP_PADDING),
         }
     }
 }
@@ -255,15 +338,16 @@ impl ConflictButtons {
         }
     }
 
+    pub fn have_focus(&self, window: &Window) -> bool {
+        let mut buttons = [&self.keep_mine, &self.keep_theirs, &self.save_as_another].into_iter();
+        buttons.any(|button| button.is_focused(window))
+    }
+
     /// Whether the focus is on a button that isn't there with this conflict, or without one.
     pub fn have_lost_focus(&self, conflict: Option<&Theirs>, window: &Window) -> bool {
         let is_theirs_focused = self.keep_theirs.is_focused(window);
         match conflict {
-            None => {
-                is_theirs_focused
-                    || self.keep_mine.is_focused(window)
-                    || self.save_as_another.is_focused(window)
-            }
+            None => self.have_focus(window),
             Some(theirs) => is_theirs_focused && !can_use(theirs),
         }
     }

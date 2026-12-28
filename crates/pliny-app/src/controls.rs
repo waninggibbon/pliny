@@ -1,0 +1,295 @@
+use gpui::{
+    AnyElement, AnyView, App, AppContext as _, Context, Deferred, Div, ElementId, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyContext, MouseButton, MouseDownEvent,
+    ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Svg, Window, accesskit::Toggled, anchored, deferred, div,
+    prelude::FluentBuilder as _, svg,
+};
+use pliny_doc::Command;
+use pliny_editor::RunCommand;
+
+use crate::bars::WindowTokens;
+
+/// What's in front of the selection bar.
+const MENU_PRIORITY: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Icon {
+    Bold,
+    Italic,
+    Strikethrough,
+    BulletedList,
+    NumberedList,
+    Undo,
+    Redo,
+    ChevronDown,
+    Check,
+}
+
+impl Icon {
+    fn source(self) -> &'static [u8] {
+        match self {
+            Self::Bold => include_bytes!("../icons/bold.svg"),
+            Self::Italic => include_bytes!("../icons/italic.svg"),
+            Self::Strikethrough => include_bytes!("../icons/strikethrough.svg"),
+            Self::BulletedList => include_bytes!("../icons/bulleted_list.svg"),
+            Self::NumberedList => include_bytes!("../icons/numbered_list.svg"),
+            Self::Undo => include_bytes!("../icons/undo.svg"),
+            Self::Redo => include_bytes!("../icons/redo.svg"),
+            Self::ChevronDown => include_bytes!("../icons/chevron_down.svg"),
+            Self::Check => include_bytes!("../icons/check.svg"),
+        }
+    }
+
+    /// The icon in the color of quiet text, unless it gets another one.
+    pub fn draw(self, tokens: &WindowTokens) -> Svg {
+        svg()
+            .data(self.source())
+            .flex_none()
+            .size(tokens.icon_size)
+            .text_color(tokens.quiet_text)
+    }
+}
+
+/// Lets a click reach a control without taking the focus from the text, and without moving the
+/// window or the cursor.
+pub(crate) fn keep_focus(_: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+    window.prevent_default();
+    cx.stop_propagation();
+}
+
+/// The shortcut that runs a command in the text, as the Mac's menus write it.
+pub(crate) fn shortcut(command: &Command, window: &Window, cx: &App) -> Option<SharedString> {
+    let context = KeyContext::parse(pliny_editor::KEY_CONTEXT).ok()?;
+    let bindings = window.bindings_for_action_in_context(&RunCommand(command.clone()), context);
+    let keystroke = bindings.first()?.keystrokes().first()?;
+    Some(keystroke.display(cx.platform_info().os).to_string().into())
+}
+
+/// A square button with an icon.
+pub(crate) struct IconButton {
+    pub id: ElementId,
+    pub icon: Icon,
+    pub name: &'static str,
+    pub shortcut: Option<SharedString>,
+    /// Only for a button that turns something on and off.
+    pub is_on: Option<bool>,
+    /// Whether there's nothing it can do now.
+    pub is_dimmed: bool,
+}
+
+impl IconButton {
+    /// The caller adds what a click does, unless the button is dimmed.
+    pub fn draw(self, tokens: &WindowTokens) -> Stateful<Div> {
+        let is_on = self.is_on == Some(true);
+        let color = if is_on {
+            tokens.text
+        } else {
+            tokens.quiet_text
+        };
+        control(self.id, tokens)
+            .role(Role::Button)
+            .aria_label(self.name)
+            .when_some(self.is_on, |button, is_on| {
+                button.aria_toggled(if is_on { Toggled::True } else { Toggled::False })
+            })
+            .when_some(self.shortcut.clone(), |button, shortcut| {
+                button.aria_keyshortcuts(shortcut)
+            })
+            .justify_center()
+            .size(tokens.tool_size)
+            .when(is_on, |button| button.bg(tokens.on))
+            .map(|button| {
+                if self.is_dimmed {
+                    button
+                        .aria_description("Unavailable")
+                        .opacity(tokens.dimmed_opacity)
+                } else {
+                    with_pointer(button, tokens)
+                }
+            })
+            .tooltip(tooltip(self.name, self.shortcut, tokens))
+            .child(self.icon.draw(tokens).text_color(color))
+    }
+}
+
+/// What every button in a row of tools has.
+pub(crate) fn control(id: impl Into<ElementId>, tokens: &WindowTokens) -> Stateful<Div> {
+    div()
+        .id(id)
+        .on_mouse_down(MouseButton::Left, keep_focus)
+        .flex()
+        .flex_none()
+        .items_center()
+        .rounded(tokens.tool_corner)
+        .border(tokens.line_width)
+        .border_color(tokens.clear)
+}
+
+/// Shows where the mouse is.
+pub(crate) fn with_pointer(control: Stateful<Div>, tokens: &WindowTokens) -> Stateful<Div> {
+    control
+        .hover(|style| style.bg(tokens.hovered))
+        .active(|style| style.bg(tokens.pressed))
+}
+
+pub(crate) fn with_focus(
+    control: Stateful<Div>,
+    focus: &FocusHandle,
+    tokens: &WindowTokens,
+) -> Stateful<Div> {
+    control
+        .track_focus(focus)
+        .focus(|style| style.border_color(tokens.focus_line))
+}
+
+pub(crate) fn separator(tokens: &WindowTokens) -> Div {
+    div()
+        .flex_none()
+        .w(tokens.line_width)
+        .h(tokens.separator_height)
+        .mx(tokens.separator_margin)
+        .bg(tokens.separator_line)
+}
+
+/// The surface of a menu, or of anything else that floats over the window.
+pub(crate) fn floating(id: impl Into<ElementId>, tokens: &WindowTokens) -> Stateful<Div> {
+    div()
+        .id(id)
+        .on_mouse_down(MouseButton::Left, keep_focus)
+        .cursor_default()
+        .rounded(tokens.floating_corner)
+        .border(tokens.line_width)
+        .border_color(tokens.separator_line)
+        .bg(tokens.control)
+        .shadow(tokens.shadows.clone())
+        .font_family(tokens.font.clone())
+        .text_size(tokens.text_size)
+        .text_color(tokens.text)
+}
+
+/// Puts a menu under the control it belongs to, as a child of an element around only that. A click
+/// anywhere else goes to `backdrop` alone.
+pub(crate) fn below(menu: Stateful<Div>, tokens: &WindowTokens) -> Div {
+    let menu = anchored()
+        .snap_to_window_with_margin(tokens.floating_margin)
+        .child(menu.occlude());
+    div()
+        .absolute()
+        .top_full()
+        .left_0()
+        .child(deferred(menu).with_priority(MENU_PRIORITY))
+}
+
+/// Covers the window while a menu is open.
+pub(crate) fn backdrop(
+    close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Deferred {
+    let backdrop = div()
+        .id("backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            keep_focus(event, window, cx);
+            close(event, window, cx);
+        });
+    deferred(backdrop).with_priority(MENU_PRIORITY - 1)
+}
+
+/// One choice in a menu.
+pub(crate) struct MenuRow {
+    pub label: SharedString,
+    pub is_chosen: bool,
+    /// Whether Enter would choose it.
+    pub is_highlighted: bool,
+    pub shortcut: Option<SharedString>,
+    pub content: AnyElement,
+}
+
+impl MenuRow {
+    pub fn draw(self, id: impl Into<ElementId>, tokens: &WindowTokens) -> Stateful<Div> {
+        let is_chosen = self.is_chosen;
+        div()
+            .id(id)
+            .role(Role::MenuItemRadio)
+            .aria_label(self.label)
+            .aria_toggled(if is_chosen {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .when(self.is_highlighted, |row| {
+                row.aria_active_descendant().bg(tokens.hovered)
+            })
+            .when_some(self.shortcut.clone(), |row, shortcut| {
+                row.aria_keyshortcuts(shortcut)
+            })
+            .active(|style| style.bg(tokens.pressed))
+            .flex()
+            .items_center()
+            .gap(tokens.gap)
+            .h(tokens.menu_row_height)
+            .px(tokens.menu_row_padding)
+            .rounded(tokens.tool_corner)
+            .child(
+                div()
+                    .flex_none()
+                    .size(tokens.icon_size)
+                    .when(is_chosen, |place| {
+                        place.child(Icon::Check.draw(tokens).text_color(tokens.accent_text))
+                    }),
+            )
+            .child(div().flex_1().child(self.content))
+            .children(self.shortcut.map(|shortcut| {
+                div()
+                    .text_size(tokens.small_text_size)
+                    .text_color(tokens.quietest_text)
+                    .child(shortcut)
+            }))
+    }
+}
+
+struct Tooltip {
+    name: SharedString,
+    shortcut: Option<SharedString>,
+    tokens: WindowTokens,
+}
+
+pub(crate) fn tooltip(
+    name: &'static str,
+    shortcut: Option<SharedString>,
+    tokens: &WindowTokens,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+    let tokens = tokens.clone();
+    move |_, cx| {
+        let (shortcut, tokens) = (shortcut.clone(), tokens.clone());
+        cx.new(|_| Tooltip {
+            name: name.into(),
+            shortcut,
+            tokens,
+        })
+        .into()
+    }
+}
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tokens = &self.tokens;
+        div()
+            .id("tooltip")
+            .debug_selector(|| "tooltip".into())
+            .role(Role::Tooltip)
+            .flex()
+            .gap(tokens.gap)
+            .px(tokens.tooltip_padding.width)
+            .py(tokens.tooltip_padding.height)
+            .rounded(tokens.corner)
+            .bg(tokens.text)
+            .font_family(tokens.font.clone())
+            .text_size(tokens.small_text_size)
+            .text_color(tokens.page)
+            .child(self.name.clone())
+            .children(self.shortcut.clone())
+    }
+}

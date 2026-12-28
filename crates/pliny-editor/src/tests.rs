@@ -1477,7 +1477,11 @@ fn an_editor_says_when_the_draft_changes() {
             page.press(keys);
             assert_eq!(happened(), [EditorEvent::CursorMoved], "{keys}");
         }
-        page.press("cmd-/ cmd-c");
+        for keys in ["cmd-/", "cmd-b"] {
+            page.press(keys);
+            assert_eq!(happened(), [EditorEvent::ViewpointChanged], "{keys}");
+        }
+        page.press("cmd-c");
         assert_eq!(happened(), []);
         page.update(|editor, cx| editor.reload(0, "four\n", cx).unwrap());
         assert_eq!(happened(), [], "the app knows what it put there");

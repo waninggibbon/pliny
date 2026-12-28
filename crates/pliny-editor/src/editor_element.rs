@@ -423,6 +423,22 @@ impl Editor {
         Ok(())
     }
 
+    /// Where the selected text is in the window, as last drawn. There's a box for each row that at
+    /// least a part of is in the editor.
+    pub fn selection_boxes(&mut self) -> Vec<Bounds<Pixels>> {
+        let selection = self.viewpoint.selection();
+        let bounds = self.bounds;
+        let boxes = self.with_last_frame(|editor, frame| {
+            let mut boxes = Vec::new();
+            for piece in &frame.pieces {
+                boxes.extend(editor.boxes(piece, selection.start(), selection.end(), px(0.)));
+            }
+            boxes.retain(|part| part.size.width > px(0.) && part.intersects(&bounds));
+            Some(boxes)
+        });
+        boxes.unwrap_or_default()
+    }
+
     /// Where the part of a piece between two places in the document is.
     fn boxes(
         &mut self,

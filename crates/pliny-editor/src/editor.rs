@@ -7,8 +7,8 @@ use gpui::{
     Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, EditError, Format, Outcome, Position, ScreenPosition,
-    Selection, View, ViewMode, Viewpoint,
+    BlockFormat, Command, Document, EditError, Format, Outcome, ParagraphStyle, Position,
+    ScreenPosition, Selection, View, ViewMode, Viewpoint,
 };
 
 use crate::{
@@ -21,7 +21,8 @@ use crate::{
     tokens::Tokens,
 };
 
-const KEY_CONTEXT: &str = "Editor";
+/// The key context of the text.
+pub const KEY_CONTEXT: &str = "Editor";
 
 /// Runs a command on the draft.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -49,6 +50,9 @@ pub enum EditorEvent {
     TextChanged,
     /// The cursor or selection moved without a change to the text.
     CursorMoved,
+    /// The symbols show or hide now, or the next letter gets other formatting. The text and the
+    /// selection are the same.
+    ViewpointChanged,
 }
 
 /// Something the writer needs to know.
@@ -302,6 +306,21 @@ impl Editor {
             .map_or(&self.viewpoint, |replacing| &replacing.viewpoint)
     }
 
+    /// Whether there's unfinished text from an input method.
+    pub fn is_composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
+    /// Whether the writer is selecting with the mouse, and hasn't let go of the button yet.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
+    /// Where the editor is in the window.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
     pub fn passages(&self) -> &[Passage] {
         self.replacing()
             .map_or(&self.passages, |replacing| &replacing.passages)
@@ -351,12 +370,36 @@ impl Editor {
 
     /// Returns whether the text changed.
     pub(crate) fn run_now(&mut self, command: &Command, cx: &mut Context<Self>) -> bool {
-        let before = self.viewpoint.selection();
-        let has_changed = self.run_quietly(command, cx);
+        self.act(cx, |editor, cx| editor.run_quietly(command, cx))
+    }
+
+    /// Gives the paragraphs with the cursor or in the selection a style, or says on screen that it
+    /// can't.
+    pub fn choose_style(&mut self, style: ParagraphStyle, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
+        self.act(cx, |editor, cx| {
+            editor.change(
+                |document, viewpoint| pliny_doc::choose_style(document, viewpoint, style),
+                false,
+                cx,
+            )
+        });
+    }
+
+    /// Does something that returns whether the text changed, and says what it did.
+    fn act(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Context<Self>) -> bool,
+    ) -> bool {
+        let before = self.viewpoint.clone();
+        let has_changed = act(self, cx);
         if has_changed {
             cx.emit(EditorEvent::TextChanged);
-        } else if self.viewpoint.selection() != before {
+        } else if self.viewpoint.selection() != before.selection() {
             cx.emit(EditorEvent::CursorMoved);
+        } else if self.viewpoint != before {
+            cx.emit(EditorEvent::ViewpointChanged);
         }
         has_changed
     }
@@ -364,32 +407,44 @@ impl Editor {
     /// Runs a command without saying what it did, unless it can't. Returns whether the text
     /// changed.
     fn run_quietly(&mut self, command: &Command, cx: &mut Context<Self>) -> bool {
+        if let Command::View(_) = command {
+            for section in &mut self.sections {
+                section.forget_view(cx);
+            }
+        }
+        let is_anywhere = matches!(command, Command::Undo | Command::Redo);
+        self.change(
+            |document, viewpoint| command.run(document, viewpoint),
+            is_anywhere,
+            cx,
+        )
+    }
+
+    /// Changes the draft without saying what that did, unless it can't be done. `is_anywhere` is
+    /// for changes that can be away from the selection. Returns whether the text changed.
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Document, &mut Viewpoint) -> Result<Outcome, EditError>,
+        is_anywhere: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let before = self.viewpoint.selection();
-        match command.run(&mut self.document, &mut self.viewpoint) {
+        match change(&mut self.document, &mut self.viewpoint) {
             Ok(Outcome::Done) => {}
             Ok(Outcome::CannotFormat) => cx.emit(Problem::CannotFormat),
             Ok(Outcome::CannotDelete) => cx.emit(Problem::CannotDelete),
             Ok(Outcome::CannotPaste) => cx.emit(Problem::CannotPaste),
             Err(error) => cx.emit(Problem::CannotEdit(error)),
         }
-        let has_changed = match command {
-            Command::View(_) => {
-                for section in &mut self.sections {
-                    section.forget_view(cx);
-                }
-                false
-            }
-            _ => {
-                let after = self.viewpoint.selection();
-                let start = before.start().min(after.start());
-                let end = before.end().max(after.end());
-                let sections = match command {
-                    Command::Undo | Command::Redo => 0..self.sections.len(),
-                    _ => start.section..end.section + 1,
-                };
-                self.read_changes(sections, start, cx)
-            }
+        let after = self.viewpoint.selection();
+        let start = before.start().min(after.start());
+        let end = before.end().max(after.end());
+        let sections = if is_anywhere {
+            0..self.sections.len()
+        } else {
+            start.section..end.section + 1
         };
+        let has_changed = self.read_changes(sections, start, cx);
         self.chosen = self.viewpoint.selection();
         self.is_at_row_end = false;
         self.column_x = None;

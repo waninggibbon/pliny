@@ -34,9 +34,9 @@ This is the v1 window. 0.5 has no Progress, Practice, Export, Review, Checks, Sn
 
 The sidebar and side panel both collapse. Research opens in a second pane beside the draft, and the sidebar closes to make room when the window is narrow.
 
-**If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes to its buttons and back.
+**If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes from the text to its buttons, then to the toolbar, and back to the text.
 
-**The toolbar holds only what markdown can store.** View settings are kept apart from it, under a line that says they change how the text looks and not the file.
+**The toolbar holds only what markdown can store.** View settings are kept apart from it, under a line that says they change how the text looks and not the file. The style button says Heading 1 for a heading in a quote, and Quote for a list in one. Lists have buttons of their own.
 
 **Selecting text** shows a small bar with bold, italic, link and Comment.
 
@@ -77,6 +77,8 @@ Sentence length can also show as a strip of bars above the text.
 | Open note, menus, controls | `#ffffff` | `#232323` |
 | Text, secondary, tertiary | `#1a1a1a` `#525252` `#646464` | `#dadada` `#b2b2b2` `#999999` |
 | Lines, faint to strong | `#e4e4e4` `#d1d1d1` `#8a8a8a` | `#2a2a2a` `#3d3d3d` `#747474` |
+
+Buttons that are on, pressed or under the mouse get a sheer black in light mode and a sheer white in dark mode, over whatever they're on.
 
 In dark mode the writing area is the darkest part of the window, and tools get lighter the closer they are to you. Text is off-white, because pure white on black is tiring to read for an hour.
 

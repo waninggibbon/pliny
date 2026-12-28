@@ -25,6 +25,7 @@ use crate::{
     bars::{self, ConflictButtons, WindowTokens, WordCount},
     mac_files::real_path,
     settings::OpenSettings,
+    toolbar::Tools,
 };
 
 const UNTITLED: &str = "Untitled";
@@ -51,6 +52,7 @@ pub(crate) struct DraftWindow {
     editor_events: [Subscription; 2],
     _window_events: [Subscription; 5],
     conflict_buttons: ConflictButtons,
+    pub tools: Tools,
 
     /// Where the draft's words are, unless that isn't known yet for the text as it is now.
     words: Option<Words>,
@@ -182,6 +184,7 @@ impl DraftWindow {
             editor_events,
             _window_events: window_events,
             conflict_buttons: ConflictButtons::new(cx),
+            tools: Tools::new(cx),
             words: None,
             counting: None,
             word_count: None,
@@ -199,7 +202,7 @@ impl DraftWindow {
             launch_problem: folder_problem.or(found_problem),
             shown_title: None,
         };
-        this.count_words(cx);
+        this.read_text(cx);
         this.show_state(window, cx);
         this.offer_next(window, cx);
         this
@@ -229,9 +232,9 @@ impl DraftWindow {
             .update(cx, |settings, cx| settings.window_moved(place, cx));
     }
 
-    /// Counts the words again, away from the thread that draws the window. This has to follow
-    /// every change to the text.
-    fn count_words(&mut self, cx: &mut Context<Self>) {
+    /// Counts the words again and reads the formats, away from the thread that draws the window.
+    /// This has to follow every change to the text.
+    fn read_text(&mut self, cx: &mut Context<Self>) {
         self.words = None;
         let document = self.editor.read(cx).document();
         let sections = 0..document.section_count();
@@ -247,6 +250,7 @@ impl DraftWindow {
             }));
         }));
         self.show_word_count(cx);
+        self.read_formats(cx);
     }
 
     fn show_word_count(&mut self, cx: &mut Context<Self>) {
@@ -313,7 +317,7 @@ impl DraftWindow {
                 if let Err(error) = reloaded {
                     self.passing_problem = Some(format!("Nothing changed: {error}").into());
                 }
-                self.count_words(cx);
+                self.read_text(cx);
             }
             Some(Event::SavedAs) => {
                 if let Some(Pending::SaveAs(path)) = self.pending.take() {
@@ -417,19 +421,25 @@ impl DraftWindow {
         if self.passing_problem.take().is_some() {
             cx.notify();
         }
-        if *event == EditorEvent::CursorMoved {
-            self.show_word_count(cx);
-        }
-        if *event == EditorEvent::TextChanged {
-            self.count_words(cx);
-            self.draft.changed(cx.background_executor().now());
-            self.pause = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(SAVE_PAUSE).await;
-                log(this.update(cx, |this, cx| {
-                    this.editor.update(cx, |editor, _| editor.end_run());
+        match event {
+            EditorEvent::CursorMoved => {
+                self.show_word_count(cx);
+                self.read_formats(cx);
+                self.selection_moved(window, cx);
+            }
+            EditorEvent::ViewpointChanged => self.read_formats(cx),
+            EditorEvent::TextChanged => {
+                self.read_text(cx);
+                self.text_changed(window, cx);
+                self.draft.changed(cx.background_executor().now());
+                self.pause = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SAVE_PAUSE).await;
+                    log(this.update(cx, |this, cx| {
+                        this.editor.update(cx, |editor, _| editor.end_run());
+                    }));
                 }));
-            }));
-            self.go_on(window, cx);
+                self.go_on(window, cx);
+            }
         }
     }
 
@@ -459,10 +469,17 @@ impl DraftWindow {
         window.focus(&self.editor.focus_handle(cx), cx);
     }
 
+    pub fn is_in_editor(&self, window: &Window, cx: &App) -> bool {
+        self.editor.focus_handle(cx).is_focused(window)
+    }
+
     pub fn focus_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_in_editor = self.editor.focus_handle(cx).is_focused(window);
+        self.close_menu(window, cx);
+        let is_in_editor = self.is_in_editor(window, cx);
         if is_in_editor && self.draft.conflict().is_some() {
             window.focus(&self.conflict_buttons.keep_mine, cx);
+        } else if is_in_editor || self.conflict_buttons.have_focus(window) {
+            self.focus_toolbar(window, cx);
         } else {
             self.focus_editor(window, cx);
         }
@@ -563,7 +580,9 @@ impl DraftWindow {
         self.pause = None;
         self.passing_problem = None;
         self.word_count = None;
-        self.count_words(cx);
+        self.close_menu(window, cx);
+        self.selection_moved(window, cx);
+        self.read_text(cx);
     }
 
     fn next_id(&mut self) -> u64 {
@@ -998,7 +1017,7 @@ fn take(finished: &Mutex<Option<Finished>>) -> Option<Finished> {
     finished.lock().ok()?.take()
 }
 
-fn log(result: anyhow::Result<()>) {
+pub(crate) fn log(result: anyhow::Result<()>) {
     if let Err(error) = result {
         eprintln!("Pliny's window is gone: {error:#}");
     }
@@ -1179,8 +1198,11 @@ impl Render for DraftWindow {
         let conflict_bar = self.draft.conflict().map(|theirs| {
             bars::conflict_bar(theirs, &self.conflict_buttons, &self.tokens, cx).into_any_element()
         });
-        div()
+        let shows_selection_bar = self.shows_selection_bar(window, cx);
+        let selection_bar = shows_selection_bar.then(|| self.selection_bar(window, cx));
+        let content = div()
             .id("window")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1189,6 +1211,7 @@ impl Render for DraftWindow {
                 window.is_fullscreen(),
                 &self.tokens,
             ))
+            .child(self.toolbar(window, cx))
             .children(conflict_bar)
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
             .child(bars::bottom_row(
@@ -1198,5 +1221,8 @@ impl Render for DraftWindow {
                 window.viewport_size().width,
                 &self.tokens,
             ))
+            .children(selection_bar)
+            .children(self.menu_backdrop(cx));
+        self.with_tool_keys(content, shows_selection_bar, cx)
     }
 }

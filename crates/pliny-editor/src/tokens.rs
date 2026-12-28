@@ -56,7 +56,7 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn new(colors: Colors) -> Self {
-        let Colors { greys, planet } = colors;
+        let Colors { greys, planet, .. } = colors;
         let color = |Color(color)| rgb(color).into();
         Self {
             page: color(greys.page),

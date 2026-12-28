@@ -10,6 +10,8 @@
 #[cfg(target_os = "macos")]
 mod bars;
 #[cfg(target_os = "macos")]
+mod controls;
+#[cfg(target_os = "macos")]
 mod draft_window;
 #[cfg(target_os = "macos")]
 mod launch;
@@ -19,6 +21,8 @@ mod mac_files;
 mod settings;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "macos")]
+mod toolbar;
 
 #[cfg(target_os = "macos")]
 pub use launch::{Folders, launch};

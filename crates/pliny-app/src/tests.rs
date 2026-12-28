@@ -13,8 +13,9 @@ use std::{
 };
 
 use gpui::{
-    Bounds, ClipboardItem, Context, EntityInputHandler as _, HeadlessAppContext, KeyUpEvent,
-    Keystroke, OperatingSystem, OwnedMenuItem, Pixels, Point, TestAppContext, TestDispatcher,
+    Bounds, ClickEvent, ClipboardItem, Context, EntityInputHandler as _, HeadlessAppContext,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem,
+    OwnedMenuItem, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
     VisualTestContext, Window, WindowAppearance, WindowHandle, point, px, size,
 };
 use pliny_core::{FileAccess, FileError, Settings, WindowPlace};
@@ -29,6 +30,7 @@ use crate::{
     draft_window::DraftWindow,
     launch::{Lock, fit, launch_with, lock_folder},
     settings::{SetAppearance, SetPlanet, SetSide},
+    toolbar::{SELECTION_PAUSE, place_beside},
 };
 
 const POST: &str = "# Rye bread\n\nMix the flour and the water.\n";
@@ -1831,10 +1833,7 @@ fn the_draft_stays_as_it_is_when_the_theme_changes() {
 #[test]
 fn screen_readers_find_the_question_and_the_state() {
     let (mac, _) = conflicted();
-    let mut window = mac.window_context();
-    window.simulate_accessibility_activation();
-    window.update(|window, cx| window.draw(cx).clear(cx));
-    let tree = window.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let tree = mac.accessibility_tree();
     for label in [
         "Another app changed this file too",
         "Keep mine",
@@ -2160,6 +2159,443 @@ fn a_post_is_written_from_an_empty_draft_to_the_end() {
     assert_eq!(mac.app_files("recovery"), [""; 0]);
 }
 
+impl Mac {
+    /// Opens a draft that has the selection in `⟦⟧`.
+    fn with_draft(draft: &str) -> Self {
+        let mac = Self::with_new_draft();
+        let start = draft.find('⟦').unwrap();
+        let end = draft.find('⟧').unwrap() - '⟦'.len_utf8();
+        mac.write("post.md", draft.replace(['⟦', '⟧'], ""));
+        mac.open("post.md");
+        mac.select(start, end);
+        mac
+    }
+
+    /// The draft with its selection in `⟦⟧`.
+    fn marked(&self) -> String {
+        let selection = self.read(|window, cx| window.editor.read(cx).viewpoint().selection());
+        let mut text = self.text();
+        text.insert(selection.end().offset, '⟧');
+        text.insert(selection.start().offset, '⟦');
+        text
+    }
+
+    /// Where something is in the window, if it shows.
+    fn place_of(&self, name: &'static str) -> Option<Bounds<Pixels>> {
+        let mut window = self.window_context();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.debug_bounds(name)
+    }
+
+    fn click(&self, name: &'static str) {
+        let place = self.place_of(name).unwrap_or_else(|| panic!("no {name}"));
+        self.click_at(place.center(), 1);
+    }
+
+    fn click_at(&self, position: Point<Pixels>, click_count: usize) {
+        let mut window = self.window_context();
+        window.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..MouseDownEvent::default()
+        });
+        window.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..MouseUpEvent::default()
+        });
+        self.app().run_until_parked();
+    }
+
+    fn is_in_text(&self) -> bool {
+        let window = self.window();
+        self.app().update(|cx| {
+            let view = window.update(cx, |view, window, cx| view.is_in_editor(window, cx));
+            view.unwrap()
+        })
+    }
+
+    fn accessibility_tree(&self) -> String {
+        let mut window = self.window_context();
+        window.simulate_accessibility_activation();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.update(|window, _| window.debug_a11y_tree_json().unwrap())
+    }
+
+    /// The style that the toolbar names, and which of its buttons are on, as a screen reader gets
+    /// them.
+    fn tools(&self) -> String {
+        let tree = self.accessibility_tree();
+        let style = described(&tree, "Paragraph style");
+        let style = style.split("\"value\": \"").nth(1).unwrap();
+        let mut tools = vec![style.split('"').next().unwrap()];
+        for (name, _) in TOGGLES {
+            if described(&tree, name).contains("\"toggled\": \"True\"") {
+                tools.push(name);
+            }
+        }
+        tools.join(", ")
+    }
+
+    fn is_dimmed(&self, name: &str) -> bool {
+        described(&self.accessibility_tree(), name).contains("Unavailable")
+    }
+}
+
+/// What a screen reader gets about the first element with a label.
+fn described<'a>(tree: &'a str, label: &str) -> &'a str {
+    let label = format!("\"label\": {label:?}");
+    let parts = tree.split("\"aria\": ").skip(1);
+    let mut parts = parts.map(|part| part.split("\n    }").next().unwrap());
+    let part = parts.find(|part| part.contains(&label));
+    part.unwrap_or_else(|| panic!("{label} isn't in {tree}"))
+}
+
+const TOGGLES: [(&str, &str); 5] = [
+    ("Bold", "toolbar Bold"),
+    ("Italic", "toolbar Italic"),
+    ("Strikethrough", "toolbar Strikethrough"),
+    ("Bulleted list", "toolbar Bulleted list"),
+    ("Numbered list", "toolbar Numbered list"),
+];
+
+#[test]
+fn the_toolbar_shows_what_the_text_has() {
+    for (draft, tools) in [
+        ("one ⟦⟧two", "Text"),
+        ("one **tw⟦⟧o**", "Text, Bold"),
+        ("***⟦one⟧***", "Text, Bold, Italic"),
+        ("**⟦one** two⟧", "Text"),
+        ("~~on⟦⟧e~~", "Text, Strikethrough"),
+        ("- on⟦⟧e", "Text, Bulleted list"),
+        ("1. on⟦⟧e", "Text, Numbered list"),
+        ("- ⟦one\n\ntwo⟧", "Text"),
+        ("## on⟦⟧e", "Heading 2"),
+        ("##### on⟦⟧e", "Heading 5"),
+        ("> on⟦⟧e", "Quote"),
+        ("> # on⟦⟧e", "Heading 1"),
+        ("> - on⟦⟧e", "Quote, Bulleted list"),
+        ("# ⟦one\n\ntwo⟧", "Mixed"),
+        ("```\non⟦⟧e\n```", "No style"),
+    ] {
+        assert_eq!(Mac::with_draft(draft).tools(), tools, "{draft}");
+    }
+
+    let mac = Mac::with_draft("one ⟦⟧two");
+    mac.press("cmd-b");
+    assert_eq!(mac.tools(), "Text, Bold");
+    mac.press("cmd-i cmd-b");
+    assert_eq!(mac.tools(), "Text, Italic");
+    mac.press("left");
+    assert_eq!(mac.tools(), "Text");
+    mac.open("post.md");
+    mac.write("post.md", "# one two");
+    mac.become_active();
+    assert_eq!(mac.tools(), "Heading 1", "another app changed the text");
+}
+
+#[test]
+fn a_click_on_a_tool_leaves_the_text_as_a_shortcut_does() {
+    let expected = [
+        ("**⟦one⟧** two", "Text, Bold"),
+        ("*⟦one⟧* two", "Text, Italic"),
+        ("~~⟦one⟧~~ two", "Text, Strikethrough"),
+        ("- ⟦one⟧ two", "Text, Bulleted list"),
+        ("1. ⟦one⟧ two", "Text, Numbered list"),
+    ];
+    for ((_, button), (draft, tools)) in TOGGLES.into_iter().zip(expected) {
+        let mac = Mac::with_draft("⟦one⟧ two");
+        mac.click(button);
+        assert_eq!(
+            (mac.marked().as_str(), mac.tools().as_str()),
+            (draft, tools)
+        );
+        assert!(mac.is_in_text());
+        mac.click(button);
+        assert_eq!(mac.marked(), "⟦one⟧ two");
+        assert_eq!(mac.tools(), "Text");
+    }
+
+    let mac = Mac::with_draft("one⟦⟧");
+    mac.click("toolbar Bold");
+    mac.type_text(" two");
+    assert_eq!(mac.marked(), "one **two⟦⟧**");
+
+    let mac = Mac::with_draft("```\non⟦⟧e\n```");
+    mac.click("toolbar Bold");
+    assert_eq!(mac.problem(), "Markdown can't format this selection");
+}
+
+#[test]
+fn undo_and_redo_are_dimmed_when_there_is_nothing_for_them() {
+    let mac = Mac::with_draft("one⟦⟧");
+    let dimmed = || (mac.is_dimmed("Undo"), mac.is_dimmed("Redo"));
+    assert_eq!(dimmed(), (true, true));
+    mac.click("toolbar Undo");
+    assert!(mac.is_in_text());
+    mac.type_text("x");
+    assert_eq!(dimmed(), (false, true));
+    mac.click("toolbar Undo");
+    assert_eq!((mac.text().as_str(), dimmed()), ("one", (true, false)));
+    mac.click("toolbar Redo");
+    assert_eq!((mac.text().as_str(), dimmed()), ("onex", (false, true)));
+}
+
+#[test]
+fn the_toolbar_leaves_unfinished_text_alone_until_a_command_runs() {
+    let mac = Mac::with_draft("one ⟦⟧");
+    let is_composing = || mac.read(|window, cx| window.editor.read(cx).is_composing());
+    mac.compose("にほ");
+    mac.click("style");
+    mac.press("escape");
+    assert!(is_composing() && mac.is_in_text());
+    assert_eq!(mac.text(), "one ");
+    mac.click("toolbar Bulleted list");
+    assert!(!is_composing());
+    assert_eq!(mac.marked(), "- one にほ⟦⟧");
+}
+
+#[test]
+fn the_style_menu_works_with_the_mouse_and_the_keys() {
+    let mac = Mac::with_draft("on⟦⟧e\n\ntwo");
+    mac.click("style");
+    assert!(mac.is_in_text());
+    assert!(mac.place_of("menu Heading 4").is_none());
+    mac.click("menu Heading 2");
+    assert_eq!(mac.marked(), "## on⟦⟧e\n\ntwo");
+    assert!(mac.place_of("style menu").is_none() && mac.is_in_text());
+
+    mac.click("style");
+    mac.press("up up up enter");
+    assert_eq!(mac.marked(), "> on⟦⟧e\n\ntwo");
+    mac.press("cmd-z");
+    assert_eq!(mac.marked(), "## on⟦⟧e\n\ntwo", "it takes one undo");
+
+    mac.press("f6 enter");
+    assert!(!mac.is_in_text());
+    let focused = "\"active_descendant_focus\": null";
+    assert!(!mac.accessibility_tree().contains(focused));
+    mac.press("escape");
+    assert!(mac.place_of("style menu").is_none() && !mac.is_in_text());
+    mac.press("enter down enter");
+    assert_eq!(mac.marked(), "### on⟦⟧e\n\ntwo");
+    assert!(mac.is_in_text());
+
+    mac.click("style");
+    mac.click("menu Heading 3");
+    assert_eq!(mac.marked(), "### on⟦⟧e\n\ntwo", "it's this one already");
+
+    mac.click("style");
+    let far = mac.place_of("word count").unwrap().center();
+    mac.click_at(far, 1);
+    assert!(mac.place_of("style menu").is_none() && mac.is_in_text());
+    mac.click("style");
+    mac.type_text("x");
+    assert!(mac.place_of("style menu").is_none());
+    assert_eq!(mac.marked(), "### onx⟦⟧e\n\ntwo");
+}
+
+#[test]
+fn a_small_heading_is_in_the_style_menu_only_while_the_cursor_is_in_it() {
+    let mac = Mac::with_draft("##### on⟦⟧e");
+    mac.click("style");
+    assert!(mac.place_of("menu Heading 5").is_some());
+    assert!(mac.place_of("menu Heading 4").is_none());
+    mac.click("menu Text");
+    assert_eq!(mac.marked(), "on⟦⟧e");
+}
+
+#[test]
+fn f6_goes_around_the_bars_and_back_to_the_text() {
+    let mac = Mac::with_draft("⟦one⟧ two");
+    mac.press("f6 right right enter");
+    assert_eq!(mac.marked(), "*⟦one⟧* two");
+    assert!(mac.is_in_text());
+    mac.press("f6 left space");
+    assert_eq!(
+        mac.marked(),
+        "⟦one⟧ two",
+        "redo is dimmed, so undo is the last"
+    );
+    mac.press("f6 tab shift-tab shift-tab enter");
+    assert_eq!(mac.marked(), "*⟦one⟧* two");
+    mac.press("f6 f6");
+    assert!(mac.is_in_text());
+    mac.press("f6 tab escape");
+    assert!(mac.is_in_text());
+
+    let (mac, mine) = conflicted();
+    mac.press("f6 f6 tab enter x");
+    let bold = format!("{}**x**{}", &mine[..11], &mine[11..]);
+    assert_eq!(mac.text(), bold);
+    assert!(mac.has_conflict());
+    mac.press("f6 f6 f6");
+    assert!(mac.is_in_text());
+}
+
+#[test]
+fn the_toolbar_fits_the_smallest_window() {
+    let mac = Mac::with_draft("one⟦⟧");
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    mac.type_text("x");
+    for window_size in [tokens.smallest_window, tokens.window_size] {
+        mac.window_context().simulate_resize(window_size);
+        let mut end = px(0.);
+        let buttons = TOGGLES.map(|(_, button)| button);
+        let ends = ["toolbar Undo", "toolbar Redo"];
+        for name in ["style"].into_iter().chain(buttons).chain(ends) {
+            let place = mac.place_of(name).unwrap();
+            assert!(place.left() >= end, "{name} is over the one before it");
+            assert!(place.size.width >= tokens.tool_size);
+            end = place.right();
+        }
+        assert!(end <= window_size.width - tokens.side_padding);
+
+        mac.click("style");
+        let menu = mac.place_of("style menu").unwrap();
+        let window = Bounds::new(Point::default(), window_size);
+        assert_eq!(menu.intersect(&window), menu);
+        mac.press("escape");
+    }
+}
+
+#[test]
+fn a_tooltip_names_the_tool_and_its_shortcut() {
+    let mac = Mac::with_draft("one⟦⟧");
+    let place = mac.place_of("toolbar Bulleted list").unwrap();
+    let none = Modifiers::default();
+    mac.window_context()
+        .simulate_mouse_move(place.center(), None, none);
+    mac.wait(Duration::from_secs(1));
+    assert!(mac.place_of("tooltip").is_some());
+}
+
+/// Presses the mouse, moves it and lets go, all within a moment.
+fn drag(mac: &Mac, from: Point<Pixels>, to: Point<Pixels>, check: impl FnOnce()) {
+    let none = Modifiers::default();
+    let mut window = mac.window_context();
+    window.simulate_mouse_down(from, MouseButton::Left, none);
+    window.simulate_mouse_move(to, MouseButton::Left, none);
+    check();
+    window.simulate_mouse_up(to, MouseButton::Left, none);
+}
+
+#[test]
+fn selected_text_gets_a_bar_once_the_writer_is_done_selecting() {
+    let mac = Mac::with_draft(&format!("⟦⟧{}", "one two three\n\n".repeat(4)));
+    let bar = || mac.place_of("selection bar");
+    let boxes = || {
+        let editor = mac.read(|window, _| window.editor.clone());
+        let mut window = mac.window_context();
+        window.update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()))
+    };
+    mac.press("shift-right");
+    assert!(bar().is_none(), "the writer can still be selecting");
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_some());
+    mac.press("shift-right");
+    assert!(bar().is_none());
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_some());
+    mac.press("escape");
+    assert!(bar().is_none());
+    mac.wait(LONG_ENOUGH);
+    assert!(bar().is_none());
+    assert!(mac.marked().starts_with("⟦on⟧e"));
+
+    mac.press("alt-shift-down alt-shift-down");
+    mac.wait(SELECTION_PAUSE);
+    let last = *boxes().last().unwrap();
+    let from = point(last.left() + px(2.), last.center().y);
+    let to = from + point(px(60.), px(0.));
+    drag(&mac, from, to, || {
+        mac.wait(LONG_ENOUGH);
+        assert!(bar().is_none(), "the button is still down");
+    });
+    let shown = bar().unwrap();
+    assert!(boxes().iter().all(|part| !part.intersects(&shown)));
+
+    mac.click("selection Bold");
+    assert!(mac.text().contains("**"));
+    assert!(bar().is_some() && mac.is_in_text());
+    mac.click("selection Bold");
+    assert!(!mac.text().contains("**"));
+
+    for clicks in 1..=3 {
+        mac.click_at(from, clicks);
+    }
+    let paragraph = mac.marked();
+    assert!(paragraph.contains("⟦one two three⟧"), "{paragraph}");
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_some());
+    mac.type_text("x");
+    assert!(bar().is_none());
+    mac.press("cmd-z");
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_none(), "undo isn't selecting");
+
+    mac.press("cmd-a");
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_some());
+    mac.compose("に");
+    assert!(bar().is_none());
+    mac.compose("");
+    mac.press("f6");
+    assert!(bar().is_none());
+}
+
+#[test]
+fn the_selection_bar_follows_the_page() {
+    let mac = Mac::with_draft(&format!("one\n\n⟦two⟧{}", "\n\nthree".repeat(60)));
+    mac.wait(SELECTION_PAUSE);
+    let before = mac.place_of("selection bar").unwrap();
+    let page = mac.place_of("word count").unwrap();
+    let scroll = |distance: f32| {
+        mac.window_context().simulate_event(ScrollEvent {
+            position: point(page.right(), before.bottom() + px(200.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
+            ..ScrollEvent::default()
+        });
+    };
+    scroll(-20.);
+    let after = mac.place_of("selection bar").unwrap();
+    assert_eq!(after.top(), before.top() - px(20.));
+    scroll(-2000.);
+    assert!(mac.place_of("selection bar").is_none());
+    scroll(2020.);
+    assert_eq!(mac.place_of("selection bar"), Some(before));
+}
+
+#[test]
+fn a_selection_bar_is_beside_the_text_and_inside_the_page() {
+    let area = |left, top, width, height| {
+        Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+    };
+    let page = area(0., 100., 500., 300.);
+    let place = |rows: &[Bounds<Pixels>]| {
+        let bar = size(px(80.), px(40.));
+        place_beside(rows, bar, page, px(8.), px(10.))
+    };
+    let at = |left, top| Some(point(px(left), px(top)));
+    for (rows, expected) in [
+        (vec![area(200., 200., 40., 30.)], at(180., 152.)),
+        (vec![area(200., 148., 40., 30.)], at(180., 100.)),
+        (vec![area(200., 147., 40., 30.)], at(180., 185.)),
+        (vec![area(0., 200., 10., 30.)], at(10., 152.)),
+        (vec![area(490., 200., 10., 30.)], at(410., 152.)),
+        (
+            vec![area(300., 110., 200., 30.), area(0., 140., 100., 30.)],
+            at(10., 178.),
+        ),
+        (vec![area(0., 90., 500., 263.)], None),
+        (vec![], None),
+    ] {
+        assert_eq!(place(&rows), expected, "{rows:?}");
+    }
+}
+
 const DRAFT: &str = "# Rye bread for beginners\n\nMy first loaf was a **brick**. The \
     [starter](https://example.com/starter) takes a week, and nothing about it is *hard*.\n\n\
     ## What you need\n\n- rye flour\n- salt\n- a jar\n\n> Wet hands don't stick.\n\n\
@@ -2173,17 +2609,23 @@ const COLOR_TOLERANCE: u8 = 24;
 const PIXEL_TOLERANCE: usize = 100;
 
 /// The page in hidden mode, in faded mode with a conflict and a problem, the same in dark, and the
-/// smallest window with all of that.
+/// smallest window with all of that. Then the style menu and the bar on selected text.
 #[test]
 fn looks_the_same_as_its_screenshots() {
     let tokens = WindowTokens::new(Theme::default().colors(Shade::Light));
     let (usual, smallest) = (tokens.window_size, tokens.smallest_window);
-    for (name, mode, appearance, window_size) in [
-        ("Hidden", ViewMode::Hidden, Appearance::Light, usual),
-        ("Faded", ViewMode::Faded, Appearance::Light, usual),
-        ("Dark", ViewMode::Hidden, Appearance::Dark, usual),
-        ("DarkFaded", ViewMode::Faded, Appearance::Dark, usual),
-        ("Small", ViewMode::Faded, Appearance::Light, smallest),
+    let (hidden, faded) = (ViewMode::Hidden, ViewMode::Faded);
+    let (light, dark) = (Appearance::Light, Appearance::Dark);
+    for (name, mode, appearance, window_size, selected) in [
+        ("Hidden", hidden, light, usual, None),
+        ("Faded", faded, light, usual, None),
+        ("Dark", hidden, dark, usual, Some("takes a week")),
+        ("DarkFaded", faded, dark, usual, None),
+        ("Small", faded, light, smallest, None),
+        ("StyleMenu", hidden, light, usual, Some("What you need")),
+        ("DarkStyleMenu", hidden, dark, usual, Some("What you need")),
+        ("SelectionBar", hidden, light, usual, Some("brick")),
+        ("DarkSelectionBar", hidden, dark, usual, Some("brick")),
     ] {
         let mac = Mac::new();
         let (width, height) = (window_size.width.as_f32(), window_size.height.as_f32());
@@ -2209,19 +2651,34 @@ fn looks_the_same_as_its_screenshots() {
             .unwrap();
         cx.update(|cx| cx.dispatch_action(&SetAppearance(appearance)));
         cx.run_until_parked();
-        if appearance == Appearance::Dark && mode == ViewMode::Hidden {
+        if let Some(selected) = selected {
+            let start = DRAFT.find(selected).unwrap();
+            let position = |offset| Position { section: 0, offset };
+            let end = if name == "Dark" {
+                DRAFT.find("rye flour").unwrap()
+            } else {
+                start + selected.len()
+            };
+            let selection = Selection {
+                anchor: position(start),
+                head: position(end),
+            };
             cx.update(|cx| {
                 let editor = window.read(cx).unwrap().editor.clone();
-                let position = |words: &str| Position {
-                    section: 0,
-                    offset: DRAFT.find(words).unwrap(),
-                };
-                let selection = Selection {
-                    anchor: position("takes a week"),
-                    head: position("rye flour"),
-                };
                 editor.update(cx, |editor, cx| editor.select(selection, cx));
             });
+            cx.run_until_parked();
+        }
+        if name.ends_with("StyleMenu") {
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    view.open_menu(&ClickEvent::default(), window, cx);
+                })
+            })
+            .unwrap();
+        }
+        if name.ends_with("SelectionBar") {
+            cx.advance_clock(SELECTION_PAUSE);
             cx.run_until_parked();
         }
         if mode == ViewMode::Faded {

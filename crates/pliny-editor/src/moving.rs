@@ -249,7 +249,7 @@ impl Editor {
         })
     }
 
-    fn with_last_frame<R>(
+    pub(crate) fn with_last_frame<R>(
         &mut self,
         read: impl FnOnce(&mut Self, &Frame) -> Option<R>,
     ) -> Option<R> {
@@ -465,8 +465,10 @@ impl Editor {
         self.move_selection(selection, false, cx);
     }
 
-    pub(crate) fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.dragging = None;
+    pub(crate) fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {

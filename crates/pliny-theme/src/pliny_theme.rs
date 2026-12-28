@@ -8,6 +8,10 @@ pub mod tokens;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Color(pub u32);
 
+/// Red, green, blue and opacity, as in `0xrrggbbaa`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SheerColor(pub u32);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shade {
     Light,
@@ -43,6 +47,19 @@ pub struct Greys {
     pub strong_line: Color,
 }
 
+/// What goes over the greys, so that a control looks the same on any of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overlays {
+    pub hovered: SheerColor,
+    /// A button that's on, such as Bold in bold text.
+    pub on: SheerColor,
+    /// A button that the mouse holds down.
+    pub pressed: SheerColor,
+    /// Under menus and other things that float.
+    pub shadow: SheerColor,
+    pub near_shadow: SheerColor,
+}
+
 /// What `docs/design.md` lists for one planet in light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanetColors {
@@ -66,6 +83,7 @@ pub struct PlanetColors {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
     pub greys: Greys,
+    pub overlays: Overlays,
     pub planet: PlanetColors,
 }
 
@@ -196,6 +214,7 @@ impl Theme {
         };
         Colors {
             greys: tokens::GREYS.get(shade),
+            overlays: tokens::OVERLAYS.get(shade),
             planet: planet.get(shade),
         }
     }

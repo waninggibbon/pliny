@@ -23,8 +23,8 @@ mod tests;
 mod tokens;
 
 pub use editor::{
-    Copy, Cut, Editor, EditorEvent, Passage, PassageLook, Paste, Problem, RunCommand, SelectAll,
-    SwitchView, bind_keys,
+    Copy, Cut, Editor, EditorEvent, KEY_CONTEXT, Passage, PassageLook, Paste, Problem, RunCommand,
+    SelectAll, SwitchView, bind_keys,
 };
 pub use moving::{DeleteTo, Direction, Move, ScrollTo};
 pub use piece::Pictures;

@@ -2,7 +2,7 @@
 //!
 //! Sizes and spaces are in pixels that don't depend on the screen's scale.
 
-use crate::{Color, Greys, Heading, PlanetColors, Shades};
+use crate::{Color, Greys, Heading, Overlays, PlanetColors, Shades, SheerColor};
 
 pub(crate) const GREYS: Shades<Greys> = Shades {
     light: Greys {
@@ -26,6 +26,23 @@ pub(crate) const GREYS: Shades<Greys> = Shades {
         faint_line: Color(0x2a2a2a),
         line: Color(0x3d3d3d),
         strong_line: Color(0x747474),
+    },
+};
+
+pub(crate) const OVERLAYS: Shades<Overlays> = Shades {
+    light: Overlays {
+        hovered: SheerColor(0x0000000d),
+        on: SheerColor(0x00000014),
+        pressed: SheerColor(0x0000001c),
+        shadow: SheerColor(0x00000026),
+        near_shadow: SheerColor(0x00000014),
+    },
+    dark: Overlays {
+        hovered: SheerColor(0xffffff0f),
+        on: SheerColor(0xffffff17),
+        pressed: SheerColor(0xffffff1f),
+        shadow: SheerColor(0x000000b3),
+        near_shadow: SheerColor(0x00000066),
     },
 };
 
@@ -277,4 +294,43 @@ pub mod window {
     pub const BUTTON_PADDING: f32 = 12.;
     pub const CORNER: f32 = 5.;
     pub const LINE_WIDTH: f32 = 1.;
+
+    pub const TOOLBAR_HEIGHT: f32 = 44.;
+    /// The toolbar is as wide as the text, but not less than this if the window has the space.
+    pub const TOOLBAR_LEAST_WIDTH: f32 = 580.;
+    pub const TOOL_SIZE: f32 = 30.;
+    pub const TOOL_GAP: f32 = 2.;
+    pub const TOOL_CORNER: f32 = 7.;
+    pub const ICON_SIZE: f32 = 16.;
+    pub const DIMMED_OPACITY: f32 = 0.38;
+    pub const STYLE_BUTTON_WIDTH: f32 = 108.;
+    pub const STYLE_BUTTON_PADDING: f32 = 9.;
+    pub const SEPARATOR_HEIGHT: f32 = 18.;
+    pub const SEPARATOR_MARGIN: f32 = 5.;
+
+    /// Menus and other things that float.
+    pub const FLOATING_CORNER: f32 = 10.;
+    /// The least space between something that floats and an edge of the window.
+    pub const FLOATING_MARGIN: f32 = 8.;
+    /// How far down a shadow falls and how blurred it is, for the wide one and the near one.
+    pub const SHADOW: (f32, f32) = (10., 32.);
+    pub const NEAR_SHADOW: (f32, f32) = (2., 6.);
+    pub const MENU_PADDING: f32 = 5.;
+    pub const MENU_ROW_HEIGHT: f32 = 32.;
+    pub const MENU_ROW_PADDING: f32 = 8.;
+    pub const STYLE_MENU_WIDTH: f32 = 236.;
+    pub const STYLE_MENU_TEXT_SIZE: f32 = 15.;
+    /// The size and weight for heading levels 1 to 6.
+    pub const STYLE_MENU_HEADINGS: [(f32, f32); 6] = [
+        (22., 600.),
+        (18., 600.),
+        (15.5, 700.),
+        (15., 700.),
+        (15., 700.),
+        (15., 700.),
+    ];
+    pub const SELECTION_BAR_PADDING: f32 = 2.;
+    /// Between the selected text and its bar.
+    pub const SELECTION_BAR_DISTANCE: f32 = 8.;
+    pub const TOOLTIP_PADDING: (f32, f32) = (8., 4.);
 }

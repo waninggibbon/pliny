@@ -113,7 +113,7 @@ fn text_and_markers_stand_out_with_every_planet() {
     let mut problems = Vec::new();
     for shade in SHADES {
         for (name, theme) in planets() {
-            let Colors { greys, planet } = theme.colors(shade);
+            let Colors { greys, planet, .. } = theme.colors(shade);
             let surfaces = [greys.page, greys.panel, greys.control];
             let mut pairs = vec![
                 (4.5, "strong text on tint", planet.strong_text, planet.tint),
