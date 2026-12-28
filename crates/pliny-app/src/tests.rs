@@ -466,6 +466,35 @@ fn a_new_draft_gets_a_file_from_the_save_panel() {
 }
 
 #[test]
+fn only_the_ending_of_a_text_file_counts_as_one() {
+    let mac = Mac::with_new_draft();
+    mac.type_text("Bread");
+    for (name, expected) in [
+        ("Why I left Next.js", "Why I left Next.js.md"),
+        ("Rust 1.x", "Rust 1.x.md"),
+        ("Hello.world", "Hello.world.md"),
+        ("one.md", "one.md"),
+        ("two.MARKDOWN", "two.MARKDOWN"),
+        ("three.mdown", "three.mdown"),
+        ("four.mkd", "four.mkd"),
+        ("five.mdx", "five.mdx"),
+        ("six.Txt", "six.Txt"),
+        ("seven.text", "seven.text"),
+    ] {
+        mac.press("cmd-shift-s");
+        mac.choose(name);
+        assert_eq!(mac.title(), expected);
+        assert_eq!(mac.file(expected).unwrap(), "Bread");
+    }
+
+    mac.write("Vue.js.md", POST);
+    mac.press("cmd-shift-s");
+    mac.choose("Vue.js");
+    mac.answer("already a file named “Vue.js.md”", "Cancel");
+    assert_eq!(mac.file("Vue.js.md").unwrap(), POST);
+}
+
+#[test]
 fn a_name_that_pliny_completed_can_be_taken() {
     let mac = Mac::with_new_draft();
     mac.write("post.md", POST);

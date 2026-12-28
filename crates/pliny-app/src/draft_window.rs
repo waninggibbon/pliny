@@ -26,6 +26,9 @@ use crate::{
 
 const UNTITLED: &str = "Untitled";
 
+/// Any other ending can be part of a title, such as "Why I left Next.js".
+const TEXT_EXTENSIONS: [&str; 7] = ["md", "markdown", "mdown", "mkd", "mdx", "txt", "text"];
+
 /// How much of a new draft tells the writer which one it was.
 const QUOTED_CHARACTERS: usize = 60;
 
@@ -880,16 +883,15 @@ fn file_name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// Adds `.md` to a name without an extension. Returns whether the name is the writer's own, which
-/// the panel has asked about if there's such a file.
+/// Adds `.md` to a name without the ending of a text file. Returns whether the name is the writer's
+/// own, which the panel has asked about if there's such a file.
 fn with_extension(path: PathBuf) -> (PathBuf, bool) {
-    // "Notes 2.0" and "Mr. Fox" have none.
-    let is_extension = |it: &str| {
-        it.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            && it.bytes().any(|byte| byte.is_ascii_alphabetic())
-    };
-    let extension = path.extension().and_then(|it| it.to_str());
-    if extension.is_some_and(is_extension) {
+    let is_known = path.extension().is_some_and(|extension| {
+        TEXT_EXTENSIONS
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    });
+    if is_known {
         return (path, true);
     }
     let mut path = path.into_os_string();
