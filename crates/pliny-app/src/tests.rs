@@ -1213,6 +1213,25 @@ fn text_from_before_a_crash_is_recovered() {
 }
 
 #[test]
+fn recovered_text_is_offered_once_after_quitting_again() {
+    for is_new in [true, false] {
+        let (mut mac, text) = crashed(is_new);
+        mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
+        mac.launch();
+        mac.answer("Pliny closed before", "Recover");
+        assert_eq!(mac.text(), text);
+        mac.quit();
+        assert!(mac.has_recovery_copy(&text));
+        assert_eq!(mac.app_files("recovery").len(), 1);
+
+        mac.set_problems(|_| {});
+        mac.launch();
+        mac.answer("Pliny closed before", "Recover");
+        assert_eq!((mac.question(), mac.text()), (None, text));
+    }
+}
+
+#[test]
 fn text_from_before_a_crash_waits_for_an_answer() {
     for is_new in [false, true] {
         let (mut mac, text) = crashed(is_new);

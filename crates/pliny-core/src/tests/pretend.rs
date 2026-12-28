@@ -21,7 +21,7 @@ const WRITE_TIME: Duration = Duration::from_millis(300);
 const READ_TIME: Duration = Duration::from_millis(20);
 pub const POST: &str = "/blog/post.md";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Moment {
     Before,
     Middle,
@@ -43,6 +43,8 @@ pub struct Disk {
     elapsed: Duration,
     pub draft_problem: Option<FileError>,
     pub app_problem: Option<FileError>,
+    /// Files in the app folder can't be removed.
+    pub keeps_app_files: bool,
     /// Makes one of this many operations fail.
     pub random_failures: Option<(Rng, u32)>,
     app_has_failed: bool,
@@ -259,6 +261,9 @@ impl FileAccess for Files {
 
     fn remove_app_file(&self, path: &str) -> Result<(), FileError> {
         let remove = |disk: &mut Disk| {
+            if disk.keeps_app_files {
+                return Err(FileError::ReadOnly);
+            }
             disk.app.remove(path);
             Ok(())
         };

@@ -536,8 +536,8 @@ impl Draft {
     }
 
     /// Writes a recovery copy before it returns, for when the system quits the app and nothing
-    /// says how long that takes. Other work can still be running. It writes nothing if all of the
-    /// text is saved.
+    /// says how long that takes. Other work can still be running. The older copies go once this one
+    /// is complete. It writes nothing if all of the text is saved.
     ///
     /// The draft can go on after this, to try to save as well. That removes the copy if it works.
     pub fn record_now(
@@ -557,9 +557,11 @@ impl Draft {
         work.record(files);
         work.recording.unwrap_or(Ok(()))?;
         let recorded = work.recovery_files.pop();
+        let left = recovery::remove(files, work.recovery_files);
         if self.is_working {
             self.recorded_meanwhile.extend(recorded);
         } else {
+            self.recovery_files = left;
             self.recovery_files.extend(recorded);
         }
         Ok(())

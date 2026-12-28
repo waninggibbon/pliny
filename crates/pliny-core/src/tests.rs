@@ -1,6 +1,10 @@
 pub(crate) mod pretend;
 
-use std::{fs, panic, path::Path, time::Duration};
+use std::{
+    fs, panic,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use fastrand::Rng;
 use pliny_doc::Document;
@@ -1132,6 +1136,58 @@ fn a_copy_from_right_before_quitting_goes_once_the_text_is_saved() {
             assert_eq!(recorded.last(), Some(&app.text()));
         }
     }
+}
+
+#[test]
+fn recovered_text_has_one_copy_after_quitting_again() {
+    let recovered_before = |crash: Option<(usize, Moment)>, can_remove: bool| {
+        let files = Files::default();
+        let copy = recovery::Copy {
+            path: None,
+            file: None,
+            text: "Bread".into(),
+        };
+        let path = recovery::name(7, 1);
+        files.create_app_file(&path, &copy.encode()).unwrap();
+        let recovered = find_recoverable(&files).drafts.remove(0);
+        let now = Instant::now();
+        let mut draft = Draft::from_recovered(8, &recovered, now);
+        let document = Document::new(["Bread and salt"]);
+        draft.changed(now);
+        let next = files.disk().operations;
+        files.disk().crashes = Vec::from_iter(crash.map(|(at, moment)| (next + at, moment)));
+        files.disk().keeps_app_files = !can_remove;
+        let recorded = draft.record_now(&document, &files);
+        (recorded, files, draft, document, now)
+    };
+    for (at, moment) in (0..2).flat_map(|at| MOMENTS.map(|moment| (at, moment))) {
+        let (_, files, ..) = recovered_before(Some((at, moment)), true);
+        let copies = files.disk().recovery_copies();
+        let is_written = (at, moment) >= (0, Moment::After);
+        let newest = if is_written {
+            "Bread and salt"
+        } else {
+            "Bread"
+        };
+        assert_eq!(copies.last().unwrap(), newest, "{at} {moment:?}");
+        let is_removed = (at, moment) == (1, Moment::After);
+        let count = if is_written && !is_removed { 2 } else { 1 };
+        assert_eq!(copies.len(), count, "{at} {moment:?}");
+    }
+
+    let (recorded, files, ..) = recovered_before(None, true);
+    assert_eq!(recorded, Ok(()));
+    assert_eq!(files.disk().recovery_copies(), ["Bread and salt"]);
+
+    let (recorded, files, mut draft, document, now) = recovered_before(None, false);
+    assert_eq!(recorded, Ok(()), "the new copy is there");
+    assert_eq!(files.disk().recovery_copies().len(), 2);
+    files.disk().keeps_app_files = false;
+    draft.save_as(POST.into(), false);
+    let work = draft.next_work(now, &document).unwrap();
+    let event = draft.finish(work.run(&files), now, &document);
+    assert_eq!(event, Some(Event::SavedAs));
+    assert_eq!(files.disk().recovery_copies(), [""; 0]);
 }
 
 #[test]
