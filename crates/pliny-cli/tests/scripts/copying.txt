@@ -1,0 +1,250 @@
+a part of a bold phrase is copied as bold
+
+It takes **two ⟦long⟧ days** to rise.
+> test.copied "**long**"
+It takes **two ⟦long⟧ days** to rise.
+⟨script⟩
+the same in faded mode
+
+It takes **two ⟦long⟧ days** to rise.
+> view.faded
+It takes **two ⟦long⟧ days** to rise.
+> test.copied "**long**"
+It takes **two ⟦long⟧ days** to rise.
+⟨script⟩
+half a bold phrase brings the text beside it
+
+It ⟦takes **two⟧ days**.
+> test.copied "takes **two**"
+It ⟦takes **two⟧ days**.
+⟨script⟩
+half a pair of symbols in faded mode is copied as it's selected
+
+It takes **⟦two**⟧ days.
+> view.faded
+It takes **⟦two**⟧ days.
+> test.copied "**two**"
+It takes **⟦two**⟧ days.
+> test.select
+It takes *⟦*two**⟧ days.
+> test.copied "*two**"
+It takes *⟦*two**⟧ days.
+⟨script⟩
+a part of a link keeps its address
+
+See [the ⟦warm⟧ kitchen](https://example.com).
+> test.copied "[warm](https://example.com)"
+See [the ⟦warm⟧ kitchen](https://example.com).
+⟨script⟩
+a link gets the address that it has from somewhere else
+
+See [the ⟦kitchen][1]⟧.
+
+[1]: https://example.com "Warm"
+> test.copied "[kitchen](https://example.com "Warm")"
+See [the ⟦kitchen][1]⟧.
+
+[1]: https://example.com "Warm"
+⟨script⟩
+the text of a heading is copied without its symbols
+
+# ⟦Slow bread⟧
+
+Flour
+> test.copied "Slow bread"
+# ⟦Slow bread⟧
+
+Flour
+⟨script⟩
+text that would start a list on its own gets a backslash
+
+# ⟦1. Bread⟧
+> test.copied "1\. Bread"
+# ⟦1. Bread⟧
+⟨script⟩
+a heading selected with what's below it keeps its symbols
+
+# ⟦Slow bread
+
+Flour⟧ and water
+> test.copied "# Slow bread⟨U+000A⟩⟨U+000A⟩Flour"
+# ⟦Slow bread
+
+Flour⟧ and water
+⟨script⟩
+a heading that's selected from its middle loses them
+
+# Slow ⟦bread
+
+- Flour
+- Water⟧
+> test.copied "bread⟨U+000A⟩⟨U+000A⟩- Flour⟨U+000A⟩- Water"
+# Slow ⟦bread
+
+- Flour
+- Water⟧
+⟨script⟩
+nested items are copied without the indentation of what they're in
+
+- Flour
+  - ⟦white
+  - brown⟧
+- Water
+> test.copied "- white⟨U+000A⟩- brown"
+- Flour
+  - ⟦white
+  - brown⟧
+- Water
+⟨script⟩
+cells are copied as spreadsheets do
+
+| a | b |
+| - | - |
+| ⟦*c* | d |
+| e⟧ | f |
+> test.copied "*c*⟨U+0009⟩d⟨U+000A⟩e"
+| a | b |
+| - | - |
+| ⟦*c* | d |
+| e⟧ | f |
+⟨script⟩
+code is copied as it is
+
+```
+⟦bake(45);
+wait();⟧
+```
+> test.copied "bake(45);⟨U+000A⟩wait();"
+```
+⟦bake(45);
+wait();⟧
+```
+⟨script⟩
+lines are copied with line feeds
+
+⟦one⟨cr⟩
+two⟧
+> test.copied "one⟨U+000A⟩two"
+⟦one⟨cr⟩
+two⟧
+⟨script⟩
+a selection of only spaces doesn't bring symbols
+
+**one⟦** ⟧two
+> test.copied " "
+**one⟦** ⟧two
+⟨script⟩
+sections are copied with a blank line between them
+
+one ⟦two
+⟨section⟩
+three⟧ four
+> test.copied "two⟨U+000A⟩⟨U+000A⟩three"
+one ⟦two
+⟨section⟩
+three⟧ four
+⟨script⟩
+cut deletes the selection in one step
+
+one ⟦**two** ⟧three
+> edit.cut
+one ⟦⟧three
+> edit.undo
+one ⟦**two** ⟧three
+> edit.redo
+one ⟦⟧three
+⟨script⟩
+the same in faded mode
+
+one ⟦**two** ⟧three
+> view.faded
+one ⟦**two** ⟧three
+> edit.cut
+one ⟦⟧three
+> edit.undo
+one ⟦**two** ⟧three
+⟨script⟩
+cut without a selection does nothing
+
+one⟦⟧ two
+> edit.cut
+one⟦⟧ two
+> edit.undo
+one⟦⟧ two
+⟨script⟩
+two cuts are two steps
+
+one ⟦two ⟧three four
+> edit.cut
+one ⟦⟧three four
+> test.select
+one ⟦three ⟧four
+> edit.cut
+one ⟦⟧four
+> edit.undo
+one ⟦three ⟧four
+> edit.undo
+one ⟦two ⟧three four
+⟨script⟩
+a cut in a bold phrase and a paste there bring it back
+
+It takes **two lo⟦ng⟧ days**.
+> edit.cut
+It takes **two lo⟦⟧ days**.
+> edit.paste "**ng**"
+It takes **two long⟦⟧ days**.
+⟨script⟩
+plain text that was cut from beside bold text comes back plain
+
+**one**⟦ two⟧
+> edit.cut
+**one⟦⟧**
+> edit.paste " two"
+**one** two⟦⟧
+⟨script⟩
+items that were cut from the middle of one come back as items
+
+- Flour
+- Wa⟦ter
+- Salt⟧
+
+Wait.
+> edit.cut
+- Flour
+- Wa⟦⟧
+
+Wait.
+> edit.paste "ter⟨U+000A⟩⟨U+000A⟩- Salt"
+- Flour
+- Water
+- Salt⟦⟧
+
+Wait.
+⟨script⟩
+the same in faded mode
+
+- Flour
+- Wa⟦⟧
+
+Wait.
+> view.faded
+- Flour
+- Wa⟦⟧
+
+Wait.
+> edit.paste "ter⟨U+000A⟩⟨U+000A⟩- Salt"
+- Flour
+- Water
+- Salt⟦⟧
+
+Wait.
+⟨script⟩
+text and items pasted in the middle of an item split it
+
+1. Flour⟦⟧and wait
+2. Bake
+> edit.paste ", water⟨U+000A⟩⟨U+000A⟩- Salt"
+1. Flour, water
+2. Salt⟦⟧
+3. and wait
+2. Bake

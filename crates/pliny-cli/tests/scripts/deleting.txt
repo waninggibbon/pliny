@@ -2655,3 +2655,137 @@ Enter over a selection from a blank line of spaces to a line of code with a tab
  ⟨U+0020⟩
   ⟦⟧build
   ```
+⟨script⟩
+deleting the word before the cursor
+
+It takes two long⟦⟧ days.
+> edit.delete_word_before
+It takes two ⟦⟧ days.
+> edit.delete_word_before
+It takes ⟦⟧ days.
+> edit.undo
+It takes two ⟦⟧ days.
+> edit.undo
+It takes two long⟦⟧ days.
+⟨script⟩
+the same from the middle of the word
+
+It takes lo⟦⟧ng days.
+> edit.delete_word_before
+It takes ⟦⟧ng days.
+⟨script⟩
+a word goes with the symbols and spaces beside the cursor
+
+It takes "two", ⟦⟧days.
+> edit.delete_word_before
+It takes "⟦⟧days.
+⟨script⟩
+deleting the word after the cursor
+
+It takes⟦⟧ two days.
+> edit.delete_word_after
+It takes⟦⟧ days.
+> edit.undo
+It takes⟦⟧ two days.
+⟨script⟩
+deleting a bold word takes its symbols
+
+It takes **long**⟦⟧ days.
+> edit.delete_word_before
+It takes ⟦⟧ days.
+⟨script⟩
+the same in faded mode
+
+It takes **long**⟦⟧ days.
+> view.faded
+It takes **long**⟦⟧ days.
+> edit.delete_word_before
+It takes **⟦⟧ days.
+⟨script⟩
+deleting a word at the start of a paragraph joins it to the one above
+
+one
+
+⟦⟧two
+> edit.delete_word_before
+one⟦⟧two
+> edit.undo
+one
+
+⟦⟧two
+⟨script⟩
+deleting a word at the start of a heading makes it a paragraph
+
+# ⟦⟧one
+> edit.delete_word_before
+⟦⟧one
+⟨script⟩
+deleting a word at the end of a paragraph joins the one below
+
+one⟦⟧
+
+two
+> edit.delete_word_after
+one⟦⟧two
+⟨script⟩
+deleting a word deletes what's selected
+
+one ⟦two t⟧hree
+> edit.delete_word_before
+one ⟦⟧hree
+> edit.undo
+one ⟦two t⟧hree
+> edit.delete_word_after
+one ⟦⟧hree
+⟨script⟩
+deleting a word is a step of its own after typing
+
+one⟦⟧
+> edit.type " two"
+one two⟦⟧
+> edit.delete_word_before
+one ⟦⟧
+> edit.type "x"
+one x⟦⟧
+> edit.undo
+one ⟦⟧
+> edit.undo
+one two⟦⟧
+> edit.undo
+one⟦⟧
+⟨script⟩
+a word in Japanese ends where the system's word does
+
+庭は静か⟦⟧だった
+> edit.delete_word_before
+庭は静⟦⟧だった
+⟨script⟩
+deleting to the start of a row
+
+It takes two **long** days⟦⟧ to rise.
+> edit.delete_to "9"
+It takes ⟦⟧ to rise.
+> edit.undo
+It takes two **long** days⟦⟧ to rise.
+⟨script⟩
+the same from the middle of a bold phrase
+
+It takes **two long⟦⟧ days**.
+> edit.delete_to "9"
+It takes ⟦⟧ **days**.
+⟨script⟩
+deleting to the start of a row in faded mode leaves the other symbols
+
+It takes **two long⟦⟧ days**.
+> view.faded
+It takes **two long⟦⟧ days**.
+> edit.delete_to "11"
+It takes **⟦⟧ days**.
+⟨script⟩
+deleting to where the cursor is does nothing
+
+one⟦⟧ two
+> edit.delete_to "3"
+one⟦⟧ two
+> edit.undo
+one⟦⟧ two

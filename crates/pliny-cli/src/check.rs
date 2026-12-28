@@ -40,6 +40,14 @@ pub fn run(
     let (start, from) = (document.clone(), viewpoint.clone());
     let outcome = command.run(document, viewpoint)?;
     let after = Draft::new(document, viewpoint);
+    if let Command::DeleteWordBefore
+    | Command::DeleteWordAfter
+    | Command::DeleteTo(_)
+    | Command::Cut = command
+    {
+        check_deletion(command, (start, from), outcome, &after)?;
+        return Ok(outcome);
+    }
     let is_enter = match command {
         Command::NewLine => true,
         Command::Type(text) => matches!(text.as_str(), "\n" | "\r" | "\r\n"),
@@ -61,6 +69,188 @@ pub fn run(
         }
     }
     Ok(outcome)
+}
+
+/// Deleting a word or a part of a row does what selecting it and pressing Backspace does. Next to
+/// the edge of a block, it's Backspace or Delete.
+fn check_deletion(
+    command: &Command,
+    (start, from): (Document, Viewpoint),
+    outcome: Outcome,
+    after: &Draft<'_>,
+) -> Result<()> {
+    let is_cursor = from.selection().is_cursor();
+    if *command == Command::Cut {
+        if is_cursor {
+            ensure!(
+                has_same_text(&start, after.document) && from.selection() == after.selection,
+                "a cut without a selection changed something"
+            );
+            return Ok(());
+        }
+        if outcome == Outcome::Done {
+            check_cut_and_paste(&start, &from, after)?;
+        }
+    }
+    let mut selecting = from.clone();
+    let place = is_cursor
+        .then(|| deleted_to(command, &start, &from))
+        .flatten();
+    if let Some(offset) = place {
+        let cursor = from.selection().head;
+        if offset == cursor.offset {
+            let is_same = has_same_text(&start, after.document);
+            ensure!(is_same, "a deletion of nothing changed the text");
+            return Ok(());
+        }
+        let place = Position { offset, ..cursor };
+        selecting.select(
+            &start,
+            Selection {
+                anchor: place.min(cursor),
+                head: place.max(cursor),
+            },
+        );
+    }
+    let is_after = *command == Command::DeleteWordAfter;
+    let plain = if is_after && place.is_none() {
+        Command::Delete
+    } else {
+        Command::Backspace
+    };
+    let (mut document, mut viewpoint) = (start.clone(), selecting.clone());
+    document.end_run();
+    let wanted = plain.run(&mut document, &mut viewpoint)?;
+    ensure!(
+        outcome == wanted
+            && has_same_text(&document, after.document)
+            && (outcome != Outcome::Done || viewpoint.selection() == after.selection),
+        "it isn't the same as selecting that and deleting it"
+    );
+    if outcome != Outcome::Done {
+        return check(
+            &plain,
+            from.mode(),
+            outcome,
+            &Draft::new(&start, &from),
+            after,
+        );
+    }
+    let selected = Draft::new(&start, &selecting);
+    check(&plain, from.mode(), outcome, &selected, after)
+}
+
+/// How far a deletion from a cursor goes, or `None` for a single character.
+fn deleted_to(command: &Command, document: &Document, from: &Viewpoint) -> Option<usize> {
+    let cursor = from.selection().head;
+    let is_before = match command {
+        Command::DeleteTo(offset) => return Some(*offset),
+        _ => *command == Command::DeleteWordBefore,
+    };
+    let view = View::new(document, cursor.section, from.mode())?;
+    let place = view.screen_position(cursor.offset);
+    let text = &view.blocks().get(place.block)?.text;
+    let (above, below) = text.split_at_checked(place.offset)?;
+    let is_word = |character: char| {
+        character.is_alphanumeric()
+            || matches!(character, '_' | '\u{fffc}' | '\u{2600}'..='\u{27bf}' | '\u{1f000}'..)
+    };
+    let offset = if is_before {
+        let words = above.trim_end_matches(|character| !is_word(character));
+        let start = text.split_word_bound_indices().map(|(start, _)| start);
+        start
+            .take_while(|start| *start < words.len())
+            .last()
+            .unwrap_or(0)
+    } else {
+        let gap = below.len()
+            - below
+                .trim_start_matches(|character| !is_word(character))
+                .len();
+        let ends = text.split_word_bound_indices();
+        let mut ends = ends.map(|(start, word)| start.saturating_add(word.len()));
+        let start = place.offset.saturating_add(gap);
+        ends.find(|end| *end > start).unwrap_or(text.len())
+    };
+    let to = pliny_doc::ScreenPosition { offset, ..place };
+    (to != place).then(|| view.source_offset(to)).flatten()
+}
+
+/// Pasting right after a cut brings every letter back, and in hidden mode in the same order. There,
+/// the draft also looks the same as before if the selection was only a part of one line.
+fn check_cut_and_paste(start: &Document, from: &Viewpoint, after: &Draft<'_>) -> Result<()> {
+    let copied = from.copy(start)?.context("nothing was copied")?;
+    let mut document = after.document.clone();
+    let mut viewpoint = Viewpoint::new(&document, after.selection, from.mode());
+    let outcome = Command::Paste(copied.clone()).run(&mut document, &mut viewpoint)?;
+    if outcome != Outcome::Done {
+        return Ok(());
+    }
+    let letters = |document: &Document, mode| -> Result<String> {
+        let mut letters = String::new();
+        for section in 0..document.section_count() {
+            let view = View::new(document, section, mode).context("no view")?;
+            let blocks = view.blocks().iter();
+            let characters = blocks.flat_map(|block| block.text.chars());
+            letters.extend(characters.filter(|character| character.is_alphabetic()));
+        }
+        Ok(letters)
+    };
+    let is_kept = |mode| -> Result<bool> {
+        let texts = [letters(start, mode)?, letters(&document, mode)?];
+        let mut letters = texts.map(|text| text.chars().collect::<Vec<_>>());
+        if from.mode() == ViewMode::Faded {
+            letters
+                .iter_mut()
+                .for_each(|letters| letters.sort_unstable());
+        }
+        let [kept, all] = letters;
+        let mut all = all.iter();
+        Ok(kept.iter().all(|letter| all.any(|other| other == letter)))
+    };
+    // A label can become an address, and half a link is text, so in faded mode either may differ.
+    ensure!(
+        is_kept(ViewMode::Hidden)? || from.mode() == ViewMode::Faded && is_kept(ViewMode::Faded)?,
+        "cutting and pasting lost some text: {copied:?}"
+    );
+    let selection = from.selection();
+    let (first, last) = (selection.start(), selection.end());
+    if from.mode() == ViewMode::Faded || first.section != last.section {
+        return Ok(());
+    }
+    let looks = |document: &Document| -> Result<Vec<_>> {
+        let view = View::new(document, first.section, ViewMode::Hidden).context("no view")?;
+        let blocks = view.blocks().iter();
+        let blocks = blocks.map(|block| {
+            let lines: Vec<String> = block
+                .text
+                .split('\n')
+                .map(|line| line.trim().into())
+                .collect();
+            (lines, block.kind.clone(), nesting(block))
+        });
+        Ok(blocks.collect())
+    };
+    let view = View::new(start, first.section, ViewMode::Hidden).context("no view")?;
+    let (index, block) = block_at(&view, first.offset)?;
+    let [above, below] = [first, last].map(|end| view.screen_position(end.offset).offset);
+    let above = block
+        .text
+        .get(..above)
+        .unwrap_or("")
+        .split('\n')
+        .next_back();
+    let below = block.text.get(below..).unwrap_or("").split('\n').next();
+    let is_text = |text: Option<&str>| text.is_some_and(|text| !text.trim().is_empty());
+    let is_one = block_at(&view, last.offset)?.0 == index;
+    if is_one && is_paragraph_or_heading(block) && (is_text(above) || is_text(below)) {
+        let (old, new) = (looks(start)?, looks(&document)?);
+        ensure!(
+            old == new,
+            "cutting and pasting changed the look: {copied:?}: {old:?} {new:?}"
+        );
+    }
+    Ok(())
 }
 
 /// Enter in faded mode adds a line at the cursor and leaves the rest of the source as it is. Where
@@ -795,7 +985,11 @@ pub fn check(
         | Command::NewLine
         | Command::LineBreak
         | Command::Backspace
-        | Command::Delete => {}
+        | Command::Delete
+        | Command::DeleteWordBefore
+        | Command::DeleteWordAfter
+        | Command::DeleteTo(_)
+        | Command::Cut => {}
     }
     if matches!(command, Command::Type(_))
         && !has_same_text(before.document, after.document)
@@ -3115,6 +3309,33 @@ impl Paste<'_> {
             }
             wanted.push(shapes);
             return Ok(wanted);
+        }
+
+        // Items after some text go below the item that the text joins, in the same list.
+        if let Some(ContainerKind::Item { number, done }) = innermost.clone()
+            && let Some((first, items)) = pasted.split_first()
+            && has_head
+            && !items.is_empty()
+            && *first == (BlockKind::Paragraph, Vec::new())
+            && items
+                .iter()
+                .all(|(_, own)| own.first().is_some_and(is_item))
+        {
+            let mut shapes = own.to_vec();
+            shapes.extend(starts_apart.then(|| paragraph.clone()));
+            shapes.extend(items.iter().map(|(kind, own)| {
+                let mut own = own.clone();
+                if let Some(ContainerKind::Item { number: other, .. }) = own.first_mut() {
+                    *other = number;
+                }
+                within(&outer, &(kind.clone(), own))
+            }));
+            if has_tail {
+                let done = done.map(|_| false);
+                let next = ContainerKind::Item { number, done };
+                shapes.push((BlockKind::Paragraph, [outer.as_slice(), &[next]].concat()));
+            }
+            return Ok(vec![shapes]);
         }
 
         let is_in_quote = innermost.as_ref().is_some_and(is_quote);

@@ -285,6 +285,18 @@ impl Blocks {
         self.section.text.get(range).unwrap_or("")
     }
 
+    /// The first paragraph and the list items after it, if that's all there is.
+    fn text_and_items(&self) -> Option<(&str, &str)> {
+        let first = self.first.clone()?;
+        let blocks = self.section.blocks.iter().skip(1);
+        let mut below = blocks.filter(|block| block.kind != BlockKind::Blank);
+        let items = below.clone().next()?.source.start;
+        let is_in_item = |block: &Block| block.containers.first().is_some_and(is_item);
+        let is_only_items = below.all(is_in_item);
+        let text = self.text(first).trim_end_matches('\n');
+        is_only_items.then(|| (text, self.text(items..self.section.text.len())))
+    }
+
     /// The items at the start, each without its marker and the indentation that goes with it, and
     /// what comes after them.
     fn items(&self) -> (Vec<Item>, &str) {
@@ -350,7 +362,7 @@ fn is_item(container: &Container) -> bool {
 }
 
 /// A line with so many columns less indentation, or all of it if that's less.
-fn without_columns(line: &str, columns: usize) -> String {
+pub(crate) fn without_columns(line: &str, columns: usize) -> String {
     let text = markdown::skip_spaces(line, 0);
     let spaces = line.char_indices().map(|(place, _)| place);
     let mut places = spaces
@@ -401,7 +413,7 @@ fn as_paragraph(text: &str) -> Option<String> {
 }
 
 /// Whether some markdown is an empty heading, quote or list item.
-fn is_only_symbols(section: &Section) -> bool {
+pub(crate) fn is_only_symbols(section: &Section) -> bool {
     let is_empty = |block: &Block| {
         let content = section.text.get(block.content.clone());
         can_join(block) && content.is_some_and(markdown::is_blank)
@@ -1248,6 +1260,18 @@ impl Section {
             if items.is_some() {
                 return items;
             }
+        }
+        if innermost.is_some_and(is_item)
+            && matches!(side, Side::After | Side::Between)
+            && let Some((text, items)) = blocks.text_and_items()
+            && let Some((line, _)) = self.paste_over(&(offset..offset), Paste { text, ..paste })
+        {
+            let items = Paste {
+                text: items,
+                ..paste
+            };
+            let section = self.with_edits(&line.edits);
+            return section.paste_at_cursor(line.cursor, items);
         }
         if innermost.is_some_and(|innermost| innermost.kind == ContainerKind::Quote) {
             blocks = blocks.without_quotes();

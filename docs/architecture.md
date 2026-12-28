@@ -226,7 +226,7 @@ An indented empty line below a list item is part of that item, so text typed the
 | Empty draft | Gives exactly its text, frontmatter included. With some formatting turned on, a single paragraph gets that. In hidden mode, a lone `-`, `#`, `*`, `+`, `>` or `1.` gets a backslash, because it would vanish from the screen |
 | Paragraph | The first pasted paragraph joins the text before the cursor, and the last one the text after it. Any other block stands on its own, with what's before and after the cursor as paragraphs, and with no empty ones |
 | Blank line, empty paragraph | The pasted blocks take its place |
-| List item, if the paste starts with an item | The items go in that list with its kind of marker, or keep their own if they're pasted over all of its items. They go between the text before the cursor and an item with the text after it. In an empty item they take its place. They keep their nesting and check boxes. On a blank line between two paragraphs of an item, they're a list in that item. What comes after the items in the paste goes right below them, in what the list is in, and then the list goes on |
+| List item, if the paste starts with an item, or is some text and then items | The items go in that list with its kind of marker, or keep their own if they're pasted over all of its items. Text at the start of the paste joins the text before the cursor. They go between the text before the cursor and an item with the text after it. In an empty item they take its place. They keep their nesting and check boxes. On a blank line between two paragraphs of an item, they're a list in that item. What comes after the items in the paste goes right below them, in what the list is in, and then the list goes on |
 | List item, quote, footnote | Everything goes in it. A quote pasted in a quote joins that |
 | Heading | The first pasted paragraph joins it, with spaces for line breaks. What's after the cursor becomes a paragraph, unless the paste is only one |
 | Table cell, inline code | The text goes in on one line, with spaces for line breaks. In a cell its formatting works, and a list marker is text. Several blocks pasted at the edge of inline code go beside it, as if it were other text |
@@ -245,6 +245,22 @@ An indented empty line below a list item is part of that item, so text typed the
 - Frontmatter pasted in a draft that has some text is what markdown makes of it there, such as a scene break and a heading.
 - **In faded mode, nothing in the source outside the paste changes,** apart from the symbols of formatting that the paste splits, which end and start again. The exception is where only other symbols can give the right blocks. Then it does what hidden mode does.
 - **A paste is an undo step of its own, and its edits are always labelled as a paste.** If markdown can't write it in that place, nothing changes and the command says so. It never leaves out a part.
+
+**Copied text is markdown that stands on its own.** The clipboard gets one string, with line feeds between its lines, so other apps get readable text and a paste in Pliny keeps the formatting.
+
+- In one block it's only the text: part of a bold phrase as bold, part of a link with its address, and text that would start a list or heading on its own with a backslash.
+- Over several blocks, each has its marker, the first only if it's selected from its start. Items lose the indentation of the ones they're in.
+- A link that has its address from a definition gets it in the copy, unless the definition is copied too.
+- Part of a table is its cells, with a tab between two of them and a line for each row.
+- In faded mode, a selection that starts or ends inside some symbols, code or raw source is copied as it is.
+
+`edit.cut` deletes the selection as Backspace does, in an undo step of its own. The app puts the copy on the clipboard. A paste right after it gives the same draft, except in these cases, where no text is lost:
+
+- The selection starts in the middle of a list item, quote or heading and ends in another kind of block, or it ends in the middle of one. The cut joins what's left to the block above, so after the paste that's a paragraph, item or heading of its own.
+- The selection ends right above a nested item or on a blank line.
+- A word pasted between two others in bold gets its own `**` inside the ones there. It looks the same.
+
+**Deleting more than a character** is `edit.delete_word_before`, `edit.delete_word_after` and `edit.delete_to`, whose argument is a byte offset in the section. The editor finds the offset where a row starts, because only it knows the layout. Each does what selecting that text and pressing Backspace does, and is an undo step of its own. A word goes with the spaces and symbols between it and the cursor. Words are split by Unicode's rules, so Japanese goes a few characters at a time. At the edge of a block, a word command joins it to the next one as Backspace and Delete do.
 
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
@@ -408,6 +424,7 @@ A script starts with a title and a blank line. Another command can follow the te
 | `> edit.type "hello"` | five separate key presses |
 | `> edit.paste "one⟨U+000A⟩two"` | a paste of two lines |
 | `> test.select` | the same text follows, with what the writer selects now. In hidden mode, more can end up selected, and the text after the next command shows it |
+| `> test.copied "**one**"` | nothing changes. This is what a copy of the selection gives |
 | `> test.pause` | the writer pauses |
 | `> test.refused` | nothing changes. The command before it, a deletion, some formatting or a paste, said that it can't be done |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
@@ -418,11 +435,11 @@ A script starts with a title and a blank line. Another command can follow the te
 
 **Every edit has to work at every place in a fixed set of drafts.** They're in `crates/pliny-cli/tests/drafts`. Each is a few lines long and has one or two features beside plain paragraphs, or something the editor itself leaves behind, such as an empty list item. A folder there is one draft of several sections. `pliny-cli sweep` goes through all of it in both view modes:
 
-- At every place where the cursor can go: a letter, a space, Enter, Shift+Enter, Backspace, Delete, Tab, Shift+Tab, each kind of formatting followed by a letter, a heading, both lists, a quote and a plain paragraph. After each of those, each of them again.
+- At every place where the cursor can go: a letter, a space, Enter, Shift+Enter, Backspace, Delete, both word deletions, Tab, Shift+Tab, each kind of formatting followed by a letter, a heading, both lists, a quote and a plain paragraph. After each of those, each of them again.
 - At the start of every paragraph and on every empty line: `#`, `-`, `1.` and `>`, each typed with a space after it. After each, all of the above.
 - After each of the first eight, the cursor moves to every other place in the same block and the ones right above and below, and each of the eight runs there.
 - At every place, and over every selection that isn't backwards, nine pastes: a word, a sentence with bold and a link, a line break, a paragraph with blank lines around it, two paragraphs with a link in the last, a heading with a paragraph, a nested list, a quote and code.
-- Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete, Tab, Shift+Tab, each kind of formatting and each of the block commands above. Backwards, a letter, bold and a bulleted list.
+- Over every selection: a letter, Enter, Shift+Enter, Backspace, Delete, a cut, Tab, Shift+Tab, each kind of formatting and each of the block commands above. Backwards, a letter, bold and a bulleted list.
 
 After each sequence, undo has to lead back to the exact text and selection, and redo to the text before that. `sweep --part` does one edit at every place, and one over every selection that starts or ends at the edge of a block. In faded mode it also types a letter and then Enter in front of every line. That's what `cargo xtask check` runs. Each failure is cut down to the shortest script that repeats it, and prints with a count of the others that come down to the same one.
 
@@ -447,6 +464,8 @@ After each sequence, undo has to lead back to the exact text and selection, and 
   - **Not compared:** the formatting and links of a paste that's on screen as its source, as in code.
   - In faded mode and in table cells, neither the draft's formatting and links nor the paste's are compared if the paste has symbols or brackets that are text, or if the paragraph at the cursor had `*`, `_` or `~` that are text before the paste, one of those on each side of the cursor, or `****`. The edit can change which ones markdown pairs. In faded mode, what's typed next isn't compared in such a paragraph either, and neither is its formatting where the paste leaves symbols that are text. Elsewhere, the draft's plain text can still gain formatting or a link, and its other text can change as it does when a letter is typed there.
   - In faded mode, nothing but what's typed next is compared if the cursor is inside some symbols or an empty link, if the symbols beside it start a block of their own, or if a pasted paragraph gives the same source as typing it.
+- **A deletion of a word or part of a row that isn't the same as selecting that and pressing Backspace.**
+- **A cut and a paste of it that lose a letter,** or in hidden mode move one. In hidden mode, a cut of a part of one line also has to come back with the same text and blocks.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**

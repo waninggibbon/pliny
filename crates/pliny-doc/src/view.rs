@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 use crate::{
     Document,
     markdown::{self, Block, BlockKind, Container, Formats, Link, RunKind, Shown},
@@ -107,6 +109,45 @@ impl View {
             .get(position.block)?
             .source_offset(position.offset)
     }
+
+    /// Where the word before a place starts, or where the one after it ends. A place inside a word
+    /// has a part of it on both sides. Returns `None` if there is no word on that side.
+    pub fn word_beside(&self, position: ScreenPosition, is_before: bool) -> Option<ScreenPosition> {
+        if is_before {
+            let above = self.blocks.get(..=position.block)?.iter().enumerate().rev();
+            return above.into_iter().find_map(|(index, block)| {
+                let is_here = index == position.block;
+                let mut words = block.words().rev();
+                let word = words.find(|word| !is_here || word.start < position.offset)?;
+                Some(ScreenPosition {
+                    block: index,
+                    offset: word.start,
+                })
+            });
+        }
+        let below = self.blocks.iter().enumerate().skip(position.block);
+        below.into_iter().find_map(|(index, block)| {
+            let is_here = index == position.block;
+            let mut words = block.words();
+            let word = words.find(|word| !is_here || position.offset < word.end)?;
+            Some(ScreenPosition {
+                block: index,
+                offset: word.end,
+            })
+        })
+    }
+
+    /// The word at a place, or else the character after it, or before it at the end of a block.
+    pub fn word_at(&self, position: ScreenPosition) -> Range<usize> {
+        let Some(block) = self.blocks.get(position.block) else {
+            return position.offset..position.offset;
+        };
+        let pieces = block.text.split_word_bound_indices();
+        let mut pieces = pieces.map(|(start, piece)| start..start + piece.len());
+        let is_at = |piece: &Range<usize>| position.offset < piece.end;
+        let after = pieces.clone().find(is_at);
+        after.or(pieces.next_back()).unwrap_or(0..0)
+    }
 }
 
 impl ViewBlock {
@@ -152,6 +193,18 @@ impl ViewBlock {
             links: block.links,
             places,
         }
+    }
+
+    fn words(&self) -> impl DoubleEndedIterator<Item = Range<usize>> {
+        // An emoji or an image is a word of its own here, so that deleting it leaves the word
+        // beside it.
+        let is_part = |character: char| {
+            character.is_alphanumeric()
+                || matches!(character, '_' | '\u{fffc}' | '\u{2600}'..='\u{27bf}' | '\u{1f000}'..)
+        };
+        let pieces = self.text.split_word_bound_indices();
+        let words = pieces.filter(move |(_, piece)| piece.contains(is_part));
+        words.map(|(start, word)| start..start + word.len())
     }
 
     fn screen_offset(&self, source: usize) -> usize {

@@ -1,7 +1,8 @@
 use std::{error::Error, fmt, ops::Range};
 
 use crate::{
-    Change, Document, Edit, EditError, Format, Formats, Origin, Position, Selection, ViewMode,
+    Change, Document, Edit, EditError, Format, Formats, Origin, Position, ScreenPosition,
+    Selection, View, ViewMode,
     document::{EmptyLine, Place},
     formatting::{Edits, Replacement, Section, Typed},
 };
@@ -22,6 +23,17 @@ pub enum Command {
     Backspace,
     /// Deletes the selection, or the character after the cursor.
     Delete,
+    /// Deletes the selection, or everything from the start of the word before the cursor. At the
+    /// start of a block it works like Backspace.
+    DeleteWordBefore,
+    /// Deletes the selection, or everything up to the end of the word after the cursor. At the end
+    /// of a block it works like Delete.
+    DeleteWordAfter,
+    /// Deletes the selection, or everything between the cursor and a byte offset in its section. The
+    /// caller says where a row on screen starts.
+    DeleteTo(usize),
+    /// Deletes the selection. [`Viewpoint::copy`] gives what to put on the clipboard.
+    Cut,
     /// Moves the list items with the cursor or in the selection a level in, or indents the
     /// paragraphs, as Tab does. In code it types a tab.
     Indent,
@@ -79,6 +91,7 @@ pub struct Viewpoint {
 pub enum CommandError {
     Unknown,
     NeedsText,
+    NeedsOffset,
     TakesNoText,
 }
 
@@ -87,6 +100,7 @@ impl fmt::Display for CommandError {
         formatter.write_str(match self {
             Self::Unknown => "there is no command with this name",
             Self::NeedsText => "this command needs text",
+            Self::NeedsOffset => "this command needs a number of bytes",
             Self::TakesNoText => "this command doesn't take text",
         })
     }
@@ -104,10 +118,17 @@ impl Command {
             "edit.paste" => {
                 return Ok(Self::Paste(text.ok_or(CommandError::NeedsText)?.into()));
             }
+            "edit.delete_to" => {
+                let offset = text.and_then(|text| text.parse().ok());
+                return Ok(Self::DeleteTo(offset.ok_or(CommandError::NeedsOffset)?));
+            }
             "edit.new_line" => Self::NewLine,
             "edit.line_break" => Self::LineBreak,
             "edit.backspace" => Self::Backspace,
             "edit.delete" => Self::Delete,
+            "edit.delete_word_before" => Self::DeleteWordBefore,
+            "edit.delete_word_after" => Self::DeleteWordAfter,
+            "edit.cut" => Self::Cut,
             "edit.indent" => Self::Indent,
             "edit.outdent" => Self::Outdent,
             "edit.undo" => Self::Undo,
@@ -144,6 +165,10 @@ impl Command {
             Self::LineBreak => "edit.line_break",
             Self::Backspace => "edit.backspace",
             Self::Delete => "edit.delete",
+            Self::DeleteWordBefore => "edit.delete_word_before",
+            Self::DeleteWordAfter => "edit.delete_word_after",
+            Self::DeleteTo(_) => "edit.delete_to",
+            Self::Cut => "edit.cut",
             Self::Indent => "edit.indent",
             Self::Outdent => "edit.outdent",
             Self::Undo => "edit.undo",
@@ -200,6 +225,12 @@ impl Command {
                 }
                 return Ok(outcome);
             }
+            Self::DeleteWordBefore | Self::DeleteWordAfter | Self::DeleteTo(_) | Self::Cut => {
+                document.end_run();
+                let outcome = self.delete_more(document, viewpoint);
+                document.end_run();
+                return outcome;
+            }
             Self::Indent | Self::Outdent => {
                 return change_indents(document, viewpoint, *self == Self::Indent);
             }
@@ -220,6 +251,92 @@ impl Command {
         }
         Ok(Outcome::Done)
     }
+
+    fn delete_more(
+        &self,
+        document: &mut Document,
+        viewpoint: &mut Viewpoint,
+    ) -> Result<Outcome, EditError> {
+        let selection = viewpoint.selection;
+        let mode = viewpoint.mode;
+        let cursor = selection.head;
+        if !selection.is_cursor() {
+            let shared = shared_formats(document, viewpoint)?;
+            let outcome = replace_selection(document, viewpoint, Typed::Nothing, Origin::Deleting)?;
+            // A paste gets the formatting that waits here, so what was cut can come back as it was.
+            if *self == Self::Cut && outcome == Outcome::Done && mode == ViewMode::Hidden {
+                viewpoint.formats = shared.or(viewpoint.formats);
+            }
+            return Ok(outcome);
+        }
+        let is_before = *self == Self::DeleteWordBefore;
+        let to = match self {
+            Self::DeleteTo(offset) => Some(*offset),
+            Self::Cut => return Ok(Outcome::Done),
+            _ => word_edge(document, cursor, mode, is_before),
+        };
+        let Some(to) = to else {
+            return delete_beside(document, viewpoint, is_before);
+        };
+        let place = Position {
+            offset: to,
+            ..cursor
+        };
+        let selected = Selection {
+            anchor: place.min(cursor),
+            head: place.max(cursor),
+        };
+        document.check_selection(selected)?;
+        if selected.is_cursor() {
+            return Ok(Outcome::Done);
+        }
+        let selected = match mode {
+            ViewMode::Hidden => with_whole_blocks(document, selected),
+            ViewMode::Faded => selected,
+        };
+        let range = (selected.start(), selected.end());
+        let origin = Origin::Deleting;
+        replace(document, viewpoint, range, mode, Typed::Nothing, origin)
+    }
+}
+
+/// The formatting that all of the selected text has, or `None` if there is no text in it.
+fn shared_formats(
+    document: &Document,
+    viewpoint: &Viewpoint,
+) -> Result<Option<Formats>, EditError> {
+    let ends = (viewpoint.selection.start(), viewpoint.selection.end());
+    let sections = sections_in(document, ends)?;
+    let formats = sections
+        .iter()
+        .filter_map(|(_, section, range)| section.shared_formats(range));
+    Ok(formats.reduce(Formats::intersection))
+}
+
+/// How far a deletion of the word beside a cursor goes, which is never past the cursor's block.
+/// Returns `None` if the cursor is at the edge of that.
+fn word_edge(
+    document: &Document,
+    cursor: Position,
+    mode: ViewMode,
+    is_before: bool,
+) -> Option<usize> {
+    let view = View::new(document, cursor.section, mode)?;
+    let place = view.screen_position(cursor.offset);
+    let edge = if is_before {
+        0
+    } else {
+        view.blocks().get(place.block)?.text.len()
+    };
+    if place.offset == edge {
+        return None;
+    }
+    let word = view.word_beside(place, is_before);
+    let word = word.filter(|word| word.block == place.block);
+    view.source_offset(ScreenPosition {
+        offset: word.map_or(edge, |word| word.offset),
+        ..place
+    })
 }
 
 impl Viewpoint {
@@ -264,6 +381,19 @@ impl Viewpoint {
         if self.selection != before || self.line != document.line() {
             self.line = EmptyLine::Blank;
         }
+    }
+
+    /// The selection as markdown for the clipboard, or `None` if nothing is selected.
+    pub fn copy(&self, document: &Document) -> Result<Option<String>, EditError> {
+        document.check_selection(self.selection)?;
+        if self.selection.is_cursor() {
+            return Ok(None);
+        }
+        let ends = (self.selection.start(), self.selection.end());
+        let parts = sections_in(document, ends)?;
+        let parts = parts.into_iter();
+        let parts = parts.map(|(_, section, range)| section.copy(range, self.mode));
+        Ok(Some(parts.collect::<Vec<_>>().join("\n\n")))
     }
 
     fn place(&mut self, document: &Document, selection: Selection) {

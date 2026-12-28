@@ -10,6 +10,7 @@
 mod arrangement;
 mod blocks;
 mod command;
+mod copying;
 mod document;
 mod formatting;
 mod inline;

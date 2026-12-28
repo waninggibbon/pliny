@@ -369,7 +369,9 @@ fn block_commands() -> impl Iterator<Item = Command> {
 fn edits() -> Vec<Vec<Command>> {
     let formatted = formats().map(|format| vec![format, Command::Type(LETTER.into())]);
     let blocks = block_commands().map(|command| vec![command]);
-    let edits = plain_edits().into_iter().chain(formatted);
+    let words = [Command::DeleteWordBefore, Command::DeleteWordAfter];
+    let words = words.into_iter().map(|command| vec![command]);
+    let edits = plain_edits().into_iter().chain(words).chain(formatted);
     edits.chain(blocks).collect()
 }
 
@@ -396,6 +398,7 @@ fn edits_of_selection(is_backwards: bool) -> Vec<Command> {
         Command::LineBreak,
         Command::Backspace,
         Command::Delete,
+        Command::Cut,
         Command::Indent,
         Command::Outdent,
     ];
@@ -1039,7 +1042,7 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
                 let selection = document_selection(&document, step.after.file_selection)?;
                 moves.push(Move::Select(selection));
             }
-            Action::Pause | Action::Refused | Action::Change(_) => {}
+            Action::Pause | Action::Refused | Action::Copied(_) | Action::Change(_) => {}
         }
     }
     Ok((start, moves))
