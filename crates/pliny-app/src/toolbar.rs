@@ -188,6 +188,10 @@ impl Tools {
         }
     }
 
+    pub fn has_open_menu(&self) -> bool {
+        self.open_menu.is_some()
+    }
+
     pub fn menu_focus(&self) -> &FocusHandle {
         &self.menu_focus
     }
@@ -311,6 +315,7 @@ impl DraftWindow {
 
     fn run(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_editor(window, cx);
+        self.focus_mode.is_using_tool = true;
         self.editor(cx)
             .update(cx, |editor, cx| editor.run(command, cx));
     }
@@ -392,6 +397,7 @@ impl DraftWindow {
     fn choose_style(&mut self, index: usize, cx: &mut Context<Self>) {
         let style = styles(self.formats(cx)).get(index).copied();
         if let Some(style) = style {
+            self.focus_mode.is_using_tool = true;
             self.editor(cx)
                 .update(cx, |editor, cx| editor.choose_style(style, cx));
         }

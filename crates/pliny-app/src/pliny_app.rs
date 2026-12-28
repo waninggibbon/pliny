@@ -14,6 +14,8 @@ mod controls;
 #[cfg(target_os = "macos")]
 mod draft_window;
 #[cfg(target_os = "macos")]
+mod focus_mode;
+#[cfg(target_os = "macos")]
 mod launch;
 #[cfg(target_os = "macos")]
 mod mac_files;

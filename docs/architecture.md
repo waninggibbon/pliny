@@ -364,6 +364,8 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 
 **An open draft works without its tab.** It has the text, the editor, the undo history and everything about saving, so it goes on by itself while another tab shows. The window has the tabs, asks the questions, and draws what's around the text.
 
+**Focus mode never changes the editor's size.** The tools lie in front of the page and fade there, and the editor draws text past its own edges where they were. So the text can't move when they come or go.
+
 **The sidebar only reads the folder.** It writes nothing there, and it opens drafts the same way as File > Open. It looks through the folder when it opens, when the window becomes active, and after a draft gets a new file or its tab closes. Nothing watches the folder in between.
 
 - **What it lists:** files that end in `.md`, `.markdown`, `.mdown`, `.mkd` or `.mdx`, in the folder and the folders inside it. It leaves out hidden files and folders, `node_modules`, `bower_components`, `__pycache__`, and folders with a `CACHEDIR.TAG`, which build tools put in what they can make again. It doesn't leave out folders by names like `build`, because a writer's folder can have that name.

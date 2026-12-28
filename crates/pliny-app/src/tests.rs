@@ -17,9 +17,9 @@ use fastrand::Rng;
 use gpui::{
     AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, EntityInputHandler as _,
     HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, OperatingSystem, OwnedMenuItem, ParentElement as _, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TestDispatcher, VisualTestContext,
-    Window, WindowAppearance, WindowHandle, div, font, point, px, size,
+    MouseExitEvent, MouseUpEvent, OperatingSystem, OwnedMenuItem, ParentElement as _, Pixels,
+    Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TestDispatcher,
+    VisualTestContext, Window, WindowAppearance, WindowHandle, div, font, point, px, size,
 };
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
@@ -341,10 +341,12 @@ impl Mac {
     }
 
     fn wait(&self, time: Duration) {
-        let step = Duration::from_millis(50);
-        for _ in 0..time.as_millis() / step.as_millis() {
+        let mut left = time;
+        while !left.is_zero() {
+            let step = left.min(Duration::from_millis(50));
             self.app().executor().advance_clock(step);
             self.app().run_until_parked();
+            left -= step;
         }
     }
 
@@ -1825,6 +1827,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Format: Quote cmd-shift-9",
         "View: Show or Hide Markdown Symbols cmd-/",
         "View: Show or Hide Sidebar cmd-\\",
+        "View: Enter or Leave Focus Mode cmd-shift-f",
         "View: Larger Text cmd-+",
         "View: Smaller Text cmd--",
         "View: Usual Text Size cmd-0",
@@ -2794,7 +2797,8 @@ const PIXEL_TOLERANCE: usize = 100;
 /// The page in hidden mode, in faded mode with a conflict and a problem, the same in dark, and the
 /// smallest window with all of that. Then the style menu, the bar on selected text, tabs, with a
 /// problem in one that doesn't show, the sidebar with a folder, a window that's too low for the
-/// planet below it, and what the View button and the planet open.
+/// planet below it, and what the View button and the planet open. Last, focus mode while the writer
+/// types, with the tools back, and with a draft that can't be saved.
 #[test]
 fn looks_the_same_as_its_screenshots() {
     let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
@@ -2825,6 +2829,12 @@ fn looks_the_same_as_its_screenshots() {
         ("SmallViewOptions", hidden, light, smallest, None),
         ("SidebarPlanets", hidden, light, usual, None),
         ("DarkSidebarPlanets", hidden, dark, usual, None),
+        ("Focus", hidden, light, usual, None),
+        ("DarkFocus", hidden, dark, usual, None),
+        ("FocusTools", hidden, light, usual, None),
+        ("DarkFocusTools", hidden, dark, usual, None),
+        ("FocusProblem", hidden, light, usual, None),
+        ("SmallFocusTools", hidden, light, smallest, None),
     ] {
         let mac = Mac::new();
         let has_folder = name.contains("Sidebar");
@@ -2838,7 +2848,13 @@ fn looks_the_same_as_its_screenshots() {
             ..Settings::default()
         };
         settings.save(&*mac.files).unwrap();
-        mac.write("rye.md", DRAFT);
+        let has_focus_mode = name.contains("Focus");
+        if has_focus_mode {
+            let draft = format!("{DRAFT}\n{PROSE}\n\n## The second loaf\n\n{PROSE}");
+            mac.write("rye.md", draft);
+        } else {
+            mac.write("rye.md", DRAFT);
+        }
         let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
         let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
             gpui_platform::current_headless_renderer()
@@ -2936,6 +2952,43 @@ fn looks_the_same_as_its_screenshots() {
         }
         if name.ends_with("SelectionBar") {
             cx.advance_clock(SELECTION_PAUSE);
+            cx.run_until_parked();
+        }
+        if has_focus_mode {
+            if name.ends_with("Problem") {
+                mac.set_problems(|it| it.writing = Some(FileError::DiskFull));
+            }
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    view.enter_or_leave_focus_mode(window, cx);
+                    let editor = view.editor(cx);
+                    editor.update(cx, |editor, cx| {
+                        let text = editor.document().file_text(0).unwrap();
+                        let end = Position {
+                            section: 0,
+                            offset: text.len(),
+                        };
+                        let selection = Selection {
+                            anchor: end,
+                            head: end,
+                        };
+                        editor.select(selection, cx);
+                        editor.run(&Command::Type(" We ate it warm".into()), cx);
+                    });
+                })
+            })
+            .unwrap();
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_secs(1));
+            }
+            if name.ends_with("Tools") {
+                cx.update(|cx| window.update(cx, |view, window, cx| view.show_tools(window, cx)))
+                    .unwrap();
+                cx.advance_clock(tokens.fade);
+                cx.update(|cx| window.update(cx, |_, _, cx| cx.notify()))
+                    .unwrap();
+            }
             cx.run_until_parked();
         }
         if mode == ViewMode::Faded {
@@ -5325,4 +5378,458 @@ fn the_columns_hold_as_many_characters_in_every_font() {
         });
         assert_eq!(columns, [55., 65., 75.], "{face:?}");
     }
+}
+
+impl Mac {
+    fn move_mouse(&self, x: f32, y: f32) {
+        let mut window = self.window_context();
+        window.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::default());
+    }
+
+    /// Moves the mouse from one place over the text to another.
+    fn move_mouse_a_lot(&self) {
+        self.move_mouse(300., 300.);
+        self.move_mouse(340., 320.);
+    }
+
+    fn scroll(&self, distance: f32) {
+        self.place_of("view");
+        let size = self.window_bounds().size;
+        self.window_context().simulate_event(ScrollEvent {
+            position: point(size.width * 0.75, size.height / 2.),
+            delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
+            ..ScrollEvent::default()
+        });
+    }
+
+    fn hold(&self, modifiers: Modifiers) {
+        self.window_context().simulate_modifiers_change(modifiers);
+    }
+
+    fn tokens(&self) -> WindowTokens {
+        self.read(|window, _| window.tokens.clone())
+    }
+
+    /// How opaque the tools are. This also checks that they aren't in the window at all at 0.
+    fn opacity(&self) -> f32 {
+        let opacity = self.read(|window, cx| window.tools_opacity(cx));
+        for name in [
+            "style",
+            "toolbar Bold",
+            "tab 0",
+            "focus",
+            "view",
+            "sidebar button",
+        ] {
+            assert_eq!(self.place_of(name).is_some(), opacity > 0., "{name}");
+        }
+        opacity
+    }
+
+    fn is_focused(&self) -> bool {
+        self.read(|window, _| window.focus_mode.is_on())
+    }
+
+    /// Where the first row of the selected text is.
+    fn selected_row(&self) -> Bounds<Pixels> {
+        self.place_of("view");
+        let editor = self.read(|window, cx| window.editor(cx));
+        let mut window = self.window_context();
+        window.update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()[0]))
+    }
+}
+
+/// A draft in focus mode, with the tools hidden and the cursor at the end.
+fn in_focus_mode(draft: &str) -> Mac {
+    let mac = Mac::with_draft(draft);
+    mac.press("cmd-shift-f");
+    mac.wait(mac.tokens().tools_pause);
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0.);
+    mac
+}
+
+const COMMAND: Modifiers = Modifiers {
+    platform: true,
+    control: false,
+    alt: false,
+    shift: false,
+    function: false,
+};
+
+const SHIFT: Modifiers = Modifiers {
+    platform: false,
+    shift: true,
+    ..COMMAND
+};
+
+#[test]
+fn typing_hides_the_tools_and_the_mouse_brings_them_back() {
+    let mac = Mac::with_draft("one⟦⟧");
+    let tokens = mac.tokens();
+    mac.type_text(" two");
+    assert_eq!(mac.opacity(), 1., "nothing hides outside focus mode");
+
+    mac.click("focus");
+    assert!(mac.is_focused() && mac.is_in_text());
+    assert!(mac.place_of("sidebar").is_none());
+    assert_eq!(mac.opacity(), 1.);
+    mac.type_text("x");
+    assert_eq!(mac.opacity(), 1., "the fade starts now");
+    mac.wait(tokens.fade / 2);
+    let half = mac.opacity();
+    assert!((0.4..0.6).contains(&half), "{half}");
+    mac.wait(tokens.fade / 2);
+    assert_eq!(mac.opacity(), 0.);
+    assert!(mac.place_of("word count").is_none());
+
+    mac.move_mouse(300., 300.);
+    mac.move_mouse(302., 301.);
+    mac.move_mouse(299., 299.);
+    assert_eq!(mac.opacity(), 0.);
+    for x in 300..320 {
+        mac.move_mouse(x as f32, 300.);
+        mac.type_text("y");
+    }
+    assert_eq!(mac.opacity(), 0., "the desk shakes with every key");
+    mac.move_mouse_a_lot();
+    mac.wait(tokens.fade / 2);
+    let half = mac.opacity();
+    assert!((0.4..0.6).contains(&half), "{half}");
+    mac.type_text("z");
+    assert_eq!(mac.opacity(), half, "it turns around where it was");
+    mac.wait(tokens.fade);
+    assert_eq!(mac.opacity(), 0.);
+
+    mac.move_mouse_a_lot();
+    mac.wait(tokens.fade);
+    assert_eq!(mac.opacity(), 1.);
+    mac.wait(tokens.tools_pause - tokens.fade - Duration::from_millis(100));
+    mac.move_mouse_a_lot();
+    mac.wait(tokens.tools_pause - Duration::from_millis(100));
+    assert_eq!(mac.opacity(), 1., "the mouse moved again");
+    mac.wait(Duration::from_millis(100));
+    mac.wait(tokens.fade);
+    assert_eq!(mac.opacity(), 0.);
+}
+
+#[test]
+fn with_reduced_motion_the_tools_do_not_fade() {
+    let mac = in_focus_mode("one⟦⟧");
+    mac.app().update(|cx| cx.set_reduce_motion(true));
+    mac.move_mouse_a_lot();
+    assert_eq!(mac.opacity(), 1.);
+    mac.type_text("x");
+    assert_eq!(mac.opacity(), 0.);
+}
+
+#[test]
+fn a_modifier_key_brings_the_tools_back_if_it_is_held_alone() {
+    let mac = in_focus_mode("one ⟦two⟧");
+    let pause = mac.tokens().modifier_pause;
+    mac.hold(SHIFT);
+    mac.wait(pause * 3);
+    assert_eq!(mac.opacity(), 0., "Shift is for capitals");
+    mac.hold(COMMAND);
+    mac.wait(pause / 2);
+    mac.press("cmd-b");
+    mac.wait(pause * 3);
+    assert_eq!(mac.opacity(), 0.);
+    assert_eq!(mac.marked(), "one **⟦two⟧**");
+    mac.hold(COMMAND);
+    mac.wait(pause / 2);
+    mac.hold(Modifiers::default());
+    mac.wait(pause * 3);
+    assert_eq!(mac.opacity(), 0.);
+
+    for modifiers in [COMMAND, Modifiers::control(), Modifiers::alt()] {
+        mac.hold(modifiers);
+        mac.wait(pause);
+        mac.wait(mac.tokens().fade);
+        assert_eq!(mac.opacity(), 1.);
+        mac.hold(Modifiers::default());
+        mac.type_text("x");
+        mac.wait(mac.tokens().fade);
+        assert_eq!(mac.opacity(), 0.);
+    }
+}
+
+#[test]
+fn tab_indents_in_focus_mode_and_leaves_the_tools_hidden() {
+    for draft in ["- one\n- two⟦⟧\n", "⟦⟧one"] {
+        let normal = Mac::with_draft(draft);
+        normal.press("tab");
+        assert_ne!(normal.marked(), draft);
+        let mac = in_focus_mode(draft);
+        mac.press("tab");
+        assert_eq!(mac.marked(), normal.marked());
+        assert_eq!(mac.opacity(), 0.);
+        mac.press("shift-tab");
+        assert_eq!(mac.marked(), draft);
+        assert_eq!(mac.opacity(), 0.);
+    }
+}
+
+#[test]
+fn tools_that_are_in_use_stay() {
+    let mac = in_focus_mode("one ⟦two⟧");
+    let long = mac.tokens().tools_pause * 3;
+    let hides = |mac: &Mac| {
+        mac.wait(long);
+        mac.wait(mac.tokens().fade);
+        mac.opacity() == 0.
+    };
+    mac.move_mouse_a_lot();
+    mac.wait(mac.tokens().fade);
+    mac.click("style");
+    assert!(!hides(&mac) && mac.place_of("style menu").is_some());
+    mac.press("escape");
+    assert!(mac.is_focused(), "Esc only closed the menu");
+    assert!(hides(&mac));
+
+    mac.move_mouse_a_lot();
+    mac.wait(mac.tokens().fade);
+    mac.click("view");
+    assert!(!hides(&mac) && mac.has_options());
+    mac.press("escape");
+    assert!(mac.is_focused() && hides(&mac));
+
+    mac.press("f6");
+    assert!(!mac.is_in_text() && !hides(&mac));
+    mac.press("right enter");
+    assert_eq!(mac.marked(), "one **⟦two⟧**");
+    assert_eq!(mac.opacity(), 1., "a tool isn't typing");
+    assert!(hides(&mac));
+
+    mac.move_mouse(300., 300.);
+    mac.move_mouse(300., 60.);
+    assert!(!hides(&mac), "the mouse is on the toolbar");
+    mac.click("toolbar Bold");
+    assert_eq!(mac.marked(), "one ⟦two⟧");
+    assert!(!hides(&mac));
+    mac.type_text("x");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0., "the system hides the mouse too");
+    mac.move_mouse(300., 60.);
+    mac.move_mouse(330., 60.);
+    assert!(!hides(&mac));
+    mac.window_context().simulate_event(MouseExitEvent {
+        position: point(px(300.), px(-5.)),
+        ..MouseExitEvent::default()
+    });
+    assert!(hides(&mac), "the mouse left the window");
+
+    mac.accessibility_tree();
+    mac.move_mouse_a_lot();
+    assert!(!hides(&mac), "a screen reader can be on a tool");
+    mac.type_text("x");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0.);
+    let tree = mac.accessibility_tree();
+    assert!(!tree.contains("Paragraph style") && tree.contains("\"Draft\""));
+}
+
+#[test]
+fn escape_leaves_focus_mode_after_what_is_open() {
+    let mac = in_focus_mode("one ⟦two⟧");
+    mac.wait(SELECTION_PAUSE);
+    assert!(mac.place_of("selection bar").is_some());
+    mac.press("escape");
+    assert!(mac.place_of("selection bar").is_none() && mac.is_focused());
+    mac.press("escape");
+    assert!(!mac.is_focused() && mac.is_in_text());
+    assert_eq!(mac.opacity(), 1.);
+    assert!(mac.place_of("sidebar").is_some());
+    mac.press("escape cmd-shift-f cmd-shift-f");
+    assert!(!mac.is_focused());
+    mac.press("cmd-shift-f");
+    mac.click("focus");
+    assert!(!mac.is_focused());
+}
+
+#[test]
+fn the_buttons_fit_in_the_smallest_window() {
+    let mac = with_drafts(&THREE);
+    let tokens = mac.tokens();
+    let width = |name: &'static str| mac.place_of(name).unwrap().size.width;
+    assert_eq!(width("focus"), tokens.focus_button_width);
+    assert_eq!(width("view"), tokens.view_button_width);
+    mac.resize(tokens.smallest_window.width, tokens.smallest_window.height);
+    assert_eq!(width("focus"), tokens.tool_size);
+    assert_eq!(width("view"), tokens.tool_size);
+    let view = mac.place_of("view").unwrap();
+    assert!(mac.place_of("tabs").unwrap().right() < mac.place_of("focus").unwrap().left());
+    assert!(view.right() <= tokens.smallest_window.width - tokens.side_padding);
+}
+
+#[test]
+fn the_keyboard_reaches_the_button_for_focus_mode() {
+    let mac = Mac::with_draft("one⟦⟧");
+    mac.press("f6 f6 f6 left enter");
+    assert!(mac.is_focused() && mac.is_in_text());
+    mac.press("f6 f6 tab tab enter");
+    assert!(mac.has_options());
+}
+
+#[test]
+fn the_sidebar_and_tabs_work_in_focus_mode() {
+    let mac = in_focus_mode("one⟦⟧");
+    mac.press("cmd-n");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 1., "the tabs say which draft this is");
+    mac.type_text("two");
+    mac.press("cmd-1");
+    assert_eq!(mac.text(), "one");
+    assert!(mac.is_focused());
+    mac.press("cmd-\\");
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+
+    mac.press("cmd-\\ cmd-shift-f cmd-\\");
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+    mac.press("cmd-shift-f cmd-shift-o");
+    mac.choose_to_open("");
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+
+    let smallest = mac.tokens().smallest_window;
+    mac.resize(smallest.width, smallest.height);
+    mac.press("cmd-shift-f cmd-\\");
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+    mac.press("cmd-shift-f");
+    assert!(mac.is_focused() && mac.place_of("sidebar").is_none());
+}
+
+#[test]
+fn focus_mode_ends_with_the_window() {
+    let mut mac = in_focus_mode("one⟦⟧");
+    mac.press("cmd-shift-w");
+    mac.check_is_closed();
+    mac.launch();
+    assert!(!mac.is_focused());
+    assert!(mac.place_of("sidebar").is_some());
+}
+
+#[test]
+fn problems_and_conflicts_show_in_focus_mode_while_typing() {
+    let mac = in_focus_mode("one⟦⟧");
+    mac.set_problems(|it| it.writing = Some(FileError::DiskFull));
+    mac.type_text(" two");
+    mac.wait(LONG_ENOUGH);
+    mac.type_text(" three");
+    mac.wait(Duration::from_millis(500));
+    assert_eq!(mac.opacity(), 0.);
+    assert!(mac.problem().starts_with("Not saved"));
+    for name in ["problem", "saved state"] {
+        assert!(mac.place_of(name).is_some());
+    }
+    mac.set_problems(|it| it.writing = None);
+    mac.press("cmd-s");
+    mac.wait(LONG_ENOUGH);
+    assert!(mac.place_of("problem").is_none());
+    assert_eq!(mac.opacity(), 0.);
+
+    mac.write("other.md", "two");
+    mac.open("other.md");
+    mac.set_problems(|it| it.unwritable = Some("post.md"));
+    mac.press("cmd-1");
+    mac.type_text("x");
+    mac.wait(LONG_ENOUGH);
+    mac.press("cmd-2");
+    mac.type_text("y");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0.);
+    assert!(mac.problem().is_empty());
+    let shown = mac.read(|window, cx| window.shown_problem(cx)).unwrap();
+    assert!(shown.starts_with("“post.md”: Not saved"), "{shown}");
+    assert!(mac.place_of("problem").is_some());
+
+    let (mac, _) = conflicted();
+    mac.press("cmd-shift-f");
+    mac.type_text("x");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0.);
+    assert!(mac.has_conflict());
+    let tree = mac.accessibility_tree();
+    for name in ["Keep mine", "Use theirs", "Save mine as another file"] {
+        described(&tree, name);
+    }
+    mac.press("f6");
+    assert!(!mac.is_in_text());
+    mac.press("enter");
+    assert!(!mac.has_conflict() && mac.is_in_text());
+}
+
+#[test]
+fn the_text_stays_where_it_is_in_focus_mode() {
+    let paragraph = format!("{PROSE}\n\n");
+    let mut draft = paragraph.repeat(12);
+    let middle = paragraph.len() * 6 + PROSE.find("neighbor").unwrap();
+    draft.insert(middle + "neighbor".len(), '⟧');
+    draft.insert(middle, '⟦');
+    let mac = Mac::with_draft(&draft);
+    let tokens = mac.tokens();
+    let wide = size(px(1100.), px(700.));
+    let narrower = size(tokens.sidebar_width + tokens.draft_least_width, px(500.));
+    for window_size in [wide, narrower, tokens.smallest_window] {
+        mac.resize(window_size.width, window_size.height);
+        for scrolled in [-60., 130.] {
+            mac.select(middle, middle + "neighbor".len());
+            mac.scroll(scrolled);
+            let before = mac.selected_row();
+            let check = |step: &str| {
+                let row = mac.selected_row();
+                let moved = (row.top() - before.top()).abs();
+                assert!(
+                    moved < px(0.01),
+                    "{step} in {window_size:?} moved it {moved}"
+                );
+                assert_eq!(row.size, before.size, "{step} in {window_size:?}");
+                row.left()
+            };
+            mac.press("cmd-shift-f");
+            let left = check("entering");
+            if window_size == wide {
+                assert_eq!(left, before.left() - tokens.sidebar_width / 2.);
+            }
+            mac.wait(tokens.tools_pause);
+            assert_eq!(check("starting to hide"), left);
+            mac.wait(tokens.fade / 3);
+            assert_eq!(check("hiding"), left);
+            mac.wait(tokens.fade);
+            assert_eq!(mac.opacity(), 0.);
+            assert_eq!(check("hidden"), left);
+            mac.move_mouse_a_lot();
+            assert_eq!(check("showing"), left);
+            mac.wait(tokens.fade);
+            assert_eq!(check("shown"), left);
+            mac.press("cmd-shift-f");
+            assert_eq!(check("leaving"), before.left());
+        }
+    }
+}
+
+#[test]
+fn text_takes_the_place_of_hidden_tools() {
+    let mac = in_focus_mode(&format!("⟦⟧{}", "one two\n\n".repeat(60)));
+    mac.scroll(-500.);
+    let tokens = mac.tokens();
+    let window = mac.window_bounds().size;
+    let start = |mac: &Mac| mac.marked().find('⟦').unwrap();
+    mac.place_of("view");
+    let middle = window.width / 2.;
+    mac.click_at(point(middle, tokens.top_row_height / 2.), 1);
+    let top = start(&mac);
+    assert!(top > 0 && mac.is_in_text());
+    assert_eq!(mac.opacity(), 0.);
+    mac.click_at(
+        point(middle, window.height - tokens.bottom_row_height / 2.),
+        1,
+    );
+    assert!(start(&mac) > top);
+
+    mac.move_mouse_a_lot();
+    mac.wait(tokens.fade);
+    let before = mac.marked();
+    let lists = mac.place_of("toolbar Numbered list").unwrap();
+    mac.click_at(lists.center() + point(lists.size.width * 2., px(0.)), 1);
+    assert_eq!(mac.marked(), before, "the toolbar is in front");
 }

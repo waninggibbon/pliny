@@ -14,6 +14,7 @@ use gpui::{
     MenuItem, OsAction, Pixels, PromptButton, PromptLevel, QuitMode, Size, Task, TitlebarOptions,
     Window, WindowBounds, WindowOptions, actions, point, px, size,
 };
+use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
 use pliny_core::{
     FileAccess, FoundSettings, LastTabs, Recoverable, SavedFileProblem, WindowPlace,
     find_last_tabs, find_recoverable, find_settings,
@@ -26,6 +27,7 @@ use crate::{
     MacFiles,
     bars::{self, WindowTokens},
     draft_window::{DraftWindow, Start, display_name},
+    focus_mode::{self, EnterOrLeaveFocusMode},
     settings::{
         LargerText, OpenSettings, SetAppearance, SetPlanet, SetSide, SmallerText, TabMemory,
         UsualTextSize,
@@ -87,7 +89,28 @@ impl Folders {
 
 /// Opens Pliny's window, or says that it's already open.
 pub fn launch(folders: Folders, cx: &mut App) {
+    cx.set_reduce_motion(reduces_motion());
+    cx.observe_new(|_: &mut DraftWindow, window, cx| {
+        if let Some(window) = window {
+            // The setting is in another app, so it changes while this window isn't active.
+            cx.observe_window_activation(window, |_, _, cx| {
+                cx.set_reduce_motion(reduces_motion());
+            })
+            .detach();
+        }
+    })
+    .detach();
     launch_with(Arc::new(MacFiles::new(folders.app.clone())), folders, cx);
+}
+
+/// Whether the Mac's Reduce Motion setting is on. GPUI doesn't ask the system.
+fn reduces_motion() -> bool {
+    // SAFETY: both methods take nothing and are called on the thread that draws the window. The
+    // shared workspace is never nil.
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        msg_send![&*workspace, accessibilityDisplayShouldReduceMotion]
+    }
 }
 
 pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut App) {
@@ -95,6 +118,7 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
     pliny_editor::bind_keys(cx);
     bars::bind_keys(cx);
     sidebar::bind_keys(cx);
+    focus_mode::bind_keys(cx);
     toolbar::bind_keys(cx);
     view_options::bind_keys(cx);
     bind_keys(cx);
@@ -346,6 +370,7 @@ fn add_actions(cx: &mut App) {
             in_window(|this, _, cx| this.set_symbols(mode, cx), cx);
         });
     });
+    add::<EnterOrLeaveFocusMode>(DraftWindow::enter_or_leave_focus_mode, cx);
     add::<ShowViewOptions>(DraftWindow::show_view_options, cx);
     add::<FocusBar>(DraftWindow::focus_bar, cx);
     add::<MinimizeWindow>(|_, window, _| window.minimize_window(), cx);
@@ -496,6 +521,7 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
             vec![
                 MenuItem::action("Show or Hide Markdown Symbols", SwitchView),
                 MenuItem::action("Show or Hide Sidebar", ShowOrHideSidebar),
+                MenuItem::action("Enter or Leave Focus Mode", EnterOrLeaveFocusMode),
                 MenuItem::separator(),
                 MenuItem::action("Larger Text", LargerText),
                 MenuItem::action("Smaller Text", SmallerText),

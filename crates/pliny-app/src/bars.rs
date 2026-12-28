@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use gpui::{
     App, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, Hsla,
@@ -132,6 +132,9 @@ pub(crate) struct WindowTokens {
     /// From heading level 1 to 6.
     pub style_menu_headings: [(Pixels, FontWeight); 6],
     pub view_button_width: Pixels,
+    pub focus_button_width: Pixels,
+    /// Between an icon on a button and the name beside it.
+    pub button_icon_gap: Pixels,
     pub options_width: Pixels,
     pub planet_options_width: Pixels,
     pub options_padding: Pixels,
@@ -163,6 +166,13 @@ pub(crate) struct WindowTokens {
     pub selection_bar_padding: Pixels,
     pub selection_bar_distance: Pixels,
     pub tooltip_padding: Size<Pixels>,
+
+    /// The top row and the toolbar together.
+    pub tools_height: Pixels,
+    pub fade: Duration,
+    pub tools_pause: Duration,
+    pub modifier_pause: Duration,
+    pub mouse_tolerance: Pixels,
 }
 
 impl WindowTokens {
@@ -276,6 +286,8 @@ impl WindowTokens {
             style_menu_headings: window::STYLE_MENU_HEADINGS
                 .map(|(size, weight)| (px(size), FontWeight(weight))),
             view_button_width: px(window::VIEW_BUTTON_WIDTH),
+            focus_button_width: px(window::FOCUS_BUTTON_WIDTH),
+            button_icon_gap: px(window::BUTTON_ICON_GAP),
             options_width: px(window::OPTIONS_WIDTH),
             planet_options_width: px(window::PLANET_OPTIONS_WIDTH),
             options_padding: px(window::OPTIONS_PADDING),
@@ -300,6 +312,11 @@ impl WindowTokens {
             selection_bar_padding: px(window::SELECTION_BAR_PADDING),
             selection_bar_distance: px(window::SELECTION_BAR_DISTANCE),
             tooltip_padding: area(window::TOOLTIP_PADDING),
+            tools_height: px(window::TOP_ROW_HEIGHT + window::TOOLBAR_HEIGHT),
+            fade: window::FADE,
+            tools_pause: window::TOOLS_PAUSE,
+            modifier_pause: window::MODIFIER_PAUSE,
+            mouse_tolerance: px(window::MOUSE_TOLERANCE),
         }
     }
 }

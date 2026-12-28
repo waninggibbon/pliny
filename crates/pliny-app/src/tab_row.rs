@@ -205,9 +205,16 @@ impl DraftWindow {
         };
         let row = bars::top_row(start, tokens).key_context(KEY_CONTEXT);
         let margins = start + tokens.side_padding;
-        let taken = margins + tokens.window_handle_width + tokens.view_button_width;
-        let space = self.draft_width(window, cx) - taken;
+        let left = self.draft_width(window, cx) - margins - tokens.window_handle_width;
         let menu_width = tokens.tab_gap + tokens.tool_size;
+        let names_width = tokens.focus_button_width + tokens.view_button_width;
+        let have_names = left - menu_width - names_width - tokens.tool_gap >= self.least_width(1);
+        let buttons_width = if have_names {
+            names_width
+        } else {
+            tokens.tool_size * 2.
+        };
+        let space = left - buttons_width - tokens.tool_gap;
         let has_menu = self.least_width(self.tabs.len()) > space;
         let has_only_active = has_menu && self.least_width(2) > space - menu_width;
         let menu = has_menu.then(|| self.tab_menu_control(&looks, window, cx));
@@ -239,7 +246,14 @@ impl DraftWindow {
                 .h_full()
                 .min_w(tokens.window_handle_width),
         )
-        .child(self.view_button(cx))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .gap(tokens.tool_gap)
+                .child(self.focus_button(have_names, window, cx))
+                .child(self.view_button(have_names, cx)),
+        )
     }
 
     fn active_index(&self) -> Option<usize> {

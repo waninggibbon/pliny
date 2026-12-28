@@ -32,7 +32,8 @@ const ABOUT: &str = "This changes how the text looks, not the file.";
 const PLANETS_IN_ROW: usize = 4;
 
 const KEY_CONTEXT: &str = "Options";
-const BUTTON_KEY_CONTEXT: &str = "ViewButton";
+/// The buttons that change how the window looks, at the end of the top row.
+pub(crate) const BUTTON_KEY_CONTEXT: &str = "ViewButton";
 /// The whole window has this while the options are open, for when something else has the focus.
 const WINDOW_KEY_CONTEXT: &str = "WithOptions";
 
@@ -47,6 +48,7 @@ actions!(
         PreviousOption,
         CloseOptions,
         LeaveButton,
+        OtherButton,
         ShowViewOptions,
     ]
 );
@@ -66,6 +68,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", ChoiceBelow, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", LeaveButton, Some(BUTTON_KEY_CONTEXT)),
     ]);
+    for keys in ["tab", "shift-tab", "left", "right"] {
+        let context = Some(BUTTON_KEY_CONTEXT);
+        cx.bind_keys([KeyBinding::new(keys, OtherButton, context)]);
+    }
     for context in [
         KEY_CONTEXT,
         "WithOptions > Editor",
@@ -138,6 +144,7 @@ struct Choice {
 pub(crate) struct ViewOptions {
     open: Option<Options>,
     button_focus: FocusHandle,
+    pub focus_button_focus: FocusHandle,
     focuses: [FocusHandle; SETTINGS.len()],
     scroll: ScrollHandle,
     /// Whether the editor is about to say that the symbols changed. That can move the cursor, which
@@ -150,6 +157,7 @@ impl ViewOptions {
         Self {
             open: None,
             button_focus: cx.focus_handle(),
+            focus_button_focus: cx.focus_handle(),
             focuses: SETTINGS.map(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
             is_changing_symbols: false,
@@ -251,6 +259,7 @@ impl DraftWindow {
         cx: &mut Context<Self>,
     ) {
         self.close_menu(window, cx);
+        self.show_tools(window, cx);
         self.view_options.open = Some(options);
         self.view_options.scroll = ScrollHandle::new();
         self.show_whether_planets_are_open(cx);
@@ -285,6 +294,16 @@ impl DraftWindow {
 
     pub fn focus_view_button(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.view_options.button_focus, cx);
+    }
+
+    fn focus_other_button(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = &self.view_options;
+        let other = if options.button_focus.is_focused(window) {
+            &options.focus_button_focus
+        } else {
+            &options.button_focus
+        };
+        window.focus(other, cx);
     }
 
     fn step_option(&mut self, is_next: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -349,7 +368,7 @@ impl DraftWindow {
 }
 
 impl DraftWindow {
-    pub fn view_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub fn view_button(&self, has_name: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let tokens = &self.tokens;
         let is_open = self.view_options.open == Some(Options::View);
         let button = control("view", tokens)
@@ -360,16 +379,25 @@ impl DraftWindow {
             .aria_expanded(is_open)
             .justify_center()
             .gap(tokens.tool_gap)
-            .w(tokens.view_button_width)
             .h(tokens.tool_size)
+            .w(if has_name {
+                tokens.view_button_width
+            } else {
+                tokens.tool_size
+            })
             .when(is_open, |button| button.bg(tokens.on))
             .text_color(tokens.text)
             .tooltip(tooltip("How the text looks".into(), None, tokens))
             .on_click(cx.listener(|this, event, window, cx| {
                 this.open_options(Options::View, event, window, cx);
             }))
-            .child(VIEW)
-            .child(Icon::ChevronDown.draw(tokens));
+            .map(|button| {
+                if has_name {
+                    button.child(VIEW).child(Icon::ChevronDown.draw(tokens))
+                } else {
+                    button.child(Icon::View.draw(tokens).text_color(tokens.text))
+                }
+            });
         with_focus(
             with_pointer(button, tokens),
             &self.view_options.button_focus,
@@ -461,6 +489,9 @@ impl DraftWindow {
             }))
             .on_action(cx.listener(|this, _: &CloseOptions, window, cx| {
                 this.close_options(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OtherButton, window, cx| {
+                this.focus_other_button(window, cx);
             }))
             .on_action(cx.listener(|this, _: &LeaveButton, window, cx| {
                 this.focus_editor(window, cx);

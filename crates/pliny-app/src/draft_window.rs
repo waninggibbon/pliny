@@ -25,6 +25,7 @@ use pliny_theme::Shade;
 use crate::{
     bars::{self, ConflictButtons, WindowTokens},
     controls::{Icon, IconButton, MENU_PRIORITY, backdrop, shortcut},
+    focus_mode::{self, FocusMode},
     launch::ShowOrHideSidebar,
     mac_files::real_path,
     open_draft::{CloseState, DraftEvent, OpenDraft, Pending, log},
@@ -70,11 +71,12 @@ pub(crate) struct DraftWindow {
     /// Whether the sidebar lies over the text in a window that's too narrow for both. It goes away
     /// once the text has the focus.
     is_sidebar_over: bool,
-    _window_events: [Subscription; 6],
+    _window_events: [Subscription; 7],
     _sidebar_events: [Subscription; 2],
     conflict_buttons: ConflictButtons,
     pub tools: Tools,
     pub view_options: ViewOptions,
+    pub focus_mode: FocusMode,
 
     openings: Vec<Opening>,
     /// The number of the last tab that showed when Pliny closed, until some tab shows again.
@@ -198,7 +200,12 @@ impl DraftWindow {
             cx.new(|cx| OpenDraft::new(files.clone(), draft, "", mode, editor_tokens.clone(), cx));
         let events = follow(&draft, window, cx);
         window.focus(&draft.focus_handle(cx), cx);
+        let this = cx.weak_entity();
         let window_events = [
+            cx.intercept_keystrokes({
+                let this = this.clone();
+                move |_, _, cx| log(this.update(cx, |this, _| this.focus_mode.key_pressed()))
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     for draft in this.drafts() {
@@ -222,7 +229,6 @@ impl DraftWindow {
                 }
             }),
         ];
-        let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.close(window, cx)).is_err()
         });
@@ -266,6 +272,7 @@ impl DraftWindow {
             conflict_buttons: ConflictButtons::new(cx),
             tools: Tools::new(cx),
             view_options: ViewOptions::new(cx),
+            focus_mode: FocusMode::new(),
             openings: Vec::new(),
             last_shown: Some(start.last_tabs.active),
             tab_memory,
@@ -462,6 +469,23 @@ impl DraftWindow {
         Some(message.into())
     }
 
+    /// In focus mode, this has the problems of the other drafts too, because their tabs are hidden.
+    pub fn shown_problem(&self, cx: &App) -> Option<SharedString> {
+        let problem = self.problem(cx);
+        if !self.focus_mode.is_on() {
+            return problem;
+        }
+        let others = self.tabs.iter().filter(|tab| tab.draft != self.draft);
+        let others = others.filter_map(|tab| {
+            let draft = tab.draft.read(cx);
+            let conflict = draft.conflict().map(|_| bars::CONFLICT.into());
+            let problem = draft.lasting_problem().or(conflict)?;
+            Some(format!("“{}”: {problem}", self.name(&tab.draft, cx)).into())
+        });
+        let problems: Vec<SharedString> = problem.into_iter().chain(others).collect();
+        (!problems.is_empty()).then(|| problems.join(". ").into())
+    }
+
     fn own_problem(&self, cx: &App) -> Option<SharedString> {
         if let Some(problem) = &self.passing_problem {
             return Some(problem.clone());
@@ -494,7 +518,10 @@ impl DraftWindow {
                 match event {
                     EditorEvent::CursorMoved if is_changing_symbols => {}
                     EditorEvent::CursorMoved => self.selection_moved(window, cx),
-                    EditorEvent::TextChanged => self.text_changed(window, cx),
+                    EditorEvent::TextChanged => {
+                        self.text_changed(window, cx);
+                        self.text_typed(window, cx);
+                    }
                     EditorEvent::ViewpointChanged => {}
                 }
                 cx.notify();
@@ -528,6 +555,7 @@ impl DraftWindow {
 
     pub fn focus_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
+        self.show_tools(window, cx);
         let place = self.sidebar_place(window, cx);
         let is_in_editor = self.is_in_editor(window, cx);
         let is_in_toolbar = self.is_in_toolbar(window);
@@ -551,6 +579,9 @@ impl DraftWindow {
     }
 
     pub fn sidebar_place(&self, window: &Window, cx: &App) -> SidebarPlace {
+        if self.focus_mode.is_on() {
+            return SidebarPlace::Hidden;
+        }
         if !self.has_space_for_sidebar(window) {
             return if self.is_sidebar_over {
                 SidebarPlace::Over
@@ -579,9 +610,16 @@ impl DraftWindow {
             .update(cx, |sidebar, cx| sidebar.focus(window, cx));
     }
 
-    /// In a window that's too narrow, this doesn't change the setting.
+    /// In a window that's too narrow, this doesn't change the setting. In focus mode, it shows the
+    /// sidebar and brings everything else back too.
     pub fn show_or_hide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
+        if self.focus_mode.is_on() {
+            self.leave_focus_mode(cx);
+            if self.sidebar_place(window, cx) == SidebarPlace::Beside {
+                return;
+            }
+        }
         if self.has_space_for_sidebar(window) {
             self.settings.update(cx, |settings, cx| {
                 settings.change(
@@ -844,6 +882,7 @@ impl DraftWindow {
             self.draft = draft.clone();
             self.close_menu(window, cx);
             self.selection_moved(window, cx);
+            self.show_tools(window, cx);
             self.remember_soon(cx);
         }
         self.tab_row.scroll_to(index);
@@ -1835,7 +1874,7 @@ impl DraftWindow {
     }
 
     /// It's in the same place whether the sidebar shows or not.
-    fn sidebar_button(
+    pub fn sidebar_button(
         &self,
         place: SidebarPlace,
         window: &Window,
@@ -1877,6 +1916,24 @@ impl Render for DraftWindow {
         let shows_selection_bar = self.shows_selection_bar(window, cx);
         let selection_bar = shows_selection_bar.then(|| self.selection_bar(window, cx));
         let sidebar_place = self.sidebar_place(window, cx);
+        let opacity = self.tools_opacity(cx);
+        self.make_room_for_text(opacity, window, cx);
+        let has_focus_mode = self.focus_mode.is_on();
+        let problem = self.shown_problem(cx);
+        let height = self.tokens.bottom_row_height;
+        let bottom_row = if opacity > 0. || problem.is_some() {
+            let opacity = if problem.is_some() { 1. } else { opacity };
+            let row = bars::bottom_row(
+                draft.read(cx).word_count(),
+                problem,
+                draft.read(cx).saved_state(),
+                self.draft_width(window, cx),
+                &self.tokens,
+            );
+            div().flex_none().occlude().opacity(opacity).child(row)
+        } else {
+            div().flex_none().h(height)
+        };
         let content = div()
             .id("draft side")
             .relative()
@@ -1885,17 +1942,24 @@ impl Render for DraftWindow {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.top_row(window, cx))
-            .child(self.toolbar(window, cx))
+            .bg(self.tokens.page)
+            .map(|content| {
+                if has_focus_mode {
+                    content
+                        .key_context(focus_mode::KEY_CONTEXT)
+                        .child(div().flex_none().h(self.tokens.tools_height))
+                } else {
+                    content
+                        .child(self.top_row(window, cx))
+                        .child(self.toolbar(window, cx))
+                }
+            })
             .children(conflict_bar)
             .child(div().flex_1().min_h_0().child(self.editor(cx)))
-            .child(bars::bottom_row(
-                draft.read(cx).word_count(),
-                self.problem(cx),
-                draft.read(cx).saved_state(),
-                self.draft_width(window, cx),
-                &self.tokens,
-            ));
+            .child(bottom_row)
+            .when(has_focus_mode, |content| {
+                content.children(self.tools_over_text(opacity, window, cx))
+            });
         let content = div()
             .id("window")
             .relative()
@@ -1905,9 +1969,15 @@ impl Render for DraftWindow {
                 content.child(self.sidebar_column(window))
             })
             .child(content)
-            .when(sidebar_place != SidebarPlace::Over, |content| {
-                content.child(self.sidebar_button(sidebar_place, window, cx))
-            })
+            .when(
+                sidebar_place != SidebarPlace::Over && !has_focus_mode,
+                |content| content.child(self.sidebar_button(sidebar_place, window, cx)),
+            )
+            .children(self.mouse_listener(cx))
+            .on_modifiers_changed(cx.listener(|this, event, window, cx| {
+                this.modifiers_changed(event, window, cx);
+            }))
+            .on_action(cx.listener(Self::leave_from_text))
             .children(selection_bar)
             .children(self.menu_backdrop(cx))
             .children(self.options(window, cx))

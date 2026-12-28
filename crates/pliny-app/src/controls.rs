@@ -29,6 +29,8 @@ pub(crate) enum Icon {
     ChevronRight,
     Sidebar,
     Plus,
+    Focus,
+    View,
 }
 
 impl Icon {
@@ -47,6 +49,8 @@ impl Icon {
             Self::Warning => include_bytes!("../icons/warning.svg"),
             Self::ChevronRight => include_bytes!("../icons/chevron_right.svg"),
             Self::Sidebar => include_bytes!("../icons/sidebar.svg"),
+            Self::Focus => include_bytes!("../icons/focus.svg"),
+            Self::View => include_bytes!("../icons/view.svg"),
             Self::Plus => include_bytes!("../icons/plus.svg"),
         }
     }

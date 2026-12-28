@@ -42,7 +42,7 @@ The sidebar and side panel both collapse. Research opens in a second pane beside
 
 **If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes from the text to its buttons, then to the toolbar, to the sidebar if it shows, to the View button, and back to the text. From a sidebar that lies over the text it goes straight back.
 
-**Tabs** show the file name without `.md`. Two drafts with the same name also show their folders. The tab in front is filled and has a close button, and the others get one under the mouse. A draft that isn't safe, or that another app changed too, has a warning sign on its tab, and the tooltip says why. Tabs get narrower before a menu with all of them appears beside them. The rest of the row always has space to move the window by.
+**Tabs** show the file name without `.md`. Two drafts with the same name also show their folders. The tab in front is filled and has a close button, and the others get one under the mouse. A draft that isn't safe, or that another app changed too, has a warning sign on its tab, and the tooltip says why. Tabs get narrower before a menu with all of them appears beside them. If two don't fit beside that menu, only the tab in front shows, and the Focus and View buttons are icons. The rest of the row always has space to move the window by.
 
 **The View button opens every setting for how the text looks:** font, size, line spacing, column width, markdown symbols, appearance and planet. A line at the top says that they don't change the file. Each one applies at once, and the row that the cursor is on, or else the first row on screen, stays where it is. Tab goes from one setting to the next, the arrows choose, and Esc goes back to the text.
 
@@ -50,7 +50,15 @@ The sidebar and side panel both collapse. Research opens in a second pane beside
 
 **Selecting text** shows a small bar with bold, italic, link and Comment.
 
-**Focus mode** hides everything but the text. Moving the mouse, Tab or a modifier key brings the tools back, and typing hides them again. Esc leaves.
+**Focus mode** hides everything but the text. The Focus button and the View menu turn it on and off, and Esc leaves. The sidebar goes, so the column moves to the middle of the window. Nothing else moves the text, and the row with the cursor stays at the same height. While the tools are hidden, text shows in their place.
+
+- **Moving the mouse, F6 or changing tabs brings the tools back.** So does holding Command, Control or Option by itself for a moment. A shortcut doesn't, and neither does Shift, or a mouse that shakes a little.
+- **Tab only indents,** as it does outside focus mode. A writer in a list presses it often, and the tools would keep flashing.
+- **Typing hides the tools,** wherever the mouse is. They also go after a few seconds. An open menu, the mouse over the tools, a tool with the keyboard focus or a screen reader keeps them there until the writer types.
+- **They fade,** unless the Mac's Reduce Motion setting is on.
+- **A problem or a conflict always shows,** also while the writer types. The tabs and their warning signs are hidden, so the bottom row also names other drafts with a problem.
+- **Showing the sidebar leaves focus mode.**
+- **Pliny never opens in focus mode.** A window with only text in it wouldn't say how to get the rest back. Focus mode is separate from the Mac's full screen.
 
 **Search** finds commands, pieces and settings in one list. It covers the quick open in the plan.
 

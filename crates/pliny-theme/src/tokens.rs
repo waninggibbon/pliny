@@ -294,6 +294,8 @@ pub mod editor {
 
 /// What's around the draft.
 pub mod window {
+    use std::time::Duration;
+
     pub const TEXT_SIZE: f32 = 13.;
     pub const SMALL_TEXT_SIZE: f32 = 12.;
     pub const TITLE_WEIGHT: f32 = 500.;
@@ -387,6 +389,9 @@ pub mod window {
         (15., 700.),
     ];
     pub const VIEW_BUTTON_WIDTH: f32 = 68.;
+    pub const FOCUS_BUTTON_WIDTH: f32 = 78.;
+    /// Between an icon on a button and the name beside it.
+    pub const BUTTON_ICON_GAP: f32 = 6.;
     pub const OPTIONS_WIDTH: f32 = 332.;
     pub const PLANET_OPTIONS_WIDTH: f32 = 300.;
     pub const OPTIONS_PADDING: f32 = 14.;
@@ -418,4 +423,13 @@ pub mod window {
     /// Between the selected text and its bar.
     pub const SELECTION_BAR_DISTANCE: f32 = 8.;
     pub const TOOLTIP_PADDING: (f32, f32) = (8., 4.);
+
+    /// How long the tools take to come or go in focus mode.
+    pub const FADE: Duration = Duration::from_millis(280);
+    /// How long the tools stay in focus mode once nothing uses them.
+    pub const TOOLS_PAUSE: Duration = Duration::from_millis(2600);
+    /// How long a modifier key is down before it's more than the start of a shortcut.
+    pub const MODIFIER_PAUSE: Duration = Duration::from_millis(400);
+    /// The mouse hasn't moved until it's further away than this.
+    pub const MOUSE_TOLERANCE: f32 = 4.;
 }
