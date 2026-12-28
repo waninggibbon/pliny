@@ -1191,6 +1191,8 @@ fn a_second_pliny_says_that_one_is_open() {
     second.simulate_prompt_answer("Quit");
     second.run_until_parked();
     second.quit();
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
+    mac.write("post.md", THEIRS);
     drop(second);
     assert!(mac.has_recovery_copy("Bread"));
     let third = mac.start();
@@ -1227,6 +1229,7 @@ fn pliny_opens_without_its_folder_and_says_so() {
     );
     mac.type_text("Bread");
     mac.press("cmd-s");
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
     mac.choose("bread");
     assert_eq!(mac.file("bread.md").unwrap(), "Bread");
 }

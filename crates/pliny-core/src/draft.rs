@@ -58,6 +58,8 @@ pub struct Draft {
     recovery_failed: Option<Instant>,
     /// Oldest first. Some can be from before a crash, under another id.
     recovery_files: Vec<String>,
+    /// Written by `record_now` while other work was running, which knows nothing of them.
+    recorded_meanwhile: Vec<String>,
     next_recovery: u64,
     /// Some recovery copies that aren't needed any more couldn't be removed.
     cleanup_failed: bool,
@@ -229,6 +231,7 @@ impl Draft {
             first_unrecorded: None,
             recovery_failed: None,
             recovery_files: Vec::new(),
+            recorded_meanwhile: Vec::new(),
             next_recovery: 1,
             cleanup_failed: false,
             requests: VecDeque::new(),
@@ -529,7 +532,7 @@ impl Draft {
     /// says how long that takes. Other work can still be running. It writes nothing if all of the
     /// text is saved.
     ///
-    /// The draft can go on after this, to try to save as well.
+    /// The draft can go on after this, to try to save as well. That removes the copy if it works.
     pub fn record_now(
         &mut self,
         document: &Document,
@@ -545,7 +548,14 @@ impl Draft {
         }
         let mut work = self.work(text.into(), true, None, Task::Record);
         work.record(files);
-        work.recording.unwrap_or(Ok(()))
+        work.recording.unwrap_or(Ok(()))?;
+        let recorded = work.recovery_files.pop();
+        if self.is_working {
+            self.recorded_meanwhile.extend(recorded);
+        } else {
+            self.recovery_files.extend(recorded);
+        }
+        Ok(())
     }
 
     fn save_task(&self) -> Task {
@@ -568,6 +578,7 @@ impl Draft {
         self.is_working = false;
         self.cleanup_failed = finished.tried_cleanup && !finished.recovery_files.is_empty();
         self.recovery_files = finished.recovery_files;
+        self.recovery_files.append(&mut self.recorded_meanwhile);
         self.uncopied = finished.uncopied;
         let is_recorded = matches!(finished.recording, Some(Ok(())));
         match finished.recording {

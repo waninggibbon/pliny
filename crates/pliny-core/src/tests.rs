@@ -6,8 +6,8 @@ use fastrand::Rng;
 use pliny_doc::Document;
 
 use crate::{
-    Asked, Draft, Event, FileAccess as _, FileError, FileSince, Problem, Recovered, SAVE_PAUSE,
-    Theirs, find_recoverable, recovery,
+    Asked, Draft, Event, FileAccess as _, FileError, FileSince, Finished, Problem, Recovered,
+    SAVE_PAUSE, Theirs, find_recoverable, recovery,
 };
 use pretend::{ANSWERS, Answer, App, Ask, Crashed, Files, MOMENTS, Moment, POST, Step};
 
@@ -1081,6 +1081,57 @@ fn a_copy_can_be_written_right_before_quitting() {
     app.files.disk().app_problem = Some(FileError::DiskFull);
     let result = app.draft.record_now(&app.document, &app.files);
     assert_eq!(result, Err(FileError::DiskFull));
+}
+
+#[test]
+fn a_copy_from_right_before_quitting_goes_once_the_text_is_saved() {
+    /// Does work until the draft says whether it could close.
+    fn close(app: &mut App, running: Option<Finished>) {
+        app.draft.close();
+        let mut finished = running;
+        loop {
+            let event = finished.and_then(|it| app.draft.finish(it, app.now, &app.document));
+            if matches!(event, Some(Event::Closed | Event::Refused { .. })) {
+                break;
+            }
+            let work = app.draft.next_work(app.now, &app.document).unwrap();
+            finished = Some(work.run(&app.files));
+        }
+    }
+
+    for (is_saving, types_on, is_changed_elsewhere) in (0..8).map(|it| {
+        let is_set = |bit: usize| it & bit != 0;
+        (is_set(1), is_set(2), is_set(4))
+    }) {
+        let mut app = opened(OLD);
+        app.type_key();
+        let mut running = None;
+        if is_saving {
+            app.draft.save();
+            let work = app.draft.next_work(app.now, &app.document).unwrap();
+            running = Some(work.run(&app.files));
+        }
+        if types_on {
+            app.type_key();
+        }
+        if is_changed_elsewhere {
+            app.files.disk().write_as_other(Some(b"theirs"));
+        }
+        app.draft.record_now(&app.document, &app.files).unwrap();
+        let recorded = app.files.disk().recovery_copies();
+        assert_eq!(recorded.last(), Some(&app.text()), "a kill now loses it");
+
+        close(&mut app, running);
+        let is_in_file = app.file().unwrap() == app.text();
+        let recorded = app.files.disk().recovery_copies();
+        let was_saved = is_saving && !types_on;
+        assert_eq!(is_in_file, !is_changed_elsewhere);
+        if is_in_file || was_saved {
+            assert_eq!(recorded, [""; 0], "{is_saving} {types_on}");
+        } else {
+            assert_eq!(recorded.last(), Some(&app.text()));
+        }
+    }
 }
 
 #[test]
