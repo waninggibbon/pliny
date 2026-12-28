@@ -4451,6 +4451,36 @@ fn a_section_that_is_chosen_right_after_typing_is_still_the_right_one() {
 }
 
 #[test]
+fn a_section_that_is_chosen_right_after_a_heading_comes_or_goes_is_still_the_right_one() {
+    let check = |text: &str, command: Command, expected: &str| {
+        let mac = Mac::with_draft(text);
+        let water = mac.sidebar().iter().position(|row| row.contains("Water"));
+        let part = water.unwrap() - 1;
+        let editor = mac.read(|window, cx| window.editor(cx));
+        mac.act(|window, view, cx| {
+            editor.update(cx, |editor, cx| editor.run(&command, cx));
+            let draft = window.draft.entity_id();
+            window.sidebar.update(cx, |_, cx| {
+                cx.emit(SidebarEvent::GoToPart { draft, part });
+            });
+            window.focus_editor(view, cx);
+        });
+        mac.app().run_until_parked();
+        assert_eq!(mac.marked(), expected);
+    };
+    check(
+        "one\n\n⟦⟧## Flour\n\ntwo\n\n## Water\n\nthree\n",
+        Command::Paste("## Salt\n\n".into()),
+        "one\n\n## Salt\n\n## Flour\n\ntwo\n\n## ⟦⟧Water\n\nthree\n",
+    );
+    check(
+        "one\n\n⟦## Flour\n\ntwo\n\n⟧## Water\n\nthree\n\n## Salt\n\nfour\n",
+        Command::Backspace,
+        "one\n\n## ⟦⟧Water\n\nthree\n\n## Salt\n\nfour\n",
+    );
+}
+
+#[test]
 fn groups_close_and_open_again_for_the_draft_that_shows() {
     let mac = with_folder(&[("a.md", "one"), ("old/b.md", "two"), ("old/c.md", "three")]);
     mac.click("row a");

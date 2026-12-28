@@ -16,8 +16,8 @@ use pliny_core::{
     SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Document, FormatState, Formats, Outline, ParagraphStyle, Position, SelectedStyle, Selection,
-    ViewMode, Viewpoint, Words,
+    Document, FormatState, Formats, Outline, ParagraphStyle, Part, Position, SelectedStyle,
+    Selection, ViewMode, Viewpoint, Words,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Tokens};
 use pliny_theme::Colors;
@@ -39,11 +39,13 @@ pub(crate) struct OpenDraft {
     words: Option<Words>,
     /// The draft's sections, which can be from right before the last change.
     outline: Arc<Outline>,
+    /// The text that the outline is from.
+    outline_texts: Vec<String>,
     /// The section with the cursor. It's an index into the parts of the outline.
     part: Option<usize>,
     /// The section that the writer chose while `words` wasn't known, and the space above the draft.
     /// Whatever the writer does next cancels it.
-    next_part: Option<(usize, Pixels)>,
+    next_part: Option<(Part, Pixels)>,
     /// Finds the words and the sections. The next change to the text cancels it.
     counting: Option<Task<()>>,
     /// What the bottom row shows, which can be from right before the last change.
@@ -151,6 +153,7 @@ impl OpenDraft {
             _editor_events: editor_events,
             words: None,
             outline: Arc::default(),
+            outline_texts: Vec::new(),
             part: None,
             next_part: None,
             counting: None,
@@ -228,11 +231,17 @@ impl OpenDraft {
     /// Puts the cursor at the start of a section, and the section at the top of the page. If the text
     /// just changed, it waits until the sections are known again.
     pub fn go_to_part(&mut self, part: usize, page_margin: Pixels, cx: &mut Context<Self>) {
+        if let Some(part) = self.outline.parts().get(part) {
+            self.go_to(part.clone(), page_margin, cx);
+        }
+    }
+
+    fn go_to(&mut self, part: Part, page_margin: Pixels, cx: &mut Context<Self>) {
         if self.finish_composition(cx) {
             // The event about that change comes first.
             let this = cx.weak_entity();
             cx.defer(move |cx| {
-                log(this.update(cx, |this, cx| this.go_to_part(part, page_margin, cx)));
+                log(this.update(cx, |this, cx| this.go_to(part, page_margin, cx)));
             });
             return;
         }
@@ -240,9 +249,6 @@ impl OpenDraft {
             self.next_part = Some((part, page_margin));
             return;
         }
-        let Some(part) = self.outline.parts().get(part) else {
-            return;
-        };
         let selection = Selection::cursor(part.cursor);
         let is_first = part.start.section == 0 && part.start.offset == 0;
         let place = EditorPlace {
@@ -316,18 +322,26 @@ impl OpenDraft {
     fn read_text(&mut self, cx: &mut Context<Self>) {
         self.words = None;
         let texts = texts(self.editor.read(cx).document());
-        let counting = cx.background_spawn(async move { Words::with_outline(texts) });
+        let counting = cx.background_spawn(async move {
+            let (words, outline) = Words::with_outline(&texts);
+            (texts, words, outline)
+        });
         self.counting = Some(cx.spawn(async move |this, cx| {
-            let (words, outline) = counting.await;
+            let (texts, words, outline) = counting.await;
             log(this.update(cx, |this, cx| {
                 this.words = Some(words);
+                let next_part = this.next_part.take().and_then(|(part, page_margin)| {
+                    let part = outline.find_again(&part, &this.outline_texts, &texts)?;
+                    Some((part.clone(), page_margin))
+                });
+                this.outline_texts = texts;
                 if *this.outline != outline {
                     this.outline = Arc::new(outline);
                     cx.notify();
                 }
                 this.show_word_count(cx);
-                if let Some((part, page_margin)) = this.next_part.take() {
-                    this.go_to_part(part, page_margin, cx);
+                if let Some((part, page_margin)) = next_part {
+                    this.go_to(part, page_margin, cx);
                 }
             }));
         }));

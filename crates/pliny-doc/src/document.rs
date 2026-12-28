@@ -532,7 +532,7 @@ impl Document {
 }
 
 /// How many bytes two texts have in common at their start, without cutting a character of either.
-fn common_start(one: &str, other: &str) -> usize {
+pub(crate) fn common_start(one: &str, other: &str) -> usize {
     let pairs = one.bytes().zip(other.bytes());
     let mut length = pairs.take_while(|(one, other)| one == other).count();
     while !(is_between_characters(one, length) && is_between_characters(other, length)) {
@@ -542,7 +542,7 @@ fn common_start(one: &str, other: &str) -> usize {
 }
 
 /// The same at their end, without going back into the first `start` bytes.
-fn common_end(one: &str, other: &str, start: usize) -> usize {
+pub(crate) fn common_end(one: &str, other: &str, start: usize) -> usize {
     let shorter = one.len().min(other.len());
     let pairs = one.bytes().rev().zip(other.bytes().rev());
     let pairs = pairs.take(shorter.saturating_sub(start));
