@@ -1,9 +1,10 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    App, Bounds, ContentMask, Context, Corners, Element, ElementId, ElementInputHandler, Entity,
-    GlobalElementId, InspectorElementId, LayoutId, Pixels, Style, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, font, point, px, relative, size,
+    App, Bounds, ContentMask, Context, Corners, DispatchPhase, Element, ElementId,
+    ElementInputHandler, Entity, GlobalElementId, InspectorElementId, LayoutId, MouseMoveEvent,
+    Pixels, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, relative,
+    size,
 };
 use pliny_doc::{Position, ScreenPosition, View};
 
@@ -88,6 +89,13 @@ impl Element for EditorElement {
         let handler = ElementInputHandler::new(bounds, self.0.clone());
         let focus = self.0.read(cx).focus.clone();
         window.handle_input(&focus, handler, cx);
+        // The element's own listener hears nothing of a drag once the mouse is past the edge.
+        let editor = self.0.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                editor.update(cx, |editor, cx| editor.on_mouse_move(event, window, cx));
+            }
+        });
         let mask = ContentMask { bounds };
         self.0.update(cx, |editor, cx| {
             let painted = window.with_content_mask(Some(mask), |window| editor.paint(window, cx));
@@ -100,6 +108,7 @@ impl Element for EditorElement {
 
 impl Editor {
     fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+        self.bounds = bounds;
         for attempt in 1..=ATTEMPTS {
             let placed = window.transact(|window| {
                 let frame = self.try_to_lay_out(bounds, window);

@@ -1,14 +1,14 @@
 use std::{cell::RefCell, fmt, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    AccessibleAction, Action, App, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollEvent,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit::ActionData, div,
+    AccessibleAction, Action, App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    ParentElement as _, Pixels, Render, Role, ScrollEvent, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div,
 };
 use pliny_doc::{
-    Command, Document, EditError, Format, Outcome, Position, ScreenPosition, Selection, View,
-    ViewMode, Viewpoint,
+    BlockFormat, Command, Document, EditError, Format, Outcome, Position, ScreenPosition,
+    Selection, View, ViewMode, Viewpoint,
 };
 
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
     editor_element::EditorElement,
     frame::{Anchor, Frame, Place},
     layout::TextLayout,
+    moving::{DeleteTo, Direction, Dragging, Move, ScrollTo},
     piece::{Pictures, Unfinished, piece_around},
     tokens::Tokens,
 };
@@ -27,22 +28,27 @@ const KEY_CONTEXT: &str = "Editor";
 #[action(namespace = editor, no_json)]
 pub struct RunCommand(pub Command);
 
-#[derive(Clone, Debug, PartialEq, Action)]
-#[action(namespace = editor, no_json)]
-pub struct Move {
-    pub direction: Direction,
-    /// Whether the other end of the selection stays where it is.
-    pub selects: bool,
-}
+actions!(
+    editor,
+    [
+        /// Puts the selection on the clipboard as markdown.
+        Copy,
+        /// Copies the selection and deletes it.
+        Cut,
+        Paste,
+        SelectAll,
+        /// Hides the symbols, or shows them faded.
+        SwitchView,
+    ]
+);
 
+/// What the writer did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Direction {
-    Left,
-    Right,
-    Up,
-    Down,
-    RowStart,
-    RowEnd,
+pub enum EditorEvent {
+    /// The draft has other text. Unfinished text from an input method isn't part of it.
+    TextChanged,
+    /// The cursor or selection moved without a change to the text.
+    CursorMoved,
 }
 
 /// Something the writer needs to know.
@@ -106,8 +112,10 @@ pub struct Editor {
     /// the cursor is at the end.
     pub(crate) is_at_row_end: bool,
     /// Where up and down try to stay, from the left of the window.
-    column_x: Option<Pixels>,
-    is_dragging: bool,
+    pub(crate) column_x: Option<Pixels>,
+    pub(crate) dragging: Option<Dragging>,
+    /// Where the editor is in the window.
+    pub(crate) bounds: Bounds<Pixels>,
     pub(crate) composition: Option<Composition>,
     pub(crate) text_runs: Rc<RefCell<TextRuns>>,
 }
@@ -145,37 +153,87 @@ pub(crate) struct Replaced {
 
 /// Adds the editor's keys. Call it once.
 pub fn bind_keys(cx: &mut App) {
-    let run = |keys, command| KeyBinding::new(keys, RunCommand(command), Some(KEY_CONTEXT));
+    fn bind(keys: &'static str, action: impl Action) -> KeyBinding {
+        KeyBinding::new(keys, action, Some(KEY_CONTEXT))
+    }
+    let run = |keys, command| bind(keys, RunCommand(command));
+    let block = |keys, format| run(keys, Command::Block(format));
     cx.bind_keys([
         run("enter", Command::NewLine),
         run("shift-enter", Command::LineBreak),
         run("backspace", Command::Backspace),
         run("delete", Command::Delete),
+        run("alt-backspace", Command::DeleteWordBefore),
+        run("alt-delete", Command::DeleteWordAfter),
+        run("ctrl-h", Command::Backspace),
+        run("ctrl-d", Command::Delete),
+        bind("cmd-backspace", DeleteTo::RowStart),
+        bind("ctrl-k", DeleteTo::ParagraphEnd),
         run("tab", Command::Indent),
         run("shift-tab", Command::Outdent),
         run("cmd-z", Command::Undo),
         run("cmd-shift-z", Command::Redo),
+        bind("cmd-x", Cut),
+        bind("cmd-c", Copy),
+        bind("cmd-v", Paste),
+        bind("cmd-a", SelectAll),
         run("cmd-b", Command::Format(Format::Bold)),
         run("cmd-i", Command::Format(Format::Italic)),
         run("cmd-shift-x", Command::Format(Format::Strikethrough)),
         run("cmd-e", Command::Format(Format::Code)),
+        block("cmd-alt-0", BlockFormat::Paragraph),
+        block("cmd-alt-1", BlockFormat::Heading(1)),
+        block("cmd-alt-2", BlockFormat::Heading(2)),
+        block("cmd-alt-3", BlockFormat::Heading(3)),
+        block("cmd-alt-4", BlockFormat::Heading(4)),
+        block("cmd-alt-5", BlockFormat::Heading(5)),
+        block("cmd-alt-6", BlockFormat::Heading(6)),
+        bind("cmd-/", SwitchView),
+        bind("home", ScrollTo::DraftStart),
+        bind("end", ScrollTo::DraftEnd),
     ]);
-    let step = |keys, direction, selects| {
-        KeyBinding::new(keys, Move { direction, selects }, Some(KEY_CONTEXT))
-    };
+    // A Mac says which character Shift and a digit type, and not which digit it was. These are the
+    // characters on a US keyboard. A menu shows the first of two bindings.
     cx.bind_keys([
-        step("left", Direction::Left, false),
-        step("right", Direction::Right, false),
-        step("up", Direction::Up, false),
-        step("down", Direction::Down, false),
-        step("cmd-left", Direction::RowStart, false),
-        step("cmd-right", Direction::RowEnd, false),
-        step("shift-left", Direction::Left, true),
-        step("shift-right", Direction::Right, true),
-        step("shift-up", Direction::Up, true),
-        step("shift-down", Direction::Down, true),
-        step("cmd-shift-left", Direction::RowStart, true),
-        step("cmd-shift-right", Direction::RowEnd, true),
+        block("cmd-shift-7", BlockFormat::NumberedList),
+        block("cmd-&", BlockFormat::NumberedList),
+        block("cmd-shift-8", BlockFormat::BulletedList),
+        block("cmd-*", BlockFormat::BulletedList),
+        block("cmd-shift-9", BlockFormat::Quote),
+        block("cmd-(", BlockFormat::Quote),
+    ]);
+    let moves = [
+        ("left", "shift-left", Direction::Left),
+        ("right", "shift-right", Direction::Right),
+        ("up", "shift-up", Direction::Up),
+        ("down", "shift-down", Direction::Down),
+        ("cmd-left", "cmd-shift-left", Direction::RowStart),
+        ("cmd-right", "cmd-shift-right", Direction::RowEnd),
+        ("alt-left", "alt-shift-left", Direction::WordBefore),
+        ("alt-right", "alt-shift-right", Direction::WordAfter),
+        ("alt-up", "alt-shift-up", Direction::ParagraphAbove),
+        ("alt-down", "alt-shift-down", Direction::ParagraphBelow),
+        ("cmd-up", "cmd-shift-up", Direction::DraftStart),
+        ("cmd-down", "cmd-shift-down", Direction::DraftEnd),
+        ("pageup", "shift-pageup", Direction::PageUp),
+        ("pagedown", "shift-pagedown", Direction::PageDown),
+    ];
+    let step = |keys: &'static str, direction, selects| bind(keys, Move { direction, selects });
+    for (keys, with_shift, direction) in moves {
+        cx.bind_keys([
+            step(keys, direction, false),
+            step(with_shift, direction, true),
+        ]);
+    }
+    cx.bind_keys([
+        step("shift-home", Direction::DraftStart, true),
+        step("shift-end", Direction::DraftEnd, true),
+        step("ctrl-a", Direction::ParagraphStart, false),
+        step("ctrl-e", Direction::ParagraphEnd, false),
+        step("ctrl-f", Direction::Right, false),
+        step("ctrl-b", Direction::Left, false),
+        step("ctrl-n", Direction::Down, false),
+        step("ctrl-p", Direction::Up, false),
     ]);
 }
 
@@ -206,7 +264,8 @@ impl Editor {
             should_show_cursor: false,
             is_at_row_end: false,
             column_x: None,
-            is_dragging: false,
+            dragging: None,
+            bounds: Bounds::default(),
             composition: None,
             text_runs: Rc::default(),
         };
@@ -265,6 +324,17 @@ impl Editor {
 
     pub(crate) fn run_now(&mut self, command: &Command, cx: &mut Context<Self>) {
         let before = self.viewpoint.selection();
+        if self.run_quietly(command, cx) {
+            cx.emit(EditorEvent::TextChanged);
+        } else if self.viewpoint.selection() != before {
+            cx.emit(EditorEvent::CursorMoved);
+        }
+    }
+
+    /// Runs a command without saying what it did, unless it can't. Returns whether the text
+    /// changed.
+    fn run_quietly(&mut self, command: &Command, cx: &mut Context<Self>) -> bool {
+        let before = self.viewpoint.selection();
         match command.run(&mut self.document, &mut self.viewpoint) {
             Ok(Outcome::Done) => {}
             Ok(Outcome::CannotFormat) => cx.emit(Problem::CannotFormat),
@@ -272,11 +342,12 @@ impl Editor {
             Ok(Outcome::CannotPaste) => cx.emit(Problem::CannotPaste),
             Err(error) => cx.emit(Problem::CannotEdit(error)),
         }
-        match command {
+        let has_changed = match command {
             Command::View(_) => {
                 for section in &mut self.sections {
                     section.forget_view(cx);
                 }
+                false
             }
             _ => {
                 let after = self.viewpoint.selection();
@@ -286,13 +357,104 @@ impl Editor {
                     Command::Undo | Command::Redo => 0..self.sections.len(),
                     _ => start.section..end.section + 1,
                 };
-                self.read_changes(sections, start, cx);
+                self.read_changes(sections, start, cx)
             }
-        }
+        };
         self.chosen = self.viewpoint.selection();
         self.is_at_row_end = false;
         self.column_x = None;
         self.changed(cx);
+        has_changed
+    }
+
+    /// Puts what another app wrote to a section's file in the draft. The cursor, the passages and
+    /// the page stay with the text around them, and so does unfinished text from an input method.
+    pub fn reload(
+        &mut self,
+        section: usize,
+        file_text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditError> {
+        let composition = self.composition.as_ref();
+        let selected = composition.map(|composition| composition.selected.clone());
+        let text = self.end_composition(cx);
+        let reloaded = self.document.reload(section, file_text, self.chosen);
+        if let Ok(selection) = reloaded {
+            self.viewpoint.select(&self.document, selection);
+            self.chosen = selection;
+            let end = Position {
+                section,
+                offset: usize::MAX,
+            };
+            self.read_changes(section..section + 1, end, cx);
+        }
+        if let Some((text, selected)) = text.zip(selected) {
+            self.start_composition(cx);
+            if let Some(composition) = &mut self.composition {
+                composition.text = text;
+                composition.selected = selected;
+            }
+        }
+        self.is_at_row_end = false;
+        self.column_x = None;
+        self.is_frame_current = false;
+        self.should_show_cursor = false;
+        cx.notify();
+        reloaded.map(|_| ())
+    }
+
+    /// Makes the next key press start a new undo step, because the writer paused.
+    pub fn end_run(&mut self) {
+        self.document.end_run();
+        let composition = self.composition.as_mut();
+        if let Some(replacing) = composition.and_then(|it| it.replacing.as_mut()) {
+            replacing.document.end_run();
+        }
+    }
+
+    fn copied(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        self.finish_composition(cx);
+        match self.viewpoint.copy(&self.document) {
+            Ok(copied) => copied.filter(|copied| !copied.is_empty()),
+            Err(error) => {
+                cx.emit(Problem::CannotEdit(error));
+                None
+            }
+        }
+    }
+
+    fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(copied) = self.copied(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(copied));
+        }
+    }
+
+    fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        let copied = self.copied(cx);
+        self.run_now(&Command::Cut, cx);
+        // A selection that can't be deleted is still there, and so is what was copied before.
+        if let Some(copied) = copied.filter(|_| self.viewpoint.selection().is_cursor()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(copied));
+        }
+    }
+
+    fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            self.run(&Command::Paste(text), cx);
+        }
+    }
+
+    fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_all(cx);
+    }
+
+    fn on_switch_view(&mut self, _: &SwitchView, _: &mut Window, cx: &mut Context<Self>) {
+        let mode = match self.viewpoint.mode() {
+            ViewMode::Hidden => ViewMode::Faded,
+            ViewMode::Faded => ViewMode::Hidden,
+        };
+        self.run(&Command::View(mode), cx);
     }
 
     fn read_sections(&mut self, cx: &mut Context<Self>) {
@@ -307,12 +469,18 @@ impl Editor {
 
     /// Finds what an edit changed in some of the sections, so that passages and the scroll
     /// position can follow it. The cursor or selection started at `cursor`, before the edit or
-    /// after it.
-    fn read_changes(&mut self, sections: Range<usize>, cursor: Position, cx: &mut Context<Self>) {
+    /// after it. Returns whether anything changed.
+    fn read_changes(
+        &mut self,
+        sections: Range<usize>,
+        cursor: Position,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.document.section_count() != self.sections.len() {
             self.read_sections(cx);
-            return;
+            return true;
         }
+        let mut has_changed = false;
         for index in sections {
             let Some(text) = self.document.section_text(index) else {
                 continue;
@@ -324,6 +492,7 @@ impl Editor {
             if changes.is_empty() {
                 continue;
             }
+            has_changed = true;
             section.text = text;
             section.forget_view(cx);
             if self.anchor.position.section == index {
@@ -332,6 +501,7 @@ impl Editor {
             }
             move_passages(&mut self.passages, index, &changes);
         }
+        has_changed
     }
 
     pub(crate) fn section_count(&self) -> usize {
@@ -379,7 +549,7 @@ impl Editor {
         )
     }
 
-    fn move_selection(
+    pub(crate) fn move_selection(
         &mut self,
         selection: Selection,
         is_at_row_end: bool,
@@ -390,10 +560,11 @@ impl Editor {
         self.document.end_run();
         self.is_at_row_end = is_at_row_end;
         self.should_show_cursor = true;
+        cx.emit(EditorEvent::CursorMoved);
         cx.notify();
     }
 
-    fn move_head(
+    pub(crate) fn move_head(
         &mut self,
         head: Position,
         selects: bool,
@@ -406,7 +577,7 @@ impl Editor {
 
     /// Moves the head with a key. In a code block or table that's selected whole, a step to
     /// another place inside it would change nothing, so the head goes to its far side instead.
-    fn step_head(
+    pub(crate) fn step_head(
         &mut self,
         head: Position,
         selects: bool,
@@ -465,7 +636,7 @@ impl Editor {
         }
     }
 
-    fn beside_section(&self, from: Position, is_forward: bool) -> Position {
+    pub(crate) fn beside_section(&self, from: Position, is_forward: bool) -> Position {
         let section = if is_forward {
             from.section.checked_add(1)
         } else {
@@ -480,7 +651,7 @@ impl Editor {
         Position { section, offset }
     }
 
-    fn move_beside(&mut self, is_forward: bool, selects: bool, cx: &mut Context<Self>) {
+    pub(crate) fn move_beside(&mut self, is_forward: bool, selects: bool, cx: &mut Context<Self>) {
         let selection = self.viewpoint.selection();
         self.column_x = None;
         if !selection.is_cursor() && !selects {
@@ -499,7 +670,7 @@ impl Editor {
     }
 
     /// Moves by rows. The rows around the cursor have to be in the last frame.
-    fn move_by_row(&mut self, movement: &Move, cx: &mut Context<Self>) {
+    pub(crate) fn move_by_row(&mut self, movement: &Move, cx: &mut Context<Self>) {
         let Some(frame) = self.frame.take() else {
             return;
         };
@@ -523,19 +694,13 @@ impl Editor {
         self.frame = Some(frame);
     }
 
-    fn click(&mut self, place: Point<Pixels>, selects: bool, cx: &mut Context<Self>) {
-        if let Some(frame) = self.frame.take() {
-            let target = frame.place_at(&self.layout, place);
-            if let Some((head, is_at_row_end)) = self.position_in(target, &frame) {
-                self.move_head(head, selects, is_at_row_end, cx);
-            }
-            self.frame = Some(frame);
-        }
-    }
-
     /// The position in the document of a place in a frame, and whether the place is at the end of
     /// a row that wraps.
-    fn position_in(&mut self, place: Option<Place>, frame: &Frame) -> Option<(Position, bool)> {
+    pub(crate) fn position_in(
+        &mut self,
+        place: Option<Place>,
+        frame: &Frame,
+    ) -> Option<(Position, bool)> {
         let place = place?;
         let layout = &self.layout;
         let is_at_row_end = frame.is_at_wrap(layout, place);
@@ -546,11 +711,11 @@ impl Editor {
 
     /// Does something that needs to know where text is on screen, after drawing it if it has
     /// changed.
-    fn with_frame(
+    pub(crate) fn with_frame(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
-        act: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let editor = cx.weak_entity();
         window.defer(cx, move |window, cx| {
@@ -558,7 +723,7 @@ impl Editor {
                 window.draw(cx).clear(cx);
             }
             if let Some(editor) = editor.upgrade() {
-                editor.update(cx, act);
+                editor.update(cx, |editor, cx| act(editor, window, cx));
             }
         });
     }
@@ -567,23 +732,8 @@ impl Editor {
         self.run(&action.0, cx);
     }
 
-    fn on_move(&mut self, movement: &Move, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_composition(cx);
-        match movement.direction {
-            Direction::Left => self.move_beside(false, movement.selects, cx),
-            Direction::Right => self.move_beside(true, movement.selects, cx),
-            _ => {
-                self.show_cursor_first(cx);
-                let movement = movement.clone();
-                self.with_frame(window, cx, move |editor, cx| {
-                    editor.move_by_row(&movement, cx);
-                });
-            }
-        }
-    }
-
     /// Moving by rows needs the rows around the cursor, and the writer may have scrolled away.
-    fn show_cursor_first(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_cursor_first(&mut self, cx: &mut Context<Self>) {
         let head = self.viewpoint.selection().head;
         if let Some(frame) = self.frame.take() {
             if self.cursor_place(head, &frame).is_none() {
@@ -591,38 +741,6 @@ impl Editor {
             }
             self.frame = Some(frame);
         }
-    }
-
-    fn on_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        window.focus(&self.focus, cx);
-        self.finish_composition(cx);
-        self.is_dragging = true;
-        self.column_x = None;
-        let (place, selects) = (event.position, event.modifiers.shift);
-        self.with_frame(window, cx, move |editor, cx| {
-            editor.click(place, selects, cx)
-        });
-    }
-
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_dragging && event.dragging() {
-            let place = event.position;
-            self.with_frame(window, cx, move |editor, cx| editor.click(place, true, cx));
-        }
-    }
-
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.is_dragging = false;
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -681,9 +799,10 @@ impl Editor {
             anchor: self.anchor,
         });
         if replacing.is_some() {
-            self.run_now(&Command::Delete, cx);
-            let start = self.viewpoint.selection().start();
-            self.move_selection(Selection::cursor(start), false, cx);
+            self.run_quietly(&Command::Delete, cx);
+            self.chosen = Selection::cursor(self.viewpoint.selection().start());
+            self.viewpoint.select(&self.document, self.chosen);
+            self.document.end_run();
         }
         self.composition = Some(Composition {
             text: String::new(),
@@ -834,6 +953,8 @@ pub(crate) fn follow(changes: &[Replaced], offset: usize, is_after: bool) -> usi
 
 impl EventEmitter<Problem> for Editor {}
 
+impl EventEmitter<EditorEvent> for Editor {}
+
 impl Focusable for Editor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -861,8 +982,14 @@ impl Render for Editor {
             })
             .on_action(cx.listener(Self::on_run))
             .on_action(cx.listener(Self::on_move))
+            .on_action(cx.listener(Self::on_scroll_to))
+            .on_action(cx.listener(Self::on_delete_to))
+            .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_cut))
+            .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(Self::on_select_all))
+            .on_action(cx.listener(Self::on_switch_view))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
