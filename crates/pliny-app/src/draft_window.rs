@@ -62,7 +62,7 @@ pub(crate) struct DraftWindow {
     shade: Shade,
     pub tokens: WindowTokens,
     editor_tokens: Tokens,
-    /// From left to right. There's always at least one, until the window closes.
+    /// From left to right. There's always at least one.
     pub tabs: Vec<Tab>,
     /// The draft that shows. It's in one of the tabs.
     pub draft: Entity<OpenDraft>,
@@ -715,14 +715,13 @@ impl DraftWindow {
         if self.is_busy(cx) {
             return;
         }
-        self.last_shown = None;
-        if self.draft.read(cx).is_untouched(cx) {
-            self.focus_editor(window, cx);
-            return;
-        }
-        let draft = Draft::new(self.next_id());
-        let draft = self.add(draft, "", None, window, cx);
+        let draft = self.add_empty(window, cx);
         self.show(&draft, window, cx);
+    }
+
+    fn add_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<OpenDraft> {
+        let draft = Draft::new(self.next_id());
+        self.add(draft, "", None, window, cx)
     }
 
     /// Closes the window. The tabs come back the next time.
@@ -730,7 +729,7 @@ impl DraftWindow {
         self.start_closing(Closing::Window, window, cx);
     }
 
-    /// Closes the tab that shows, and the window with the last one.
+    /// Closes the tab that shows. An empty draft takes the place of the only one.
     pub fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.draft.clone();
         self.close_draft(draft, window, cx);
@@ -746,10 +745,18 @@ impl DraftWindow {
     }
 
     fn start_closing(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_busy(cx) {
-            self.closing = Some(closing);
-            self.go_on_closing(window, cx);
+        if self.is_busy(cx) {
+            return;
         }
+        if let Closing::Tab(draft) = &closing
+            && self.tabs.len() == 1
+            && draft.read(cx).is_untouched(cx)
+        {
+            self.focus_editor(window, cx);
+            return;
+        }
+        self.closing = Some(closing);
+        self.go_on_closing(window, cx);
     }
 
     /// Closes once every draft can go at the same moment, and asks the ones that can't yet. That
@@ -778,12 +785,7 @@ impl DraftWindow {
         }
         self.closing = None;
         match closing {
-            Closing::Tab(draft) if self.tabs.len() > 1 => self.remove(&draft, window, cx),
-            Closing::Tab(draft) => {
-                self.tabs.retain(|tab| tab.draft != draft);
-                self.remember(cx);
-                window.remove_window();
-            }
+            Closing::Tab(draft) => self.remove(&draft, window, cx),
             Closing::Window => {
                 self.remember(cx);
                 window.remove_window();
@@ -802,12 +804,15 @@ impl DraftWindow {
             .retain(|question| !question.answers.iter().any(|(_, it)| it.is_for_closing()));
     }
 
-    /// Takes a closed draft out of the window, which has others.
+    /// Takes a closed draft out of the window.
     fn remove(&mut self, draft: &Entity<OpenDraft>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(draft) else {
             return;
         };
         self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.add_empty(window, cx);
+        }
         let beside = self.tabs.get(index).or(self.tabs.last());
         if *draft == self.draft
             && let Some(beside) = beside.map(|tab| tab.draft.clone())

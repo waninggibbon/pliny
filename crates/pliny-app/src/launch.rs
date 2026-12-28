@@ -44,7 +44,7 @@ actions!(
         OpenFolder,
         SaveDraft,
         SaveDraftAs,
-        /// Closes the tab that shows, and the window with the last one.
+        /// Closes the tab that shows. An empty draft takes the place of the only one.
         CloseTab,
         CloseWindow,
         MinimizeWindow,
