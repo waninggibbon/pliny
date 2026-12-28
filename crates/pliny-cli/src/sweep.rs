@@ -1101,6 +1101,8 @@ pub const KNOWN_BUGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/known-b
 
 #[cfg(test)]
 mod tests {
+    use pliny_doc::{FormatState, ParagraphStyle, SelectedStyle, choose_style};
+
     use super::*;
 
     fn drafts() -> Vec<Draft> {
@@ -1121,6 +1123,113 @@ mod tests {
         let known_bugs = KnownBugs::read(Path::new(KNOWN_BUGS)).unwrap();
         let report = run(&drafts(), Extent::Part, &known_bugs, threads).unwrap();
         assert!(!report.has_failures(), "{report}\n\n{}", report.scripts());
+    }
+
+    /// Runs every command that a button can, and checks that its state changed the way the state
+    /// before said it would.
+    fn check_buttons(document: &Document, viewpoint: &Viewpoint) -> Vec<String> {
+        let before = viewpoint.format_state(document).unwrap();
+        let mut problems = Vec::new();
+        let mut check = |command: Command, state: fn(&FormatState) -> bool| {
+            let (mut document, mut viewpoint) = (document.clone(), viewpoint.clone());
+            let outcome = command.run(&mut document, &mut viewpoint).unwrap();
+            let after = viewpoint.format_state(&document).unwrap();
+            if outcome == Outcome::Done && state(&after) == state(&before) {
+                problems.push(format!("{} stays {}", command.name(), state(&before)));
+            }
+        };
+        check(Command::Format(Format::Bold), |it| {
+            it.formats.contains(Format::Bold)
+        });
+        check(Command::Format(Format::Italic), |it| {
+            it.formats.contains(Format::Italic)
+        });
+        check(Command::Format(Format::Strikethrough), |it| {
+            it.formats.contains(Format::Strikethrough)
+        });
+        check(Command::Block(BlockFormat::BulletedList), |it| {
+            it.is_bulleted_list
+        });
+        check(Command::Block(BlockFormat::NumberedList), |it| {
+            it.is_numbered_list
+        });
+        for style in [
+            ParagraphStyle::Text,
+            ParagraphStyle::Heading(2),
+            ParagraphStyle::Quote,
+        ] {
+            let start = State::of(document, viewpoint).unwrap();
+            let (mut document, mut viewpoint) = (document.clone(), viewpoint.clone());
+            let outcome = choose_style(&mut document, &mut viewpoint, style).unwrap();
+            let after = viewpoint.format_state(&document).unwrap().style;
+            // A heading without text leaves an empty line, and that isn't a paragraph in a selection.
+            let is_empty = after == SelectedStyle::Unavailable
+                && viewpoint
+                    .copy(&document)
+                    .unwrap()
+                    .is_some_and(|text| text.trim().is_empty());
+            if outcome == Outcome::Done && after != SelectedStyle::Shared(style) && !is_empty {
+                problems.push(format!("{style:?} gives {after:?}"));
+            }
+            let undone = Command::Undo.run(&mut document, &mut viewpoint).unwrap();
+            assert_eq!(undone, Outcome::Done);
+            if State::of(&document, &viewpoint).unwrap() != start {
+                problems.push(format!("{style:?} takes more than one undo"));
+            }
+        }
+        problems
+    }
+
+    /// Whether a place is on the line of symbols under a heading. A block command takes that line
+    /// away, and leaves the cursor below the paragraph.
+    fn is_under_heading(document: &Document, place: Position) -> bool {
+        let view = View::new(document, place.section, ViewMode::Faded).unwrap();
+        let block = &view.blocks()[block_at(view.blocks(), place.offset)];
+        let text = document.section_text(place.section).unwrap();
+        matches!(block.kind, BlockKind::Heading(_))
+            && block.source.start < place.offset
+            && text[block.source.start..place.offset].contains('\n')
+    }
+
+    #[test]
+    fn buttons_show_what_their_commands_do() {
+        let threads = thread::available_parallelism().unwrap().get();
+        let drafts = drafts();
+        let jobs: Vec<_> = drafts
+            .iter()
+            .flat_map(|draft| [ViewMode::Hidden, ViewMode::Faded].map(|mode| (draft, mode)))
+            .collect();
+        let problems = for_each(threads, &jobs, |(draft, mode)| {
+            let document = Document::new(draft.texts.iter().map(String::as_str));
+            let mut problems = Vec::new();
+            for section in 0..document.section_count() {
+                let mut places = places(&document, section, *mode);
+                places.retain(|place| !is_under_heading(&document, *place));
+                for (index, place) in places.iter().enumerate() {
+                    let ends = [0, 1, 7, 60].map(|far| places.get(index + far));
+                    for end in ends.into_iter().flatten() {
+                        let selection = Selection {
+                            anchor: *place,
+                            head: *end,
+                        };
+                        let viewpoint = Viewpoint::new(&document, selection, *mode);
+                        for problem in check_buttons(&document, &viewpoint) {
+                            let range = place.offset..end.offset;
+                            let name = &draft.name;
+                            problems.push(format!("{name}, {mode:?}, {range:?}: {problem}"));
+                        }
+                    }
+                }
+            }
+            problems
+        });
+        let problems = problems.concat();
+        assert!(
+            problems.is_empty(),
+            "{}:\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
     }
 
     #[test]

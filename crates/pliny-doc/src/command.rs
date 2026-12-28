@@ -63,6 +63,36 @@ pub enum BlockFormat {
     Paragraph,
 }
 
+/// What a paragraph looks like as a whole. A heading in a quote is a heading here, and a list item
+/// is text or a quote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParagraphStyle {
+    Text,
+    /// The level is from 1 to 6.
+    Heading(u8),
+    Quote,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectedStyle {
+    /// Every paragraph has this one.
+    Shared(ParagraphStyle),
+    Mixed,
+    /// There is no paragraph that can have a style, as in code or a table.
+    Unavailable,
+}
+
+/// What the text at the cursor or in the selection has already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormatState {
+    /// The formats that [`Command::Format`] would take off.
+    pub formats: Formats,
+    /// Whether [`Command::Block`] would take the list off.
+    pub is_bulleted_list: bool,
+    pub is_numbered_list: bool,
+    pub style: SelectedStyle,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Outcome {
@@ -243,7 +273,7 @@ impl Command {
                 viewpoint.follow(document, &changes);
             }
             Self::Format(format) => return toggle_format(document, viewpoint, *format),
-            Self::Block(format) => return change_blocks(document, viewpoint, *format),
+            Self::Block(format) => return set_blocks(document, viewpoint, *format, None),
             Self::View(mode) => {
                 viewpoint.mode = *mode;
                 viewpoint.place(document, selection);
@@ -396,6 +426,62 @@ impl Viewpoint {
         Ok(Some(parts.collect::<Vec<_>>().join("\n\n")))
     }
 
+    /// Reads the whole section or sections, which takes a while in a long draft.
+    pub fn format_state(&self, document: &Document) -> Result<FormatState, EditError> {
+        document.check_selection(self.selection)?;
+        let ends = (self.selection.start(), self.selection.end());
+        let sections = sections_in(document, ends)?;
+        let formats = if self.selection.is_cursor() {
+            let mut sections = sections.iter();
+            let formats = sections.find_map(|(_, section, _)| self.typing_formats(section));
+            formats.map_or(Formats::default(), |(formats, _)| formats)
+        } else {
+            let mut formats = Formats::default();
+            for format in Format::ALL {
+                if have_format(&sections, format) == Some(true) {
+                    formats = formats.with(format);
+                }
+            }
+            formats
+        };
+        let chosen = self.chosen_paragraphs(sections);
+        Ok(FormatState {
+            formats,
+            is_bulleted_list: have_block_format(&chosen, BlockFormat::BulletedList) == Some(true),
+            is_numbered_list: have_block_format(&chosen, BlockFormat::NumberedList) == Some(true),
+            style: selected_style(&chosen),
+        })
+    }
+
+    /// What the next letter at the cursor gets, and what the text around it has. Returns `None`
+    /// where text can't have formatting.
+    fn typing_formats(&self, section: &Section) -> Option<(Formats, Formats)> {
+        let offset = self.selection.head.offset;
+        if !section.can_format_at(offset) {
+            return None;
+        }
+        let around = section.formats_at(offset, self.mode);
+        Some((self.formats.unwrap_or(around), around))
+    }
+
+    fn chosen_paragraphs(&self, sections: Vec<(usize, Section, Range<usize>)>) -> Vec<Chosen> {
+        let first = self.selection.start().section;
+        let chosen = sections.into_iter().map(|(index, section, range)| {
+            let paragraphs = if self.selection.is_cursor() {
+                section.paragraph_at(range.start).into_iter().collect()
+            } else {
+                section.paragraphs_in(&range, index == first)
+            };
+            Chosen {
+                index,
+                section,
+                range,
+                paragraphs,
+            }
+        });
+        chosen.collect()
+    }
+
     fn place(&mut self, document: &Document, selection: Selection) {
         self.selection = match self.mode {
             ViewMode::Hidden => with_whole_blocks(document, selection),
@@ -534,7 +620,7 @@ fn end_line(
 ) -> Result<Outcome, EditError> {
     let selection = viewpoint.selection;
     let ending_before = document.line_ending(selection.start())?;
-    let start = document.line_start();
+    let start = document.steps_start();
     let has_selection = !selection.is_cursor();
     if has_selection {
         let outcome = replace_selection(document, viewpoint, Typed::Nothing, Origin::Command)?;
@@ -794,6 +880,43 @@ fn sections_in(
     sections.collect()
 }
 
+/// Whether all of the text that can have a format has it. Returns `None` if none can.
+fn have_format(sections: &[(usize, Section, Range<usize>)], format: Format) -> Option<bool> {
+    let sections = sections.iter();
+    let has_format = sections.filter_map(|(_, section, range)| section.has_format(range, format));
+    has_format.reduce(|all, has_format| all && has_format)
+}
+
+/// The paragraphs of one section that a block command changes.
+struct Chosen {
+    index: usize,
+    section: Section,
+    /// The part of the section that's selected.
+    range: Range<usize>,
+    paragraphs: Vec<usize>,
+}
+
+/// Whether all paragraphs have a block format. Returns `None` if there are none.
+fn have_block_format(chosen: &[Chosen], format: BlockFormat) -> Option<bool> {
+    let has_format = chosen.iter().flat_map(|chosen| {
+        let paragraphs = chosen.paragraphs.iter();
+        paragraphs.map(|index| chosen.section.has_block_format(*index, format))
+    });
+    has_format.reduce(|all, has_format| all && has_format)
+}
+
+fn selected_style(chosen: &[Chosen]) -> SelectedStyle {
+    let mut styles = chosen.iter().flat_map(|chosen| {
+        let paragraphs = chosen.paragraphs.iter();
+        paragraphs.filter_map(|index| chosen.section.style(*index))
+    });
+    match styles.next() {
+        None => SelectedStyle::Unavailable,
+        Some(first) if styles.all(|style| style == first) => SelectedStyle::Shared(first),
+        Some(_) => SelectedStyle::Mixed,
+    }
+}
+
 fn toggle_format(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
@@ -804,11 +927,9 @@ fn toggle_format(
     if selection.is_cursor() {
         document.end_run();
         let section = section(document, start)?;
-        if !section.can_format_at(start.offset) {
+        let Some((formats, around)) = viewpoint.typing_formats(&section) else {
             return Ok(Outcome::CannotFormat);
-        }
-        let around = section.formats_at(start.offset, viewpoint.mode);
-        let formats = viewpoint.formats.unwrap_or(around);
+        };
         let formats = if formats.contains(format) {
             formats.without(format)
         } else {
@@ -819,11 +940,7 @@ fn toggle_format(
     }
 
     let sections = sections_in(document, (start, end))?;
-    let has_format: Vec<bool> = sections
-        .iter()
-        .filter_map(|(_, section, range)| section.has_format(range, format))
-        .collect();
-    let is_on = has_format.contains(&false);
+    let is_on = have_format(&sections, format) == Some(false);
     let mut edits = Vec::new();
     let (mut start, mut end) = (start, end);
     for (index, section, range) in &sections {
@@ -967,38 +1084,101 @@ fn change_indents(
     Ok(Outcome::Done)
 }
 
-fn change_blocks(
+/// Gives the paragraphs with the cursor or in the selection a style, with block commands that undo
+/// as one. If they all have it already, or if it can't be done, nothing has changed.
+///
+/// A heading stays in the quote it's in. Text comes out of all quotes.
+pub fn choose_style(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    style: ParagraphStyle,
+) -> Result<Outcome, EditError> {
+    match viewpoint.format_state(document)?.style {
+        SelectedStyle::Shared(selected) if selected == style => return Ok(Outcome::Done),
+        SelectedStyle::Unavailable => return Ok(Outcome::CannotFormat),
+        _ => {}
+    }
+    let before = (document.clone(), viewpoint.clone());
+    let selection = viewpoint.selection;
+    let start = document.steps_start();
+    let outcome = run_style_commands(document, viewpoint, style);
+    if matches!(outcome, Ok(Outcome::Done)) {
+        document.join_steps(start, selection);
+    } else {
+        (*document, *viewpoint) = before;
+    }
+    outcome
+}
+
+fn run_style_commands(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    style: ParagraphStyle,
+) -> Result<Outcome, EditError> {
+    if let ParagraphStyle::Heading(level) = style {
+        return set_blocks(document, viewpoint, BlockFormat::Heading(level), Some(true));
+    }
+    let is_heading =
+        |section: &Section, index| matches!(section.style(index), Some(ParagraphStyle::Heading(_)));
+    if is_any_paragraph(document, viewpoint, is_heading)? {
+        let outcome = set_blocks(document, viewpoint, BlockFormat::Paragraph, Some(true))?;
+        if outcome != Outcome::Done {
+            return Ok(outcome);
+        }
+    }
+    if style == ParagraphStyle::Quote {
+        return set_blocks(document, viewpoint, BlockFormat::Quote, Some(true));
+    }
+    // Each round takes the paragraphs out of one quote, and quotes can be in other quotes.
+    let is_quoted = |section: &Section, index| section.has_block_format(index, BlockFormat::Quote);
+    while is_any_paragraph(document, viewpoint, is_quoted)? {
+        let before = document.clone();
+        let outcome = set_blocks(document, viewpoint, BlockFormat::Quote, Some(false))?;
+        if outcome != Outcome::Done || document.has_same_text(&before) {
+            return Ok(Outcome::CannotFormat);
+        }
+    }
+    Ok(Outcome::Done)
+}
+
+/// Whether something is true of a paragraph with the cursor or in the selection.
+fn is_any_paragraph(
+    document: &Document,
+    viewpoint: &Viewpoint,
+    check: impl Fn(&Section, usize) -> bool,
+) -> Result<bool, EditError> {
+    let ends = (viewpoint.selection.start(), viewpoint.selection.end());
+    let chosen = viewpoint.chosen_paragraphs(sections_in(document, ends)?);
+    Ok(chosen.iter().any(|chosen| {
+        let mut paragraphs = chosen.paragraphs.iter();
+        paragraphs.any(|index| check(&chosen.section, *index))
+    }))
+}
+
+/// Turns a block format on or off. Without `is_on`, it goes off if all of the paragraphs have it.
+fn set_blocks(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
     format: BlockFormat,
+    is_on: Option<bool>,
 ) -> Result<Outcome, EditError> {
     document.end_run();
     let selection = viewpoint.selection;
     let formats = viewpoint.formats;
     let (mut start, mut end) = (selection.start(), selection.end());
-    let sections: Vec<_> = sections_in(document, (start, end))?
-        .into_iter()
-        .map(|(index, section, range)| {
-            let paragraphs = if selection.is_cursor() {
-                section.paragraph_at(range.start).into_iter().collect()
-            } else {
-                section.paragraphs_in(&range, index == start.section)
-            };
-            (index, section, range, paragraphs)
-        })
-        .collect();
-    if sections
-        .iter()
-        .all(|(.., paragraphs)| paragraphs.is_empty())
-    {
+    let chosen = viewpoint.chosen_paragraphs(sections_in(document, (start, end))?);
+    let Some(have_format) = have_block_format(&chosen, format) else {
         return Ok(Outcome::CannotFormat);
-    }
-    let is_on = sections.iter().any(|(_, section, _, paragraphs)| {
-        let mut paragraphs = paragraphs.iter();
-        paragraphs.any(|index| !section.has_block_format(*index, format))
-    });
+    };
+    let is_on = is_on.unwrap_or(!have_format);
     let mut edits = Vec::new();
-    for (index, section, range, paragraphs) in &sections {
+    for Chosen {
+        index,
+        section,
+        range,
+        paragraphs,
+    } in &chosen
+    {
         let Some(change) = section.change_blocks(paragraphs, format, is_on, None) else {
             return Ok(Outcome::CannotFormat);
         };

@@ -20,7 +20,10 @@ mod symbols;
 mod view;
 mod words;
 
-pub use command::{BlockFormat, Command, CommandError, Outcome, Viewpoint};
+pub use command::{
+    BlockFormat, Command, CommandError, FormatState, Outcome, ParagraphStyle, SelectedStyle,
+    Viewpoint, choose_style,
+};
 pub use document::{Change, Document, Edit, EditError, Origin, Position, Selection};
 pub use markdown::{
     Alignment, BlockKind, Container, ContainerKind, Format, Formats, Link, RunKind,
