@@ -16,11 +16,13 @@ pliny-app                   pliny-ffi (UniFFI)
         └── pliny-doc
 
 pliny-cli runs pliny-core and pliny-doc with no window
+pliny-theme is under pliny-core, pliny-editor and pliny-app
 ```
 
 | Crate | Owns | Must not know about |
 | --- | --- | --- |
 | `pliny-doc` | text, edits, undo, markdown, view modes, commands, anchors | files, async work, any interface |
+| `pliny-theme` | every color, font, size and spacing, and the choice of appearance and planet | any other crate, any interface |
 | `pliny-core` | projects, pieces, comments, saving, recovery, settings. Later: sessions, git, tutor, profile | GPUI, Swift |
 | `pliny-editor` | text layout, drawing, keyboard and input methods, screen reader text | projects, files, comments, the tutor |
 | `pliny-app` | window, tabs, sidebar, comment margin, menus, spellcheck and clipboard on each system | |
@@ -329,10 +331,12 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   recovery/<id> <number>.recovery  unsaved text of one draft, the highest number is the newest
   copies/<folder>, <draft> <hash of its path>/
     <draft> <number> (<why>).md    such as "post 3 (when opened).md"
+  settings/<number>.settings       the highest number is the newest
   index.sqlite                     search and window state, safe to delete
 ```
 
 - **Only one Pliny can be open.** A second one would take the first one's recovery copies for text from a crash, so it says that Pliny is open and quits. The system ends the lock when Pliny quits or is killed.
+- **Settings are written as a new file each time,** with a checksum, and older ones go after that. If the newest is damaged or from a newer Pliny, the last good one counts, or else the defaults. Pliny says so and keeps the file it couldn't read.
 - **Only your own account can read what's in the app folder.** A new draft's copies are in `copies/Untitled <hash of its id>/`.
 - **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
 - **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until blog publishing adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
@@ -354,7 +358,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 
 **Tabs from the start.** A window has one or two panes side by side, and each pane has tabs. A tab is a view of something: a draft now, a PDF preview or a session comparison later. Two tabs on the same draft share one document, so an edit shows in both. Each tab keeps its own cursor, scroll position and view mode. Open tabs come back after a restart.
 
-**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in a data file. No view contains a literal color. 0.5 ships a light and a dark theme with accent colors from a planet the user picks, plus settings for font, size, line spacing and column width. Each planet is a fixed set of colors in that file, listed in [design.md](design.md#planet-colors). Custom themes can follow without touching the views.
+**Themes later, tokens now.** Every color, font, size and spacing comes from a named token in one file, `crates/pliny-theme/src/tokens.rs`. It's a list of Rust constants, so a value that's missing or misspelled stops the build and nothing can fail when Pliny opens. Tests compare the colors with [design.md](design.md#planet-colors) and check their contrast. No view contains a literal color. 0.5 ships a light and a dark theme with accent colors from a planet the user picks, plus settings for font, size, line spacing and column width. Each planet is a fixed set of colors in that file, listed in [design.md](design.md#planet-colors). Custom themes can follow without touching the views.
 
 **Commands have names.** Menus, shortcuts and the selection bar all run commands by id, such as `format.bold`. Shortcuts live in a data file. Panels register by id too. Plugins will use the same lists.
 

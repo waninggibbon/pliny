@@ -4,6 +4,10 @@ use gpui::{
     Styled as _, Window, actions, div, px, rgb, size,
 };
 use pliny_core::Theirs;
+use pliny_theme::{
+    Color, Colors,
+    tokens::{fonts, window},
+};
 
 use crate::draft_window::DraftWindow;
 
@@ -37,26 +41,29 @@ pub(crate) struct WindowTokens {
 }
 
 impl WindowTokens {
-    pub fn light() -> Self {
+    pub fn new(colors: Colors) -> Self {
+        let Colors { greys, planet } = colors;
+        let color = |Color(color)| rgb(color).into();
+        let area = |(width, height)| size(px(width), px(height));
         Self {
-            surface: rgb(0xf5f5f5).into(),
-            control: rgb(0xffffff).into(),
-            text: rgb(0x1a1a1a).into(),
-            quiet_text: rgb(0x525252).into(),
-            line: rgb(0xe4e4e4).into(),
-            control_line: rgb(0x8a8a8a).into(),
-            focus_line: rgb(0x992f66).into(),
-            font: ".SystemUIFont".into(),
-            text_size: px(13.),
-            window_size: size(px(820.), px(900.)),
-            smallest_window: size(px(420.), px(320.)),
-            bar_padding: px(6.),
-            side_padding: px(14.),
-            gap: px(8.),
-            button_height: px(26.),
-            button_padding: px(12.),
-            corner: px(5.),
-            line_width: px(1.),
+            surface: color(greys.panel),
+            control: color(greys.control),
+            text: color(greys.text),
+            quiet_text: color(greys.secondary_text),
+            line: color(greys.faint_line),
+            control_line: color(greys.strong_line),
+            focus_line: color(planet.text),
+            font: fonts::INTERFACE.into(),
+            text_size: px(window::TEXT_SIZE),
+            window_size: area(window::SIZE),
+            smallest_window: area(window::SMALLEST_SIZE),
+            bar_padding: px(window::BAR_PADDING),
+            side_padding: px(window::SIDE_PADDING),
+            gap: px(window::GAP),
+            button_height: px(window::BUTTON_HEIGHT),
+            button_padding: px(window::BUTTON_PADDING),
+            corner: px(window::CORNER),
+            line_width: px(window::LINE_WIDTH),
         }
     }
 }

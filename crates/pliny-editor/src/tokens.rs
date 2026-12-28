@@ -1,12 +1,20 @@
 use gpui::{Hsla, Pixels, SharedString, px, rgb};
+use pliny_theme::{
+    Color, Colors, Heading,
+    tokens::{editor, fonts},
+};
 
 /// Every color, font and size the editor draws with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
     pub page: Hsla,
     pub text: Hsla,
-    /// Markdown symbols in faded mode, and list markers.
+    pub quote: Hsla,
+    /// Markdown symbols in faded mode.
     pub faded: Hsla,
+    /// The bullets and numbers of lists and footnotes.
+    pub marker: Hsla,
+    pub reference: Hsla,
     pub link: Hsla,
     pub line: Hsla,
     pub cursor: Hsla,
@@ -16,11 +24,15 @@ pub struct Tokens {
 
     pub reading_font: SharedString,
     pub code_font: SharedString,
+    pub reference_font: SharedString,
 
     pub text_size: Pixels,
     pub code_size: Pixels,
     pub reference_size: Pixels,
-    pub heading_sizes: [Pixels; 6],
+    /// From 100 to 900.
+    pub reference_weight: f32,
+    /// From level 1 to 6.
+    pub headings: [Heading; 6],
     /// A multiple of the text's size.
     pub line_height: f32,
     pub blank_line_height: Pixels,
@@ -29,7 +41,6 @@ pub struct Tokens {
     pub page_margin: Pixels,
     pub indent: Pixels,
     pub marker_gap: Pixels,
-    pub quote_line_width: Pixels,
     pub cell_padding: Pixels,
     pub line_width: Pixels,
     pub cursor_width: Pixels,
@@ -41,44 +52,47 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    pub fn light() -> Self {
+    pub fn new(colors: Colors) -> Self {
+        let Colors { greys, planet } = colors;
+        let color = |Color(color)| rgb(color).into();
         Self {
-            page: rgb(0xffffff).into(),
-            text: rgb(0x1a1a1a).into(),
-            faded: rgb(0x8a8a8a).into(),
-            link: rgb(0x992f66).into(),
-            line: rgb(0xd1d1d1).into(),
-            cursor: rgb(0x992f66).into(),
-            selection: rgb(0xf5c7da).into(),
-            passage_tint: rgb(0xfee8f1).into(),
-            passage_line: rgb(0xbc608b).into(),
-            reading_font: "Georgia".into(),
-            code_font: "Menlo".into(),
-            text_size: px(19.),
-            code_size: px(16.),
-            reference_size: px(13.),
-            heading_sizes: [px(34.), px(27.), px(23.), px(20.), px(19.), px(19.)],
-            line_height: 1.62,
-            blank_line_height: px(18.),
-            column_width: px(620.),
-            page_margin: px(40.),
-            indent: px(28.),
-            marker_gap: px(8.),
-            quote_line_width: px(3.),
-            cell_padding: px(10.),
-            line_width: px(1.),
-            cursor_width: px(2.),
-            cursor_height: 1.25,
-            line_break_width: px(6.),
-            passage_line_width: px(1.5),
+            page: color(greys.page),
+            text: color(greys.text),
+            quote: color(greys.secondary_text),
+            faded: color(greys.tertiary_text),
+            marker: color(greys.secondary_text),
+            reference: color(greys.secondary_text),
+            link: color(planet.text),
+            line: color(greys.line),
+            cursor: color(planet.cursor),
+            selection: color(planet.selection),
+            passage_tint: color(planet.tint),
+            passage_line: color(planet.line),
+            reading_font: fonts::READING.into(),
+            code_font: fonts::CODE.into(),
+            reference_font: fonts::INTERFACE.into(),
+            text_size: px(editor::TEXT_SIZE),
+            code_size: px(editor::CODE_SIZE),
+            reference_size: px(editor::REFERENCE_SIZE),
+            reference_weight: editor::REFERENCE_WEIGHT,
+            headings: editor::HEADINGS,
+            line_height: editor::LINE_HEIGHT,
+            blank_line_height: px(editor::BLANK_LINE_HEIGHT),
+            column_width: px(editor::COLUMN_WIDTH),
+            page_margin: px(editor::PAGE_MARGIN),
+            indent: px(editor::INDENT),
+            marker_gap: px(editor::MARKER_GAP),
+            cell_padding: px(editor::CELL_PADDING),
+            line_width: px(editor::LINE_WIDTH),
+            cursor_width: px(editor::CURSOR_WIDTH),
+            cursor_height: editor::CURSOR_HEIGHT,
+            line_break_width: px(editor::LINE_BREAK_WIDTH),
+            passage_line_width: px(editor::PASSAGE_LINE_WIDTH),
         }
     }
 
-    /// The size of a heading's text, from level 1 to 6.
-    pub fn heading_size(&self, level: u8) -> Pixels {
-        self.heading_sizes
-            .get(usize::from(level).saturating_sub(1))
-            .copied()
-            .unwrap_or(self.text_size)
+    /// `level` is from 1 to 6.
+    pub(crate) fn heading(&self, level: u8) -> Option<&Heading> {
+        self.headings.get(usize::from(level).checked_sub(1)?)
     }
 }

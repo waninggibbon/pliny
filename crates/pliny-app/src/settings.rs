@@ -1,0 +1,169 @@
+use std::sync::Arc;
+
+use futures_util::{FutureExt as _, future::Shared};
+use gpui::{
+    Action, App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task,
+    TaskExt as _, WindowAppearance,
+};
+use pliny_core::{FileAccess, FileError, FoundSettings, Settings};
+use pliny_theme::{Appearance, Planet, Shade, Side};
+
+use crate::launch::menus;
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = pliny, no_json)]
+pub(crate) struct SetAppearance(pub Appearance);
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = pliny, no_json)]
+pub(crate) struct SetPlanet(pub Planet);
+
+/// Chooses Terra too, because no other planet has sides.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = pliny, no_json)]
+pub(crate) struct SetSide(pub Side);
+
+/// The settings of the Pliny that's open. It saves every change, and whoever shows them observes
+/// it.
+pub(crate) struct OpenSettings {
+    files: Arc<dyn FileAccess>,
+    settings: Settings,
+    saved: Settings,
+    saving: Option<Saving>,
+    problem: Option<SharedString>,
+    _quitting: Subscription,
+}
+
+/// The settings that are being written, and how that went.
+type Saving = Shared<Task<(Settings, Result<(), FileError>)>>;
+
+/// Keeps the settings until Pliny quits, which is after its window is gone.
+struct Keeper(Entity<OpenSettings>);
+
+impl Global for Keeper {}
+
+impl OpenSettings {
+    pub fn start(files: Arc<dyn FileAccess>, found: FoundSettings, cx: &mut App) -> Entity<Self> {
+        let problem = found
+            .problem
+            .map(|problem| format!("Your last settings can't be used: {problem}").into());
+        let settings = cx.new(|cx| Self {
+            files,
+            saved: found.settings.clone(),
+            settings: found.settings,
+            saving: None,
+            problem,
+            _quitting: cx.on_app_quit(Self::finish_saving),
+        });
+        cx.set_global(Keeper(settings.clone()));
+        settings.read(cx).show_outside_window(cx);
+        on_change(cx, |settings, SetAppearance(appearance)| {
+            settings.theme.appearance = *appearance;
+        });
+        on_change(cx, |settings, SetPlanet(planet)| {
+            settings.theme.planet = *planet;
+        });
+        on_change(cx, |settings, SetSide(side)| {
+            settings.theme.planet = Planet::Terra;
+            settings.theme.side = *side;
+        });
+        settings
+    }
+
+    pub fn get(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Why the settings couldn't be read or saved.
+    pub fn problem(&self) -> Option<&SharedString> {
+        self.problem.as_ref()
+    }
+
+    pub fn change(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let before = self.settings.clone();
+        change(&mut self.settings);
+        // Choosing the same again is a way to retry a save that failed.
+        if self.settings == before && self.saved == before {
+            return;
+        }
+        self.show_outside_window(cx);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// The menus, the title bar and the system's own panels.
+    fn show_outside_window(&self, cx: &App) {
+        let theme = self.settings.theme;
+        cx.set_menus(menus(theme));
+        let shade = theme.appearance.fixed_shade();
+        cx.set_window_appearance(shade.map(|shade| match shade {
+            Shade::Light => WindowAppearance::Light,
+            Shade::Dark => WindowAppearance::Dark,
+        }));
+    }
+
+    /// Only one save can run at a time. A change during one is saved after it.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_some() {
+            return;
+        }
+        let settings = self.settings.clone();
+        let files = self.files.clone();
+        let saving = cx
+            .background_spawn(async move {
+                let result = settings.save(&*files);
+                (settings, result)
+            })
+            .shared();
+        self.saving = Some(saving.clone());
+        cx.spawn(async move |this, cx| {
+            let (settings, result) = saving.await;
+            this.update(cx, |this, cx| this.saved(settings, result, cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn saved(&mut self, settings: Settings, result: Result<(), FileError>, cx: &mut Context<Self>) {
+        self.saving = None;
+        let has_changed = settings != self.settings;
+        self.problem = match result {
+            Ok(()) => {
+                self.saved = settings;
+                None
+            }
+            Err(error) => Some(format!("Your settings can't be saved: {error}").into()),
+        };
+        if has_changed {
+            self.save(cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_saving(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let saving = self.saving.take();
+        let files = self.files.clone();
+        let settings = self.settings.clone();
+        let mut saved = self.saved.clone();
+        cx.background_spawn(async move {
+            if let Some(saving) = saving
+                && let (settings, Ok(())) = saving.await
+            {
+                saved = settings;
+            }
+            if settings != saved
+                && let Err(error) = settings.save(&*files)
+            {
+                eprintln!("Pliny couldn't save its settings before it quit: {error}");
+            }
+        })
+    }
+}
+
+fn on_change<A: Action>(cx: &mut App, change: fn(&mut Settings, &A)) {
+    cx.on_action(move |action: &A, cx| {
+        let settings = cx.global::<Keeper>().0.clone();
+        settings.update(cx, |settings, cx| {
+            settings.change(|settings| change(settings, action), cx);
+        });
+    });
+}

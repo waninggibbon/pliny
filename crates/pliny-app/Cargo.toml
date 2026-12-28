@@ -19,6 +19,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 pliny-core.workspace = true
 pliny-editor.workspace = true
+pliny-theme.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures-util.workspace = true

@@ -1,4 +1,4 @@
-mod pretend;
+pub(crate) mod pretend;
 
 use std::{fs, panic, path::Path, time::Duration};
 

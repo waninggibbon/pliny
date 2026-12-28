@@ -14,14 +14,16 @@ use gpui::{
     PromptButton, PromptLevel, QuitMode, Task, TitlebarOptions, Window, WindowBounds,
     WindowOptions, actions,
 };
-use pliny_core::{FileAccess, Recoverable, find_recoverable};
+use pliny_core::{FileAccess, FoundSettings, Recoverable, find_recoverable, find_settings};
 use pliny_doc::{BlockFormat, Command, Format};
 use pliny_editor::{Copy, Cut, Paste, RunCommand, SelectAll, SwitchView};
+use pliny_theme::{Appearance, Planet, Shade, Side, Theme};
 
 use crate::{
     MacFiles,
     bars::{self, WindowTokens},
     draft_window::DraftWindow,
+    settings::{OpenSettings, SetAppearance, SetPlanet, SetSide},
 };
 
 actions!(
@@ -76,7 +78,7 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
     bars::bind_keys(cx);
     bind_keys(cx);
     add_actions(cx);
-    cx.set_menus(menus());
+    cx.set_menus(menus(Theme::default()));
     cx.spawn(async move |cx| {
         let looking = cx.background_spawn({
             let files = files.clone();
@@ -90,12 +92,12 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
                         lock = lock_folder(&folders.app);
                     }
                 }
-                (!is_open(&lock)).then(|| (lock, find_recoverable(&*files)))
+                (!is_open(&lock)).then(|| (lock, find_recoverable(&*files), find_settings(&*files)))
             }
         });
         let opening = match looking.await {
-            Some((lock, found)) => {
-                cx.update(|cx| open_window(files, folders.documents, lock, found, cx))
+            Some((lock, found, settings)) => {
+                cx.update(|cx| open_window(files, folders.documents, lock, found, settings, cx))
             }
             None => cx.update(say_already_open),
         };
@@ -136,6 +138,7 @@ fn open_window(
     documents: PathBuf,
     lock: Result<File, TryLockError>,
     found: Recoverable,
+    settings: FoundSettings,
     cx: &mut App,
 ) -> Task<anyhow::Result<()>> {
     // Without its folder Pliny has no recovery copies that a second one could take, so it can open.
@@ -146,17 +149,23 @@ fn open_window(
         }
         Err(error) => Some(io::Error::from(error).to_string()),
     };
-    let tokens = WindowTokens::light();
+    let settings = OpenSettings::start(files.clone(), settings, cx);
+    let tokens = default_tokens();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, tokens.window_size, cx)),
         window_min_size: Some(tokens.smallest_window),
         ..window_options()
     };
     let opening = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| DraftWindow::new(files, documents, found, problem, tokens, window, cx))
+        cx.new(|cx| DraftWindow::new(files, documents, found, problem, settings, window, cx))
     });
     cx.foreground_executor()
         .spawn(async move { opening.await.map(|_| ()) })
+}
+
+/// For what's needed before there's a window to say how it looks.
+fn default_tokens() -> WindowTokens {
+    WindowTokens::new(Theme::default().colors(Shade::Light))
 }
 
 fn window_options() -> WindowOptions {
@@ -173,7 +182,7 @@ fn say_already_open(cx: &mut App) -> Task<anyhow::Result<()>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(
             None,
-            WindowTokens::light().smallest_window,
+            default_tokens().smallest_window,
             cx,
         )),
         ..window_options()
@@ -261,7 +270,7 @@ fn bind_keys(cx: &mut App) {
     ]);
 }
 
-fn menus() -> Vec<Menu> {
+pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
     let run = |name: &'static str, command| MenuItem::action(name, RunCommand(command));
     let format = |name, format| run(name, Command::Format(format));
     let block = |name, format| run(name, Command::Block(format));
@@ -270,6 +279,17 @@ fn menus() -> Vec<Menu> {
         items,
         disabled: false,
     };
+    let appearances = Appearance::ALL
+        .map(|it| MenuItem::action(it.name(), SetAppearance(it)).checked(theme.appearance == it));
+    let planets = Planet::ALL
+        .map(|it| MenuItem::action(it.name(), SetPlanet(it)).checked(theme.planet == it));
+    let is_terra = theme.planet == Planet::Terra;
+    let sides = Side::ALL
+        .map(|it| MenuItem::action(it.name(), SetSide(it)).checked(is_terra && theme.side == it));
+    let planets = planets
+        .into_iter()
+        .chain([MenuItem::separator()])
+        .chain(sides);
     vec![
         menu(
             "Pliny",
@@ -327,10 +347,12 @@ fn menus() -> Vec<Menu> {
         ),
         menu(
             "View",
-            vec![MenuItem::action(
-                "Show or Hide Markdown Symbols",
-                SwitchView,
-            )],
+            vec![
+                MenuItem::action("Show or Hide Markdown Symbols", SwitchView),
+                MenuItem::separator(),
+                MenuItem::submenu(menu("Appearance", appearances.into())),
+                MenuItem::submenu(menu("Planet", planets.collect())),
+            ],
         ),
         // GPUI gives the menu with this name to the system, which lists the window in it.
         menu("Window", vec![MenuItem::action("Minimize", MinimizeWindow)]),

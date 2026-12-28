@@ -12,6 +12,7 @@ use crate::{
     accessibility::TextRuns,
     editor::{Editor, PassageLook, Problem},
     frame::{Anchor, Frame, PlacedPiece},
+    layout::Geometry,
     piece::{Piece, Surroundings, piece_around},
 };
 
@@ -209,7 +210,8 @@ impl Editor {
         let left = bounds.left() + (bounds.size.width - column) / 2.;
         let indent = tokens.indent * surroundings.levels as f32;
         let width = (column - indent).max(tokens.indent);
-        let mut height = self.layout.lay_out(&piece, width, window);
+        let is_first = piecing.section == 0 && blocks.start == 0;
+        let mut height = self.layout.lay_out(&piece, width, is_first, window);
         for picture in &surroundings.pictures {
             height += picture.size(width).height;
         }
@@ -368,6 +370,7 @@ impl Editor {
         let tokens = self.tokens.clone();
         let selection = self.viewpoint.selection();
         let mut underlines = Vec::new();
+        let mut selected_until = None;
         for piece in &frame.pieces {
             for passage in self.passages.clone() {
                 let start = Position {
@@ -392,7 +395,13 @@ impl Editor {
             }
             if !selection.is_cursor() {
                 let (start, end) = (selection.start(), selection.end());
-                for part in self.boxes(piece, start, end, tokens.line_break_width) {
+                let mut parts = self.boxes(piece, start, end, tokens.line_break_width);
+                // The space around a heading is selected with it.
+                if let Some((first, top)) = parts.first_mut().zip(selected_until) {
+                    *first = Bounds::from_corners(point(first.left(), top), first.bottom_right());
+                }
+                selected_until = parts.last().map(Bounds::bottom);
+                for part in parts {
                     window.paint_quad(fill(part, tokens.selection));
                 }
             }
@@ -459,22 +468,20 @@ impl Editor {
         let level_left = |level: usize| {
             piece.origin.x - tokens.indent * (piece.surroundings.levels - level) as f32
         };
-        for level in &piece.surroundings.quotes {
-            let corner = point(level_left(*level), piece.origin.y);
-            let line = Bounds::new(corner, size(tokens.quote_line_width, piece.height));
-            window.paint_quad(fill(line, tokens.line));
-        }
         if piece.surroundings.is_scene_break {
             let place = point(piece.origin.x, piece.origin.y + piece.height / 2.);
             let line = Bounds::new(place, size(piece.width, tokens.line_width));
             window.paint_quad(fill(line, tokens.line));
         }
         let text_size = tokens.text_size;
+        let rows = piece.geometry(&self.layout).map(Geometry::rows);
+        let first_row = rows.and_then(|rows| rows.first());
+        let top = piece.origin.y + first_row.map_or(px(0.), |row| row.bounds.top());
         for (marker, level) in &piece.surroundings.markers {
             let run = TextRun {
                 len: marker.len(),
                 font: font(tokens.reading_font.clone()),
-                color: tokens.faded,
+                color: tokens.marker,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -482,7 +489,7 @@ impl Editor {
             let text_system = window.text_system().clone();
             let marker = text_system.shape_line(marker.clone(), text_size, &[run], None);
             let left = level_left(*level) - marker.width() - tokens.marker_gap;
-            let place = point(left, piece.origin.y);
+            let place = point(left, top);
             let line_height = piece.piece.kind.line_height(tokens);
             marker.paint(place, line_height, TextAlign::Left, None, window, cx)?;
         }

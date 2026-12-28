@@ -4053,6 +4053,7 @@ dependencies = [
  "pliny-core",
  "pliny-doc",
  "pliny-editor",
+ "pliny-theme",
  "tempfile",
 ]
 
@@ -4073,6 +4074,7 @@ version = "0.1.0"
 dependencies = [
  "fastrand",
  "pliny-doc",
+ "pliny-theme",
 ]
 
 [[package]]
@@ -4098,10 +4100,15 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "pliny-doc",
+ "pliny-theme",
  "raw-window-handle",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
+
+[[package]]
+name = "pliny-theme"
+version = "0.1.0"
 
 [[package]]
 name = "plotters"

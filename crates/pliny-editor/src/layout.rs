@@ -1,8 +1,8 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    Bounds, Corners, Font, LineLayout, Pixels, Point, SharedString, Size, StrikethroughStyle,
-    TextRun, Window, fill, font, point, px, size,
+    Bounds, Corners, Font, FontWeight, LineLayout, Pixels, Point, SharedString, Size,
+    StrikethroughStyle, TextRun, Window, fill, font, point, px, size,
 };
 use pliny_doc::Alignment;
 use unicode_linebreak::linebreaks;
@@ -31,8 +31,10 @@ pub(crate) struct TextLayout {
 }
 
 struct LaidOut {
+    tokens: Rc<Tokens>,
     source: Rc<Piece>,
     width: Pixels,
+    is_first: bool,
     geometry: Rc<Geometry>,
 }
 
@@ -112,7 +114,7 @@ struct Shaper<'a> {
     family: SharedString,
     size: Pixels,
     line_height: Pixels,
-    is_bold: bool,
+    weight: FontWeight,
 }
 
 impl TextLayout {
@@ -125,23 +127,41 @@ impl TextLayout {
         }
     }
 
+    /// The next frame lays everything out again.
+    pub fn set_tokens(&mut self, tokens: Rc<Tokens>) {
+        self.tokens = tokens;
+    }
+
     /// A frame can start again before it's painted.
     pub fn start_frame(&mut self) {
         self.last_frame = std::mem::take(&mut self.frame);
         self.origins.clear();
     }
 
-    /// Returns the piece's height.
-    pub fn lay_out(&mut self, piece: &Rc<Piece>, width: Pixels, window: &Window) -> Pixels {
-        let is_same = |old: &LaidOut| old.width == width && old.source == *piece;
+    /// Returns the piece's height. The first piece of the draft has no space above it.
+    pub fn lay_out(
+        &mut self,
+        piece: &Rc<Piece>,
+        width: Pixels,
+        is_first: bool,
+        window: &Window,
+    ) -> Pixels {
+        let is_same = |old: &LaidOut| {
+            Rc::ptr_eq(&old.tokens, &self.tokens)
+                && old.width == width
+                && old.is_first == is_first
+                && old.source == *piece
+        };
         let geometry = match self.last_frame.iter().find(|old| is_same(old)) {
             Some(old) => old.geometry.clone(),
-            None => Rc::new(Geometry::new(piece, width, &self.tokens, window)),
+            None => Rc::new(Geometry::new(piece, width, is_first, &self.tokens, window)),
         };
         let height = geometry.height;
         self.frame.push(LaidOut {
+            tokens: self.tokens.clone(),
             source: piece.clone(),
             width,
+            is_first,
             geometry,
         });
         self.origins.push(Point::default());
@@ -169,7 +189,7 @@ impl TextLayout {
 }
 
 impl Geometry {
-    fn new(piece: &Piece, width: Pixels, tokens: &Tokens, window: &Window) -> Self {
+    fn new(piece: &Piece, width: Pixels, is_first: bool, tokens: &Tokens, window: &Window) -> Self {
         let shaper = Shaper {
             tokens,
             window,
@@ -177,7 +197,7 @@ impl Geometry {
             family: piece.kind.font_family(tokens),
             size: piece.kind.text_size(tokens),
             line_height: piece.kind.line_height(tokens),
-            is_bold: matches!(piece.kind, PieceKind::Heading(_)),
+            weight: piece.kind.weight(tokens),
         };
         let mut geometry = Self {
             height: px(0.),
@@ -189,12 +209,17 @@ impl Geometry {
         if let PieceKind::Table { alignments } = &piece.kind {
             geometry.add_table(piece, alignments, &shaper);
         } else {
+            let (above, below) = piece.kind.spaces(tokens);
+            if !is_first {
+                geometry.height = above;
+            }
             for (index, leaf) in piece.leaves.iter().enumerate() {
                 let lines = shaper.shape(leaf);
                 let start = point(px(0.), geometry.height);
                 let height = geometry.add_leaf((index, leaf), lines, start, width, &shaper);
                 geometry.height += height;
             }
+            geometry.height += below;
         }
         geometry
     }
@@ -396,13 +421,20 @@ fn text_width(lines: &[Line]) -> Pixels {
 
 impl Shaper<'_> {
     fn font(&self, span: &SpanStyle) -> Font {
+        if span.is_reference {
+            return Font {
+                weight: FontWeight(self.tokens.reference_weight),
+                ..font(self.tokens.reference_font.clone())
+            };
+        }
         let family = if span.is_code {
             &self.tokens.code_font
         } else {
             &self.family
         };
         let mut font = font(family.clone());
-        if self.is_bold || span.is_bold {
+        font.weight = self.weight;
+        if span.is_bold {
             font = font.bold();
         }
         if span.is_italic {

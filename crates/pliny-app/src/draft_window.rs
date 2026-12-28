@@ -8,9 +8,9 @@ use std::{
 
 use futures_util::{FutureExt as _, future::Shared};
 use gpui::{
-    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, PromptButton, PromptLevel, Render, SharedString,
-    Styled as _, Subscription, Task, TaskExt as _, Window, div,
+    Styled as _, Subscription, Task, TaskExt as _, Window, WindowAppearance, div,
 };
 use pliny_core::{
     Asked, Draft, Event, FileAccess, FileError, FileSince, Finished, Opened, Problem, Recoverable,
@@ -18,10 +18,12 @@ use pliny_core::{
 };
 use pliny_doc::{Document, ViewMode};
 use pliny_editor::{Editor, EditorEvent, Tokens};
+use pliny_theme::{Colors, Shade};
 
 use crate::{
     bars::{self, ConflictButtons, WindowTokens},
     mac_files::real_path,
+    settings::OpenSettings,
 };
 
 const UNTITLED: &str = "Untitled";
@@ -38,11 +40,15 @@ pub(crate) struct DraftWindow {
     documents: PathBuf,
     last_folder: Option<PathBuf>,
     last_id: u64,
-    tokens: WindowTokens,
+    settings: Entity<OpenSettings>,
+    /// How the system shows the window. It's the chosen appearance, unless that's to match the
+    /// system.
+    shade: Shade,
+    pub tokens: WindowTokens,
     pub draft: Draft,
     pub editor: Entity<Editor>,
     editor_events: [Subscription; 2],
-    _window_events: [Subscription; 2],
+    _window_events: [Subscription; 4],
     conflict_buttons: ConflictButtons,
 
     working: Option<Working>,
@@ -122,12 +128,14 @@ impl DraftWindow {
         documents: PathBuf,
         found: Recoverable,
         folder_problem: Option<String>,
-        tokens: WindowTokens,
+        settings: Entity<OpenSettings>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let id = new_id(0);
-        let (editor, editor_events) = new_editor("", ViewMode::Hidden, window, cx);
+        let shade = shade_of(window.appearance());
+        let colors = settings.read(cx).get().theme.colors(shade);
+        let (editor, editor_events) = new_editor("", ViewMode::Hidden, colors, window, cx);
         window.focus(&editor.focus_handle(cx), cx);
         let window_events = [
             cx.observe_window_activation(window, |this, window, cx| {
@@ -137,6 +145,10 @@ impl DraftWindow {
                 }
             }),
             cx.on_app_quit(|this, cx| this.save_what_it_can(cx)),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.appearance_changed(window.appearance(), cx);
+            }),
+            cx.observe(&settings, |this, _, cx| this.show_theme(cx)),
         ];
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -153,7 +165,9 @@ impl DraftWindow {
             documents,
             last_folder: None,
             last_id: id,
-            tokens,
+            settings,
+            shade,
+            tokens: WindowTokens::new(colors),
             draft: Draft::new(id),
             editor,
             editor_events,
@@ -176,6 +190,24 @@ impl DraftWindow {
         this.show_state(window, cx);
         this.offer_next(window, cx);
         this
+    }
+
+    pub fn appearance_changed(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
+        self.shade = shade_of(appearance);
+        self.show_theme(cx);
+    }
+
+    fn colors(&self, cx: &App) -> Colors {
+        self.settings.read(cx).get().theme.colors(self.shade)
+    }
+
+    fn show_theme(&mut self, cx: &mut Context<Self>) {
+        let colors = self.colors(cx);
+        self.tokens = WindowTokens::new(colors);
+        let tokens = Tokens::new(colors);
+        self.editor
+            .update(cx, |editor, cx| editor.set_tokens(tokens, cx));
+        cx.notify();
     }
 
     /// Lets the draft do what's due. This has to follow every call to the draft.
@@ -272,23 +304,23 @@ impl DraftWindow {
         }
     }
 
-    pub fn problem(&self) -> Option<SharedString> {
+    pub fn problem(&self, cx: &App) -> Option<SharedString> {
         let panel = self.panel.as_ref().filter(|panel| panel.is_in_the_way);
         let Some(panel) = panel else {
-            return self.own_problem();
+            return self.own_problem(cx);
         };
         let mut message = format!(
             "The {} panel is still open. Choose a file there first, or cancel it.",
             panel.name
         );
-        if let Some(problem) = self.own_problem() {
+        if let Some(problem) = self.own_problem(cx) {
             message.push(' ');
             message.push_str(&problem);
         }
         Some(message.into())
     }
 
-    fn own_problem(&self) -> Option<SharedString> {
+    fn own_problem(&self, cx: &App) -> Option<SharedString> {
         if let Some(problem) = &self.passing_problem {
             return Some(problem.clone());
         }
@@ -309,7 +341,11 @@ impl DraftWindow {
             let message = format!("Pliny has no copy of the draft as you opened it: {error}");
             return Some(message.into());
         }
-        self.launch_problem.clone()
+        let settings_problem = self.settings.read(cx).problem();
+        match (&self.launch_problem, settings_problem) {
+            (Some(launch), Some(settings)) => Some(format!("{launch}. {settings}").into()),
+            (launch, settings) => launch.as_ref().or(settings).cloned(),
+        }
     }
 
     fn on_editor_event(
@@ -453,7 +489,7 @@ impl DraftWindow {
     /// Shows another draft in place of the one that's closed.
     fn show(&mut self, draft: Draft, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let mode = self.editor.read(cx).viewpoint().mode();
-        (self.editor, self.editor_events) = new_editor(text, mode, window, cx);
+        (self.editor, self.editor_events) = new_editor(text, mode, self.colors(cx), window, cx);
         self.focus_editor(window, cx);
         if let Some(path) = draft.path() {
             self.last_folder = path.parent().map(Into::into);
@@ -912,14 +948,23 @@ fn new_id(last_id: u64) -> u64 {
         .max(last_id.saturating_add(1))
 }
 
+fn shade_of(appearance: WindowAppearance) -> Shade {
+    match appearance {
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Shade::Light,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Shade::Dark,
+    }
+}
+
 fn new_editor(
     text: &str,
     mode: ViewMode,
+    colors: Colors,
     window: &mut Window,
     cx: &mut Context<DraftWindow>,
 ) -> (Entity<Editor>, [Subscription; 2]) {
     let document = Document::new([text]);
-    let editor = cx.new(|cx| Editor::new(document, mode, Tokens::light(), Rc::new(|_| None), cx));
+    let editor =
+        cx.new(|cx| Editor::new(document, mode, Tokens::new(colors), Rc::new(|_| None), cx));
     let events = [
         cx.subscribe_in(&editor, window, DraftWindow::on_editor_event),
         cx.subscribe_in(&editor, window, DraftWindow::on_editor_problem),
@@ -1057,7 +1102,7 @@ impl Render for DraftWindow {
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
             .child(bars::status_line(
                 self.saved_state(),
-                self.problem(),
+                self.problem(cx),
                 &self.tokens,
             ))
     }

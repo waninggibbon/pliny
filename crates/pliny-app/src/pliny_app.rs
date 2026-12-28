@@ -15,6 +15,8 @@ mod draft_window;
 mod launch;
 #[cfg(target_os = "macos")]
 mod mac_files;
+#[cfg(target_os = "macos")]
+mod settings;
 #[cfg(test)]
 mod tests;
 

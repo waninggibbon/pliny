@@ -328,6 +328,15 @@ impl Editor {
         self.composition.as_ref()?.replacing.as_ref()
     }
 
+    /// Changes how the draft looks. The cursor, the page, undo and unfinished text from an input
+    /// method stay as they are.
+    pub fn set_tokens(&mut self, tokens: Tokens, cx: &mut Context<Self>) {
+        self.tokens = Rc::new(tokens);
+        self.layout.set_tokens(self.tokens.clone());
+        self.is_frame_current = false;
+        cx.notify();
+    }
+
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.finish_composition(cx);
         self.move_selection(selection, false, cx);

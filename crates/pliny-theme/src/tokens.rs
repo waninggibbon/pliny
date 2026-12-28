@@ -1,0 +1,266 @@
+//! The values of every token. Nothing else in Pliny has a color, font or size of its own.
+//!
+//! Sizes and spaces are in pixels that don't depend on the screen's scale.
+
+use crate::{Color, Greys, Heading, PlanetColors, Shades};
+
+pub(crate) const GREYS: Shades<Greys> = Shades {
+    light: Greys {
+        page: Color(0xffffff),
+        panel: Color(0xf5f5f5),
+        control: Color(0xffffff),
+        text: Color(0x1a1a1a),
+        secondary_text: Color(0x525252),
+        tertiary_text: Color(0x646464),
+        faint_line: Color(0xe4e4e4),
+        line: Color(0xd1d1d1),
+        strong_line: Color(0x8a8a8a),
+    },
+    dark: Greys {
+        page: Color(0x0b0b0b),
+        panel: Color(0x171717),
+        control: Color(0x232323),
+        text: Color(0xdadada),
+        secondary_text: Color(0xb2b2b2),
+        tertiary_text: Color(0x999999),
+        faint_line: Color(0x2a2a2a),
+        line: Color(0x3d3d3d),
+        strong_line: Color(0x747474),
+    },
+};
+
+/// Takes a planet's two rows in docs/design.md, with the columns in the same order.
+const fn planet(accent: [u32; 7], other: [u32; 5]) -> PlanetColors {
+    let [text, strong_text, line, tint, fill, fill_hover, on_fill] = accent;
+    let [cursor, selection, banner, banner_text, banner_strong_text] = other;
+    PlanetColors {
+        text: Color(text),
+        strong_text: Color(strong_text),
+        line: Color(line),
+        tint: Color(tint),
+        fill: Color(fill),
+        fill_hover: Color(fill_hover),
+        on_fill: Color(on_fill),
+        cursor: Color(cursor),
+        selection: Color(selection),
+        banner: Color(banner),
+        banner_text: Color(banner_text),
+        banner_strong_text: Color(banner_strong_text),
+    }
+}
+
+pub(crate) const TERRA_SEA: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0x0067a9, 0x095083, 0x268bd9, 0xe3f0fd, 0x0067a9, 0x00538a, 0xffffff,
+        ],
+        [0x00a149, 0xb8eec2, 0x004f89, 0xd2e0ef, 0xffffff],
+    ),
+    dark: planet(
+        [
+            0x87c1f5, 0xb8d8f7, 0x2e85cb, 0x102b41, 0x5db2fb, 0x9acaf6, 0x141414,
+        ],
+        [0x34c264, 0x1e4e2b, 0x0a2843, 0xb6cde5, 0xffffff],
+    ),
+};
+
+pub(crate) const TERRA_LAND: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0x00783b, 0x0a5d2e, 0x299e57, 0xdff5e4, 0x007137, 0x005a2b, 0xffffff,
+        ],
+        [0x008be2, 0xd2e0ed, 0x00542b, 0xb1f0c4, 0xffffff],
+    ),
+    dark: planet(
+        [
+            0x4bda80, 0x63f696, 0x319656, 0x12301c, 0x25cb6d, 0x4fe586, 0x141414,
+        ],
+        [0x53abf6, 0x1c4568, 0x0b2e19, 0x92dfab, 0xffffff],
+    ),
+};
+
+pub(crate) const MARS: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0xae300c, 0x87270e, 0xdf4f2b, 0xfceae5, 0xc63810, 0xa52d0b, 0xffffff,
+        ],
+        [0xc63810, 0xedd9d4, 0xa2280a, 0xeed9d3, 0xffffff],
+    ),
+    dark: planet(
+        [
+            0xf3a38f, 0xf5c8bd, 0xd25030, 0x441a10, 0xf8866a, 0xf5b1a0, 0x141414,
+        ],
+        [0xf47e61, 0x6c2c1c, 0x44150a, 0xe5c1b9, 0xffffff],
+    ),
+};
+
+pub(crate) const JUPITER: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0x90511e, 0x703f1a, 0xbc713a, 0xfbebe1, 0xf49248, 0xda7d34, 0x141414,
+        ],
+        [0xc16e2c, 0xebdad0, 0xe49753, 0x492e17, 0x141414],
+    ),
+    dark: planet(
+        [
+            0xeea97a, 0xf2cbb2, 0xb16d3c, 0x392313, 0xf1944f, 0xf0b68f, 0x141414,
+        ],
+        [0xe58b48, 0x5b3921, 0x36210e, 0xe2c4ad, 0xffffff],
+    ),
+};
+
+pub(crate) const SATURN: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0x796017, 0x5e4a15, 0xa08234, 0xfbedcd, 0xfbca47, 0xe1b435, 0x141414,
+        ],
+        [0xa38123, 0xebddba, 0xf0cd74, 0x403415, 0x141414],
+    ),
+    dark: planet(
+        [
+            0xdcb654, 0xf3d07a, 0x987d37, 0x312812, 0xf8cb52, 0xf8dfa2, 0x141414,
+        ],
+        [0xc4a041, 0x4e411f, 0x2f250d, 0xe0c890, 0xffffff],
+    ),
+};
+
+pub(crate) const URANUS: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0x2a6e7a, 0x22555f, 0x4793a1, 0xdaf4fa, 0x57d1e7, 0x4cb9cd, 0x141414,
+        ],
+        [0x3b94a4, 0xc8e4ea, 0x81d3e2, 0x1d3b40, 0x141414],
+    ),
+    dark: planet(
+        [
+            0x6ccbde, 0x9ce1f0, 0x488c99, 0x182d31, 0x5fd0e5, 0x85deef, 0x141414,
+        ],
+        [0x58b4c6, 0x27484f, 0x132b2f, 0x9ed6e0, 0xffffff],
+    ),
+};
+
+pub(crate) const NEPTUNE: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0x2949ea, 0x1a2ec8, 0x5b7fe5, 0xe9eefb, 0x2137e8, 0x1725c2, 0xffffff,
+        ],
+        [0x2137e8, 0xd8deeb, 0x1825a0, 0xd8deec, 0xffffff],
+    ),
+    dark: planet(
+        [
+            0xa4baed, 0xc7d4f2, 0x5679de, 0x102160, 0x8ca9f0, 0xb1c4f0, 0x141414,
+        ],
+        [0x85a2eb, 0x1c3499, 0x0e1b62, 0xc1cae1, 0xffffff],
+    ),
+};
+
+pub(crate) const PLUTO: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0xab275c, 0x852147, 0xdd457d, 0xfbe9ed, 0xc32d69, 0xa22456, 0xffffff,
+        ],
+        [0xc32d69, 0xebd8dd, 0x7d1947, 0xedd8de, 0xffffff],
+    ),
+    dark: planet(
+        [
+            0xeea1b6, 0xf2c7d1, 0xcf4778, 0x431826, 0xf183a4, 0xf0afc0, 0x141414,
+        ],
+        [0xed7b9d, 0x6b283e, 0x421326, 0xe2c0ca, 0xffffff],
+    ),
+};
+
+pub(crate) const LUNA: Shades<PlanetColors> = Shades {
+    light: planet(
+        [
+            0x2e2e2e, 0x242424, 0x696969, 0xe8e8e8, 0x262626, 0x161616, 0xffffff,
+        ],
+        [0x262626, 0xd1d1d1, 0x262626, 0xdedede, 0xffffff],
+    ),
+    dark: planet(
+        [
+            0xe4e4e4, 0xeeeeee, 0x8c8c8c, 0x2e2e2e, 0xe4e4e4, 0xeeeeee, 0x141414,
+        ],
+        [0xd4d4d4, 0x424242, 0x262626, 0xcacaca, 0xffffff],
+    ),
+};
+
+pub mod fonts {
+    pub const INTERFACE: &str = ".SystemUIFont";
+    pub const READING: &str = "Georgia";
+    pub const CODE: &str = "Menlo";
+}
+
+/// The draft.
+pub mod editor {
+    use super::Heading;
+
+    pub const TEXT_SIZE: f32 = 19.;
+    pub const CODE_SIZE: f32 = 16.;
+    pub const REFERENCE_SIZE: f32 = 12.5;
+    pub const REFERENCE_WEIGHT: f32 = 600.;
+    /// A multiple of the text's size.
+    pub const LINE_HEIGHT: f32 = 1.62;
+    pub const BLANK_LINE_HEIGHT: f32 = 18.;
+    /// From level 1 to 6.
+    pub const HEADINGS: [Heading; 6] = [
+        Heading {
+            size: 1.72,
+            weight: 600.,
+            line_height: 1.22,
+            space_above: 1.2,
+            space_below: 0.4,
+        },
+        Heading {
+            size: 1.24,
+            weight: 600.,
+            line_height: 1.35,
+            space_above: 1.2,
+            space_below: 0.,
+        },
+        Heading {
+            size: 1.05,
+            weight: 700.,
+            line_height: 1.62,
+            space_above: 0.5,
+            space_below: 0.,
+        },
+        SMALL_HEADING,
+        SMALL_HEADING,
+        SMALL_HEADING,
+    ];
+    const SMALL_HEADING: Heading = Heading {
+        size: 1.,
+        weight: 700.,
+        line_height: 1.62,
+        space_above: 0.5,
+        space_below: 0.,
+    };
+
+    pub const COLUMN_WIDTH: f32 = 620.;
+    pub const PAGE_MARGIN: f32 = 40.;
+    pub const INDENT: f32 = 28.;
+    pub const MARKER_GAP: f32 = 8.;
+    pub const CELL_PADDING: f32 = 10.;
+    pub const LINE_WIDTH: f32 = 1.;
+    pub const CURSOR_WIDTH: f32 = 2.;
+    /// A multiple of the text's size.
+    pub const CURSOR_HEIGHT: f32 = 1.25;
+    /// How wide a selected line break looks.
+    pub const LINE_BREAK_WIDTH: f32 = 6.;
+    pub const PASSAGE_LINE_WIDTH: f32 = 1.5;
+}
+
+/// What's around the draft.
+pub mod window {
+    pub const TEXT_SIZE: f32 = 13.;
+    /// Width and height.
+    pub const SIZE: (f32, f32) = (820., 900.);
+    pub const SMALLEST_SIZE: (f32, f32) = (420., 320.);
+    pub const BAR_PADDING: f32 = 6.;
+    pub const SIDE_PADDING: f32 = 14.;
+    pub const GAP: f32 = 8.;
+    pub const BUTTON_HEIGHT: f32 = 26.;
+    pub const BUTTON_PADDING: f32 = 12.;
+    pub const CORNER: f32 = 5.;
+    pub const LINE_WIDTH: f32 = 1.;
+}

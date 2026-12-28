@@ -11,6 +11,7 @@ mod copies;
 mod draft;
 mod files;
 mod recovery;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -19,3 +20,4 @@ pub use draft::{
 };
 pub use files::{FileAccess, FileError};
 pub use recovery::{FileSince, Recoverable, Recovered, find_recoverable};
+pub use settings::{FoundSettings, Settings, SettingsProblem, find_settings};

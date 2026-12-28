@@ -113,13 +113,13 @@ impl TextRuns {
                 characters.push(line_break());
             }
             self.add(piece.section, block, range.start, &characters);
-            let is_heading = matches!(piece.piece.kind, PieceKind::Heading(_));
             for node in self.runs.iter_mut().skip(first_run) {
                 if let Some(node) = &mut node.node {
                     node.set_bounds(rectangle(row.bounds + piece.origin, scale));
                     node.set_font_size(piece.piece.kind.text_size(&editor.tokens).into());
-                    if is_heading {
-                        node.set_font_weight(gpui::FontWeight::BOLD.0);
+                    if matches!(piece.piece.kind, PieceKind::Heading(_)) {
+                        let weight = piece.piece.kind.weight(&editor.tokens);
+                        node.set_font_weight(weight.0);
                     }
                 }
             }

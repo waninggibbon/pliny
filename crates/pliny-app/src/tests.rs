@@ -14,16 +14,21 @@ use std::{
 
 use gpui::{
     ClipboardItem, Context, EntityInputHandler as _, HeadlessAppContext, KeyUpEvent, Keystroke,
-    OperatingSystem, TestAppContext, TestDispatcher, VisualTestContext, Window, WindowHandle,
+    OperatingSystem, OwnedMenuItem, TestAppContext, TestDispatcher, VisualTestContext, Window,
+    WindowAppearance, WindowHandle,
 };
 use pliny_core::{FileAccess, FileError};
 use pliny_doc::{Command, Position, Selection, ViewMode};
+use pliny_editor::Tokens;
+use pliny_theme::{Appearance, Colors, Planet, Shade, Side, Theme};
 use tempfile::TempDir;
 
 use crate::{
     Folders, MacFiles,
+    bars::WindowTokens,
     draft_window::DraftWindow,
     launch::{Lock, launch_with, lock_folder},
+    settings::{SetAppearance, SetPlanet, SetSide},
 };
 
 const POST: &str = "# Rye bread\n\nMix the flour and the water.\n";
@@ -176,7 +181,7 @@ impl Mac {
     }
 
     fn problem(&self) -> String {
-        self.read(|window, _| window.problem().unwrap_or_default().to_string())
+        self.read(|window, cx| window.problem(cx).unwrap_or_default().to_string())
     }
 
     /// The window's title, with a dot if the close button shows one.
@@ -289,6 +294,46 @@ impl Mac {
         let path = self.path(name);
         self.app().simulate_new_path_selection(|_| Some(path));
         self.app().run_until_parked();
+    }
+
+    /// Runs a command as its menu item does.
+    fn run(&self, action: impl gpui::Action) {
+        self.app().update(|cx| cx.dispatch_action(&action));
+        self.app().run_until_parked();
+    }
+
+    /// The names of the menu items under View with a check mark.
+    fn checked(&self) -> Vec<String> {
+        fn collect(menu: gpui::OwnedMenu, names: &mut Vec<String>) {
+            for item in menu.items {
+                match item {
+                    OwnedMenuItem::Submenu(menu) => collect(menu, names),
+                    OwnedMenuItem::Action {
+                        name,
+                        checked: true,
+                        ..
+                    } => names.push(name),
+                    _ => {}
+                }
+            }
+        }
+        let menus = self.app().update(|cx| cx.get_menus().unwrap());
+        let mut names = Vec::new();
+        menus.into_iter().for_each(|it| collect(it, &mut names));
+        names
+    }
+
+    /// Checks the colors around the draft, and those painted in it.
+    fn check_colors(&self, colors: Colors) {
+        let tokens = self.read(|window, _| window.tokens.clone());
+        assert_eq!(tokens, WindowTokens::new(colors));
+        let tokens = Tokens::new(colors);
+        let is_painted = self.window_context().update(|window, _| {
+            let quads = window.painted_quads();
+            let is_page = quads.iter().any(|it| it.background == tokens.page.into());
+            is_page && quads.iter().any(|it| it.background == tokens.cursor.into())
+        });
+        assert!(is_painted, "the draft has other colors");
     }
 
     fn question(&self) -> Option<String> {
@@ -1552,8 +1597,18 @@ fn the_menus_have_every_command_and_its_shortcut() {
     let menus = mac.app().update(|cx| cx.get_menus().unwrap());
     let mut items = Vec::new();
     for menu in menus {
-        for item in menu.items {
-            if let gpui::OwnedMenuItem::Action { name, action, .. } = item {
+        let mut inside: Vec<_> = menu.items.into_iter().map(|item| ("", item)).collect();
+        while !inside.is_empty() {
+            let (submenu, item) = inside.remove(0);
+            if let OwnedMenuItem::Submenu(menu) = item {
+                let name = match menu.name.as_ref() {
+                    "Appearance" => "Appearance, ",
+                    "Planet" => "Planet, ",
+                    name => panic!("{name}"),
+                };
+                let items = menu.items.into_iter().map(|item| (name, item));
+                inside.splice(0..0, items);
+            } else if let OwnedMenuItem::Action { name, action, .. } = item {
                 let keys = mac.window_context().update(|window, cx| {
                     assert!(window.is_action_available(&*action, cx), "{name}");
                     let focused = window.focused(cx).unwrap();
@@ -1562,7 +1617,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
                     first.map(|it| it.keystrokes()[0].unparse(OperatingSystem::Mac))
                 });
                 items.push(format!(
-                    "{}: {name} {}",
+                    "{}: {submenu}{name} {}",
                     menu.name,
                     keys.unwrap_or_default()
                 ));
@@ -1600,9 +1655,168 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Format: Bulleted List cmd-shift-8",
         "Format: Quote cmd-shift-9",
         "View: Show or Hide Markdown Symbols cmd-/",
+        "View: Appearance, Light ",
+        "View: Appearance, Dark ",
+        "View: Appearance, Match System ",
+        "View: Planet, Terra ",
+        "View: Planet, Mars ",
+        "View: Planet, Jupiter ",
+        "View: Planet, Saturn ",
+        "View: Planet, Uranus ",
+        "View: Planet, Neptune ",
+        "View: Planet, Pluto ",
+        "View: Planet, Luna ",
+        "View: Planet, Sea ",
+        "View: Planet, Land ",
         "Window: Minimize cmd-m",
     ];
     assert_eq!(items, expected);
+}
+
+const DARK_LAND: Theme = Theme {
+    appearance: Appearance::Dark,
+    planet: Planet::Terra,
+    side: Side::Land,
+};
+
+fn choose_dark_land(mac: &Mac) {
+    mac.run(SetAppearance(Appearance::Dark));
+    mac.run(SetPlanet(Planet::Mars));
+    mac.run(SetSide(Side::Land));
+}
+
+#[test]
+fn the_theme_is_chosen_in_the_menus_and_comes_back() {
+    let mut mac = Mac::with_new_draft();
+    assert_eq!(mac.checked(), ["Match System", "Terra", "Sea"]);
+    mac.check_colors(Theme::default().colors(Shade::Light));
+
+    mac.run(SetAppearance(Appearance::Dark));
+    mac.run(SetPlanet(Planet::Mars));
+    assert_eq!(mac.checked(), ["Dark", "Mars"]);
+    let mars = Theme {
+        planet: Planet::Mars,
+        ..DARK_LAND
+    };
+    mac.check_colors(mars.colors(Shade::Light));
+    mac.run(SetSide(Side::Land));
+    assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
+    mac.check_colors(DARK_LAND.colors(Shade::Light));
+    assert_eq!(mac.problem(), "");
+
+    mac.press("cmd-w");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
+    mac.check_colors(DARK_LAND.colors(Shade::Light));
+    mac.write("post.md", POST);
+    mac.open("post.md");
+    mac.check_colors(DARK_LAND.colors(Shade::Light));
+}
+
+#[test]
+fn a_theme_chosen_right_before_quitting_is_saved() {
+    let mut mac = Mac::with_new_draft();
+    mac.app().update(|cx| {
+        cx.dispatch_action(&SetPlanet(Planet::Luna));
+        cx.dispatch_action(&SetAppearance(Appearance::Dark));
+    });
+    mac.quit();
+    mac.launch();
+    assert_eq!(mac.checked(), ["Dark", "Luna"]);
+}
+
+#[test]
+fn only_match_system_follows_the_system() {
+    let mac = Mac::with_new_draft();
+    let system_changes = |appearance| {
+        let window = mac.window();
+        mac.app()
+            .update(|cx| {
+                window.update(cx, |window, _, cx| {
+                    window.appearance_changed(appearance, cx);
+                })
+            })
+            .unwrap();
+        mac.app().run_until_parked();
+    };
+    system_changes(WindowAppearance::Dark);
+    mac.check_colors(Theme::default().colors(Shade::Dark));
+    system_changes(WindowAppearance::Light);
+    mac.check_colors(Theme::default().colors(Shade::Light));
+
+    mac.run(SetAppearance(Appearance::Light));
+    system_changes(WindowAppearance::Dark);
+    mac.check_colors(Theme::default().colors(Shade::Light));
+    mac.run(SetAppearance(Appearance::MatchSystem));
+    mac.check_colors(Theme::default().colors(Shade::Dark));
+}
+
+#[test]
+fn damaged_settings_give_defaults_and_are_kept() {
+    let mut mac = Mac::new();
+    let folder = mac.folder.path().join("app/settings");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("4.settings"), "pliny sett").unwrap();
+    mac.write("post.md", POST);
+    mac.launch();
+    assert_eq!(mac.checked(), ["Match System", "Terra", "Sea"]);
+    let problem = mac.problem();
+    assert!(problem.contains("settings can't be used"), "{problem}");
+    mac.open("post.md");
+    mac.press("cmd-down");
+    mac.type_text("Wait.");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("post.md").unwrap(), mac.text());
+
+    choose_dark_land(&mac);
+    assert_eq!(mac.problem(), "");
+    let kept = fs::read_to_string(folder.join("4.settings"));
+    assert_eq!(kept.unwrap(), "pliny sett");
+    mac.press("cmd-w");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn settings_that_cannot_be_saved_say_so_until_they_are() {
+    let mut mac = Mac::with_new_draft();
+    mac.set_problems(|it| it.app_folder = Some(FileError::DiskFull));
+    choose_dark_land(&mac);
+    let problem = "Your settings can't be saved: the disk is full";
+    assert_eq!(mac.problem(), problem);
+    mac.check_colors(DARK_LAND.colors(Shade::Light));
+    mac.press("right");
+    assert_eq!(mac.problem(), problem);
+
+    mac.set_problems(|_| {});
+    mac.run(SetSide(Side::Land));
+    assert_eq!(mac.problem(), "");
+    mac.press("cmd-w");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
+}
+
+#[test]
+fn the_draft_stays_as_it_is_when_the_theme_changes() {
+    let mac = Mac::with_post();
+    mac.select(2, 5);
+    choose_dark_land(&mac);
+    mac.press("cmd-b");
+    assert_eq!(mac.text(), POST.replace("Rye", "**Rye**"));
+    mac.press("cmd-z right");
+
+    mac.compose("にほ");
+    mac.run(SetPlanet(Planet::Pluto));
+    assert_eq!(mac.text(), POST, "the text is still unfinished");
+    mac.compose("にほん");
+    mac.press("right");
+    assert_eq!(mac.text(), POST.replace("Rye", "Ryeにほん"));
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), POST);
 }
 
 #[test]
@@ -1703,10 +1917,15 @@ const COLOR_TOLERANCE: u8 = 24;
 /// letters differently.
 const PIXEL_TOLERANCE: usize = 100;
 
-/// The page in hidden mode, and in faded mode with a conflict and a problem.
+/// The page in hidden mode, in faded mode with a conflict and a problem, and the same in dark.
 #[test]
 fn looks_the_same_as_its_screenshots() {
-    for mode in [ViewMode::Hidden, ViewMode::Faded] {
+    for (name, mode, appearance) in [
+        ("Hidden", ViewMode::Hidden, Appearance::Light),
+        ("Faded", ViewMode::Faded, Appearance::Light),
+        ("Dark", ViewMode::Hidden, Appearance::Dark),
+        ("DarkFaded", ViewMode::Faded, Appearance::Dark),
+    ] {
         let mac = Mac::new();
         mac.write("rye.md", DRAFT);
         let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
@@ -1723,7 +1942,23 @@ fn looks_the_same_as_its_screenshots() {
         let path = mac.path("rye.md");
         cx.update(|cx| window.update(cx, |window, view, cx| window.open(path, view, cx)))
             .unwrap();
+        cx.update(|cx| cx.dispatch_action(&SetAppearance(appearance)));
         cx.run_until_parked();
+        if appearance == Appearance::Dark && mode == ViewMode::Hidden {
+            cx.update(|cx| {
+                let editor = window.read(cx).unwrap().editor.clone();
+                let position = |words: &str| Position {
+                    section: 0,
+                    offset: DRAFT.find(words).unwrap(),
+                };
+                let selection = Selection {
+                    anchor: position("takes a week"),
+                    head: position("rye flour"),
+                };
+                editor.update(cx, |editor, cx| editor.select(selection, cx));
+            });
+            cx.run_until_parked();
+        }
         if mode == ViewMode::Faded {
             mac.write("rye.md", THEIRS);
             mac.set_problems(|it| it.app_folder = Some(FileError::DiskFull));
@@ -1741,7 +1976,7 @@ fn looks_the_same_as_its_screenshots() {
         }
         let screenshot = cx.capture_screenshot(window.into()).unwrap();
 
-        let name = format!("{mode:?}.png");
+        let name = format!("{name}.png");
         let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
         if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
             fs::create_dir_all(&folder).unwrap();

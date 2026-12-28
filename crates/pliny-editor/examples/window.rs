@@ -16,6 +16,7 @@ use gpui::{
 };
 use pliny_doc::{Command, Document, ViewMode};
 use pliny_editor::{Editor, Problem, RunCommand, Tokens};
+use pliny_theme::{Shade, Theme};
 
 #[path = "../sample/sample.rs"]
 mod sample;
@@ -42,7 +43,13 @@ fn open_window(choices: Choices, cx: &mut App) -> Task<anyhow::Result<WindowHand
     cx.open_window(WindowOptions::default(), move |window, cx| {
         let editor = cx.new(|cx| {
             let document = Document::new([draft]);
-            let mut editor = Editor::new(document, mode, Tokens::light(), pictures, cx);
+            let mut editor = Editor::new(
+                document,
+                mode,
+                Tokens::new(Theme::default().colors(Shade::Light)),
+                pictures,
+                cx,
+            );
             if draft == sample::DRAFT {
                 editor.set_passages(sample::passages(), cx);
             }
