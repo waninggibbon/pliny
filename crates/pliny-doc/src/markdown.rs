@@ -263,6 +263,15 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
     fill_lines(text, builder.blocks, &builder.every_container)
 }
 
+/// Whether some text is a link between `<` and `>`, as a web or mail address is.
+pub(crate) fn is_address(text: &str) -> bool {
+    let text = ["<", text, ">"].concat();
+    let is_link = |(event, range): (Event<'_>, Range<usize>)| {
+        matches!(event, Event::Start(Tag::Link { .. })) && range == (0..text.len())
+    };
+    Parser::new(&text).into_offset_iter().any(is_link)
+}
+
 /// Whether some markdown has a definition for the links with a label.
 pub(crate) fn defines(text: &str, label: &str) -> bool {
     let base = frontmatter(text).map_or(0, |frontmatter| frontmatter.end);

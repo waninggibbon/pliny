@@ -2789,3 +2789,21 @@ one⟦⟧ two
 one⟦⟧ two
 > edit.undo
 one⟦⟧ two
+⟨script⟩
+what's left of an address is text, and other formatting stays
+
+[one](a.md) **two** <https⟦://example.com>⟧
+> edit.delete
+[one](a.md) **two** https⟦⟧
+⟨script⟩
+the same with a mail address
+
+[one](a.md) **two** <me@⟦example.com>⟧
+> edit.delete
+[one](a.md) **two** me@⟦⟧
+⟨script⟩
+a shorter address stays one
+
+**two** <https://example⟦.com>⟧
+> edit.delete
+**two** <https://example⟦⟧>
