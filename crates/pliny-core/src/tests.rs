@@ -5,8 +5,10 @@ use std::{fs, panic, path::Path, time::Duration};
 use fastrand::Rng;
 use pliny_doc::Document;
 
-use crate::{Draft, Event, FileError, FileSince, Problem, find_recoverable};
-use pretend::{ANSWERS, Answer, App, Crashed, MOMENTS, Moment, POST, Step};
+use crate::{
+    Draft, Event, FileAccess as _, FileError, FileSince, Problem, find_recoverable, recovery,
+};
+use pretend::{ANSWERS, Answer, App, Crashed, Files, MOMENTS, Moment, POST, Step};
 
 const OLD: &str = "\u{feff}# Post\r\n\r\nOne 👍🏽\r\n";
 const THEIRS: &str = "# Post\n\nOne and two\n";
@@ -473,6 +475,20 @@ fn a_problem_with_the_app_folder_is_one_of_its_own() {
 }
 
 #[test]
+fn a_recovery_copy_that_failed_is_tried_again_without_typing() {
+    let mut app = opened(OLD);
+    app.files.disk().app_problem = Some(FileError::DiskFull);
+    app.files.disk().draft_problem = Some(FileError::DiskFull);
+    app.run(&[Step::Type(5), Step::Wait(5000)]).unwrap();
+    assert!(app.files.disk().recovery_copies().is_empty());
+
+    app.files.disk().app_problem = None;
+    app.step(&Step::Wait(2000)).unwrap();
+    assert_eq!(app.files.disk().recovery_copies(), [app.text()]);
+    assert_eq!(app.draft.recovery_problem(), None);
+}
+
+#[test]
 fn both_problems_together_keep_the_text_in_the_document() {
     let mut app = opened(OLD);
     app.files.disk().app_problem = Some(FileError::DiskFull);
@@ -493,6 +509,11 @@ fn both_problems_together_keep_the_text_in_the_document() {
 
 #[test]
 fn a_file_that_is_gone_is_created_again_only_when_asked() {
+    let mut app = opened(OLD);
+    app.run(&[Step::Type(1), Step::Other(None), Step::Wait(3000)])
+        .unwrap();
+    assert_eq!(app.file(), None);
+
     let mut app = opened(OLD);
     app.run(&[Step::Other(None), Step::Check, Step::Wait(2000)])
         .unwrap();
@@ -701,6 +722,36 @@ fn everything_unsaved_can_be_recovered_at_launch() {
     app.run(&[Step::Type(30)]).unwrap();
     let recovered = find_recoverable(&app.files).drafts.remove(0);
     assert_eq!((recovered.path, recovered.file), (None, FileSince::NoFile));
+}
+
+#[test]
+fn an_older_recovery_copy_never_stays_without_the_newest() {
+    for (crash, is_declined) in (0..6).flat_map(|crash| [(crash, false), (crash, true)]) {
+        let files = Files::default();
+        let paths = [1, 2].map(|number| recovery::name(7, number));
+        for (path, text) in paths.iter().zip(["older", "newest"]) {
+            let copy = recovery::Copy {
+                path: None,
+                file: None,
+                text: text.into(),
+            };
+            files.create_app_file(path, &copy.encode()).unwrap();
+        }
+        let found = find_recoverable(&files).drafts.remove(0);
+        let next = files.disk().operations;
+        files.disk().crashes = vec![(next + crash, Moment::After)];
+
+        if is_declined {
+            let is_done = found.decline(&files).is_ok();
+            assert_eq!(is_done, crash > 3);
+        } else {
+            recovery::remove(&files, paths.into());
+        }
+
+        let left = files.disk().recovery_copies();
+        assert!(left.is_empty() || left == ["newest"], "{crash}: {left:?}");
+        assert!(!is_declined || !left.is_empty() || files.disk().has_copy("newest"));
+    }
 }
 
 #[test]

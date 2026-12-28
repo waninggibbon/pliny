@@ -92,7 +92,7 @@ impl Files {
         match crash {
             Some(Moment::Before) => return crashed,
             Some(Moment::Middle) => {
-                disk.elapsed += time / 2;
+                disk.elapsed += time;
                 half(&mut disk);
                 return crashed;
             }

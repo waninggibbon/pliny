@@ -54,6 +54,7 @@ impl FileAccess for MacFiles {
         let temporary = TemporaryFile::beside(&draft)?;
         copy_whole(&draft, &temporary.path).map_err(writing)?;
         checkpoint();
+        // Only a disk that can share contents between two files copies this date too.
         let created = fs::metadata(&draft).and_then(|it| it.created());
         let times = FileTimes::new().set_created(created.map_err(reading)?);
         let mut options = OpenOptions::new();
@@ -304,6 +305,14 @@ mod tests {
         NEXT.set(Some((count, Box::new(action))));
     }
 
+    /// Fails if the action even starts to write.
+    fn without_writing<T>(action: impl FnOnce() -> T) -> T {
+        at_checkpoint(0, || panic!("it started to write"));
+        let result = action();
+        NEXT.set(None);
+        result
+    }
+
     struct Place {
         folder: TempDir,
         files: MacFiles,
@@ -405,7 +414,8 @@ mod tests {
             output(program, &[lock], &place.draft);
             let before = fs::metadata(&place.draft).unwrap().modified().unwrap();
 
-            let result = place.files.replace_draft(&place.draft, OLD, NEW);
+            let save = || place.files.replace_draft(&place.draft, OLD, NEW);
+            let result = without_writing(save);
 
             assert_eq!(result, Err(FileError::ReadOnly), "{program} {lock}");
             place.check(OLD);
@@ -442,7 +452,7 @@ mod tests {
         assert_eq!(replaced, Err(FileError::Gone));
         assert_eq!(files.create_draft(&missing, NEW), Err(FileError::Gone));
 
-        let changed = files.replace_draft(&place.draft, NEW, OLD);
+        let changed = without_writing(|| files.replace_draft(&place.draft, NEW, OLD));
         assert_eq!(changed, Err(FileError::ChangedElsewhere));
         let exists = files.create_draft(&place.draft, NEW);
         assert_eq!(exists, Err(FileError::AlreadyExists));
