@@ -520,6 +520,9 @@ impl Text {
         for _ in 0..count {
             draft.push_str(&block(rng, words));
         }
+        if draft.contains("[^1]") {
+            draft.push_str("[^1]: a note\n");
+        }
         if has_windows_line_endings {
             draft = draft.replace('\n', "\r\n");
         }

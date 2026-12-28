@@ -8,8 +8,8 @@ use std::{
 
 use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
-    BlockFormat, BlockKind, Command, Container, ContainerKind, Document, Format, Formats, Outcome,
-    Position, Run, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
+    BlockFormat, BlockKind, Command, Container, ContainerKind, Document, Format, Formats, Link,
+    Outcome, Position, Run, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -45,7 +45,7 @@ pub fn run(
     | Command::DeleteTo(_)
     | Command::Cut = command
     {
-        check_deletion(command, (start, from), outcome, &after)?;
+        check_deletion(command, (start, from), outcome, &after, viewpoint)?;
         return Ok(outcome);
     }
     let is_enter = match command {
@@ -57,6 +57,7 @@ pub fn run(
         check_faded_enter(start, from, &after)?;
     } else {
         let before = Draft::new(&start, &from);
+        let command = &with_text_for_html(command, &before)?;
         check(command, from.mode(), outcome, &before, &after)?;
         if let Command::Paste(pasted) = command
             && outcome == Outcome::Done
@@ -71,6 +72,42 @@ pub fn run(
     Ok(outcome)
 }
 
+/// The same command, but a paste of raw HTML that goes after some text has a backslash before it.
+/// Without that text it's a block of its own, and with the backslash it looks as it does there.
+fn with_text_for_html(command: &Command, before: &Draft<'_>) -> Result<Command> {
+    let Command::Paste(pasted) = command else {
+        return Ok(command.clone());
+    };
+    let html = pasted.trim_start_matches([' ', '\t']);
+    let start = before.selection.start();
+    let old = view(before, start.section, ViewMode::Hidden)?;
+    let (block, (above, _)) = text_beside(&old, start.offset)?;
+    let is_after_text = above
+        .split('\n')
+        .next_back()
+        .is_some_and(|line| !line.trim().is_empty());
+    let has_blocks = |text: &str| -> Result<bool> {
+        let alone = Document::new([text]);
+        let alone = View::new(&alone, 0, ViewMode::Hidden).context("the paste has no view")?;
+        Ok(alone
+            .blocks()
+            .iter()
+            .any(|block| block.kind != BlockKind::Paragraph))
+    };
+    let spaces = pasted.strip_suffix(html).unwrap_or("");
+    let text = [spaces, "\\", html].concat();
+    let is_joined = html.starts_with('<')
+        && is_after_text
+        && is_paragraph_or_heading(block)
+        && has_blocks(html)?
+        && !has_blocks(text.trim())?;
+    Ok(Command::Paste(if is_joined {
+        text
+    } else {
+        pasted.clone()
+    }))
+}
+
 /// Deleting a word or a part of a row does what selecting it and pressing Backspace does. Next to
 /// the edge of a block, it's Backspace or Delete.
 fn check_deletion(
@@ -78,6 +115,7 @@ fn check_deletion(
     (start, from): (Document, Viewpoint),
     outcome: Outcome,
     after: &Draft<'_>,
+    viewpoint: &Viewpoint,
 ) -> Result<()> {
     let is_cursor = from.selection().is_cursor();
     if *command == Command::Cut {
@@ -89,7 +127,7 @@ fn check_deletion(
             return Ok(());
         }
         if outcome == Outcome::Done {
-            check_cut_and_paste(&start, &from, after)?;
+            check_cut_and_paste(&start, &from, after, viewpoint)?;
         }
     }
     let mut selecting = from.clone();
@@ -176,12 +214,17 @@ fn deleted_to(command: &Command, document: &Document, from: &Viewpoint) -> Optio
     (to != place).then(|| view.source_offset(to)).flatten()
 }
 
-/// Pasting right after a cut brings every letter back, and in hidden mode in the same order. There,
-/// the draft also looks the same as before if the selection was only a part of one line.
-fn check_cut_and_paste(start: &Document, from: &Viewpoint, after: &Draft<'_>) -> Result<()> {
+/// Pasting right after a cut brings every letter back, and in hidden mode in the same order. If the
+/// selection was only a part of one line, the draft also looks the same as before, with the same
+/// formatting, links and footnotes. In faded mode that's only so if the cut left the rest as it was.
+fn check_cut_and_paste(
+    start: &Document,
+    from: &Viewpoint,
+    after: &Draft<'_>,
+    viewpoint: &Viewpoint,
+) -> Result<()> {
     let copied = from.copy(start)?.context("nothing was copied")?;
-    let mut document = after.document.clone();
-    let mut viewpoint = Viewpoint::new(&document, after.selection, from.mode());
+    let (mut document, mut viewpoint) = (after.document.clone(), viewpoint.clone());
     let outcome = Command::Paste(copied.clone()).run(&mut document, &mut viewpoint)?;
     if outcome != Outcome::Done {
         return Ok(());
@@ -215,22 +258,10 @@ fn check_cut_and_paste(start: &Document, from: &Viewpoint, after: &Draft<'_>) ->
     );
     let selection = from.selection();
     let (first, last) = (selection.start(), selection.end());
-    if from.mode() == ViewMode::Faded || first.section != last.section {
+    let is_faded = from.mode() == ViewMode::Faded;
+    if first.section != last.section || is_faded && !leaves_the_rest(start, selection, after)? {
         return Ok(());
     }
-    let looks = |document: &Document| -> Result<Vec<_>> {
-        let view = View::new(document, first.section, ViewMode::Hidden).context("no view")?;
-        let blocks = view.blocks().iter();
-        let blocks = blocks.map(|block| {
-            let lines: Vec<String> = block
-                .text
-                .split('\n')
-                .map(|line| line.trim().into())
-                .collect();
-            (lines, block.kind.clone(), nesting(block))
-        });
-        Ok(blocks.collect())
-    };
     let view = View::new(start, first.section, ViewMode::Hidden).context("no view")?;
     let (index, block) = block_at(&view, first.offset)?;
     let [above, below] = [first, last].map(|end| view.screen_position(end.offset).offset);
@@ -243,14 +274,96 @@ fn check_cut_and_paste(start: &Document, from: &Viewpoint, after: &Draft<'_>) ->
     let below = block.text.get(below..).unwrap_or("").split('\n').next();
     let is_text = |text: Option<&str>| text.is_some_and(|text| !text.trim().is_empty());
     let is_one = block_at(&view, last.offset)?.0 == index;
-    if is_one && is_paragraph_or_heading(block) && (is_text(above) || is_text(below)) {
-        let (old, new) = (looks(start)?, looks(&document)?);
+    // Pasting the symbols that start a block can start another one.
+    let is_plain = block.kind == BlockKind::Paragraph && nesting(block).is_empty();
+    let has_marker = is_faded && !is_plain && first.offset <= block.source.start;
+    let is_part = is_one && !has_marker && (is_text(above) || is_text(below));
+    if is_part && is_paragraph_or_heading(block) {
+        let is_cut_at = |end: Position| {
+            let mut runs = block.runs.iter();
+            runs.any(|run| {
+                let is_inside = run.source.start < end.offset && end.offset < run.source.end;
+                run.kind == RunKind::Literal && is_inside
+            })
+        };
+        // Half an HTML tag is text.
+        let is_cut = is_cut_at(first) || is_cut_at(last);
+        let old = block_looks(start, first.section, is_cut)?;
+        let new = block_looks(&document, first.section, is_cut)?;
         ensure!(
             old == new,
             "cutting and pasting changed the look: {copied:?}: {old:?} {new:?}"
         );
     }
     Ok(())
+}
+
+/// One character on screen, with its formatting, its link, and what it is.
+type Character = (char, Formats, Option<Link>, RunKind);
+
+/// Everything in a block but spaces, with where it is in the source. Raw HTML can count as text.
+fn characters(
+    block: &ViewBlock,
+    is_html_text: bool,
+) -> impl Iterator<Item = (usize, Character)> + '_ {
+    block.runs.iter().flat_map(move |run| {
+        let link = run.link.and_then(|link| block.links.get(link));
+        let kind = match run.kind {
+            RunKind::Literal if is_html_text => RunKind::Prose,
+            _ => run.kind.clone(),
+        };
+        let text = block.text.get(run.screen.clone()).unwrap_or("");
+        let is_source = text.len() == run.source.len();
+        let characters = text.char_indices();
+        let characters = characters.filter(|(_, character)| !character.is_whitespace());
+        characters.map(move |(offset, character)| {
+            let offset = if is_source { offset } else { 0 };
+            let look = (character, run.formats, link.cloned(), kind.clone());
+            (run.source.start.saturating_add(offset), look)
+        })
+    })
+}
+
+/// How a block looks in hidden mode, without the spaces at the ends of its lines.
+#[derive(Debug, PartialEq, Eq)]
+struct BlockLook {
+    lines: Vec<String>,
+    kind: BlockKind,
+    nesting: Vec<ContainerKind>,
+    characters: Vec<Character>,
+}
+
+/// How each block of a section looks.
+fn block_looks(document: &Document, section: usize, is_html_text: bool) -> Result<Vec<BlockLook>> {
+    let view = View::new(document, section, ViewMode::Hidden).context("no view")?;
+    let blocks = view.blocks().iter().map(|block| {
+        let lines = block.text.split('\n').map(|line| line.trim().into());
+        let characters = characters(block, is_html_text).map(|(_, character)| character);
+        BlockLook {
+            lines: lines.collect(),
+            kind: block.kind.clone(),
+            nesting: nesting(block),
+            characters: characters.collect(),
+        }
+    });
+    Ok(blocks.collect())
+}
+
+/// Whether a deletion leaves everything else as it was. In faded mode it can take one of a pair of
+/// symbols, or the one that a block starts with.
+fn leaves_the_rest(start: &Document, selection: Selection, after: &Draft<'_>) -> Result<bool> {
+    let (first, last) = (selection.start(), selection.end());
+    let rest = |document: &Document, gone: Range<usize>| -> Result<Vec<_>> {
+        let view = View::new(document, first.section, ViewMode::Hidden).context("no view")?;
+        let blocks = view.blocks().iter().map(|block| {
+            let characters = characters(block, false);
+            let kept = characters.filter(|(source, _)| !gone.contains(source));
+            let kept: Vec<_> = kept.map(|(_, character)| character).collect();
+            (block.kind.clone(), nesting(block), kept)
+        });
+        Ok(blocks.collect())
+    };
+    Ok(rest(start, first.offset..last.offset)? == rest(after.document, 0..0)?)
 }
 
 /// Enter in faded mode adds a line at the cursor and leaves the rest of the source as it is. Where
@@ -2684,6 +2797,25 @@ fn without_shared_indentation(text: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
+/// A paste with what a draft defines for the links and footnotes in it, and the paste's letters.
+fn with_definitions(pasted: &str, draft: &View) -> Result<(View, Vec<Letter>)> {
+    let blocks = draft.blocks().iter();
+    let definitions = blocks.filter(|block| block.kind == BlockKind::Source);
+    let definitions = definitions.map(|block| block.text.clone());
+    let containers = draft.blocks().iter().flat_map(|block| &block.containers);
+    let notes = containers.filter_map(|container| match &container.kind {
+        ContainerKind::Footnote { label } => Some(format!("[^{label}]: x")),
+        _ => None,
+    });
+    let definitions: Vec<String> = definitions.chain(notes).collect();
+    let defined = format!("{pasted}\n\n{}", definitions.join("\n\n"));
+    let defined = View::new(&Document::new([defined.as_str()]), 0, ViewMode::Hidden);
+    let defined = defined.context("the paste has no view")?;
+    let mut letters = screen_letters(&defined);
+    letters.retain(|letter| letter.source < pasted.len());
+    Ok((defined, letters))
+}
+
 /// A pasted paragraph has the formatting that a typed letter would get, and its own.
 fn check_pasted_formats(pasted: &str, around: Formats, after: &Draft<'_>) -> Result<()> {
     let alone = Document::new([without_shared_indentation(pasted).as_str()]);
@@ -2703,7 +2835,7 @@ fn check_pasted_formats(pasted: &str, around: Formats, after: &Draft<'_>) -> Res
     new_letters.retain(|letter| letter.source < after.selection.head.offset);
     let formats =
         |view: &View, offset| Ok::<_, Error>(formats_at(block_at(view, offset)?.1, offset));
-    let pasted = screen_letters(&alone);
+    let (alone, pasted) = with_definitions(&without_shared_indentation(pasted), &new)?;
     for (own, letter) in iter::zip(pasted.iter().rev(), new_letters.iter().rev()) {
         let own = formats(&alone, own.source)?;
         let new = formats(&new, letter.source)?;
@@ -3547,16 +3679,7 @@ impl Paste<'_> {
             |letters: &[Letter], offset| letters.partition_point(|letter| letter.source < offset);
         let head = old.get(..place(&old, start.offset)).unwrap_or_default();
         let tail = old.get(place(&old, end.offset)..).unwrap_or_default();
-        // The draft can define the references in the paste.
-        let blocks = self.old.blocks().iter();
-        let definitions = blocks.filter(|block| block.kind == BlockKind::Source);
-        let definitions = definitions.map(|block| block.text.as_str());
-        let definitions: Vec<&str> = definitions.collect();
-        let defined = format!("{}\n\n{}", self.pasted, definitions.join("\n\n"));
-        let defined = View::new(&Document::new([defined.as_str()]), 0, ViewMode::Hidden);
-        let defined = defined.context("the paste has no view")?;
-        let mut defined_letters = screen_letters(&defined);
-        defined_letters.retain(|letter| letter.source < self.pasted.len());
+        let (defined, defined_letters) = with_definitions(self.pasted, self.old)?;
         let ways = [
             (Some(self.alone), own(screen_letters(self.alone))),
             (Some(&defined), own(defined_letters)),

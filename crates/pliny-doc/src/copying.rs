@@ -1,12 +1,12 @@
 use std::ops::Range;
 
 use crate::{
-    Container, ViewMode,
+    Container, ContainerKind, Format, ViewMode,
     blocks::{can_join, has_marker, is_cell, starts_in, table_in},
     formatting::{Edits, Section, Typed},
-    inline::Atom,
+    inline::{Atom, AtomKind, Inline},
     markdown::{self, Block, BlockKind, Formats, Link, RunKind, Shown, Span},
-    pasting::{is_only_symbols, without_columns},
+    pasting::{LETTER, guard, is_only_symbols, without_columns},
 };
 
 const PARAGRAPH: &str = "\n\n";
@@ -168,41 +168,124 @@ impl Section {
             return shown;
         };
         let start = range.start.max(block.content.start);
-        let end = range.end.min(block.content.end).max(start);
+        let range = start..range.end.min(block.content.end).max(start);
+        // Without the text before it, some raw HTML would start a block of its own.
+        let ways = [Typed::Nothing, Typed::Text(LETTER)].into_iter();
+        let mut ways = ways.filter_map(|before| self.cut_out(index, &range, before));
+        let copied = ways.find(|text| self.reads_as(text, index, &range));
+        copied.unwrap_or(shown)
+    }
+
+    /// The markdown of the text in one block in a range, after leaving out the rest of the block.
+    /// `before` is in place of what's before the range meanwhile.
+    fn cut_out(&self, index: usize, range: &Range<usize>, before: Typed<'_>) -> Option<String> {
+        let block = self.blocks.get(index)?;
         let below = self.text.len() - block.source.end;
-        let cut = |own: Self, range: Range<usize>| {
+        let cut = |own: Self, range: Range<usize>, typed: Typed<'_>| {
             if range.is_empty() {
                 return own;
             }
-            let deletion = own.replace(range, Typed::Nothing, ViewMode::Hidden, None);
+            let formats = Some(Formats::default());
+            let deletion = own.replace(range, typed, ViewMode::Hidden, formats);
             own.with_edits(&deletion.edits)
         };
+        let atoms_before = self.inline(&(index..index + 1))?.index_at(range.start);
         let own = Self::new(self.text.clone());
-        let own = cut(own, end..block.content.end);
-        let own = cut(own, block.content.start..start);
-        let text = || {
-            let block = own
-                .blocks
-                .get(own.block_at(own.text.len().checked_sub(below)?))?;
-            let text = own.text.get(block.content.clone())?;
-            let mut place = block.content.start;
-            let mut lines = Vec::new();
-            for line in text.split_inclusive('\n') {
-                let own_start = if lines.is_empty() {
-                    place
-                } else {
-                    markdown::skip_line_prefix(&own.text, place, &block.containers)
-                };
-                place += line.len();
-                lines.push(own.text.get(own_start..place)?);
-            }
-            let text = as_text(lines.concat());
-            let only = Self::new(text.clone());
-            let is_same = text == shown && is_only_symbols(&only)
-                || only.blocks.len() == 1 && only.shown_in(0, &(0..text.len())) == shown;
-            is_same.then_some(text)
+        let own = cut(own, range.end..block.content.end, Typed::Nothing);
+        let block = own.blocks.get(index)?;
+        let first = own.inline(&(index..index + 1))?;
+        let first = first.atoms.get(atoms_before);
+        let start = first.map_or(block.content.end, |atom| atom.screen_start);
+        let has_text_before = block.content.start < start;
+        let place = block.content.start..start;
+        let own = cut(own, place, before);
+        let block = own.block_at(own.text.len().checked_sub(below)?);
+        let block = own.blocks.get(block)?;
+        let text = as_text(own.text_alone(block)?);
+        match before {
+            Typed::Text(letter) if has_text_before => text.strip_prefix(letter).map(String::from),
+            _ => Some(text),
+        }
+    }
+
+    /// The text of a block without the symbols of what it's in.
+    fn text_alone(&self, block: &Block) -> Option<String> {
+        if is_cell(block) {
+            let is_in = |span: &&Span| {
+                block.content.start <= span.source.start && span.source.end <= block.content.end
+            };
+            // Outside a cell, the backslash before a pipe in code would show.
+            let is_text =
+                |span: &&Span| span.shown != Shown::Symbol || !span.formats.contains(Format::Code);
+            let spans = block.spans.iter().filter(is_in).filter(is_text);
+            return spans
+                .map(|span| self.text.get(span.source.clone()))
+                .collect();
+        }
+        let mut place = block.content.start;
+        let mut lines = Vec::new();
+        for line in self.text.get(block.content.clone())?.split_inclusive('\n') {
+            let start = if lines.is_empty() {
+                place
+            } else {
+                markdown::skip_line_prefix(&self.text, place, &block.containers)
+            };
+            place += line.len();
+            lines.push(self.text.get(start..place)?);
+        }
+        Some(lines.concat())
+    }
+
+    /// Whether some markdown is a paragraph with the text, formatting, links and footnotes that one
+    /// block has in a range.
+    fn reads_as(&self, text: &str, index: usize, range: &Range<usize>) -> bool {
+        let Some(own) = self.inline(&(index..index + 1)) else {
+            return false;
         };
-        text().unwrap_or(shown)
+        let is_wanted = |atom: &&Atom| !atom.is_hidden && is_in(atom, range);
+        let wanted: Vec<&Atom> = own.atoms.iter().filter(is_wanted).collect();
+        let shown: String = wanted.iter().map(|atom| atom.shown.as_str()).collect();
+        if shown == text && is_only_symbols(&Self::new(text.into())) {
+            return true;
+        }
+        let guard = guard(text);
+        // It has the same definitions as the draft.
+        let alone = Self::new([guard, text, PARAGRAPH, &self.text].concat());
+        let is_one = alone.blocks.first().is_some_and(|block| {
+            block.kind == BlockKind::Paragraph
+                && block.containers.is_empty()
+                && block.source.end == guard.len() + text.len()
+        });
+        let Some(alone) = alone.inline(&(0..1)).filter(|_| is_one) else {
+            return false;
+        };
+        let copied = alone.atoms.iter().skip(guard.len());
+        let mut copied = copied.filter(|atom| !atom.is_hidden);
+        let link = |inline: &Inline, atom: &Atom| {
+            let link = atom.link.and_then(|link| inline.links.get(link));
+            link.map(|link| link.link.clone())
+        };
+        // Half an address or HTML tag is text.
+        let is_cut = |atom: &Atom| {
+            let is_same = |other: &Atom| (other.literal, other.link) == (atom.literal, atom.link);
+            let mut others = own.atoms.iter().filter(|other| !is_in(other, range));
+            atom.literal.is_some() && others.any(is_same)
+        };
+        let is_same = |wanted: &&Atom| {
+            let Some(copied) = copied.next() else {
+                return false;
+            };
+            let has_look = || {
+                copied.formats == wanted.formats
+                    && (is_cut(wanted)
+                        || copied.literal.is_some() == wanted.literal.is_some()
+                            && link(&alone, copied) == link(&own, wanted))
+            };
+            copied.shown == wanted.shown
+                && (copied.kind == AtomKind::Object) == (wanted.kind == AtomKind::Object)
+                && (wanted.is_space() || has_look())
+        };
+        wanted.iter().all(is_same) && copied.next().is_none()
     }
 
     fn shown_in(&self, index: usize, range: &Range<usize>) -> String {
@@ -404,8 +487,10 @@ fn address(link: &Link) -> String {
 }
 
 /// Some text with a backslash wherever a line would otherwise start a block, as the text of a
-/// heading or a list item can.
-fn as_text(mut text: String) -> String {
+/// heading or a list item can. Raw HTML stays as it is.
+fn as_text(text: String) -> String {
+    let guard = guard(&text);
+    let mut text = [guard, &text].concat();
     for _ in 0..text.len() {
         let section = Section::new(text.clone());
         let is_text =
@@ -430,7 +515,14 @@ fn as_text(mut text: String) -> String {
             },
         );
         let rest = text.get(line..).unwrap_or("");
-        let Some(symbol) = rest.find(|character: char| character.is_ascii_punctuation()) else {
+        let is_note =
+            |container: &Container| matches!(container.kind, ContainerKind::Footnote { .. });
+        let symbol = if block.containers.iter().any(is_note) {
+            rest.find("]:").map(|label_end| label_end + 1)
+        } else {
+            rest.find(|character: char| character.is_ascii_punctuation())
+        };
+        let Some(symbol) = symbol else {
             break;
         };
         let (Some(above), Some(below)) = (text.get(..line + symbol), rest.get(symbol..)) else {
@@ -441,7 +533,8 @@ fn as_text(mut text: String) -> String {
         }
         text = [above, "\\", below].concat();
     }
-    text
+    let own = text.strip_prefix(guard).map(String::from);
+    own.unwrap_or(text)
 }
 
 #[cfg(test)]

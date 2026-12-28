@@ -2220,3 +2220,69 @@ A.
 A.
 
 ***b*****x⟦⟧**
+⟨script⟩
+raw HTML after some text joins it
+
+Rye⟦⟧ bread
+> edit.paste " <!-- check --> is *slow*"
+Rye <!-- check --> is *slow⟦⟧* bread
+> edit.undo
+Rye⟦⟧ bread
+> view.faded
+Rye⟦⟧ bread
+> edit.paste " <!-- check --> is *slow*"
+Rye <!-- check --> is *slow*⟦⟧ bread
+⟨script⟩
+raw HTML before some text stays a block
+
+⟦⟧Rye bread
+> edit.paste "<!-- check -->"
+<!-- check -->⟦⟧
+
+Rye bread
+⟨script⟩
+raw HTML in more than one block stays a block after some text
+
+Rye⟦⟧
+> edit.paste "<div>⟨U+000A⟩slow⟨U+000A⟩</div>"
+Rye
+
+<div>
+slow
+</div>⟦⟧
+⟨script⟩
+all of some code that was cut goes back in as code
+
+Say ⟦`one`⟧ two
+> edit.cut
+Say ⟦⟧ two
+> edit.paste "`one`"
+Say `one⟦⟧` two
+⟨script⟩
+a part of some code goes back into it without its symbols
+
+Say `one ⟦two⟧ three`
+> edit.cut
+Say `one ⟦⟧ three`
+> edit.paste "`two`"
+Say `one two⟦⟧ three`
+⟨script⟩
+a part of a bold word goes back into it in faded mode
+
+a **l⟦on⟧g** day
+> view.faded
+a **l⟦on⟧g** day
+> edit.cut
+a **l⟦⟧g** day
+> edit.paste "**on**"
+a **lon⟦⟧g** day
+⟨script⟩
+a part of some bold Japanese goes back into it in faded mode
+
+庭は**とて⟦も静⟧か**だった
+> view.faded
+庭は**とて⟦も静⟧か**だった
+> edit.cut
+庭は**とて⟦⟧か**だった
+> edit.paste "**も静**"
+庭は**とても静⟦⟧か**だった

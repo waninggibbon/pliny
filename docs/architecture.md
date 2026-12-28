@@ -229,7 +229,7 @@ An indented empty line below a list item is part of that item, so text typed the
 | List item, if the paste starts with an item, or is some text and then items | The items go in that list with its kind of marker, or keep their own if they're pasted over all of its items. Text at the start of the paste joins the text before the cursor. They go between the text before the cursor and an item with the text after it. In an empty item they take its place. They keep their nesting and check boxes. On a blank line between two paragraphs of an item, they're a list in that item. What comes after the items in the paste goes right below them, in what the list is in, and then the list goes on |
 | List item, quote, footnote | Everything goes in it. A quote pasted in a quote joins that |
 | Heading | The first pasted paragraph joins it, with spaces for line breaks. What's after the cursor becomes a paragraph, unless the paste is only one |
-| Table cell, inline code | The text goes in on one line, with spaces for line breaks. In a cell its formatting works, and a list marker is text. Several blocks pasted at the edge of inline code go beside it, as if it were other text |
+| Table cell, inline code | The text goes in on one line, with spaces for line breaks. Inline code pasted inside other inline code becomes part of that, and its backticks go. In a cell its formatting works, and a list marker is text. Several blocks pasted at the edge of inline code go beside it, as if it were other text |
 | Code, frontmatter, raw source | The text goes in as it is, with the marks of the quote or item around it. A fence gets longer if the text would close it |
 
 - **Line endings become the draft's.** Indentation that all lines of the text share goes, except in code. In an empty draft it goes only if every line has some.
@@ -243,7 +243,7 @@ An indented empty line below a list item is part of that item, so text typed the
 - **Over a selection,** a paste does what it does at the place where a letter typed over that would go. A paste of only spaces does what typing them does. In faded mode, items pasted over whole items leave the ones around them as they are.
 - The cursor ends up after the last pasted character, and in faded mode also after the symbols that end the paste's own formatting and link. If the paste ends in a paragraph that joins the text at the cursor, what's typed next has the formatting that it would have had without the paste. If it ends in a block of its own, such as a list, heading, quote or code, what's typed next is plain.
 - Frontmatter pasted in a draft that has some text is what markdown makes of it there, such as a scene break and a heading.
-- **In faded mode, nothing in the source outside the paste changes,** apart from the symbols of formatting that the paste splits, which end and start again. The exception is where only other symbols can give the right blocks. Then it does what hidden mode does.
+- **In faded mode, nothing in the source outside the paste changes,** apart from the symbols of formatting that the paste splits, which end and start again. The exceptions are where only other symbols can give the right blocks, and where text pasted in the same formatting would end that, such as a part of a bold word pasted back into it. Then it does what hidden mode does.
 - **A paste is an undo step of its own, and its edits are always labelled as a paste.** If markdown can't write it in that place, nothing changes and the command says so. It never leaves out a part.
 
 **Copied text is markdown that stands on its own.** The clipboard gets one string, with line feeds between its lines, so other apps get readable text and a paste in Pliny keeps the formatting.
@@ -251,8 +251,11 @@ An indented empty line below a list item is part of that item, so text typed the
 - In one block it's only the text: part of a bold phrase as bold, part of a link with its address, and text that would start a list or heading on its own with a backslash.
 - Over several blocks, each has its marker, the first only if it's selected from its start. Items lose the indentation of the ones they're in.
 - A link that has its address from a definition gets it in the copy, unless the definition is copied too.
+- A footnote reference stays one, such as `[^1]`, without its note. It works again when it's pasted in the same draft, and is text in one without that note.
+- Raw HTML in a paragraph is copied as it is. Alone it can be a block, so a paste joins it to the text before the cursor on that line, and only without such text makes a block of it.
 - Part of a table is its cells, with a tab between two of them and a line for each row.
 - In faded mode, a selection that starts or ends inside some symbols, code or raw source is copied as it is.
+- The copy of the text in one block is read back and compared with what's selected: the text, its formatting, links and footnotes. If it's not the same, the clipboard gets only the words. No draft in the tests gets there.
 
 `edit.cut` deletes the selection as Backspace does, in an undo step of its own. The app puts the copy on the clipboard. A paste right after it gives the same draft, except in these cases, where no text is lost:
 
@@ -470,7 +473,7 @@ After each sequence, undo has to lead back to the exact text and selection, and 
   - In faded mode and in table cells, neither the draft's formatting and links nor the paste's are compared if the paste has symbols or brackets that are text, or if the paragraph at the cursor had `*`, `_` or `~` that are text before the paste, one of those on each side of the cursor, or `****`. The edit can change which ones markdown pairs. In faded mode, what's typed next isn't compared in such a paragraph either, and neither is its formatting where the paste leaves symbols that are text. Elsewhere, the draft's plain text can still gain formatting or a link, and its other text can change as it does when a letter is typed there.
   - In faded mode, nothing but what's typed next is compared if the cursor is inside some symbols or an empty link, if the symbols beside it start a block of their own, or if a pasted paragraph gives the same source as typing it.
 - **A deletion of a word or part of a row that isn't the same as selecting that and pressing Backspace.**
-- **A cut and a paste of it that lose a letter,** or in hidden mode move one. In hidden mode, a cut of a part of one line also has to come back with the same text and blocks.
+- **A cut and a paste of it that lose a letter,** or in hidden mode move one. A cut of a part of one line also has to come back with the same text, blocks, formatting, links, images and footnotes. In faded mode that's only compared if the cut left everything else as it was, because it can take half a pair of symbols, and not if it took the symbols that a list item, quote or heading starts with.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error.**
@@ -500,6 +503,7 @@ In hidden mode, after an edit that touches raw source, frontmatter or a link def
 - Tab over an empty footnote and the paragraph right below it moves the paragraph into the footnote.
 - In faded mode, Enter after an unfinished code block in frontmatter without an end adds two lines.
 - Text typed on the blank line below an unfinished HTML comment goes in the comment.
+- Deleting all the text before an HTML comment in a paragraph makes raw source of the line, without the formatting it had. Blocks pasted right before such a comment are refused.
 - A paste is refused right after a check box at the end of a draft without a space after it, unless it's a paragraph without blank lines around it. The same goes for some places in empty items with something indented below them, and in quotes in items with extra spaces. Over the end of a link whose text is on two lines, blocks are refused.
 - A list pasted at the start of an item whose text is on the line below its marker is nested in that item.
 - In faded mode, blocks pasted in the label of one of two references without a space between them can make the first a link of its own.

@@ -59,6 +59,8 @@ impl Edge {
     }
 }
 
+pub(crate) const LETTER: &str = "x";
+
 /// Some pasted text for one block.
 pub(crate) struct Pasted {
     /// The markdown, with the symbols of the quotes and list items around it on each line.
@@ -101,10 +103,11 @@ impl Pasted {
         let (before, text) = paragraph.split_at_checked(paragraph.len() - text.len())?;
         let (text, after) = text.split_at_checked(text.trim_end_matches(is_space).len())?;
         let definitions = if text.contains('[') { definitions } else { "" };
+        let guard = if is_in_table { "" } else { guard(text) };
         let section = Section::new(if is_in_table {
             format!("| {text} |\n| - |\n\n{definitions}")
         } else {
-            format!("{text}\n\n{definitions}")
+            format!("{guard}{text}\n\n{definitions}")
         });
         let inline = section.inline(&(0..1))?;
         let (mut atoms, mut gaps) = (Vec::new(), Vec::new());
@@ -114,12 +117,12 @@ impl Pasted {
         let spaces = Self::plain(before, ending);
         gaps.extend(spaces.atoms.iter().map(|_| String::new()));
         atoms.extend(spaces.atoms);
-        for atom in &inline.atoms {
+        for (index, atom) in inline.atoms.iter().enumerate() {
             // The gaps of a cell have the pipes in them.
             gap.push_str(
                 own_gap()?.trim_start_matches(|own| is_in_table && matches!(own, '|' | ' ')),
             );
-            if atom.is_hidden {
+            if atom.is_hidden || index < guard.len() {
                 continue;
             }
             let text = match atom.kind {
@@ -180,6 +183,12 @@ impl Pasted {
 
     fn has_links(&self) -> bool {
         !self.links.is_empty()
+    }
+
+    /// Whether some of it has formatting that's around it too, so that both have symbols for it.
+    fn repeats(&self, around: Formats) -> bool {
+        let mut atoms = self.atoms.iter();
+        atoms.any(|atom| atom.formats.intersection(around) != Formats::default())
     }
 
     pub fn shown(&self) -> String {
@@ -410,6 +419,17 @@ fn as_paragraph(text: &str) -> Option<String> {
     let is_text = |own: &Block| own.kind == BlockKind::Paragraph && own.containers.is_empty();
     let is_one = own.blocks.len() == 1 && own.blocks.iter().all(is_text);
     is_one.then_some(own.text)
+}
+
+/// A letter if some text is raw HTML that would start a block of its own without text before it.
+pub(crate) fn guard(text: &str) -> &'static str {
+    let section = Section::new(text.into());
+    let is_html = section.blocks.first().is_some_and(|block| {
+        let source = section.text.get(block.content.clone());
+        block.kind == BlockKind::Source
+            && source.is_some_and(|source| source.trim_start().starts_with('<'))
+    });
+    if is_html { LETTER } else { "" }
 }
 
 /// Whether some markdown is an empty heading, quote or list item.
@@ -865,16 +885,19 @@ impl Section {
     fn paste_paragraph_over(&self, range: &Range<usize>, paste: Paste<'_>) -> Option<Replacement> {
         let Paste { ending, mode, .. } = paste;
         let is_line_break = markdown::is_blank(paste.text) && paste.text.contains('\n');
-        let paragraph = as_paragraph(paste.text).filter(|_| !is_line_break)?;
         let letter = self.replace(range.clone(), Typed::Text("x"), mode, None);
         let typed = self.with_edits(&letter.edits);
         let start = letter.cursor.checked_sub(1)?;
         let block = typed.blocks.get(typed.block_at(start))?;
         let place = start..letter.cursor;
         let edges = typed.edges_beside(&place, paste.text)?;
+        let paragraph = typed.as_joined_paragraph(&place, paste.text, edges);
+        let paragraph = paragraph.filter(|_| !is_line_break)?;
         let formats = typed.formats_replaced(&place).unwrap_or_default();
-        if can_join(block) && formats.contains(Format::Code) {
-            let text = trimmed(&one_line(paste.text, edges, false));
+        if can_join(block)
+            && formats.contains(Format::Code)
+            && let Some(text) = self.in_code(range, paste.text, edges)
+        {
             let pasted = Pasted::plain(&text, ending);
             let typed = Typed::Pasted(&pasted);
             return Some(self.replace(range.clone(), typed, mode, paste.formats));
@@ -893,6 +916,28 @@ impl Section {
             return None;
         };
         Some(self.replace(range.clone(), Typed::Pasted(&pasted), mode, paste.formats))
+    }
+
+    /// The text of a paste that's only a paragraph where it goes. Raw HTML is part of one if there's
+    /// text before it on its line.
+    fn as_joined_paragraph(
+        &self,
+        range: &Range<usize>,
+        text: &str,
+        edges: [Edge; 2],
+    ) -> Option<String> {
+        let is_after_text = || {
+            let beside = self.beside(range);
+            beside.is_some_and(|[before, _]| before == Beside::Text)
+                && matches!(edges, [Edge::Nothing | Edge::Space, _])
+        };
+        as_paragraph(text).or_else(|| {
+            let text = trimmed(text);
+            let guard = guard(&text);
+            let own = as_paragraph(&[guard, &text].concat());
+            let own = own.filter(|_| !guard.is_empty() && is_after_text());
+            own.map(|_| text)
+        })
     }
 
     /// The part of a selection of whole list items after the marker of the first, which stays for
@@ -985,10 +1030,11 @@ impl Section {
                 .then(|| write(Typed::Pasted(&Pasted::plain(text, ending)), mode));
         }
         let edges = self.edges_beside(range, text)?;
-        let paragraph = as_paragraph(text);
+        let paragraph = self.as_joined_paragraph(range, text, edges);
         let is_line = paragraph.as_ref().is_some_and(|own| !own.contains('\n'));
-        if self.is_in_code(range, paste.formats, mode, is_line) {
-            let text = trimmed(&one_line(text, edges, false));
+        if self.is_in_code(range, paste.formats, mode, is_line)
+            && let Some(text) = self.in_code(range, text, edges)
+        {
             // The symbols around the code may have to change.
             let mode = if text.contains('`') {
                 ViewMode::Hidden
@@ -1015,7 +1061,53 @@ impl Section {
         } else {
             self.mode_for(block, mode)
         };
-        Some(write(Typed::Pasted(&pasted), mode))
+        let written = write(Typed::Pasted(&pasted), mode);
+        let is_kept = mode == ViewMode::Hidden
+            || !pasted.repeats(paste.around)
+            || self.keeps_formats(range.start, &written, &pasted, paste.around);
+        Some(if is_kept {
+            written
+        } else {
+            write(Typed::Pasted(&pasted), ViewMode::Hidden)
+        })
+    }
+
+    /// Whether everything has the formatting it should have after a paste at a place in a block.
+    fn keeps_formats(
+        &self,
+        place: usize,
+        written: &Replacement,
+        pasted: &Pasted,
+        around: Formats,
+    ) -> bool {
+        let after = self.with_edits(&written.edits);
+        let [old, new] = [(self, place), (&after, written.cursor)].map(|(section, offset)| {
+            let index = section.block_at(offset);
+            section.inline(&(index..index + 1))
+        });
+        let (Some(old), Some(new)) = (old, new) else {
+            return false;
+        };
+        let look = |atom: &Atom, around| (atom.shown.clone(), atom.formats.union(around));
+        let own = |atom: &&Atom| !atom.is_space();
+        let place = old.index_at(place);
+        let (above, below) = old.atoms.split_at_checked(place).unwrap_or((&[], &[]));
+        let above = above.iter().filter(own);
+        let below = below.iter().filter(own);
+        let wanted = above.map(|atom| look(atom, Formats::default()));
+        let wanted = wanted.chain(
+            pasted
+                .atoms
+                .iter()
+                .filter(own)
+                .map(|atom| look(atom, around)),
+        );
+        let wanted = wanted.chain(below.map(|atom| look(atom, Formats::default())));
+        wanted.eq(new
+            .atoms
+            .iter()
+            .filter(own)
+            .map(|atom| look(atom, Formats::default())))
     }
 
     /// Pastes text as it is in some code, frontmatter or raw source.
@@ -1063,16 +1155,39 @@ impl Section {
                 .formats_replaced(&(start..letter.cursor))
                 .unwrap_or_default()
         };
+        around.contains(Format::Code) && (is_typed || self.is_inside_code(range))
+    }
+
+    fn is_inside_code(&self, range: &Range<usize>) -> bool {
         let index = self.block_at(range.end);
-        let is_inside = self.inline(&(index..index + 1)).is_some_and(|inline| {
+        self.inline(&(index..index + 1)).is_some_and(|inline| {
             let is_code = |index: Option<usize>| {
                 let atom = index.and_then(|index| inline.atoms.get(index));
                 atom.is_some_and(Atom::is_code)
             };
             is_code(inline.index_at(range.start).checked_sub(1))
                 && is_code(Some(inline.index_at(range.end)))
-        });
-        around.contains(Format::Code) && (is_typed || is_inside)
+        })
+    }
+
+    /// What a paste is as inline code. A part of some code goes back in without its own symbols.
+    /// Returns `None` if the paste brings code to a place that isn't inside some.
+    fn in_code(&self, range: &Range<usize>, text: &str, edges: [Edge; 2]) -> Option<String> {
+        let own = as_paragraph(text);
+        let own = own.and_then(|own| Pasted::inline(&own, false, "", "\n", &self.text));
+        let own = own.filter(|own| own.atoms.iter().any(Atom::is_code));
+        if own.is_some() && !self.is_inside_code(range) {
+            return None;
+        }
+        let is_code = |own: &Pasted| {
+            own.atoms
+                .iter()
+                .all(|atom| atom.is_code() || atom.is_space())
+        };
+        let own = own
+            .filter(is_code)
+            .map(|own| own.shown().replace('\n', " "));
+        Some(own.unwrap_or_else(|| trimmed(&one_line(text, edges, false))))
     }
 
     /// A line without text has no source that typing in faded mode should leave alone, and only the

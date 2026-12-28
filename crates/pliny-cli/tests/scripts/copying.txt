@@ -248,3 +248,107 @@ text and items pasted in the middle of an item split it
 2. Salt⟦⟧
 3. and wait
 2. Bake
+⟨script⟩
+a sentence with a footnote keeps its formatting, its link and the footnote
+
+One. ⟦Rye is **slow** and [good](https://a.com/x).[^1] ⟧Two.
+
+[^1]: note
+> test.copied "Rye is **slow** and [good](https://a.com/x).[^1] "
+One. ⟦Rye is **slow** and [good](https://a.com/x).[^1] ⟧Two.
+
+[^1]: note
+> edit.cut
+One. ⟦⟧Two.
+
+[^1]: note
+> edit.paste "Rye is **slow** and [good](https://a.com/x).[^1] "
+One. Rye is **slow** and [good](https://a.com/x).[^1] ⟦⟧Two.
+
+[^1]: note
+⟨script⟩
+the same in faded mode
+
+One. ⟦Rye is **slow** and [good](https://a.com/x).[^1] ⟧Two.
+
+[^1]: note
+> view.faded
+One. ⟦Rye is **slow** and [good](https://a.com/x).[^1] ⟧Two.
+
+[^1]: note
+> test.copied "Rye is **slow** and [good](https://a.com/x).[^1] "
+One. ⟦Rye is **slow** and [good](https://a.com/x).[^1] ⟧Two.
+
+[^1]: note
+> edit.cut
+One. ⟦⟧Two.
+
+[^1]: note
+> edit.paste "Rye is **slow** and [good](https://a.com/x).[^1] "
+One. Rye is **slow** and [good](https://a.com/x).[^1] ⟦⟧Two.
+
+[^1]: note
+⟨script⟩
+a footnote before a colon doesn't become its definition
+
+Rye⟦[^1]: **slow**⟧ bread
+
+[^1]: note
+> test.copied "[^1]\: **slow**"
+Rye⟦[^1]: **slow**⟧ bread
+
+[^1]: note
+⟨script⟩
+raw HTML in the middle of a paragraph is copied as it is
+
+Rye ⟦<!-- check --> is **slow** and [good](a.md) ⟧bread.
+> test.copied "<!-- check --> is **slow** and [good](a.md) "
+Rye ⟦<!-- check --> is **slow** and [good](a.md) ⟧bread.
+> edit.cut
+Rye ⟦⟧bread.
+> edit.paste "<!-- check --> is **slow** and [good](a.md) "
+Rye <!-- check --> is **slow** and [good](a.md) ⟦⟧bread.
+⟨script⟩
+the same with more lines, in faded mode
+
+Rye ⟦<div>is</div> **slow**
+and [good](a.md) ⟧bread.
+> view.faded
+Rye ⟦<div>is</div> **slow**
+and [good](a.md) ⟧bread.
+> test.copied "<div>is</div> **slow**⟨U+000A⟩and [good](a.md) "
+Rye ⟦<div>is</div> **slow**
+and [good](a.md) ⟧bread.
+> edit.cut
+Rye ⟦⟧bread.
+> edit.paste "<div>is</div> **slow**⟨U+000A⟩and [good](a.md) "
+Rye <div>is</div> **slow**
+and [good](a.md) ⟦⟧bread.
+⟨script⟩
+code from a table's cell loses the backslash that only a cell needs
+
+| a |
+| - |
+| ⟦**b** `c\|d`⟧ |
+> test.copied "**b** `c|d`"
+| a |
+| - |
+| ⟦**b** `c\|d`⟧ |
+> edit.cut
+| a |
+| - |
+| ⟦⟧ |
+> edit.paste "**b** `c|d`"
+| a |
+| - |
+| **b** `c\|d⟦⟧` |
+⟨script⟩
+a selection from the middle of a paragraph to its links' addresses keeps its formatting
+
+Rye ⟦is **slow** and [good][1].
+
+[1]: a.md⟧
+> test.copied "is **slow** and [good][1].⟨U+000A⟩⟨U+000A⟩[1]: a.md"
+Rye ⟦is **slow** and [good][1].
+
+[1]: a.md⟧
