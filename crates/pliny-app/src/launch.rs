@@ -10,11 +10,13 @@ use std::{
 
 use anyhow::Context as _;
 use gpui::{
-    Action, App, AppContext as _, Context, EmptyView, Global, KeyBinding, Menu, MenuItem, OsAction,
-    PromptButton, PromptLevel, QuitMode, Task, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, actions,
+    Action, App, AppContext as _, Bounds, Context, DisplayId, EmptyView, Global, KeyBinding, Menu,
+    MenuItem, OsAction, Pixels, PromptButton, PromptLevel, QuitMode, Size, Task, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, actions, point, px, size,
 };
-use pliny_core::{FileAccess, FoundSettings, Recoverable, find_recoverable, find_settings};
+use pliny_core::{
+    FileAccess, FoundSettings, Recoverable, WindowPlace, find_recoverable, find_settings,
+};
 use pliny_doc::{BlockFormat, Command, Format};
 use pliny_editor::{Copy, Cut, Paste, RunCommand, SelectAll, SwitchView};
 use pliny_theme::{Appearance, Planet, Shade, Side, Theme};
@@ -22,7 +24,7 @@ use pliny_theme::{Appearance, Planet, Shade, Side, Theme};
 use crate::{
     MacFiles,
     bars::{self, WindowTokens},
-    draft_window::DraftWindow,
+    draft_window::{DraftWindow, display_name},
     settings::{OpenSettings, SetAppearance, SetPlanet, SetSide},
 };
 
@@ -149,18 +151,64 @@ fn open_window(
         }
         Err(error) => Some(io::Error::from(error).to_string()),
     };
-    let settings = OpenSettings::start(files.clone(), settings, cx);
     let tokens = default_tokens();
+    let (display_id, bounds) = place_to_open(settings.settings.window.as_ref(), &tokens, cx);
+    let settings = OpenSettings::start(files.clone(), settings, cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, tokens.window_size, cx)),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(tokens.smallest_window),
-        ..window_options()
+        display_id,
+        titlebar: Some(TitlebarOptions {
+            title: Some("Pliny".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(tokens.system_buttons),
+        }),
+        app_owns_titlebar_drag: true,
+        ..WindowOptions::default()
     };
     let opening = cx.open_window(options, move |window, cx| {
         cx.new(|cx| DraftWindow::new(files, documents, found, problem, settings, window, cx))
     });
     cx.foreground_executor()
         .spawn(async move { opening.await.map(|_| ()) })
+}
+
+/// Where the window was, on the main display if its own is gone. Without a last place, that's the
+/// middle of the main display.
+fn place_to_open(
+    place: Option<&WindowPlace>,
+    tokens: &WindowTokens,
+    cx: &App,
+) -> (Option<DisplayId>, Bounds<Pixels>) {
+    let Some(place) = place else {
+        return (None, Bounds::centered(None, tokens.window_size, cx));
+    };
+    let name = Some(&place.display).filter(|name| !name.is_empty());
+    let mut displays = cx.displays().into_iter();
+    let display = displays
+        .find(|display| name.is_some() && display_name(&**display).as_ref() == name)
+        .or_else(|| cx.primary_display());
+    let Some(display) = display else {
+        return (None, Bounds::centered(None, tokens.window_size, cx));
+    };
+    let bounds = fit(place, tokens.smallest_window, display.visible_bounds());
+    (Some(display.id()), bounds)
+}
+
+/// Moves and shrinks a place as much as it takes to be all on screen.
+pub(crate) fn fit(
+    place: &WindowPlace,
+    smallest: Size<Pixels>,
+    screen: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    let last = size(px(place.width as f32), px(place.height as f32));
+    let size = last.max(&smallest).min(&screen.size);
+    let origin = point(px(place.left as f32), px(place.top as f32));
+    let furthest = screen.bottom_right() - point(size.width, size.height);
+    Bounds {
+        origin: origin.min(&furthest).max(&screen.origin),
+        size,
+    }
 }
 
 /// For what's needed before there's a window to say how it looks.

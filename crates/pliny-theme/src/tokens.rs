@@ -237,7 +237,10 @@ pub mod editor {
     };
 
     pub const COLUMN_WIDTH: f32 = 620.;
-    pub const PAGE_MARGIN: f32 = 40.;
+    /// The least space beside the text.
+    pub const SIDE_MARGIN: f32 = 52.;
+    /// The space above and below the text.
+    pub const PAGE_MARGIN: f32 = 44.;
     pub const INDENT: f32 = 28.;
     pub const MARKER_GAP: f32 = 8.;
     pub const CELL_PADDING: f32 = 10.;
@@ -253,11 +256,22 @@ pub mod editor {
 /// What's around the draft.
 pub mod window {
     pub const TEXT_SIZE: f32 = 13.;
+    pub const SMALL_TEXT_SIZE: f32 = 12.;
+    pub const TITLE_WEIGHT: f32 = 500.;
     /// Width and height.
-    pub const SIZE: (f32, f32) = (820., 900.);
-    pub const SMALLEST_SIZE: (f32, f32) = (420., 320.);
+    pub const SIZE: (f32, f32) = (1080., 820.);
+    pub const SMALLEST_SIZE: (f32, f32) = (480., 360.);
+    pub const TOP_ROW_HEIGHT: f32 = 48.;
+    pub const BOTTOM_ROW_HEIGHT: f32 = 34.;
+    /// From the left and top of the window to the close button.
+    pub const SYSTEM_BUTTONS: (f32, f32) = (18., 17.);
+    /// How much of the top row the system's window buttons take, from the left of the window.
+    pub const SYSTEM_BUTTONS_WIDTH: f32 = 86.;
+    pub const TITLE_PADDING: f32 = 12.;
+    /// A problem gets lines of its own in windows that are less wide than this.
+    pub const PROBLEM_BESIDE_WIDTH: f32 = 760.;
     pub const BAR_PADDING: f32 = 6.;
-    pub const SIDE_PADDING: f32 = 14.;
+    pub const SIDE_PADDING: f32 = 12.;
     pub const GAP: f32 = 8.;
     pub const BUTTON_HEIGHT: f32 = 26.;
     pub const BUTTON_PADDING: f32 = 12.;

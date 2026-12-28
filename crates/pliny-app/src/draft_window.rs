@@ -9,19 +9,20 @@ use std::{
 use futures_util::{FutureExt as _, future::Shared};
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, PromptButton, PromptLevel, Render, SharedString,
-    Styled as _, Subscription, Task, TaskExt as _, Window, WindowAppearance, div,
+    ParentElement as _, PathPromptOptions, Pixels, PlatformDisplay, PromptButton, PromptLevel,
+    Render, SharedString, Styled as _, Subscription, Task, TaskExt as _, Window, WindowAppearance,
+    div,
 };
 use pliny_core::{
     Asked, Draft, Event, FileAccess, FileError, FileSince, Finished, Opened, Problem, Recoverable,
-    Recovered, SAVE_PAUSE,
+    Recovered, SAVE_PAUSE, WindowPlace,
 };
-use pliny_doc::{Document, ViewMode};
+use pliny_doc::{Document, ViewMode, Words};
 use pliny_editor::{Editor, EditorEvent, Tokens};
 use pliny_theme::{Colors, Shade};
 
 use crate::{
-    bars::{self, ConflictButtons, WindowTokens},
+    bars::{self, ConflictButtons, WindowTokens, WordCount},
     mac_files::real_path,
     settings::OpenSettings,
 };
@@ -48,8 +49,15 @@ pub(crate) struct DraftWindow {
     pub draft: Draft,
     pub editor: Entity<Editor>,
     editor_events: [Subscription; 2],
-    _window_events: [Subscription; 4],
+    _window_events: [Subscription; 5],
     conflict_buttons: ConflictButtons,
+
+    /// Where the draft's words are, unless that isn't known yet for the text as it is now.
+    words: Option<Words>,
+    /// Finds the words. The next change to the text cancels it.
+    counting: Option<Task<()>>,
+    /// What the bottom row shows, which can be from right before the last change.
+    pub word_count: Option<WordCount>,
 
     working: Option<Working>,
     /// Calls `go_on` when something is due.
@@ -149,6 +157,7 @@ impl DraftWindow {
                 this.appearance_changed(window.appearance(), cx);
             }),
             cx.observe(&settings, |this, _, cx| this.show_theme(cx)),
+            cx.observe_window_bounds(window, |this, window, cx| this.remember_place(window, cx)),
         ];
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -173,6 +182,9 @@ impl DraftWindow {
             editor_events,
             _window_events: window_events,
             conflict_buttons: ConflictButtons::new(cx),
+            words: None,
+            counting: None,
+            word_count: None,
             working: None,
             next_due: None,
             pause: None,
@@ -187,6 +199,7 @@ impl DraftWindow {
             launch_problem: folder_problem.or(found_problem),
             shown_title: None,
         };
+        this.count_words(cx);
         this.show_state(window, cx);
         this.offer_next(window, cx);
         this
@@ -208,6 +221,51 @@ impl DraftWindow {
         self.editor
             .update(cx, |editor, cx| editor.set_tokens(tokens, cx));
         cx.notify();
+    }
+
+    fn remember_place(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let place = place_of(window, cx);
+        self.settings
+            .update(cx, |settings, cx| settings.window_moved(place, cx));
+    }
+
+    /// Counts the words again, away from the thread that draws the window. This has to follow
+    /// every change to the text.
+    fn count_words(&mut self, cx: &mut Context<Self>) {
+        self.words = None;
+        let document = self.editor.read(cx).document();
+        let sections = 0..document.section_count();
+        let texts: Vec<String> = sections
+            .filter_map(|section| document.section_text(section))
+            .collect();
+        let counting = cx.background_spawn(async move { Words::of_sections(texts) });
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let words = counting.await;
+            log(this.update(cx, |this, cx| {
+                this.words = Some(words);
+                this.show_word_count(cx);
+            }));
+        }));
+        self.show_word_count(cx);
+    }
+
+    fn show_word_count(&mut self, cx: &mut Context<Self>) {
+        let selection = self.editor.read(cx).viewpoint().selection();
+        let word_count = match &self.words {
+            Some(words) => Some(WordCount {
+                all: words.count(),
+                selected: (!selection.is_cursor())
+                    .then(|| words.count_between(selection.start(), selection.end())),
+            }),
+            None => self.word_count.map(|count| WordCount {
+                selected: count.selected.filter(|_| !selection.is_cursor()),
+                ..count
+            }),
+        };
+        if self.word_count != word_count {
+            self.word_count = word_count;
+            cx.notify();
+        }
     }
 
     /// Lets the draft do what's due. This has to follow every call to the draft.
@@ -255,6 +313,7 @@ impl DraftWindow {
                 if let Err(error) = reloaded {
                     self.passing_problem = Some(format!("Nothing changed: {error}").into());
                 }
+                self.count_words(cx);
             }
             Some(Event::SavedAs) => {
                 if let Some(Pending::SaveAs(path)) = self.pending.take() {
@@ -358,7 +417,11 @@ impl DraftWindow {
         if self.passing_problem.take().is_some() {
             cx.notify();
         }
+        if *event == EditorEvent::CursorMoved {
+            self.show_word_count(cx);
+        }
         if *event == EditorEvent::TextChanged {
+            self.count_words(cx);
             self.draft.changed(cx.background_executor().now());
             self.pause = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SAVE_PAUSE).await;
@@ -499,6 +562,8 @@ impl DraftWindow {
         self.draft.check_file();
         self.pause = None;
         self.passing_problem = None;
+        self.word_count = None;
+        self.count_words(cx);
     }
 
     fn next_id(&mut self) -> u64 {
@@ -955,6 +1020,27 @@ fn shade_of(appearance: WindowAppearance) -> Shade {
     }
 }
 
+/// Stays the same when the display is connected again.
+pub(crate) fn display_name(display: &dyn PlatformDisplay) -> Option<String> {
+    display.uuid().ok().map(|id| id.to_string())
+}
+
+/// In full screen, the place to go back to.
+fn place_of(window: &Window, cx: &App) -> WindowPlace {
+    let display = window
+        .display(cx)
+        .and_then(|display| display_name(&*display));
+    let bounds = window.window_bounds().get_bounds();
+    let whole = |pixels: Pixels| pixels.as_f32().round();
+    WindowPlace {
+        left: whole(bounds.origin.x) as i32,
+        top: whole(bounds.origin.y) as i32,
+        width: whole(bounds.size.width) as u32,
+        height: whole(bounds.size.height) as u32,
+        display: display.unwrap_or_default(),
+    }
+}
+
 fn new_editor(
     text: &str,
     mode: ViewMode,
@@ -1089,7 +1175,7 @@ fn beginning(text: &str) -> String {
 }
 
 impl Render for DraftWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let conflict_bar = self.draft.conflict().map(|theirs| {
             bars::conflict_bar(theirs, &self.conflict_buttons, &self.tokens, cx).into_any_element()
         });
@@ -1098,11 +1184,18 @@ impl Render for DraftWindow {
             .size_full()
             .flex()
             .flex_col()
+            .child(bars::top_row(
+                self.name().into(),
+                window.is_fullscreen(),
+                &self.tokens,
+            ))
             .children(conflict_bar)
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
-            .child(bars::status_line(
-                self.saved_state(),
+            .child(bars::bottom_row(
+                self.word_count,
                 self.problem(cx),
+                self.saved_state(),
+                window.viewport_size().width,
                 &self.tokens,
             ))
     }

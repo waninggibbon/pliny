@@ -206,7 +206,7 @@ impl Editor {
         let tokens = &self.tokens;
         let column = tokens
             .column_width
-            .min(bounds.size.width - tokens.page_margin * 2.);
+            .min(bounds.size.width - tokens.side_margin * 2.);
         let left = bounds.left() + (bounds.size.width - column) / 2.;
         let indent = tokens.indent * surroundings.levels as f32;
         let width = (column - indent).max(tokens.indent);

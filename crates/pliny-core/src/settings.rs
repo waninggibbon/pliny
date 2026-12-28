@@ -12,24 +12,65 @@ const EXTENSION: &str = ".settings";
 const FIRST_WORDS: &str = "pliny settings ";
 const VERSION: &str = "1";
 
-/// What the writer chose for all of Pliny.
+/// What Pliny remembers for all drafts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub theme: Theme,
+    pub window: Option<WindowPlace>,
+}
+
+/// Where the window was. All numbers are in pixels that don't depend on the screen's scale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowPlace {
+    /// From the left edge of the display.
+    pub left: i32,
+    /// From the top edge of the display.
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    /// The system's id for the display, or nothing if it has none.
+    pub display: String,
+}
+
+impl WindowPlace {
+    fn read(text: &str) -> Option<Self> {
+        let mut parts = text.splitn(5, ' ');
+        Some(Self {
+            left: parts.next()?.parse().ok()?,
+            top: parts.next()?.parse().ok()?,
+            width: parts.next()?.parse().ok()?,
+            height: parts.next()?.parse().ok()?,
+            display: parts.next()?.into(),
+        })
+    }
+}
+
+impl fmt::Display for WindowPlace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            left,
+            top,
+            width,
+            height,
+            display,
+        } = self;
+        write!(formatter, "{left} {top} {width} {height} {display}")
+    }
 }
 
 /// How one setting is written. One that isn't in the file keeps its default.
 struct Setting {
     name: &'static str,
-    write: fn(&Settings) -> String,
+    /// Returns nothing if there's nothing to remember.
+    write: fn(&Settings) -> Option<String>,
     /// Returns nothing if the value isn't one that this Pliny knows.
     read: fn(&mut Settings, &str) -> Option<()>,
 }
 
-const SETTINGS: [Setting; 3] = [
+const SETTINGS: [Setting; 4] = [
     Setting {
         name: "appearance",
-        write: |settings| settings.theme.appearance.name().into(),
+        write: |settings| Some(settings.theme.appearance.name().into()),
         read: |settings, value| {
             settings.theme.appearance = named(Appearance::ALL, Appearance::name, value)?;
             Some(())
@@ -37,7 +78,7 @@ const SETTINGS: [Setting; 3] = [
     },
     Setting {
         name: "planet",
-        write: |settings| settings.theme.planet.name().into(),
+        write: |settings| Some(settings.theme.planet.name().into()),
         read: |settings, value| {
             settings.theme.planet = named(Planet::ALL, Planet::name, value)?;
             Some(())
@@ -45,9 +86,17 @@ const SETTINGS: [Setting; 3] = [
     },
     Setting {
         name: "side of Terra",
-        write: |settings| settings.theme.side.name().into(),
+        write: |settings| Some(settings.theme.side.name().into()),
         read: |settings, value| {
             settings.theme.side = named(Side::ALL, Side::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "window",
+        write: |settings| settings.window.as_ref().map(WindowPlace::to_string),
+        read: |settings, value| {
+            settings.window = Some(WindowPlace::read(value)?);
             Some(())
         },
     },
@@ -124,7 +173,7 @@ impl Settings {
     /// The first line, a fingerprint of all that follows, and a line for each setting.
     fn encode(&self) -> Vec<u8> {
         let lines = SETTINGS.iter();
-        let lines = lines.map(|it| format!("{}: {}\n", it.name, (it.write)(self)));
+        let lines = lines.filter_map(|it| Some(format!("{}: {}\n", it.name, (it.write)(self)?)));
         let lines: String = lines.collect();
         let checksum = fingerprint(lines.as_bytes());
         format!("{FIRST_WORDS}{VERSION}\n{checksum:016x}\n{lines}").into_bytes()
@@ -194,6 +243,7 @@ mod tests {
                         planet,
                         side,
                     },
+                    window: None,
                 })
             })
         })
@@ -206,6 +256,20 @@ mod tests {
                 planet: Planet::Mars,
                 side: Side::Land,
             },
+            window: None,
+        }
+    }
+
+    fn with_window() -> Settings {
+        Settings {
+            window: Some(WindowPlace {
+                left: -40,
+                top: 25,
+                width: 1080,
+                height: 820,
+                display: "37D8832A-2D66-02CA-B9F7-8F30A301B230".into(),
+            }),
+            ..dark_mars()
         }
     }
 
@@ -217,7 +281,11 @@ mod tests {
     fn settings_come_back_as_they_were() {
         let files = Files::default();
         assert_eq!(find_settings(&files), FoundSettings::default());
-        for settings in every_theme() {
+        let mut without_display = with_window();
+        if let Some(window) = &mut without_display.window {
+            window.display.clear();
+        }
+        for settings in every_theme().chain([with_window(), without_display]) {
             settings.save(&files).unwrap();
             assert_eq!(find_settings(&files), found(settings, None));
             assert_eq!(files.disk().app.len(), 1, "older ones go");
@@ -237,6 +305,9 @@ mod tests {
             "pliny settings 1\n84d0ee530e0b6072\nappearance: Match System\nplanet: Terra\n\
              side of Terra: Sea\n"
         );
+        let with_window = words(with_window());
+        let window = "\nwindow: -40 25 1080 820 37D8832A-2D66-02CA-B9F7-8F30A301B230\n";
+        assert!(with_window.ends_with(window), "{with_window}");
     }
 
     #[test]
@@ -260,7 +331,8 @@ mod tests {
         }
         let unknown = "planet: Vulcan\n";
         let unknown_name = "moon: Titan\n";
-        for lines in [unknown, unknown_name] {
+        let unknown_window = "window: 40 25 wide 820 \n";
+        for lines in [unknown, unknown_name, unknown_window] {
             let checksum = fingerprint(lines.as_bytes());
             let text = format!("pliny settings 1\n{checksum:016x}\n{lines}");
             cases.push((text.into(), SettingsProblem::Newer));

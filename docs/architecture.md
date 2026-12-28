@@ -332,11 +332,11 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   copies/<folder>, <draft> <hash of its path>/
     <draft> <number> (<why>).md    such as "post 3 (when opened).md"
   settings/<number>.settings       the highest number is the newest
-  index.sqlite                     search and window state, safe to delete
+  index.sqlite                     search and the rest of the window's state, safe to delete
 ```
 
 - **Only one Pliny can be open.** A second one would take the first one's recovery copies for text from a crash, so it says that Pliny is open and quits. The system ends the lock when Pliny quits or is killed.
-- **Settings are written as a new file each time,** with a checksum, and older ones go after that. If the newest is damaged or from a newer Pliny, the last good one counts, or else the defaults. Pliny says so and keeps the file it couldn't read.
+- **Settings are written as a new file each time,** with a checksum, and older ones go after that. If the newest is damaged or from a newer Pliny, the last good one counts, or else the defaults. Pliny says so and keeps the file it couldn't read. The window's size and position are saved with them, half a second after it stops moving.
 - **Only your own account can read what's in the app folder.** A new draft's copies are in `copies/Untitled <hash of its id>/`.
 - **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
 - **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until blog publishing adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.

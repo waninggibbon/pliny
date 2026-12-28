@@ -1,14 +1,17 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use futures_util::{FutureExt as _, future::Shared};
 use gpui::{
     Action, App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task,
     TaskExt as _, WindowAppearance,
 };
-use pliny_core::{FileAccess, FileError, FoundSettings, Settings};
+use pliny_core::{FileAccess, FileError, FoundSettings, Settings, WindowPlace};
 use pliny_theme::{Appearance, Planet, Shade, Side};
 
 use crate::launch::menus;
+
+/// How long the window has to stay where it is before its place is saved.
+const SETTLE_TIME: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = pliny, no_json)]
@@ -30,6 +33,11 @@ pub(crate) struct OpenSettings {
     settings: Settings,
     saved: Settings,
     saving: Option<Saving>,
+    /// Saves the window's place once it stops moving.
+    settling: Option<Task<()>>,
+    /// Whether there are settings that can't be read and the writer hasn't chosen any since. A save
+    /// would go before those, so the window's place alone isn't worth one.
+    is_unreadable: bool,
     problem: Option<SharedString>,
     _quitting: Subscription,
 }
@@ -46,12 +54,15 @@ impl OpenSettings {
     pub fn start(files: Arc<dyn FileAccess>, found: FoundSettings, cx: &mut App) -> Entity<Self> {
         let problem = found
             .problem
+            .as_ref()
             .map(|problem| format!("Your last settings can't be used: {problem}").into());
         let settings = cx.new(|cx| Self {
             files,
             saved: found.settings.clone(),
             settings: found.settings,
             saving: None,
+            settling: None,
+            is_unreadable: found.problem.is_some(),
             problem,
             _quitting: cx.on_app_quit(Self::finish_saving),
         });
@@ -86,9 +97,30 @@ impl OpenSettings {
         if self.settings == before && self.saved == before {
             return;
         }
+        self.is_unreadable = false;
         self.show_outside_window(cx);
         self.save(cx);
         cx.notify();
+    }
+
+    pub fn window_moved(&mut self, place: WindowPlace, cx: &mut Context<Self>) {
+        if self.settings.window.as_ref() == Some(&place) {
+            return;
+        }
+        self.settings.window = Some(place);
+        if self.is_unreadable {
+            return;
+        }
+        self.settling = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE_TIME).await;
+            let saving = this.update(cx, |this, cx| {
+                this.settling = None;
+                this.save(cx);
+            });
+            if let Err(error) = saving {
+                eprintln!("Pliny's settings are gone: {error:#}");
+            }
+        }));
     }
 
     /// The menus, the title bar and the system's own panels.
@@ -125,7 +157,7 @@ impl OpenSettings {
 
     fn saved(&mut self, settings: Settings, result: Result<(), FileError>, cx: &mut Context<Self>) {
         self.saving = None;
-        let has_changed = settings != self.settings;
+        let has_changed = settings != self.settings && self.settling.is_none();
         self.problem = match result {
             Ok(()) => {
                 self.saved = settings;
@@ -140,6 +172,9 @@ impl OpenSettings {
     }
 
     fn finish_saving(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        if self.is_unreadable {
+            return Task::ready(());
+        }
         let saving = self.saving.take();
         let files = self.files.clone();
         let settings = self.settings.clone();

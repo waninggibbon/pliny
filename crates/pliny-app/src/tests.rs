@@ -13,11 +13,11 @@ use std::{
 };
 
 use gpui::{
-    ClipboardItem, Context, EntityInputHandler as _, HeadlessAppContext, KeyUpEvent, Keystroke,
-    OperatingSystem, OwnedMenuItem, TestAppContext, TestDispatcher, VisualTestContext, Window,
-    WindowAppearance, WindowHandle,
+    Bounds, ClipboardItem, Context, EntityInputHandler as _, HeadlessAppContext, KeyUpEvent,
+    Keystroke, OperatingSystem, OwnedMenuItem, Pixels, Point, TestAppContext, TestDispatcher,
+    VisualTestContext, Window, WindowAppearance, WindowHandle, point, px, size,
 };
-use pliny_core::{FileAccess, FileError};
+use pliny_core::{FileAccess, FileError, Settings, WindowPlace};
 use pliny_doc::{Command, Position, Selection, ViewMode};
 use pliny_editor::Tokens;
 use pliny_theme::{Appearance, Colors, Planet, Shade, Side, Theme};
@@ -25,9 +25,9 @@ use tempfile::TempDir;
 
 use crate::{
     Folders, MacFiles,
-    bars::WindowTokens,
+    bars::{WindowTokens, WordCount},
     draft_window::DraftWindow,
-    launch::{Lock, launch_with, lock_folder},
+    launch::{Lock, fit, launch_with, lock_folder},
     settings::{SetAppearance, SetPlanet, SetSide},
 };
 
@@ -190,6 +190,15 @@ impl Mac {
         assert_eq!(self.window_context().window_title().unwrap(), title);
         let dot = if has_dot { "• " } else { "" };
         format!("{dot}{title}")
+    }
+
+    fn word_count(&self) -> String {
+        self.app().run_until_parked();
+        self.read(|window, _| window.word_count.unwrap().to_string())
+    }
+
+    fn window_bounds(&self) -> Bounds<Pixels> {
+        self.window_context().update(|window, _| window.bounds())
     }
 
     fn has_conflict(&self) -> bool {
@@ -1833,12 +1842,258 @@ fn screen_readers_find_the_question_and_the_state() {
         "Save mine as another file",
         "Not saved",
         "Draft",
+        "post.md",
+        "10 words",
     ] {
         assert!(
             tree.contains(&format!("{label:?}")),
             "{label} isn't in {tree}"
         );
     }
+}
+
+#[test]
+fn the_word_count_follows_the_text_and_the_selection() {
+    let mac = Mac::with_new_draft();
+    assert_eq!(mac.word_count(), "0 words");
+    mac.type_text("Rye");
+    assert_eq!(mac.word_count(), "1 word");
+    mac.type_text(" bread");
+    assert_eq!(mac.word_count(), "2 words");
+
+    mac.write("post.md", POST);
+    mac.press("cmd-s");
+    mac.choose("mine.md");
+    mac.open("post.md");
+    assert_eq!(mac.word_count(), "8 words");
+    mac.press("shift-alt-right shift-alt-right");
+    assert_eq!(mac.word_count(), "2 of 8 words");
+    mac.press("cmd-b");
+    assert_eq!(mac.word_count(), "2 of 8 words");
+    mac.press("cmd-/");
+    assert_eq!(mac.word_count(), "2 of 8 words");
+    mac.press("backspace");
+    assert_eq!(mac.word_count(), "6 words");
+    mac.press("cmd-z");
+    assert_eq!(mac.word_count(), "2 of 8 words");
+    mac.press("right");
+    assert_eq!(mac.word_count(), "8 words");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), POST);
+
+    mac.press("right");
+    mac.write("post.md", THEIRS);
+    mac.become_active();
+    assert_eq!(mac.text(), THEIRS);
+    assert_eq!(mac.word_count(), "10 words");
+}
+
+#[test]
+fn typing_does_not_wait_for_the_word_count() {
+    let mac = Mac::with_post();
+    let window = mac.window();
+    let count = || mac.read(|window, _| window.word_count);
+    mac.type_during("One two ", |_, _, _| {});
+    assert_eq!(count(), Some(all(8)), "the last count stays until then");
+    mac.app().update(|cx| {
+        let editor = window.read(cx).unwrap().editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.run(&Command::Type("three ".into()), cx);
+        });
+    });
+    mac.app().run_until_parked();
+    assert_eq!(count(), Some(all(11)));
+}
+
+fn all(all: usize) -> WordCount {
+    WordCount {
+        all,
+        selected: None,
+    }
+}
+
+#[test]
+fn long_word_counts_have_separators() {
+    for (count, expected) in [
+        (0, "0 words"),
+        (1, "1 word"),
+        (999, "999 words"),
+        (1000, "1,000 words"),
+        (12_345, "12,345 words"),
+        (1_234_567, "1,234,567 words"),
+    ] {
+        assert_eq!(all(count).to_string(), expected);
+    }
+    let count = WordCount {
+        all: 12_000,
+        selected: Some(1200),
+    };
+    assert_eq!(count.to_string(), "1,200 of 12,000 words");
+}
+
+#[test]
+fn a_long_problem_leaves_room_for_the_rest_of_the_row() {
+    let mac = Mac::with_new_draft();
+    let words = ClipboardItem::new_string("word ".repeat(1200));
+    mac.app().write_to_clipboard(words);
+    mac.press("cmd-v cmd-a");
+    assert_eq!(mac.word_count(), "1,200 of 1,200 words");
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let beside = size(tokens.problem_beside_width, tokens.smallest_window.height);
+    let names = [
+        "a.md".to_owned(),
+        "notes on rye bread and salt ".repeat(8),
+        "b".repeat(230),
+    ];
+    for window_size in [tokens.smallest_window, beside, tokens.window_size] {
+        let mut window = mac.window_context();
+        window.simulate_resize(window_size);
+        for name in &names {
+            mac.open(name);
+            let expected = format!("“{name}” can't be opened: the file or its folder is gone");
+            assert_eq!(mac.problem(), expected);
+            let mut bounds = |name| window.debug_bounds(name).unwrap();
+            let (count, state) = (bounds("word count"), bounds("saved state"));
+            let problem = bounds("problem");
+
+            let inside = Bounds::new(Point::default(), window_size);
+            for part in [count, state, problem] {
+                assert_eq!(part.intersect(&inside), part, "{window_size:?}");
+            }
+            for (part, other) in [(count, state), (count, problem), (state, problem)] {
+                assert!(!part.intersects(&other), "{part:?} {other:?}");
+            }
+            let row = tokens.small_text_size * 2.;
+            assert!(count.size.height < row && state.size.height < row);
+            let letters = expected.chars().count() as f32;
+            let room = problem.size.width * (problem.size.height / row * 2.);
+            assert!(room > tokens.small_text_size * 0.4 * letters, "{problem:?}");
+        }
+    }
+}
+
+const OTHER_DISPLAY: &str = "37D8832A-2D66-02CA-B9F7-8F30A301B230";
+
+fn place(left: i32, top: i32, width: u32, height: u32) -> WindowPlace {
+    WindowPlace {
+        left,
+        top,
+        width,
+        height,
+        display: OTHER_DISPLAY.into(),
+    }
+}
+
+#[test]
+fn a_place_is_moved_only_as_far_as_the_screen_needs() {
+    let area = |left, top, width, height| {
+        Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+    };
+    let smallest = size(px(480.), px(360.));
+    let screen = area(0., 25., 1440., 800.);
+    for (place, expected) in [
+        (place(100, 40, 900, 700), area(100., 40., 900., 700.)),
+        (place(540, 125, 900, 700), area(540., 125., 900., 700.)),
+        (place(2000, 1500, 900, 700), area(540., 125., 900., 700.)),
+        (place(-300, -20, 900, 700), area(0., 25., 900., 700.)),
+        (place(100, 40, 3000, 2000), screen),
+        (place(100, 40, 0, 0), area(100., 40., 480., 360.)),
+        (
+            place(i32::MIN, i32::MAX, u32::MAX, u32::MAX),
+            area(0., 25., 1440., 800.),
+        ),
+    ] {
+        assert_eq!(fit(&place, smallest, screen), expected, "{place:?}");
+    }
+    let tiny = area(0., 0., 300., 200.);
+    assert_eq!(fit(&place(5, 5, 900, 700), smallest, tiny), tiny);
+}
+
+#[test]
+fn the_window_comes_back_where_it_was() {
+    let mut mac = Mac::with_new_draft();
+    let size_of = |mac: &Mac| mac.window_bounds().size;
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    assert_eq!(size_of(&mac), tokens.window_size);
+    mac.run(SetPlanet(Planet::Mars));
+
+    let last = size(px(900.), px(700.));
+    for width in [1000., 950., 900.] {
+        mac.window_context()
+            .simulate_resize(size(px(width), px(700.)));
+        mac.wait(Duration::from_millis(300));
+        assert!(!mac.app_files("settings")[0].contains("window: "));
+    }
+    mac.wait(Duration::from_millis(300));
+    assert!(mac.app_files("settings")[0].contains(" 900 700 "));
+    mac.crash();
+    mac.launch();
+    assert_eq!(size_of(&mac), last);
+    assert_eq!(mac.checked(), ["Match System", "Mars"]);
+
+    let last = size(px(800.), px(600.));
+    mac.window_context().simulate_resize(last);
+    mac.press("cmd-w");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(size_of(&mac), last, "it was closed right after a change");
+}
+
+#[test]
+fn a_window_from_a_display_that_is_gone_opens_on_this_one() {
+    let mut mac = Mac::new();
+    let settings = Settings {
+        window: Some(place(2500, 900, 1000, 700)),
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    mac.launch();
+    let expected = Bounds::new(point(px(920.), px(380.)), size(px(1000.), px(700.)));
+    assert_eq!(mac.window_bounds(), expected);
+}
+
+#[test]
+fn moving_the_window_does_not_hide_settings_that_cannot_be_read() {
+    let mut mac = Mac::new();
+    let folder = mac.folder.path().join("app/settings");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("4.settings"), "pliny settings 2\n").unwrap();
+    mac.launch();
+    mac.window_context()
+        .simulate_resize(size(px(900.), px(700.)));
+    mac.wait(LONG_ENOUGH);
+    assert!(mac.problem().contains("newer Pliny"), "{}", mac.problem());
+    mac.press("cmd-w");
+    mac.check_is_closed();
+    assert_eq!(mac.app_files("settings"), ["pliny settings 2\n"]);
+
+    mac.launch();
+    mac.window_context()
+        .simulate_resize(size(px(800.), px(600.)));
+    mac.run(SetPlanet(Planet::Mars));
+    mac.press("cmd-w");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.window_bounds().size, size(px(800.), px(600.)));
+}
+
+#[test]
+fn the_title_moves_over_in_full_screen() {
+    let mac = Mac::with_post();
+    let mut window = mac.window_context();
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let mut title = || window.debug_bounds("title").unwrap();
+    let before = title();
+    assert_eq!(before.left(), tokens.system_buttons_width);
+    let toggle = || {
+        mac.window_context()
+            .update(|window, _| window.toggle_fullscreen());
+        mac.app().run_until_parked();
+    };
+    toggle();
+    assert_eq!(title().left(), tokens.side_padding);
+    toggle();
+    assert_eq!(title(), before);
 }
 
 #[test]
@@ -1917,16 +2172,26 @@ const COLOR_TOLERANCE: u8 = 24;
 /// letters differently.
 const PIXEL_TOLERANCE: usize = 100;
 
-/// The page in hidden mode, in faded mode with a conflict and a problem, and the same in dark.
+/// The page in hidden mode, in faded mode with a conflict and a problem, the same in dark, and the
+/// smallest window with all of that.
 #[test]
 fn looks_the_same_as_its_screenshots() {
-    for (name, mode, appearance) in [
-        ("Hidden", ViewMode::Hidden, Appearance::Light),
-        ("Faded", ViewMode::Faded, Appearance::Light),
-        ("Dark", ViewMode::Hidden, Appearance::Dark),
-        ("DarkFaded", ViewMode::Faded, Appearance::Dark),
+    let tokens = WindowTokens::new(Theme::default().colors(Shade::Light));
+    let (usual, smallest) = (tokens.window_size, tokens.smallest_window);
+    for (name, mode, appearance, window_size) in [
+        ("Hidden", ViewMode::Hidden, Appearance::Light, usual),
+        ("Faded", ViewMode::Faded, Appearance::Light, usual),
+        ("Dark", ViewMode::Hidden, Appearance::Dark, usual),
+        ("DarkFaded", ViewMode::Faded, Appearance::Dark, usual),
+        ("Small", ViewMode::Faded, Appearance::Light, smallest),
     ] {
         let mac = Mac::new();
+        let (width, height) = (window_size.width.as_f32(), window_size.height.as_f32());
+        let settings = Settings {
+            window: Some(place(0, 0, width as u32, height as u32)),
+            ..Settings::default()
+        };
+        settings.save(&*mac.files).unwrap();
         mac.write("rye.md", DRAFT);
         let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
         let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {

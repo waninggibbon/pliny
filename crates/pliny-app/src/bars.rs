@@ -1,7 +1,9 @@
+use std::fmt;
+
 use gpui::{
-    App, ClickEvent, Context, FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Pixels, Role, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, Window, actions, div, px, rgb, size,
+    App, ClickEvent, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString, Size,
+    StatefulInteractiveElement as _, Styled, Window, actions, div, point, px, rgb, size,
 };
 use pliny_core::Theirs;
 use pliny_theme::{
@@ -18,19 +20,32 @@ actions!(conflict_bar, [NextButton, PreviousButton, LeaveBar]);
 /// Every color, font and size around the page.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WindowTokens {
+    pub page: Hsla,
     pub surface: Hsla,
     pub control: Hsla,
     pub text: Hsla,
     pub quiet_text: Hsla,
+    pub quietest_text: Hsla,
     pub line: Hsla,
     pub control_line: Hsla,
     pub focus_line: Hsla,
 
     pub font: SharedString,
     pub text_size: Pixels,
+    pub small_text_size: Pixels,
+    pub title_weight: FontWeight,
 
     pub window_size: Size<Pixels>,
     pub smallest_window: Size<Pixels>,
+    pub top_row_height: Pixels,
+    pub bottom_row_height: Pixels,
+    /// From the corner of the window to the close button.
+    pub system_buttons: Point<Pixels>,
+    /// How much of the top row the system's window buttons take, from the left of the window.
+    pub system_buttons_width: Pixels,
+    pub title_padding: Pixels,
+    /// A problem gets lines of its own in windows that are less wide than this.
+    pub problem_beside_width: Pixels,
     pub bar_padding: Pixels,
     pub side_padding: Pixels,
     pub gap: Pixels,
@@ -44,19 +59,30 @@ impl WindowTokens {
     pub fn new(colors: Colors) -> Self {
         let Colors { greys, planet } = colors;
         let color = |Color(color)| rgb(color).into();
+        let (buttons_left, buttons_top) = window::SYSTEM_BUTTONS;
         let area = |(width, height)| size(px(width), px(height));
         Self {
+            page: color(greys.page),
             surface: color(greys.panel),
             control: color(greys.control),
             text: color(greys.text),
             quiet_text: color(greys.secondary_text),
+            quietest_text: color(greys.tertiary_text),
             line: color(greys.faint_line),
             control_line: color(greys.strong_line),
             focus_line: color(planet.text),
             font: fonts::INTERFACE.into(),
             text_size: px(window::TEXT_SIZE),
+            small_text_size: px(window::SMALL_TEXT_SIZE),
+            title_weight: FontWeight(window::TITLE_WEIGHT),
             window_size: area(window::SIZE),
             smallest_window: area(window::SMALLEST_SIZE),
+            top_row_height: px(window::TOP_ROW_HEIGHT),
+            bottom_row_height: px(window::BOTTOM_ROW_HEIGHT),
+            system_buttons: point(px(buttons_left), px(buttons_top)),
+            system_buttons_width: px(window::SYSTEM_BUTTONS_WIDTH),
+            title_padding: px(window::TITLE_PADDING),
+            problem_beside_width: px(window::PROBLEM_BESIDE_WIDTH),
             bar_padding: px(window::BAR_PADDING),
             side_padding: px(window::SIDE_PADDING),
             gap: px(window::GAP),
@@ -78,43 +104,136 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// The line at the bottom: whether the draft is saved, and the last problem.
-pub(crate) fn status_line(
-    state: &'static str,
-    problem: Option<SharedString>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WordCount {
+    pub all: usize,
+    /// Only with a selection.
+    pub selected: Option<usize>,
+}
+
+impl fmt::Display for WordCount {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(selected) = self.selected {
+            write!(formatter, "{} of ", with_separators(selected))?;
+        }
+        let unit = if self.all == 1 { "word" } else { "words" };
+        write!(formatter, "{} {unit}", with_separators(self.all))
+    }
+}
+
+fn with_separators(number: usize) -> String {
+    let digits = number.to_string();
+    let mut separated = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            separated.push(',');
+        }
+        separated.push(digit);
+    }
+    separated
+}
+
+/// The row at the top, which stands in for the system's title bar.
+pub(crate) fn top_row(
+    title: SharedString,
+    is_full_screen: bool,
     tokens: &WindowTokens,
 ) -> impl IntoElement {
-    let words = |id: &'static str, words: SharedString| {
-        div()
-            .id(id)
-            .role(Role::Status)
-            .aria_label(words.clone())
-            .child(words)
+    // The system hides its buttons in full screen.
+    let start = if is_full_screen {
+        tokens.side_padding
+    } else {
+        tokens.system_buttons_width
     };
-    let problem = problem.map(|problem| {
-        words("problem", problem)
-            .flex_1()
-            .min_w_0()
-            .text_right()
-            .text_color(tokens.text)
-    });
     div()
+        .id("top row")
+        .role(Role::TitleBar)
+        .on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+        })
         .flex()
         .flex_none()
-        .gap(tokens.gap)
-        .px(tokens.side_padding)
-        .py(tokens.bar_padding)
-        .bg(tokens.surface)
-        .border_t(tokens.line_width)
-        .border_color(tokens.line)
+        .items_center()
+        .h(tokens.top_row_height)
+        .pl(start)
+        .pr(tokens.side_padding)
+        .bg(tokens.page)
         .font_family(tokens.font.clone())
         .text_size(tokens.text_size)
         .child(
-            words("saved state", state.into())
-                .flex_none()
-                .text_color(tokens.quiet_text),
+            div()
+                .id("title")
+                .debug_selector(|| "title".into())
+                .role(Role::Label)
+                .aria_label(title.clone())
+                .min_w_0()
+                .px(tokens.title_padding)
+                .truncate()
+                .font_weight(tokens.title_weight)
+                .text_color(tokens.text)
+                .child(title),
         )
-        .children(problem)
+}
+
+pub(crate) fn bottom_row(
+    word_count: Option<WordCount>,
+    problem: Option<SharedString>,
+    state: &'static str,
+    window_width: Pixels,
+    tokens: &WindowTokens,
+) -> impl IntoElement {
+    let words = |id: &'static str, role: Role, words: SharedString| {
+        div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .role(role)
+            .aria_label(words.clone())
+            .child(words)
+    };
+    // A label, because screen readers can read out a status whenever it changes.
+    let word_count = word_count.map(|count| {
+        words("word count", Role::Label, count.to_string().into())
+            .flex_none()
+            .text_color(tokens.quiet_text)
+    });
+    let state = words("saved state", Role::Status, state.into())
+        .flex_none()
+        .ml_auto()
+        .text_color(tokens.quietest_text);
+    let problem = problem.map(|problem| {
+        words("problem", Role::Status, problem)
+            .min_w_0()
+            .text_color(tokens.text)
+    });
+    let (above, beside) = if window_width < tokens.problem_beside_width {
+        (problem, None)
+    } else {
+        (None, problem.map(Styled::flex_1))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .bg(tokens.page)
+        .font_family(tokens.font.clone())
+        .text_size(tokens.small_text_size)
+        .children(above.map(|problem| problem.px(tokens.side_padding).pt(tokens.bar_padding)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(tokens.side_padding)
+                .min_h(tokens.bottom_row_height)
+                .px(tokens.side_padding)
+                .py(tokens.bar_padding)
+                .children(word_count)
+                .children(beside)
+                .child(state),
+        )
 }
 
 type OnClick = fn(&mut DraftWindow, &mut Window, &mut Context<DraftWindow>);

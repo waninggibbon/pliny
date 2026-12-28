@@ -38,6 +38,9 @@ pub struct Tokens {
     pub blank_line_height: Pixels,
 
     pub column_width: Pixels,
+    /// The least space beside the text.
+    pub side_margin: Pixels,
+    /// The space above and below the text.
     pub page_margin: Pixels,
     pub indent: Pixels,
     pub marker_gap: Pixels,
@@ -79,6 +82,7 @@ impl Tokens {
             line_height: editor::LINE_HEIGHT,
             blank_line_height: px(editor::BLANK_LINE_HEIGHT),
             column_width: px(editor::COLUMN_WIDTH),
+            side_margin: px(editor::SIDE_MARGIN),
             page_margin: px(editor::PAGE_MARGIN),
             indent: px(editor::INDENT),
             marker_gap: px(editor::MARKER_GAP),
