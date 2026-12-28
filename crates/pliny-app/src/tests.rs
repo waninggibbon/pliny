@@ -19,7 +19,7 @@ use gpui::{
     HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, OperatingSystem, OwnedMenuItem, ParentElement as _, Pixels, Point, Render,
     ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TestDispatcher, VisualTestContext,
-    Window, WindowAppearance, WindowHandle, div, point, px, size,
+    Window, WindowAppearance, WindowHandle, div, font, point, px, size,
 };
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
@@ -5265,5 +5265,38 @@ fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
             let shown = screenshot.get_pixel(x, bottom - y).0;
             assert_eq!(shown[..3], [red, green, blue], "{x}, {y} at {scale}x");
         }
+    }
+}
+
+const PROSE: &str = "The kitchen is cold in the morning, so the first thing I do is put the jar on the \
+    shelf over the radiator. By nine there are bubbles at the edge, and by noon the whole thing has \
+    doubled. I used to weigh the flour to the gram and write the numbers in a notebook. Now I go by \
+    how it feels, which took about two years to learn and is hard to explain to anybody else. When \
+    my neighbor asked for the recipe, I gave them a list of times, and their loaf came out flat. We \
+    baked the next one together. It turned out that their oven runs hot, their water is softer than \
+    mine, and they had been too polite to say that the list made no sense.";
+
+#[test]
+fn the_columns_hold_as_many_characters_in_every_font() {
+    let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    let cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+    let text_system = cx.text_system();
+    for face in Face::ALL {
+        let font = text_system.resolve_font(&font(face.font().family));
+        let reading = Reading {
+            face,
+            ..Reading::default()
+        };
+        let size = px(f32::from(reading.size.get()));
+        let widths = PROSE.chars().map(|character| {
+            let advance = text_system.advance(font, size, character);
+            advance.unwrap().width.as_f32()
+        });
+        let average = widths.sum::<f32>() / PROSE.chars().count() as f32;
+        let columns = Column::ALL.map(|column| {
+            let reading = Reading { column, ..reading };
+            (reading.column_width() / average).round()
+        });
+        assert_eq!(columns, [55., 65., 75.], "{face:?}");
     }
 }

@@ -135,7 +135,7 @@ In dark mode the writing area is the darkest part of the window, and tools get l
 
 - **Interface:** Schibsted Grotesk
 - **Reading:** Literata by default, Atkinson Hyperlegible Next for clarity, or Courier Prime for a typewriter feel
-- **Draft text:** 19 px with a line height of 1.62, in a column of about 65 characters. Size, line spacing and column width are view settings. The size goes from 15 to 26 px, and headings, quotes and code grow with it. The other two have three steps each, and every font has its own column widths.
+- **Draft text:** 19 px with a line height of 1.62, in a column of about 65 characters. Size, line spacing and column width are view settings. The size goes from 15 to 26 px, and headings, quotes and code grow with it. The other two have three steps each. The columns hold about 55, 65 and 75 characters in every font, so each font has its own widths.
 
 All four are open fonts, which the app would include. Check each license before shipping. While their files aren't in the repo, Pliny offers Georgia, Verdana and Courier for reading, which come with macOS.
 

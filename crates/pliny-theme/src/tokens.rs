@@ -209,19 +209,19 @@ pub mod fonts {
         family: "Georgia",
         name: "Georgia",
         description: "A book face",
-        column_widths: [28., 32.63, 37.5],
+        column_widths: [23.65, 27.95, 32.25],
     };
     pub const CLEAR: ReadingFont = ReadingFont {
         family: "Verdana",
         name: "Verdana",
         description: "Clear and open",
-        column_widths: [32., 37., 42.5],
+        column_widths: [27.6, 32.6, 37.6],
     };
     pub const TYPEWRITER: ReadingFont = ReadingFont {
         family: "Courier",
         name: "Courier",
         description: "A typewriter",
-        column_widths: [34., 39., 44.],
+        column_widths: [33., 39., 45.],
     };
     pub const CODE: &str = "Menlo";
 }
@@ -354,7 +354,7 @@ pub mod window {
 
     pub const TOOLBAR_HEIGHT: f32 = 44.;
     /// The toolbar is as wide as the text, but not less than this if the window has the space.
-    pub const TOOLBAR_LEAST_WIDTH: f32 = 580.;
+    pub const TOOLBAR_LEAST_WIDTH: f32 = 520.;
     pub const TOOL_SIZE: f32 = 30.;
     pub const TOOL_GAP: f32 = 2.;
     pub const TOOL_CORNER: f32 = 7.;

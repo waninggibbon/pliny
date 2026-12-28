@@ -262,8 +262,8 @@ pub struct ReadingFont {
     /// What the writer sees.
     pub name: &'static str,
     pub description: &'static str,
-    /// The width of the narrow, medium and wide columns, as multiples of the text's size. Letters
-    /// aren't equally wide in every font.
+    /// The width of the narrow, medium and wide columns, as multiples of the text's size. They hold
+    /// about 55, 65 and 75 characters of English.
     pub(crate) column_widths: [f32; 3],
 }
 

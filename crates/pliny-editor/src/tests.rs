@@ -761,8 +761,7 @@ fn underlines_wrap_with_their_passage() {
         let color = tokens().passage_line;
         let underlines = page.cx.update(|window, _| window.painted_underlines());
         let mine = underlines.iter().filter(|line| line.color == color).count();
-        let is_hidden = page.update(|editor, _| editor.viewpoint().mode()) == ViewMode::Hidden;
-        assert_eq!(mine, if is_hidden { 2 } else { 1 });
+        assert_eq!(mine, 2);
     });
 }
 
