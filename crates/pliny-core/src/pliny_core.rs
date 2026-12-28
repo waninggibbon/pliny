@@ -10,6 +10,7 @@
 mod copies;
 mod draft;
 mod files;
+mod numbered;
 mod recovery;
 mod settings;
 #[cfg(test)]
@@ -19,5 +20,6 @@ pub use draft::{
     Asked, Draft, Event, Finished, Opened, Problem, RECOVERY_INTERVAL, SAVE_PAUSE, Theirs, Work,
 };
 pub use files::{FileAccess, FileError};
+pub use numbered::SavedFileProblem;
 pub use recovery::{FileSince, Recoverable, Recovered, find_recoverable};
-pub use settings::{FoundSettings, Settings, SettingsProblem, WindowPlace, find_settings};
+pub use settings::{FoundSettings, Settings, WindowPlace, find_settings};
