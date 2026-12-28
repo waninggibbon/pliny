@@ -10,8 +10,9 @@ use fastrand::Rng;
 use pliny_doc::{Change, Document, Edit, Origin, Position, Selection};
 
 use crate::{
-    Asked, Draft, Event, FileAccess, FileError, FileSince, Finished, Recovered, find_recoverable,
-    recovery::{Copy, parse_name},
+    Asked, Draft, EntryKind, Event, FileAccess, FileError, FileSince, FileVersion, Finished,
+    FolderEntry, Recovered, find_recoverable,
+    recovery::{Copy, fingerprint, parse_name},
 };
 
 /// What the plan allows a crash to lose.
@@ -42,6 +43,8 @@ pub struct Disk {
     /// How long the current work has taken.
     elapsed: Duration,
     pub draft_problem: Option<FileError>,
+    /// Drafts and folders that can't be read.
+    pub unreadable: BTreeMap<PathBuf, FileError>,
     pub app_problem: Option<FileError>,
     /// Files in the app folder can't be removed.
     pub keeps_app_files: bool,
@@ -195,6 +198,9 @@ impl FileAccess for Files {
                 let lost = std::mem::take(&mut disk.lost_by_others);
                 disk.lost_and_noticed.extend(lost);
             }
+            if let Some(problem) = disk.unreadable.get(draft) {
+                return Err(problem.clone());
+            }
             disk.drafts.get(draft).cloned().ok_or(FileError::Gone)
         };
         self.operation(true, READ_TIME, read, |_| {})
@@ -230,6 +236,41 @@ impl FileAccess for Files {
 
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
         one == other
+    }
+
+    /// A folder is there if there's a draft somewhere in it.
+    fn list_folder(&self, folder: &Path, most: usize) -> Result<Vec<FolderEntry>, FileError> {
+        let list = |disk: &mut Disk| {
+            if let Some(problem) = disk.unreadable.get(folder) {
+                return Err(problem.clone());
+            }
+            let mut entries = BTreeMap::new();
+            for (path, contents) in &disk.drafts {
+                let Ok(inside) = path.strip_prefix(folder) else {
+                    continue;
+                };
+                let mut names = inside.iter();
+                let name = names.next().unwrap().to_owned();
+                let kind = if names.next().is_some() {
+                    EntryKind::Folder
+                } else {
+                    EntryKind::File(Some(FileVersion {
+                        id: fingerprint(contents),
+                        size: contents.len() as u64,
+                        changed: 0,
+                    }))
+                };
+                entries.insert(name, kind);
+            }
+            if entries.is_empty() {
+                return Err(FileError::Gone);
+            }
+            let entries = entries.into_iter().take(most);
+            Ok(entries
+                .map(|(name, kind)| FolderEntry { name, kind })
+                .collect())
+        };
+        self.operation(true, READ_TIME, list, |_| {})
     }
 
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {

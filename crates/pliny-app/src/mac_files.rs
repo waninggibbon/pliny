@@ -1,9 +1,10 @@
 use std::{
-    ffi::CString,
+    collections::HashMap,
+    ffi::{CString, OsStr, OsString},
     fs::{self, DirBuilder, FileTimes, Metadata, OpenOptions, Permissions},
     io::{self, Write as _},
     os::{
-        darwin::fs::FileTimesExt as _,
+        darwin::fs::{FileTimesExt as _, MetadataExt as _},
         fd::AsRawFd as _,
         unix::{
             ffi::OsStrExt as _,
@@ -17,9 +18,14 @@ use std::{
     ptr,
 };
 
-use objc2::rc::autoreleasepool;
-use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSURL};
-use pliny_core::{FileAccess, FileError};
+use objc2::{rc::autoreleasepool, sel};
+use objc2_foundation::{
+    NSArray, NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSURL,
+};
+use pliny_core::{EntryKind, FileAccess, FileError, FileVersion, FolderEntry};
+
+/// What `libc` doesn't have from `sys/stat.h`: the contents of the file are only in the cloud.
+const SF_DATALESS: u32 = 0x4000_0000;
 
 /// Drafts anywhere on the Mac, and an app folder at a path that the app chooses.
 #[derive(Clone, Debug)]
@@ -111,6 +117,25 @@ impl FileAccess for MacFiles {
                 && is_same_name(&one, &other)
     }
 
+    fn list_folder(&self, folder: &Path, most: usize) -> Result<Vec<FolderEntry>, FileError> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(folder).map_err(reading)?.take(most) {
+            let entry = entry.map_err(reading)?;
+            // This doesn't follow links. A file can go away meanwhile.
+            if let Ok(metadata) = entry.metadata()
+                && let Some(kind) = kind_of(&metadata)
+            {
+                entries.push(FolderEntry {
+                    name: entry.file_name(),
+                    kind,
+                });
+            }
+        }
+        let places = places_by_name(entries.iter().map(|entry| entry.name.as_os_str()));
+        entries.sort_by_cached_key(|entry| places.get(&entry.name).copied());
+        Ok(entries)
+    }
+
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
         let entries = match fs::read_dir(self.app_folder.join(folder)) {
             Ok(entries) => entries,
@@ -149,6 +174,52 @@ impl FileAccess for MacFiles {
             _ => Ok(()),
         }
     }
+}
+
+/// Returns nothing for a link, for what isn't a file or folder, and for what Finder hides.
+fn kind_of(metadata: &Metadata) -> Option<EntryKind> {
+    let flags = metadata.st_flags();
+    if flags & libc::UF_HIDDEN != 0 {
+        None
+    } else if metadata.is_dir() {
+        Some(EntryKind::Folder)
+    } else if metadata.is_file() {
+        let seconds = i128::from(metadata.ctime());
+        let version = FileVersion {
+            id: metadata.ino(),
+            size: metadata.size(),
+            changed: seconds * 1_000_000_000 + i128::from(metadata.ctime_nsec()),
+        };
+        Some(EntryKind::File(
+            (flags & SF_DATALESS == 0).then_some(version),
+        ))
+    } else {
+        None
+    }
+}
+
+/// Where each name comes in a list that's sorted as Finder does it.
+fn places_by_name<'a>(names: impl Iterator<Item = &'a OsStr>) -> HashMap<OsString, usize> {
+    let names: Vec<&OsStr> = names.collect();
+    autoreleasepool(|_| {
+        let by_text: HashMap<String, &OsStr> = names
+            .iter()
+            .map(|name| (name.to_string_lossy().into_owned(), *name))
+            .collect();
+        let texts: Vec<_> = by_text
+            .keys()
+            .map(|text| NSString::from_str(text))
+            .collect();
+        let texts = NSArray::from_retained_slice(&texts);
+        // SAFETY: every object is a string, and this method compares two of them.
+        let sorted = unsafe { texts.sortedArrayUsingSelector(sel!(localizedStandardCompare:)) };
+        let sorted = sorted.iter().enumerate();
+        let places = sorted.filter_map(|(place, text)| {
+            let name = by_text.get(&text.to_string())?;
+            Some((name.to_os_string(), place))
+        });
+        places.collect()
+    })
 }
 
 /// The path without links in it, spelled as on the disk. The file itself doesn't have to be there,
@@ -443,6 +514,96 @@ mod tests {
         let list = output("/bin/ls", &["-le"], draft);
         let access = list.lines().skip(1).collect::<String>();
         stat + &access + &output("/usr/bin/xattr", &["-lx"], draft)
+    }
+
+    /// The names in the draft's folder, with a slash after folders and a star after files that would
+    /// have to be downloaded.
+    fn names(place: &Place) -> Vec<String> {
+        let folder = place.draft.parent().unwrap();
+        let entries = place.files.list_folder(folder, usize::MAX).unwrap();
+        let names = entries.into_iter().map(|entry| {
+            let ending = match entry.kind {
+                EntryKind::Folder => "/",
+                EntryKind::File(None) => "*",
+                EntryKind::File(Some(_)) => "",
+            };
+            format!("{}{ending}", entry.name.to_str().unwrap())
+        });
+        names.collect()
+    }
+
+    #[test]
+    fn a_folder_is_listed_in_finders_order() {
+        let place = place();
+        let folder = place.draft.parent().unwrap();
+        for name in [
+            "draft 10.md",
+            "draft 9.md",
+            "Draft 2.md",
+            "émile.md",
+            "zoo.md",
+            "日本.md",
+            "Zebra.md",
+            "eve.md",
+        ] {
+            fs::write(folder.join(name), "").unwrap();
+        }
+        fs::create_dir(folder.join("notes")).unwrap();
+        assert_eq!(
+            names(&place),
+            [
+                "Draft 2.md",
+                "draft 9.md",
+                "draft 10.md",
+                "émile.md",
+                "eve.md",
+                "notes/",
+                "post.md",
+                "Zebra.md",
+                "zoo.md",
+                "日本.md",
+            ]
+        );
+        let some = place.files.list_folder(folder, 3).unwrap();
+        assert_eq!(some.len(), 3);
+        let gone = place.files.list_folder(&folder.join("gone"), 3);
+        assert_eq!(gone, Err(FileError::Gone));
+        fs::set_permissions(folder, Permissions::from_mode(0o000)).unwrap();
+        let unreadable = place.files.list_folder(folder, 3);
+        fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(unreadable, Err(FileError::NoPermission));
+    }
+
+    #[test]
+    fn links_and_hidden_files_are_not_listed() {
+        let place = place();
+        let folder = place.draft.parent().unwrap();
+        symlink(folder, folder.join("circle")).unwrap();
+        symlink("/", folder.join("out")).unwrap();
+        symlink(&place.draft, folder.join("same.md")).unwrap();
+        symlink("nowhere", folder.join("broken.md")).unwrap();
+        fs::write(folder.join("hidden.md"), "").unwrap();
+        output("chflags", &["hidden"], &folder.join("hidden.md"));
+        assert_eq!(names(&place), ["post.md"]);
+    }
+
+    #[test]
+    fn the_version_of_a_file_changes_with_it() {
+        let place = place();
+        let version = || {
+            let folder = place.draft.parent().unwrap();
+            place.files.list_folder(folder, usize::MAX).unwrap()
+        };
+        let before = version();
+        assert_eq!(version(), before);
+        place.files.replace_draft(&place.draft, OLD, NEW).unwrap();
+        let after = version();
+        assert_ne!(after, before);
+        let old_time = fs::metadata(&place.draft).unwrap().modified().unwrap();
+        fs::write(&place.draft, [b'x'; NEW.len()]).unwrap();
+        let file = OpenOptions::new().write(true).open(&place.draft).unwrap();
+        file.set_modified(old_time).unwrap();
+        assert_ne!(version(), after, "the date and the size are the same");
     }
 
     #[test]

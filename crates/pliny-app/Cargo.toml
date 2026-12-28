@@ -25,7 +25,7 @@ pliny-theme.workspace = true
 futures-util.workspace = true
 libc.workspace = true
 objc2.workspace = true
-objc2-foundation = { workspace = true, features = ["NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"] }
 pliny-doc.workspace = true
 
 [dev-dependencies]

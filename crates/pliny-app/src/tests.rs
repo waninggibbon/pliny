@@ -19,7 +19,7 @@ use gpui::{
     OwnedMenuItem, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
     VisualTestContext, Window, WindowAppearance, WindowHandle, point, px, size,
 };
-use pliny_core::{FileAccess, FileError, Settings, WindowPlace};
+use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
 use pliny_doc::{Command, Position, Selection, ViewMode};
 use pliny_editor::Tokens;
 use pliny_theme::{Appearance, Colors, Planet, Shade, Side, Theme};
@@ -100,6 +100,10 @@ impl FileAccess for Files {
 
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
         self.files.is_same_draft(one, other)
+    }
+
+    fn list_folder(&self, folder: &Path, most: usize) -> Result<Vec<FolderEntry>, FileError> {
+        self.files.list_folder(folder, most)
     }
 
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
