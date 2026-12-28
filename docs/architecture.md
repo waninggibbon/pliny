@@ -277,7 +277,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 - **If a save fails, Pliny says why.** The text stays unsaved, and it tries again after the next pause and on Cmd-S. If the file is gone, only you can have it created again.
 - **Closing saves first.** If that can't be done, Pliny asks. Closing anyway keeps the text as a copy.
 
-**Recovery.** A crash loses at most two seconds of writing. While there's unsaved text, Pliny starts a recovery copy 1.5 seconds after the first change that the last one doesn't have. That leaves half a second for writing it. There's also one before every save. They go away once the text is in the file.
+**Recovery.** A crash loses at most two seconds of writing. It can lose more only if another app replaces what Pliny just saved, and Pliny crashes before it has looked at the file again. While there's unsaved text, Pliny starts a recovery copy 1.5 seconds after the first change that the last one doesn't have. That leaves half a second for writing it. There's also one before every save. They go away once the text is in the file.
 
 - Each recovery copy is a new file with a checksum, and the one before goes only when the new one is complete. After a crash, the newest good one counts.
 - It holds the draft's path, the text, and a hash of what the file had when Pliny last saw it. That tells whether the file changed since.
@@ -286,7 +286,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 **Changes by other apps.** Pliny looks at the file when its window becomes active and when the system says that it changed. With nothing unsaved, it first copies the text you had and the new one, and then takes in the new one as an edit that undo can take back. If it can't write those copies, it keeps your text and says why.
 
-If both changed, it asks, and saves nothing until you answer. The recovery copies go on. The version you don't keep becomes a copy. Pliny also asks if the file was gone and comes back with other text, or if it isn't UTF-8 any more. You can't take in a file that isn't UTF-8, but if you keep your own text, the file's exact bytes become a copy.
+If both changed, it asks, and saves nothing until you answer. The recovery copies go on. The version you don't keep becomes a copy. If the other app replaces or deletes its own text before you answer, Pliny has no copy of the earlier one. Pliny also asks if the file was gone and comes back with other text, or if it isn't UTF-8 any more. You can't take in a file that isn't UTF-8, but if you keep your own text, the file's exact bytes become a copy.
 
 **Copies.** Pliny keeps one of each draft as it was when you opened it, until snapshots arrive with blog publishing. It also keeps one of any text that it takes out of the document or the file for another, and of what another app or a recovery brings in, because undo history doesn't last. If such a copy can't be written, nothing is replaced. There's one exception: if the copy from opening can't be written, saving goes on, because your new words matter more. Pliny keeps saying so, and tries again at every save. Copies are ordinary `.md` files, so you can find them in Finder without Pliny. It never deletes one, and it doesn't make one that's the same as the last.
 
