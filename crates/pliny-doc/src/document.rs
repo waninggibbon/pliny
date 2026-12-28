@@ -1,7 +1,9 @@
-use std::{error::Error, fmt, ops::Range};
+use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use ropey::Rope;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
+
+use crate::parsed::{Latest, Parsed};
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
@@ -107,10 +109,17 @@ impl fmt::Display for EditError {
 
 impl Error for EditError {}
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Section {
     has_byte_order_mark: bool,
     text: Rope,
+    parsed: Latest,
+}
+
+impl PartialEq for Section {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_byte_order_mark == other.has_byte_order_mark && self.text == other.text
+    }
 }
 
 impl Section {
@@ -119,6 +128,7 @@ impl Section {
         Self {
             has_byte_order_mark: text.is_some(),
             text: Rope::from_str(text.unwrap_or(file_text)),
+            parsed: Latest::default(),
         }
     }
 
@@ -151,6 +161,7 @@ impl Section {
         let replaced = self.text.get_slice(characters.clone())?.to_string();
         self.text.try_remove(characters).ok()?;
         self.text.try_insert(start, text).ok()?;
+        self.parsed = self.parsed.after_change();
         Some(replaced)
     }
 }
@@ -239,6 +250,22 @@ impl Document {
     /// The text that positions count from, which leaves out a byte order mark.
     pub fn section_text(&self, section: usize) -> Option<String> {
         Some(self.sections.get(section)?.text.to_string())
+    }
+
+    /// The same text with its blocks.
+    pub(crate) fn parsed(&self, section: usize) -> Option<Arc<Parsed>> {
+        let section = self.sections.get(section)?;
+        Some(section.parsed.get(|| section.text.to_string()))
+    }
+
+    /// The same texts without anything to undo, for reading them on another thread. This is quick,
+    /// and the copy shares what's already known about the text.
+    #[must_use]
+    pub fn without_history(&self) -> Self {
+        Self {
+            sections: self.sections.clone(),
+            ..Self::new([])
+        }
     }
 
     /// The exact text to save, which includes a byte order mark if the file had one.

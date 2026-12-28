@@ -1,9 +1,10 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     Document,
+    block_list::{BlockList, Group, Placed},
     markdown::{self, Block, BlockKind, Container, Formats, Link, RunKind, Shown},
 };
 
@@ -29,7 +30,7 @@ pub struct ScreenPosition {
 /// It describes the text at the time it was made, and doesn't follow later changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
-    blocks: Vec<ViewBlock>,
+    blocks: BlockList<ViewBlock>,
 }
 
 /// A paragraph, heading, table cell or other piece that starts on its own line or in its own cell.
@@ -68,17 +69,34 @@ struct Place {
 impl View {
     /// Returns `None` if the section doesn't exist.
     pub fn new(document: &Document, section: usize, mode: ViewMode) -> Option<Self> {
-        let text = document.section_text(section)?;
-        let blocks = markdown::parse(&text)
-            .into_iter()
-            .filter(|block| mode == ViewMode::Faded || block.kind != BlockKind::TableRule)
-            .map(|block| ViewBlock::new(&text, block, mode))
-            .collect();
-        Some(Self { blocks })
+        let parsed = document.parsed(section)?;
+        let groups = parsed.blocks.groups().map(|(start, group)| {
+            let shown = match mode {
+                ViewMode::Hidden => &group.about.hidden,
+                ViewMode::Faded => &group.about.faded,
+            };
+            let shown = shown.get_or_init(|| {
+                let by = start.wrapping_sub(group.start);
+                let blocks = group.blocks.iter();
+                let blocks = blocks
+                    .filter(|block| mode == ViewMode::Faded || block.kind != BlockKind::TableRule);
+                Arc::new(Group {
+                    start: group.start,
+                    blocks: blocks
+                        .map(|block| ViewBlock::new(&parsed.text, block, by, mode))
+                        .collect(),
+                    about: (),
+                })
+            });
+            (start, Arc::clone(shown))
+        });
+        Some(Self {
+            blocks: groups.collect(),
+        })
     }
 
     /// There is always at least one block.
-    pub fn blocks(&self) -> &[ViewBlock] {
+    pub fn blocks(&self) -> &BlockList<ViewBlock> {
         &self.blocks
     }
 
@@ -114,7 +132,7 @@ impl View {
     /// has a part of it on both sides. Returns `None` if there is no word on that side.
     pub fn word_beside(&self, position: ScreenPosition, is_before: bool) -> Option<ScreenPosition> {
         if is_before {
-            let above = self.blocks.get(..=position.block)?.iter().enumerate().rev();
+            let above = self.blocks.range(..=position.block)?.enumerate().rev();
             return above.into_iter().find_map(|(index, block)| {
                 let is_here = index == position.block;
                 let mut words = block.words().rev();
@@ -150,14 +168,34 @@ impl View {
     }
 }
 
+impl Placed for ViewBlock {
+    type About = ();
+
+    fn moved(&self, by: usize) -> Self {
+        let mut block = self.clone();
+        let containers = block.containers.iter_mut();
+        let containers = containers.map(|container| &mut container.source);
+        let runs = block.runs.iter_mut().map(|run| &mut run.source);
+        let places = block.places.iter_mut().map(|place| &mut place.source);
+        for source in containers.chain(runs).chain(places) {
+            *source = markdown::moved(source, by);
+        }
+        block.source = markdown::moved(&block.source, by);
+        block
+    }
+}
+
 impl ViewBlock {
-    fn new(text: &str, block: Block, mode: ViewMode) -> Self {
+    /// The text of the block is `by` bytes further on than the block says. What this returns says the
+    /// same place as the block.
+    fn new(text: &str, block: &Block, by: usize, mode: ViewMode) -> Self {
         let mut shown = String::new();
         let mut runs = Vec::new();
         let mut places = Vec::new();
-        for span in block.spans {
+        for span in &block.spans {
             let start = shown.len();
-            let source = text.get(span.source.clone()).unwrap_or("");
+            let source = markdown::moved(&span.source, by);
+            let source = text.get(source).unwrap_or("");
             match (&span.shown, mode) {
                 (Shown::Text, _) | (_, ViewMode::Faded) => shown.push_str(source),
                 (Shown::Replaced(replacement), ViewMode::Hidden) => shown.push_str(replacement),
@@ -171,8 +209,8 @@ impl ViewBlock {
             if !screen.is_empty() {
                 runs.push(Run {
                     screen,
-                    source: span.source,
-                    kind: span.kind,
+                    source: span.source.clone(),
+                    kind: span.kind.clone(),
                     formats: span.formats,
                     link: span.link,
                 });
@@ -185,12 +223,12 @@ impl ViewBlock {
             }];
         }
         Self {
-            kind: block.kind,
-            containers: block.containers,
-            source: block.source,
+            kind: block.kind.clone(),
+            containers: block.containers.clone(),
+            source: block.source.clone(),
             text: shown,
             runs,
-            links: block.links,
+            links: block.links.clone(),
             places,
         }
     }
@@ -244,7 +282,7 @@ impl ViewBlock {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Mutex, PoisonError};
 
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -252,7 +290,7 @@ mod tests {
     use super::*;
     use crate::Format;
 
-    const PIECES: &[&str] = &[
+    pub(crate) const PIECES: &[&str] = &[
         "a",
         "b c",
         "word",
@@ -418,7 +456,8 @@ mod tests {
                                     .is_some_and(|run| run.source.len() != run.screen.len());
                                 let is_cell_start = offset == 0
                                     && index > 0
-                                    && view.blocks()[index - 1].source.end == block.source.start;
+                                    && view.blocks().get(index - 1).unwrap().source.end
+                                        == block.source.start;
                                 is_inside_a_label || is_cell_start
                             };
                         assert!(
@@ -437,7 +476,7 @@ mod tests {
                     .collect();
                 assert!(places.is_sorted(), "{draft:?} {mode:?}");
                 for place in places {
-                    let text = &view.blocks()[place.block].text;
+                    let text = &view.blocks().get(place.block).unwrap().text;
                     assert!(text.is_char_boundary(place.offset), "{draft:?} {mode:?}");
                 }
             }

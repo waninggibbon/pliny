@@ -871,7 +871,7 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         let gaps = pieces.gaps(&section.text, &draft.gaps());
         let mut wanted = draft.clone();
         wanted.atoms = pieces.atoms.into_iter().map(|(_, atom)| atom).collect();
-        let mut own = section.blocks.get(start..end)?.iter();
+        let mut own = section.blocks.range(start..end)?;
         let first = own.next()?;
         let source = first.source.start..own.next_back().unwrap_or(first).source.end;
         let plan = Plan::for_blocks(start..end, draft, wanted, pieces.pieces, pieces.ending);
@@ -1227,8 +1227,9 @@ impl Section {
     /// Whether a selection is only in code, frontmatter, raw source or something else that can't
     /// have formatting.
     pub fn is_in_source(&self, range: &Range<usize>) -> bool {
-        let blocks = self.blocks.get(self.blocks_in(range));
-        matches!(blocks, Some([block]) if !block.holds_formatting())
+        let blocks = self.blocks_in(range);
+        let block = self.blocks.get(blocks.start);
+        blocks.len() == 1 && block.is_some_and(|block| !block.holds_formatting())
     }
 
     /// Whether Tab types a tab over a selection that's only in source. In front of raw source it
@@ -1457,7 +1458,7 @@ impl Section {
         };
         let is_above = gone.end <= deletion.cursor;
         let cursor = deletion.cursor - if is_above { gone.len() } else { 0 };
-        let text = after.with_edits(&vec![(gone, String::new())]).text;
+        let text = after.text_with(&vec![(gone, String::new())]);
         Replacement {
             edits: vec![smallest_edit(0, &self.text, &text)],
             cursor,
@@ -1523,7 +1524,7 @@ impl Section {
         let (edits, cursor) = if inline.atoms.get(line_break).is_some_and(Atom::is_break) {
             let without_symbol = after.with_empty_line(index, &inline, line_break)?;
             let (edits, cursor) = start(&without_symbol, 0)?;
-            let text = without_symbol.with_edits(&edits).text;
+            let text = without_symbol.text_with(&edits);
             (vec![smallest_edit(0, &after.text, &text)], cursor)
         } else {
             start(&after, length + 1)?

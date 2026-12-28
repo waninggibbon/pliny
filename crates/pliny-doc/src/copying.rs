@@ -427,7 +427,12 @@ impl Section {
     /// The same markdown with the address in each link that gets it from outside the range.
     fn with_addresses(&self, range: Range<usize>) -> (Self, Range<usize>) {
         let mut edits = Edits::new();
-        for block in self.blocks.get(self.blocks_in(&range)).unwrap_or(&[]) {
+        for block in self
+            .blocks
+            .range(self.blocks_in(&range))
+            .into_iter()
+            .flatten()
+        {
             for span in &block.spans {
                 let Shown::Close(node) = span.shown else {
                     continue;
@@ -435,7 +440,7 @@ impl Section {
                 let link = block.nodes.get(node).and_then(|node| node.link);
                 let link = link.and_then(|link| {
                     let reference = block.references.get(link)?.as_ref()?;
-                    let definition = &reference.definition;
+                    let definition = self.definition(reference.definition)?;
                     let is_inside = range.start <= definition.start && definition.end <= range.end;
                     block.links.get(link).filter(|_| !is_inside)
                 });
@@ -613,14 +618,14 @@ The end.
             characters.filter(|letter| letter.is_alphabetic()).collect()
         };
         let kind = |place: ScreenPosition| {
-            let block = &view.blocks()[place.block];
+            let block = view.blocks().get(place.block).unwrap();
             let is_text = matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_));
             let is_heading = matches!(block.kind, BlockKind::Heading(_));
             let depth = block.containers.len();
             (is_text && depth == 0, is_heading, depth)
         };
         let is_quote = |place: ScreenPosition| {
-            let mut containers = view.blocks()[place.block].containers.iter();
+            let mut containers = view.blocks().get(place.block).unwrap().containers.iter();
             containers.any(|own| own.kind == ContainerKind::Quote)
         };
         let places = places(&view);
@@ -648,7 +653,7 @@ The end.
                 let (is_plain, is_heading, depth) = kind(*first);
                 let (ends_plain, ends_in_heading, end_depth) = kind(*last);
                 let is_same_kind = is_plain && ends_plain && !is_heading && !ends_in_heading;
-                let own = &view.blocks()[last.block];
+                let own = view.blocks().get(last.block).unwrap();
                 let below = view.blocks().get(last.block + 1);
                 let goes_on = end_depth > 0
                     && below.is_some_and(|below| below.containers.starts_with(&own.containers));

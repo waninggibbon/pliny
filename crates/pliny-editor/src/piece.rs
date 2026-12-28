@@ -175,11 +175,13 @@ pub(crate) fn piece_around(view: &View, block: usize) -> Range<usize> {
         return block..block + 1;
     };
     let is_outside = |other: &ViewBlock| table_of(other) != Some(table);
-    let before = blocks.get(..block).unwrap_or_default();
-    let after = blocks.get(block..).unwrap_or_default();
-    let start = before.iter().rposition(is_outside).map_or(0, |at| at + 1);
-    let length = after.iter().position(is_outside).unwrap_or(after.len());
-    start..block + length
+    let mut before = blocks.iter().take(block);
+    let mut after = blocks.iter().skip(block);
+    let start = before.rposition(is_outside).map_or(0, |at| at + 1);
+    let end = after
+        .position(is_outside)
+        .map_or(blocks.len(), |at| block + at);
+    start..end
 }
 
 impl Piece {
@@ -190,15 +192,15 @@ impl Piece {
         unfinished: Option<&Unfinished>,
         pictures: &Pictures,
     ) -> Self {
-        let shown = view.blocks().get(blocks.clone()).unwrap_or_default();
-        let leaves = shown.iter().zip(blocks).enumerate();
+        let shown = view.blocks().range(blocks.clone()).into_iter().flatten();
+        let leaves = shown.clone().zip(blocks).enumerate();
         let leaves = leaves.map(|(relative, (block, index))| {
             let unfinished = unfinished.filter(|unfinished| unfinished.position.block == index);
             leaf(block, relative, mode, unfinished, pictures)
         });
-        let first = shown.first();
+        let first = shown.clone().next();
         if first.and_then(table_of).is_some() {
-            return Self::table(shown.iter().zip(leaves));
+            return Self::table(shown.zip(leaves));
         }
         let leaves: Vec<Leaf> = leaves.collect();
         let is_empty = leaves.iter().all(|leaf| leaf.text.is_empty());
@@ -426,7 +428,7 @@ impl Surroundings {
             return result;
         }
         result.is_scene_break = current.kind == BlockKind::SceneBreak;
-        let before = blocks.get(..block).unwrap_or_default().iter().rev();
+        let before = blocks.iter().take(block).rev();
         let previous = before
             .skip_while(|block| block.kind == BlockKind::Blank)
             .map(|block| block.containers.as_slice())

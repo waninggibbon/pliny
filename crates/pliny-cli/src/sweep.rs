@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context as _, Error, Result, anyhow, ensure};
 use pliny_doc::{
-    BlockFormat, BlockKind, Command, Document, Format, Outcome, Position, Selection, View,
-    ViewBlock, ViewMode, Viewpoint,
+    BlockFormat, BlockKind, BlockList, Command, Document, Format, Outcome, Position, Selection,
+    View, ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -411,7 +411,7 @@ fn is_blank(block: &ViewBlock) -> bool {
     block.kind == BlockKind::Blank
 }
 
-fn block_at(blocks: &[ViewBlock], offset: usize) -> usize {
+fn block_at(blocks: &BlockList<ViewBlock>, offset: usize) -> usize {
     let above = blocks
         .iter()
         .take_while(|block| block.source.end < offset)
@@ -440,9 +440,8 @@ fn places_nearby(document: &Document, cursor: Position, mode: ViewMode) -> Vec<P
     };
     let blocks = view.blocks();
     let index = block_at(blocks, cursor.offset);
-    let (above, below) = blocks.split_at_checked(index).unwrap_or_default();
-    let above = above.iter().rfind(|block| !is_blank(block));
-    let below = below.iter().skip(1).find(|block| !is_blank(block));
+    let above = blocks.iter().take(index).rfind(|block| !is_blank(block));
+    let below = blocks.iter().skip(index + 1).find(|block| !is_blank(block));
     let start = above.map_or(0, |above| above.source.start);
     let end = below.map_or(usize::MAX, |below| below.source.end);
     let mut places = places(document, cursor.section, mode);
@@ -1184,7 +1183,10 @@ mod tests {
     /// away, and leaves the cursor below the paragraph.
     fn is_under_heading(document: &Document, place: Position) -> bool {
         let view = View::new(document, place.section, ViewMode::Faded).unwrap();
-        let block = &view.blocks()[block_at(view.blocks(), place.offset)];
+        let block = view
+            .blocks()
+            .get(block_at(view.blocks(), place.offset))
+            .unwrap();
         let text = document.section_text(place.section).unwrap();
         matches!(block.kind, BlockKind::Heading(_))
             && block.source.start < place.offset

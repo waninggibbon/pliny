@@ -1924,7 +1924,7 @@ fn typed_text_shows_at_the_cursor_in_every_kind_of_block() {
                 let shown = page.update(|editor, _| {
                     let view = editor.view(0).unwrap();
                     let place = view.screen_position(head.offset);
-                    view.blocks()[place.block].text[..place.offset].to_owned()
+                    view.blocks().get(place.block).unwrap().text[..place.offset].to_owned()
                 });
                 assert!(shown.ends_with('x'), "{keys} at {at} gives {text:?}");
                 let cursor = page.cursor();

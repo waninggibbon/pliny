@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use crate::{
     Document, Outline, Position,
+    block_list::BlockList,
     markdown::{self, Block, BlockKind, NodeKind, RunKind, Shown},
     outline,
 };
@@ -25,29 +26,21 @@ pub struct Words {
 impl Words {
     pub fn new(document: &Document) -> Self {
         let sections = 0..document.section_count();
-        Self::of_sections(sections.filter_map(|section| document.section_text(section)))
-    }
-
-    /// Takes the text of every section, for finding words on another thread without a copy of the
-    /// whole document.
-    pub fn of_sections(texts: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        let words = |text: &str| words_in(text, &markdown::parse(text));
-        let sections = texts.into_iter().map(|text| words(text.as_ref()));
+        let parsed = sections.filter_map(|section| document.parsed(section));
+        let words = parsed.map(|parsed| words_in(&parsed.text, &parsed.blocks));
         Self {
-            sections: sections.collect(),
+            sections: words.collect(),
         }
     }
 
-    /// Reads the text only once for both.
-    pub fn with_outline(texts: impl IntoIterator<Item = impl AsRef<str>>) -> (Self, Outline) {
-        let mut words = Self::default();
-        let mut headings = Vec::new();
-        for (section, text) in texts.into_iter().enumerate() {
-            let text = text.as_ref();
-            let blocks = markdown::parse(text);
-            words.sections.push(words_in(text, &blocks));
-            headings.extend(outline::headings(section, text, &blocks));
-        }
+    pub fn with_outline(document: &Document) -> (Self, Outline) {
+        let words = Self::new(document);
+        let sections = 0..document.section_count();
+        let headings = sections.filter_map(|section| {
+            let parsed = document.parsed(section)?;
+            Some(outline::headings(section, &parsed.text, &parsed.blocks))
+        });
+        let headings = headings.flatten().collect();
         let outline = Outline::new(headings, &words);
         (words, outline)
     }
@@ -95,11 +88,11 @@ impl Words {
     }
 }
 
-fn words_in(text: &str, blocks: &[Block]) -> Vec<Range<usize>> {
+fn words_in(text: &str, blocks: &BlockList<Block>) -> Vec<Range<usize>> {
     let mut finder = Finder::default();
-    for block in blocks {
+    for (by, block) in blocks.unmoved() {
         if !matches!(block.kind, BlockKind::Properties | BlockKind::Source) {
-            finder.read(text, block);
+            finder.read(text, block, by);
         }
         finder.end_word();
     }
@@ -114,17 +107,18 @@ struct Finder {
 }
 
 impl Finder {
-    fn read(&mut self, text: &str, block: &Block) {
+    fn read(&mut self, text: &str, block: &Block, by: usize) {
         let mut is_raw_html = false;
         for span in &block.spans {
-            let source = text.get(span.source.clone()).unwrap_or("");
+            let range = markdown::moved(&span.source, by);
+            let source = text.get(range.clone()).unwrap_or("");
             match &span.shown {
                 Shown::Open(node) => {
                     let is_literal = block
                         .nodes
                         .get(*node)
                         .is_some_and(|node| node.kind == NodeKind::Literal && node.link.is_none());
-                    let after = text.get(span.source.end..).unwrap_or("");
+                    let after = text.get(range.end..).unwrap_or("");
                     is_raw_html = is_literal && after.starts_with('<');
                     if is_raw_html {
                         self.end_word();
@@ -142,13 +136,13 @@ impl Finder {
                 }
                 Shown::Text => {
                     for (offset, character) in source.char_indices() {
-                        let start = span.source.start + offset;
+                        let start = range.start + offset;
                         self.add(character, start..start + character.len_utf8());
                     }
                 }
                 Shown::Replaced(shown) => {
                     for character in shown.chars() {
-                        self.add(character, span.source.clone());
+                        self.add(character, range.clone());
                     }
                 }
             }
@@ -196,11 +190,11 @@ fn is_word_by_itself(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{View, ViewMode};
+    use crate::{View, ViewMode, parsed::Parsed};
 
     #[track_caller]
     fn check(text: &str, expected: &[&str]) {
-        let words = words_in(text, &markdown::parse(text));
+        let words = words_in(text, &Parsed::new(text.into()).blocks);
         let words: Vec<&str> = words.into_iter().map(|word| &text[word]).collect();
         assert_eq!(words, expected, "{text:?}");
     }

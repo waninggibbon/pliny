@@ -8,6 +8,7 @@
 )]
 
 mod arrangement;
+mod block_list;
 mod blocks;
 mod command;
 mod copying;
@@ -16,11 +17,13 @@ mod formatting;
 mod inline;
 mod markdown;
 mod outline;
+mod parsed;
 mod pasting;
 mod symbols;
 mod view;
 mod words;
 
+pub use block_list::{BlockList, Blocks};
 pub use command::{
     BlockFormat, Command, CommandError, FormatState, Outcome, ParagraphStyle, SelectedStyle,
     Viewpoint, choose_style,

@@ -536,8 +536,8 @@ fn with_ends(selection: Selection, start: Position, end: Position) -> Selection 
 
 fn section(document: &Document, position: Position) -> Result<Section, EditError> {
     document
-        .section_text(position.section)
-        .map(Section::new)
+        .parsed(position.section)
+        .map(Section::of)
         .ok_or(EditError::NoSuchPosition(position))
 }
 
@@ -716,7 +716,7 @@ fn paste(
         let deletion = section.replace(range, Typed::Nothing, mode, formats);
         rest.extend(edits_in(index, deletion.edits));
     }
-    let is_same = section.with_edits(&pasted.edits).text == section.text;
+    let is_same = section.text_with(&pasted.edits) == section.text;
     if is_same && rest.is_empty() {
         viewpoint.selection = Selection::cursor(Position {
             section: start.section,
@@ -857,8 +857,9 @@ fn offsets_in_section(
             offset: 0,
         };
         document
-            .section_text(index)
+            .parsed(index)
             .ok_or(EditError::NoSuchPosition(position))?
+            .text
             .len()
     };
     Ok(from..to)

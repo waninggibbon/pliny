@@ -592,7 +592,7 @@ impl Section {
         let is_joined = has_text
             && !is_apart
             && (below.kind == BlockKind::Blank || self.line == EmptyLine::OfParagraph)
-            && self.blocks.get(touched.clone())?.iter().all(can_join);
+            && self.blocks.range(touched.clone())?.all(can_join);
         if empties_item {
             region.end = next_shown;
             for blank in (last + 1..next_shown).filter(|_| !is_short) {
@@ -906,11 +906,14 @@ impl Section {
 
     /// The labels of the footnotes that a plan leaves nothing of.
     fn footnotes_gone(&self, plan: &Plan) -> BTreeSet<String> {
-        let mut labels = footnotes(self.blocks.iter().map(|block| &block.containers));
+        if !self.has_footnotes() {
+            return BTreeSet::new();
+        }
+        let containers = self.blocks.unmoved().map(|(_, block)| &block.containers);
+        let mut labels = footnotes(containers.clone());
         if !labels.is_empty() {
-            let above = self.blocks.iter().take(plan.region.start);
-            let below = self.blocks.iter().skip(plan.region.end);
-            let rest = above.chain(below).map(|block| &block.containers);
+            let above = containers.clone().take(plan.region.start);
+            let rest = above.chain(containers.skip(plan.region.end));
             let pieces = plan.pieces.iter().map(|piece| &piece.containers);
             let kept = footnotes(rest.chain(pieces));
             labels.retain(|label| !kept.contains(label));
@@ -930,11 +933,11 @@ impl Section {
         if edits.is_empty() {
             return BTreeSet::new();
         }
-        let left = self.with_edits(&edits).text;
+        let left = self.with_edits(&edits);
         let links = plan.draft.links.iter().enumerate();
         let lost = links.filter(|(_, link)| {
             let reference = link.reference.as_ref();
-            reference.is_some_and(|reference| !markdown::defines(&left, &reference.label))
+            reference.is_some_and(|reference| !left.defines(&reference.label))
         });
         lost.map(|(index, _)| index).collect()
     }
@@ -996,9 +999,9 @@ impl Section {
             let is_inside = |quote| block.containers.contains(quote);
             block.kind == BlockKind::Blank && left_quote.as_ref().is_some_and(is_inside)
         };
-        let blanks_above = self.blocks.get(..index)?.iter().rev();
+        let blanks_above = self.blocks.range(..index)?.rev();
         let blanks_above = blanks_above.take_while(is_left_blank).count();
-        let blanks_below = self.blocks.get(index + 1..)?.iter();
+        let blanks_below = self.blocks.range(index + 1..)?;
         let blanks_below = blanks_below.take_while(is_left_blank).count();
         let old_item = outside.last().cloned();
         let old_item = old_item.filter(|last| matches!(last.kind, ContainerKind::Item { .. }));
@@ -1370,8 +1373,8 @@ impl Section {
         let line = self.inline(&(index..index + 1))?.atoms;
         // Without the item, the indentation of what's below can put that in the one above.
         let next = self.next_shown(end);
-        let shown = self.blocks.get(..index)?;
-        let shown = shown.iter().rfind(|block| block.kind != BlockKind::Blank);
+        let mut shown = self.blocks.range(..index)?;
+        let shown = shown.rfind(|block| block.kind != BlockKind::Blank);
         let taken = self.blocks.get(next).zip(shown).filter(|(next, shown)| {
             let item = self.item_that_takes(next, &shown.containers, |_| Marker::Old);
             is_blank(&line) && item.is_some()
@@ -1490,7 +1493,7 @@ impl Section {
         wanted: Inline,
         atoms: Range<usize>,
     ) -> Option<Plan> {
-        let blocks = self.blocks.get(region.clone())?.iter();
+        let blocks = self.blocks.range(region.clone())?;
         Some(Plan {
             draft: self.inline(&region)?,
             pieces: blocks
@@ -1633,7 +1636,7 @@ impl Section {
                 let first = blocks.partition_point(|block| block.source.end <= table.source.start);
                 let end = blocks.partition_point(|block| block.source.start < table.source.end);
                 let is_shown = |block: &&Block| block.kind != BlockKind::TableRule;
-                let mut rows = blocks.get(first..end)?.iter().filter(is_shown);
+                let mut rows = blocks.range(first..end)?.filter(is_shown);
                 let first = rows.next()?;
                 Some((first, rows.next_back().unwrap_or(first)))
             }
@@ -2249,11 +2252,9 @@ impl Section {
         };
         let below = self.next_shown(plan.region.end);
         let place = (after.blocks.len() + below).checked_sub(self.blocks.len());
-        let blocks = place.and_then(|place| after.blocks.get(..place));
-        let above = blocks.and_then(|blocks| {
-            let mut shown = blocks.iter();
-            shown.rposition(|block| block.kind != BlockKind::Blank)
-        });
+        let blocks = place.and_then(|place| after.blocks.range(..place));
+        let above =
+            blocks.and_then(|mut blocks| blocks.rposition(|block| block.kind != BlockKind::Blank));
         let new = place.and_then(|place| marker(after, place));
         // An item that goes can be in the list below.
         let old = marker(self, below);
@@ -2275,8 +2276,8 @@ impl Section {
 
     /// Whether a block is the first in a container, not counting blank lines.
     pub fn starts_at(&self, index: usize, container: &Container) -> bool {
-        let before = self.blocks.get(..index).unwrap_or(&[]).iter();
-        let shown = before.rev().find(|block| block.kind != BlockKind::Blank);
+        let mut before = self.blocks.range(..index).into_iter().flatten();
+        let shown = before.rfind(|block| block.kind != BlockKind::Blank);
         shown.is_none_or(|shown| !shown.containers.contains(container))
     }
 
