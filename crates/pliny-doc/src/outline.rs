@@ -1,5 +1,6 @@
 use crate::{
     Document, Position, Words,
+    block_list::{BlockList, Placed as _},
     document::{common_end, common_start},
     markdown::{Block, BlockKind, RunKind, Shown},
 };
@@ -38,12 +39,13 @@ pub(crate) struct Heading {
 }
 
 /// The headings of one section of a document.
-pub(crate) fn headings(section: usize, text: &str, blocks: &[Block]) -> Vec<Heading> {
-    let headings = blocks.iter().filter_map(|block| {
+pub(crate) fn headings(section: usize, text: &str, blocks: &BlockList<Block>) -> Vec<Heading> {
+    let headings = blocks.unmoved().filter_map(|(by, block)| {
         let BlockKind::Heading(level) = block.kind else {
             return None;
         };
-        let title = title(text, block);
+        let block = block.moved(by);
+        let title = title(text, &block);
         let position = |offset| Position { section, offset };
         (block.containers.is_empty() && !title.is_empty()).then(|| Heading {
             level,

@@ -245,7 +245,7 @@ impl ViewBlock {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Mutex, PoisonError};
 
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -253,7 +253,7 @@ mod tests {
     use super::*;
     use crate::Format;
 
-    const PIECES: &[&str] = &[
+    pub(crate) const PIECES: &[&str] = &[
         "a",
         "b c",
         "word",

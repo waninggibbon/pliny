@@ -8,6 +8,7 @@
 )]
 
 mod arrangement;
+mod block_list;
 mod blocks;
 mod command;
 mod copying;

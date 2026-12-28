@@ -427,7 +427,12 @@ impl Section {
     /// The same markdown with the address in each link that gets it from outside the range.
     fn with_addresses(&self, range: Range<usize>) -> (Self, Range<usize>) {
         let mut edits = Edits::new();
-        for block in self.blocks.get(self.blocks_in(&range)).unwrap_or(&[]) {
+        for block in self
+            .blocks
+            .range(self.blocks_in(&range))
+            .into_iter()
+            .flatten()
+        {
             for span in &block.spans {
                 let Shown::Close(node) = span.shown else {
                     continue;
@@ -435,7 +440,7 @@ impl Section {
                 let link = block.nodes.get(node).and_then(|node| node.link);
                 let link = link.and_then(|link| {
                     let reference = block.references.get(link)?.as_ref()?;
-                    let definition = &reference.definition;
+                    let definition = self.definition(reference.definition)?;
                     let is_inside = range.start <= definition.start && definition.end <= range.end;
                     block.links.get(link).filter(|_| !is_inside)
                 });

@@ -271,7 +271,13 @@ An indented empty line below a list item is part of that item, so text typed the
 
 **Things Pliny doesn't understand** (raw HTML, math, components) show as a source block you can edit. Frontmatter shows as a collapsed Properties strip that opens to its plain text.
 
-**Libraries.** `pulldown-cmark` for parsing and `ropey` 1.6 for storing text, both behind our own types. We parse a whole section after each change, once. The command that makes the change, the view, the toolbar and the word count all read the same result, and so does work on another thread.
+**Libraries.** `pulldown-cmark` for parsing and `ropey` 1.6 for storing text, both behind our own types. A change is parsed once. The command that makes it, the view, the toolbar and the word count all read the same result, and so does work on another thread.
+
+**Parsing after a change.** A section's blocks are in groups. A group starts at a block that's in no quote, list or other container, below a blank line. The parser has closed everything above such a place, so what's above and below it reads the same whether or not the other is there. After a change we parse from the group above it down to the first place below it where a group starts both before and after the change. The other groups stay as they are, and move along with the text.
+
+Three things reach across groups. Links depend on every definition and references on every footnote, so the part is parsed with the ones from the rest of the section around it. If its own definitions or footnotes change, or the change could touch frontmatter, we parse the whole section. The parser also stops reading references once their addresses add up to more than the length of the text or 100,000 bytes, and close to that we parse the whole section too. If a change opens a fence or some raw HTML that takes in the rest of the draft, there is no place to stop, so that parses everything below it.
+
+Tests make random edits and compare the result with that of parsing the whole text, block for block.
 
 **No CRDT.** Pliny never merges prose, and changes made in other apps arrive as whole files, which a CRDT doesn't help with. We'd reconsider only if live collaboration entered the scope.
 

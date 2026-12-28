@@ -1,6 +1,8 @@
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+
+use crate::block_list::{Group, Placed};
 
 /// Formatting that a command can turn on and off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,7 +131,16 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reference {
     pub label: String,
-    pub definition: Range<usize>,
+    /// The index of the definition among all that the section uses.
+    pub definition: usize,
+}
+
+/// A line like `[label]: address "title"`. If several have the same label, only the first counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Definition {
+    pub label: String,
+    pub address: String,
+    pub title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +212,44 @@ pub(crate) struct Block {
     pub references: Vec<Option<Reference>>,
 }
 
+impl Placed for Block {
+    type About = Contents;
+
+    fn moved(&self, by: usize) -> Self {
+        let place = |range: &Range<usize>| moved(range, by);
+        let containers = self.containers.iter().map(|container| Container {
+            kind: container.kind.clone(),
+            source: place(&container.source),
+        });
+        let spans = self.spans.iter().map(|span| Span {
+            source: place(&span.source),
+            ..span.clone()
+        });
+        Self {
+            containers: containers.collect(),
+            source: place(&self.source),
+            content: place(&self.content),
+            spans: spans.collect(),
+            ..self.clone()
+        }
+    }
+}
+
+/// A place that's some bytes further on. The number wraps around for one further back.
+pub(crate) fn moved(range: &Range<usize>, by: usize) -> Range<usize> {
+    range.start.wrapping_add(by)..range.end.wrapping_add(by)
+}
+
+/// What a group of blocks has that the rest of the section can depend on.
+#[derive(Debug, Default)]
+pub(crate) struct Contents {
+    /// The label of each footnote in the group.
+    pub footnotes: Vec<String>,
+    /// How many bytes of addresses and titles its links get from definitions. The parser stops
+    /// making links of references once a text has too many.
+    pub referred: usize,
+}
+
 impl Block {
     /// Whether the content is text that can hold bold, links and so on.
     pub fn holds_formatting(&self) -> bool {
@@ -214,13 +263,6 @@ impl Block {
     }
 }
 
-/// The block at a position. Where two table cells meet, it's the first.
-pub(crate) fn block_at(blocks: &[Block], offset: usize) -> usize {
-    blocks
-        .partition_point(|block| block.source.end < offset)
-        .min(blocks.len().saturating_sub(1))
-}
-
 const IMAGE: &str = "\u{fffc}";
 
 #[cfg(test)]
@@ -229,12 +271,55 @@ thread_local! {
     pub(crate) static PARSED: std::cell::RefCell<Vec<usize>> = std::cell::RefCell::default();
 }
 
-pub(crate) fn parse(text: &str) -> Vec<Block> {
+/// What the rest of a section has that changes how a part of it reads.
+#[derive(Default)]
+pub(crate) struct Surroundings<'a> {
+    /// Every definition that the section uses.
+    pub definitions: &'a [Definition],
+    /// Which of them are in the part.
+    pub own_definitions: Range<usize>,
+    /// The labels of the footnotes outside the part.
+    pub footnotes: Vec<&'a str>,
+}
+
+/// What the parser finds in a section or a part of it.
+#[derive(Default)]
+pub(crate) struct Reading {
+    /// The first one starts where the part does.
+    pub groups: Vec<Group<Block>>,
+    /// The definitions in the part that the section uses, in order, and where they are.
+    pub definitions: Vec<(Definition, Range<usize>)>,
+}
+
+/// Reads a part of a section, which has to start and end where a group of blocks does. The
+/// frontmatter ends at `base`, or that's 0 if there's none.
+///
+/// Returns `None` if the part's end or its surroundings don't read as they should.
+pub(crate) fn read(
+    text: &str,
+    part: Range<usize>,
+    base: usize,
+    surroundings: &Surroundings<'_>,
+) -> Option<Reading> {
+    let start = part.start.max(base);
+    let own = text.get(start..part.end)?;
+    let (lead, trail) = surroundings.around(own);
+    let is_alone = lead.is_empty() && trail.is_empty();
+    // A part after others starts below a blank line.
+    let has_line = is_alone && start > base;
+    let source = if is_alone {
+        Cow::Borrowed(text.get(start - usize::from(has_line)..part.end)?)
+    } else {
+        Cow::Owned([&lead, own, &trail].concat())
+    };
+    let own_start = if has_line { 1 } else { lead.len() };
+    let own_end = own_start + own.len();
+    let in_section = |offset: usize| (offset.min(own_end) + start).checked_sub(own_start);
     #[cfg(test)]
-    PARSED.with_borrow_mut(|parsed| parsed.push(text.len()));
+    PARSED.with_borrow_mut(|parsed| parsed.push(source.len()));
+
     let mut builder = Builder {
-        text,
-        base: 0,
+        text: text.get(..part.end)?,
         blocks: Vec::new(),
         containers: Vec::new(),
         every_container: Vec::new(),
@@ -243,32 +328,219 @@ pub(crate) fn parse(text: &str) -> Vec<Block> {
         table: Table::default(),
         reference: None,
     };
-    let frontmatter = frontmatter(text);
-    if let Some(range) = frontmatter.clone() {
-        builder.properties(range.clone());
-        builder.base = range.end;
+    if part.start < base {
+        builder.properties(0..base);
     }
-    let base = builder.base;
     // The parser would treat a scene break as the start of frontmatter anywhere in the draft.
-    let options = options();
-    let mut events = Parser::new_ext(text.get(base..).unwrap_or(""), options).into_offset_iter();
-    while let Some((event, range)) = events.next() {
-        if let Event::Start(Tag::Link { link_type, id, .. }) = &event {
-            let is_reference = matches!(
-                link_type,
-                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
-            );
-            let definition = events.reference_definitions().get(id);
-            let definition = definition.filter(|_| is_reference);
-            builder.reference = definition.map(|definition| Reference {
-                label: id.to_string(),
-                definition: definition.span.start + base..definition.span.end + base,
-            });
+    let mut events = Parser::new_ext(&source, options()).into_offset_iter();
+    let mut definitions = Vec::new();
+    if source.contains('[') {
+        for (label, definition) in events.reference_definitions().iter() {
+            if (own_start..own_end).contains(&definition.span.start) {
+                let place = in_section(definition.span.start)?..in_section(definition.span.end)?;
+                let definition = Definition {
+                    label: label.into(),
+                    address: definition.dest.to_string(),
+                    title: definition.title.as_deref().unwrap_or_default().into(),
+                };
+                definitions.push((definition, place));
+            }
         }
-        builder.event(event, range.start + base..range.end + base);
+        definitions.sort_by_key(|(_, place)| place.start);
+        let definitions = events.reference_definitions();
+        let is_known = |(index, definition): (usize, &Definition)| {
+            let found = definitions.get(&definition.label);
+            found.is_some_and(|found| {
+                let is_own = (own_start..own_end).contains(&found.span.start);
+                !is_own && found.dest.parse() == Ok(index)
+            })
+        };
+        if !surroundings.outer_definitions().all(is_known) {
+            return None;
+        }
+    }
+
+    let footnotes = surroundings.footnotes.iter();
+    let mut footnotes = footnotes.filter(|_| own.contains("[^"));
+    let mut starts = vec![part.start];
+    let mut contents = vec![Contents::default()];
+    let mut depth = 0_usize;
+    let mut has_started = lead.is_empty();
+    let mut charged = 0;
+    while let Some((mut event, range)) = events.next() {
+        let is_start = matches!(event, Event::Start(_));
+        let is_outermost = depth == 0;
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        has_started |= is_outermost && range.start >= own_start;
+        if !has_started {
+            if let Event::Start(Tag::FootnoteDefinition(label)) = &event
+                && footnotes.next().copied() != Some(&**label)
+            {
+                return None;
+            }
+            continue;
+        }
+        let place = in_section(range.start)?..in_section(range.end)?;
+        if is_outermost && (is_start || matches!(event, Event::Rule)) {
+            if range.start >= own_end {
+                break;
+            }
+            let last = starts.last().copied().unwrap_or_default();
+            let group = group_start(text, place.start).filter(|group| *group > last);
+            if let Some(group) = group {
+                starts.push(group);
+                contents.push(Contents::default());
+            }
+        }
+        let contents = contents.last_mut()?;
+        match &mut event {
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                contents.footnotes.push(label.to_string());
+            }
+            Event::Start(
+                Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }
+                | Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                },
+            ) if is_reference(*link_type) => {
+                charged += dest_url.len() + title.len();
+                let found = events.reference_definitions().get(id)?;
+                let index = if (own_start..own_end).contains(&found.span.start) {
+                    let start = in_section(found.span.start)?;
+                    let own = definitions.partition_point(|(_, place)| place.start < start);
+                    surroundings.own_definitions.start + own
+                } else {
+                    let index: usize = found.dest.parse().ok()?;
+                    let definition = surroundings.definitions.get(index)?;
+                    *dest_url = definition.address.clone().into();
+                    *title = definition.title.clone().into();
+                    index
+                };
+                contents.referred += dest_url.len() + title.len();
+                builder.reference = Some(Reference {
+                    label: id.to_string(),
+                    definition: index,
+                });
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => builder.reference = None,
+            _ => {}
+        }
+        builder.event(event, place);
+    }
+    let is_part = part != (0..text.len());
+    if footnotes.next().is_some() || is_part && charged >= most_referred(source.len()) {
+        return None;
     }
     builder.finish_leaf();
-    fill_lines(text, builder.blocks, &builder.every_container)
+    let blocks = fill_lines(
+        builder.text,
+        part.start,
+        builder.blocks,
+        &builder.every_container,
+    );
+    let mut blocks = blocks.into_iter().peekable();
+    let ends = starts.iter().skip(1).copied().chain([usize::MAX]);
+    let groups = starts.iter().zip(ends).zip(contents);
+    let groups = groups.map(|((start, end), about)| Group {
+        start: *start,
+        blocks: std::iter::from_fn(|| blocks.next_if(|block| block.source.start < end)).collect(),
+        about,
+    });
+    Some(Reading {
+        groups: groups.collect(),
+        definitions,
+    })
+}
+
+impl Surroundings<'_> {
+    /// The definitions outside the part, with their indexes.
+    fn outer_definitions(&self) -> impl Iterator<Item = (usize, &Definition)> {
+        let definitions = self.definitions.iter().enumerate();
+        definitions.filter(|(index, _)| !self.own_definitions.contains(index))
+    }
+
+    /// Markdown to put before and after a part, so that its references find what they refer to. The
+    /// index of a definition stands for its address.
+    fn around(&self, own: &str) -> (String, String) {
+        let (mut lead, mut trail) = (String::new(), String::new());
+        if own.contains("[^") {
+            for label in &self.footnotes {
+                lead.push_str(&format!("[^{label}]: x\n\n"));
+            }
+        }
+        if own.contains('[') {
+            for (index, definition) in self.outer_definitions() {
+                let is_above = index < self.own_definitions.start;
+                let side = if is_above { &mut lead } else { &mut trail };
+                side.push_str(&format!("[{}]: {index}\n", definition.label));
+            }
+        }
+        if !lead.is_empty() {
+            lead = ["***\n\n", &lead, "\n***\n\n"].concat();
+        }
+        (lead, trail)
+    }
+}
+
+/// Where the line starts that something outside all containers starts on, if a group of blocks can
+/// start there.
+///
+/// What's above and what's below such a place don't change how the other reads, apart from what
+/// [`Surroundings`] has:
+///
+/// - The parser goes through a text from start to end. Below a blank line, at a block that's in no
+///   container, it has closed everything above.
+/// - Whatever it looks ahead for in what's above, such as the end of a link's label, has to come
+///   before a blank line. What can go on below one is still open then, so the block wouldn't be
+///   outside all containers.
+/// - The line can't start with `[`. The parser reports a footnote inside another one as if it were
+///   outside, though it reads differently by itself.
+fn group_start(text: &str, offset: usize) -> Option<usize> {
+    let rest = text.get(offset..)?;
+    let mark = offset + rest.len() - rest.trim_start_matches([' ', '\t', '\r', '\n']).len();
+    let above = text.get(..mark)?;
+    let start = above.rfind('\n')? + 1;
+    let before = above.get(..start - 1)?;
+    let last_line = before.get(before.rfind('\n').map_or(0, |line_break| line_break + 1)..)?;
+    let line = text.get(mark..line_end(text, mark))?;
+    let is_group = is_blank(last_line)
+        && above.get(start..).is_some_and(is_only_spaces)
+        && !line.starts_with('[');
+    is_group.then_some(start)
+}
+
+/// How many bytes of addresses and titles the parser puts in place of references in a text of some
+/// length, before it leaves the rest as text.
+pub(crate) fn most_referred(length: usize) -> usize {
+    length.max(100_000)
+}
+
+fn is_reference(link_type: LinkType) -> bool {
+    matches!(
+        link_type,
+        LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+    )
+}
+
+/// Whether a text could start with frontmatter, going by its first two lines.
+pub(crate) fn can_have_frontmatter(text: &str) -> bool {
+    let mut lines = text.split('\n');
+    let first = lines.next().and_then(|first| first.strip_prefix("---"));
+    let is_space = |character: char| character.is_ascii_whitespace();
+    first.is_some_and(|first| first.chars().all(is_space))
+        && lines.next().is_some_and(|second| !is_blank(second))
 }
 
 /// Whether some text is a link between `<` and `>`, as a web or mail address is.
@@ -308,10 +580,12 @@ pub(crate) fn is_punctuation(character: char) -> bool {
     !Parser::new(&text).any(|event| matches!(event, Event::Start(Tag::Emphasis)))
 }
 
-fn frontmatter(text: &str) -> Option<Range<usize>> {
-    if !text.starts_with("---") {
+pub(crate) fn frontmatter(text: &str) -> Option<Range<usize>> {
+    if !can_have_frontmatter(text) {
         return None;
     }
+    #[cfg(test)]
+    PARSED.with_borrow_mut(|parsed| parsed.push(text.len()));
     let options = options() | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let (event, range) = Parser::new_ext(text, options).into_offset_iter().next()?;
     (matches!(event, Event::Start(Tag::MetadataBlock(_))) && range.start == 0).then_some(range)
@@ -609,8 +883,6 @@ fn without_padding(
 
 struct Builder<'a> {
     text: &'a str,
-    /// Where the text after the frontmatter starts.
-    base: usize,
     blocks: Vec<Block>,
     containers: Vec<Container>,
     every_container: Vec<Container>,
@@ -1118,11 +1390,16 @@ impl Builder<'_> {
 
 const FOOTNOTE_INDENTATION: usize = 4;
 
-/// Adds a block for each line that no block has yet.
-fn fill_lines(text: &str, blocks: Vec<Block>, every_container: &[Container]) -> Vec<Block> {
+/// Adds a block for each line from `start` on that no block has yet.
+fn fill_lines(
+    text: &str,
+    start: usize,
+    blocks: Vec<Block>,
+    every_container: &[Container],
+) -> Vec<Block> {
     let mut filled: Vec<Block> = Vec::with_capacity(blocks.len());
     let mut blocks = blocks.into_iter().peekable();
-    let mut offset = 0;
+    let mut offset = start;
     let mut open: Vec<&Container> = Vec::new();
     let mut later = every_container.iter().peekable();
     loop {

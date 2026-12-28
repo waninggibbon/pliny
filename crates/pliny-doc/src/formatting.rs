@@ -172,7 +172,7 @@ impl Section {
     }
 
     pub fn inline(&self, blocks: &Range<usize>) -> Option<Inline> {
-        Inline::new(&self.text, self.blocks.get(blocks.clone())?)
+        Inline::new(&self.text, self.blocks.range(blocks.clone())?)
     }
 
     /// Whether a line break ends a block, as it does a table cell and a heading that starts with
@@ -184,10 +184,6 @@ impl Section {
                 || matches!(block.kind, BlockKind::Heading(_))
                     && symbols.is_some_and(|symbols| symbols.contains('#'))
         })
-    }
-
-    pub fn block_at(&self, offset: usize) -> usize {
-        markdown::block_at(&self.blocks, offset)
     }
 
     /// Where two table cells meet, a cursor is in the first, but a selection starts in the second.
@@ -807,10 +803,10 @@ impl Section {
     /// that aren't beside the selection stay as they are.
     fn with_rest_as_text(&self, range: &Range<usize>) -> Option<(Self, Range<usize>)> {
         let blocks = self.blocks_in(range);
-        let touched = self.blocks.get(blocks.clone())?;
+        let touched = self.blocks.range(blocks.clone())?;
         let is_raw = |block: &&Block| touched.len() > 1 && block.kind == BlockKind::Source;
-        let above = touched.iter().take_while(is_raw);
-        let below = touched.iter().rev().take_while(is_raw);
+        let above = touched.clone().take_while(is_raw);
+        let below = touched.clone().rev().take_while(is_raw);
         let head = above.clone().next().map(|first| {
             let start = first.source.start + self.prefix_length(first);
             markdown::skip_spaces(&self.text, start)..range.start
@@ -849,7 +845,10 @@ impl Section {
         if is_apart(&section) {
             return Some((section, place));
         }
-        let (first, last) = (touched.first()?, touched.last()?);
+        let (first, last) = (
+            self.blocks.get(blocks.start)?,
+            self.blocks.get(blocks.end - 1)?,
+        );
         let start = first.source.start;
         let end = section.text.len() - (self.text.len() - last.source.end);
         let ending = self.line_ending_beside(blocks.start);
@@ -876,7 +875,8 @@ impl Section {
         let inline = self.inline(&blocks)?;
         let links = inline.links.iter().filter(|link| {
             let reference = link.reference.as_ref();
-            let index = reference.map(|reference| self.block_at(reference.definition.start));
+            let definition = reference.and_then(|reference| self.definition(reference.definition));
+            let index = definition.map(|definition| self.block_at(definition.start));
             index.is_some_and(|index| blocks.contains(&index)) && is_cut(link, range)
         });
         let edits = links.flat_map(|link| {
@@ -2123,9 +2123,12 @@ impl Section {
                 atom.text.clone_from(text);
             }
         }
-        let blocks = self.blocks.get(plan.region.clone()).unwrap_or(&[]);
-        let start = blocks.first().map_or(0, |block| block.source.start);
-        let end = blocks.last().map_or(start, |block| block.source.end);
+        let blocks = self.blocks.range(plan.region.clone());
+        let mut blocks = blocks.into_iter().flatten();
+        let first = blocks.next();
+        let last = blocks.next_back().or(first);
+        let start = first.map_or(0, |block| block.source.start);
+        let end = last.map_or(start, |block| block.source.end);
         Rewrite {
             plan,
             frame,
@@ -2574,7 +2577,7 @@ impl Section {
         }
         let blocks_after = self.blocks.len().checked_sub(region.end)?;
         let end = after.blocks.len().checked_sub(blocks_after)?;
-        let changed = after.blocks.get(region.start..end)?;
+        let changed = after.blocks.range(region.start..end)?;
         let frame = rewrite.frame;
         let atoms = frame.blank_breaks.iter();
         let breaks = atoms.filter_map(|index| written.atoms.get(*index)?.clone());
@@ -2594,7 +2597,7 @@ impl Section {
                 })
         };
         let blocks: Vec<Block> = changed
-            .iter()
+            .clone()
             .filter(|block| !is_added(block))
             .cloned()
             .collect();
@@ -2613,8 +2616,13 @@ impl Section {
         let same = || {
             let blocks_after = self.blocks.len().checked_sub(region.end)?;
             let end = after.blocks.len().checked_sub(blocks_after)?;
-            let before = self.blocks.get(..region.start)?.iter();
-            let rest = self.blocks.get(region.end..)?;
+            let before = self.blocks.range(..region.start)?;
+            let rest = self.blocks.range(region.end..)?;
+            let (above, below) = self.blocks.shared_with(&after.blocks);
+            let above = above.min(region.start);
+            let below = below.min(rest.len());
+            let mut unshared_above = before.zip(&after.blocks).skip(above);
+            let mut unshared_below = rest.zip(after.blocks.range(end..)?).rev().skip(below);
             let next = self.next_shown(region.end);
             let below = self
                 .blocks
@@ -2636,8 +2644,8 @@ impl Section {
             };
             Some(
                 region.start <= end
-                    && before.zip(&after.blocks).all(is_same)
-                    && rest.iter().zip(after.blocks.get(end..)?).all(is_same)
+                    && unshared_above.all(is_same)
+                    && unshared_below.all(is_same)
                     && pairs.all(|(old, new)| {
                         !has_marker(old) || starts_below(old) == after.starts_at(place, new)
                     }),
@@ -2667,7 +2675,7 @@ impl Section {
         references.peek().is_some()
             && is_same_kind(old, new)
             && self.text.get(old.source.clone()) == after.text.get(new.source.clone())
-            && references.any(|reference| !markdown::defines(&after.text, &reference.label))
+            && references.any(|reference| !after.defines(&reference.label))
     }
 
     /// The first block from some place on that isn't a blank line.

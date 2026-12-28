@@ -498,8 +498,13 @@ fn with_escaped_pipes(text: &str) -> String {
 type Shape = (BlockKind, Vec<(bool, Container)>);
 
 /// The shapes of the blocks that aren't blank lines.
-fn shapes(blocks: &[Block], is_pasted: bool) -> impl Iterator<Item = Shape> {
-    let filled = blocks.iter().filter(|block| block.kind != BlockKind::Blank);
+fn shapes<'a>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    is_pasted: bool,
+) -> impl Iterator<Item = Shape> {
+    let filled = blocks
+        .into_iter()
+        .filter(|block| block.kind != BlockKind::Blank);
     filled.map(move |block| {
         let containers = block.containers.iter();
         let containers = containers.map(|own| (is_pasted, own.clone()));
@@ -1497,7 +1502,7 @@ impl Section {
         }
         let below = split.section.block_at(place);
         // In faded mode, what's left of the second paragraph can be in other containers.
-        let above = split.section.blocks.get(..below)?.iter();
+        let above = split.section.blocks.range(..below)?;
         let above = above.rev().find(|above| above.kind != BlockKind::Blank)?;
         let spot = Spot {
             range: place..place,
@@ -1730,8 +1735,8 @@ impl Section {
                 let containers = containers.iter().cloned();
                 (kind, containers.chain(own).collect())
             });
-            let above = shapes(self.blocks.get(..spot.gone.start)?, false);
-            let below = shapes(self.blocks.get(spot.gone.end..)?, false).map(|(kind, own)| {
+            let above = shapes(self.blocks.range(..spot.gone.start)?, false);
+            let below = shapes(self.blocks.range(spot.gone.end..)?, false).map(|(kind, own)| {
                 let own = own.into_iter().map(|own| {
                     let mut new = containers.iter();
                     let new = new.find(|(_, new)| new.source == own.1.source);
@@ -1981,8 +1986,8 @@ impl Section {
         let is_gone = section.is_empty_marker(index) && !stays_below;
         let pasted = pasted_items(blocks, &items, &list, outer);
         let first_below = index + usize::from(is_gone || stays_below);
-        let above = shapes(section.blocks.get(..index)?, false);
-        let below = shapes(section.blocks.get(first_below..)?, false);
+        let above = shapes(section.blocks.range(..index)?, false);
+        let below = shapes(section.blocks.range(first_below..)?, false);
         // What was nested in the empty item is in the last new one.
         let last = pasted.iter().rev().find_map(|(_, own)| {
             let own = own.get(outer.len())?;

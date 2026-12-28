@@ -871,7 +871,7 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         let gaps = pieces.gaps(&section.text, &draft.gaps());
         let mut wanted = draft.clone();
         wanted.atoms = pieces.atoms.into_iter().map(|(_, atom)| atom).collect();
-        let mut own = section.blocks.get(start..end)?.iter();
+        let mut own = section.blocks.range(start..end)?;
         let first = own.next()?;
         let source = first.source.start..own.next_back().unwrap_or(first).source.end;
         let plan = Plan::for_blocks(start..end, draft, wanted, pieces.pieces, pieces.ending);
@@ -1227,8 +1227,9 @@ impl Section {
     /// Whether a selection is only in code, frontmatter, raw source or something else that can't
     /// have formatting.
     pub fn is_in_source(&self, range: &Range<usize>) -> bool {
-        let blocks = self.blocks.get(self.blocks_in(range));
-        matches!(blocks, Some([block]) if !block.holds_formatting())
+        let blocks = self.blocks_in(range);
+        let block = self.blocks.get(blocks.start);
+        blocks.len() == 1 && block.is_some_and(|block| !block.holds_formatting())
     }
 
     /// Whether Tab types a tab over a selection that's only in source. In front of raw source it

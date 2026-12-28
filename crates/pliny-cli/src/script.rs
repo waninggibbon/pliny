@@ -2,7 +2,8 @@ use std::fmt::{self, Write as _};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
-    Change, Command, Document, Edit, Origin, Outcome, Position, Selection, ViewMode, Viewpoint,
+    Change, Command, Document, Edit, Origin, Outcome, Position, Selection, View, ViewMode,
+    Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -399,9 +400,29 @@ impl Script {
                 actual == *after,
                 "line {line}: {action} should give\n\n{after}\nbut it gave\n\n{actual}"
             );
+            check_views(&document).with_context(|| format!("line {line}: {action} failed"))?;
         }
         Ok(())
     }
+}
+
+/// Checks that a document shows what a new one with the same text does. A document reads only what
+/// changed.
+fn check_views(document: &Document) -> Result<()> {
+    let texts = (0..document.section_count()).filter_map(|section| document.section_text(section));
+    for (section, text) in texts.enumerate() {
+        // A document takes the first of these characters away.
+        let text = format!("{BYTE_ORDER_MARK}{text}");
+        let new = Document::new([text.as_str()]);
+        for mode in [ViewMode::Hidden, ViewMode::Faded] {
+            let (actual, expected) = (View::new(document, section, mode), View::new(&new, 0, mode));
+            ensure!(
+                actual == expected,
+                "section {section} shows\n\n{actual:#?}\n\nand a new document\n\n{expected:#?}"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn file_texts(document: &Document) -> Vec<String> {

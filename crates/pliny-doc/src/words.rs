@@ -2,7 +2,8 @@ use std::ops::Range;
 
 use crate::{
     Document, Outline, Position,
-    markdown::{Block, BlockKind, NodeKind, RunKind, Shown},
+    block_list::BlockList,
+    markdown::{self, Block, BlockKind, NodeKind, RunKind, Shown},
     outline,
 };
 
@@ -87,11 +88,11 @@ impl Words {
     }
 }
 
-fn words_in(text: &str, blocks: &[Block]) -> Vec<Range<usize>> {
+fn words_in(text: &str, blocks: &BlockList<Block>) -> Vec<Range<usize>> {
     let mut finder = Finder::default();
-    for block in blocks {
+    for (by, block) in blocks.unmoved() {
         if !matches!(block.kind, BlockKind::Properties | BlockKind::Source) {
-            finder.read(text, block);
+            finder.read(text, block, by);
         }
         finder.end_word();
     }
@@ -106,17 +107,18 @@ struct Finder {
 }
 
 impl Finder {
-    fn read(&mut self, text: &str, block: &Block) {
+    fn read(&mut self, text: &str, block: &Block, by: usize) {
         let mut is_raw_html = false;
         for span in &block.spans {
-            let source = text.get(span.source.clone()).unwrap_or("");
+            let range = markdown::moved(&span.source, by);
+            let source = text.get(range.clone()).unwrap_or("");
             match &span.shown {
                 Shown::Open(node) => {
                     let is_literal = block
                         .nodes
                         .get(*node)
                         .is_some_and(|node| node.kind == NodeKind::Literal && node.link.is_none());
-                    let after = text.get(span.source.end..).unwrap_or("");
+                    let after = text.get(range.end..).unwrap_or("");
                     is_raw_html = is_literal && after.starts_with('<');
                     if is_raw_html {
                         self.end_word();
@@ -134,13 +136,13 @@ impl Finder {
                 }
                 Shown::Text => {
                     for (offset, character) in source.char_indices() {
-                        let start = span.source.start + offset;
+                        let start = range.start + offset;
                         self.add(character, start..start + character.len_utf8());
                     }
                 }
                 Shown::Replaced(shown) => {
                     for character in shown.chars() {
-                        self.add(character, span.source.clone());
+                        self.add(character, range.clone());
                     }
                 }
             }
@@ -188,11 +190,11 @@ fn is_word_by_itself(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{View, ViewMode, markdown};
+    use crate::{View, ViewMode, parsed::Parsed};
 
     #[track_caller]
     fn check(text: &str, expected: &[&str]) {
-        let words = words_in(text, &markdown::parse(text));
+        let words = words_in(text, &Parsed::new(text.into()).blocks);
         let words: Vec<&str> = words.into_iter().map(|word| &text[word]).collect();
         assert_eq!(words, expected, "{text:?}");
     }

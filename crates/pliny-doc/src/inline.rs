@@ -143,8 +143,14 @@ pub(crate) struct Inline {
 }
 
 impl Inline {
-    pub fn new(text: &str, blocks: &[Block]) -> Option<Self> {
-        let (first, last) = (blocks.first()?, blocks.last()?);
+    pub fn new<'a>(
+        text: &str,
+        blocks: impl IntoIterator<Item = &'a Block, IntoIter: Clone + DoubleEndedIterator>,
+    ) -> Option<Self> {
+        let blocks = blocks.into_iter();
+        let mut ends = blocks.clone();
+        let first = ends.next()?;
+        let last = ends.next_back().unwrap_or(first);
         let mut inline = Self {
             atoms: Vec::new(),
             links: Vec::new(),
