@@ -1047,6 +1047,43 @@ fn everything_unsaved_can_be_recovered_at_launch() {
 }
 
 #[test]
+fn a_copy_can_be_written_right_before_quitting() {
+    use Step::{Save, Type, Undo, Wait};
+    let sessions: [(&[Step], bool); 5] = [
+        (&[Type(2)], true),
+        (&[Type(2), Save, Type(1)], true),
+        (&[Type(1), Save, Undo(1)], true),
+        (&[Type(2), Wait(3000)], false),
+        (&[], false),
+    ];
+    for is_new in [false, true] {
+        for (steps, is_recoverable) in sessions {
+            let mut app = App::new_draft();
+            if !is_new {
+                app = App::open(OLD);
+            }
+            app.launch().unwrap();
+            app.run(steps).unwrap();
+            app.draft.record_now(&app.document, &app.files).unwrap();
+            let found = find_recoverable(&app.files).drafts;
+            let is_expected = !app.text().is_empty() && (is_recoverable || is_new);
+            let text = is_expected.then(|| app.text());
+            assert_eq!(
+                found.first().map(|it| &*it.text),
+                text.as_deref(),
+                "{steps:?}"
+            );
+        }
+    }
+
+    let mut app = opened(OLD);
+    app.step(&Step::Type(1)).unwrap();
+    app.files.disk().app_problem = Some(FileError::DiskFull);
+    let result = app.draft.record_now(&app.document, &app.files);
+    assert_eq!(result, Err(FileError::DiskFull));
+}
+
+#[test]
 fn an_older_recovery_copy_never_stays_without_the_newest() {
     for (crash, is_declined) in (0..6).flat_map(|crash| [(crash, false), (crash, true)]) {
         let files = Files::default();
