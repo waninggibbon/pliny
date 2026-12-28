@@ -665,3 +665,24 @@ one
 x⟦⟧
 ⟨section⟩
 o
+⟨script⟩
+Typing over a selection from raw HTML into a footnote keeps the text above apart
+
+one
+<div>
+*tw⟧o*
+</div>
+
+[^1]: a⟦ note
+> edit.type "x"
+one
+
+\<div>
+*twx⟦⟧ note
+> edit.undo
+one
+<div>
+*tw⟧o*
+</div>
+
+[^1]: a⟦ note

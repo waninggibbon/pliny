@@ -23,6 +23,7 @@ mod symbols;
 mod view;
 mod words;
 
+pub use block_list::{BlockList, Blocks};
 pub use command::{
     BlockFormat, Command, CommandError, FormatState, Outcome, ParagraphStyle, SelectedStyle,
     Viewpoint, choose_style,

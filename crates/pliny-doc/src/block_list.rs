@@ -164,7 +164,7 @@ impl<T: Placed> BlockList<T> {
     }
 
     /// Every block with its place when it was made, and how far it is from there now.
-    pub(crate) fn unmoved(&self) -> impl Iterator<Item = (usize, &T)> {
+    pub(crate) fn unmoved(&self) -> impl Iterator<Item = (usize, &T)> + Clone {
         self.groups.iter().flat_map(|placed| {
             let by = placed.moved_by();
             placed.group.blocks.iter().map(move |block| (by, block))

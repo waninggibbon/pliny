@@ -906,11 +906,14 @@ impl Section {
 
     /// The labels of the footnotes that a plan leaves nothing of.
     fn footnotes_gone(&self, plan: &Plan) -> BTreeSet<String> {
-        let mut labels = footnotes(self.blocks.iter().map(|block| &block.containers));
+        if !self.has_footnotes() {
+            return BTreeSet::new();
+        }
+        let containers = self.blocks.unmoved().map(|(_, block)| &block.containers);
+        let mut labels = footnotes(containers.clone());
         if !labels.is_empty() {
-            let above = self.blocks.iter().take(plan.region.start);
-            let below = self.blocks.iter().skip(plan.region.end);
-            let rest = above.chain(below).map(|block| &block.containers);
+            let above = containers.clone().take(plan.region.start);
+            let rest = above.chain(containers.skip(plan.region.end));
             let pieces = plan.pieces.iter().map(|piece| &piece.containers);
             let kept = footnotes(rest.chain(pieces));
             labels.retain(|label| !kept.contains(label));

@@ -171,7 +171,7 @@ There's no Pliny sync. The cloud folder carries drafts between devices. If both 
 - pieces made of sections: reorder, split, merge
 - table editing: move between cells, add and remove rows and columns, and scroll a table that's too wide
 - bold, italic, strikethrough and inline code over a selection that crosses sections
-- speed on 150,000 words. One file that long takes about 20 ms a letter in `pliny-doc` alone, over the 16 ms limit. Draw only the rows on screen, so that long paragraphs are fast too
+- speed on 150,000 words. Typing in one file that long takes about 8 ms, within the 16 ms limit. A paragraph of 1,000 words is still slow in any draft, about 15 ms in hidden mode and 9 ms in faded mode, over the 8 ms limit for 10,000 words. Draw only the rows on screen, and stop working on the whole paragraph for each letter
 - focus mode
 - word targets
 

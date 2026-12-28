@@ -1,8 +1,15 @@
-use std::{borrow::Cow, ops::Range};
+use std::{
+    borrow::Cow,
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::block_list::{Group, Placed};
+use crate::{
+    ViewBlock,
+    block_list::{Group, Placed},
+};
 
 /// Formatting that a command can turn on and off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -248,6 +255,9 @@ pub(crate) struct Contents {
     /// How many bytes of addresses and titles its links get from definitions. The parser stops
     /// making links of references once a text has too many.
     pub referred: usize,
+    /// What the group looks like in each mode, once a view has it.
+    pub hidden: OnceLock<Arc<Group<ViewBlock>>>,
+    pub faded: OnceLock<Arc<Group<ViewBlock>>>,
 }
 
 impl Block {

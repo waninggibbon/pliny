@@ -8,8 +8,9 @@ use std::{
 
 use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
-    BlockFormat, BlockKind, Command, Container, ContainerKind, Document, Format, Formats, Link,
-    Outcome, Position, Run, RunKind, Selection, View, ViewBlock, ViewMode, Viewpoint,
+    BlockFormat, BlockKind, BlockList, Blocks, Command, Container, ContainerKind, Document, Format,
+    Formats, Link, Outcome, Position, Run, RunKind, Selection, View, ViewBlock, ViewMode,
+    Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -741,9 +742,9 @@ fn check_blocks_beside(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
     if own.kind == BlockKind::Source {
         return Ok(());
     }
-    let looks = |blocks: Option<&[ViewBlock]>| -> Vec<_> {
+    let looks = |blocks: Option<Blocks<'_, ViewBlock>>| -> Vec<_> {
         let is_empty = |block: &ViewBlock| is_paragraph_or_heading(block) && !has_text(block);
-        let blocks = blocks.unwrap_or(&[]).iter();
+        let blocks = blocks.into_iter().flatten();
         let blocks = blocks.filter(|block| block.kind != BlockKind::Blank && !is_empty(block));
         let looks = blocks.map(|block| {
             let mut containers = nesting(block);
@@ -774,11 +775,11 @@ fn check_blocks_beside(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
     };
     // Markdown makes a heading of text right above an empty bullet.
     let is_underline = last_line(source.get(..offset).unwrap_or("")).trim() == "-";
-    let above = looks(old.blocks().get(..index).filter(|_| !is_underline));
-    let below = looks(old.blocks().get(below..));
+    let above = looks(old.blocks().range(..index).filter(|_| !is_underline));
+    let below = looks(old.blocks().range(below..));
     let (_, line) = block_at(&new, after.selection.head.offset)?;
     let is_leaving = !is_before_symbols && line.containers.len() < own.containers.len();
-    let new = looks(Some(new.blocks()));
+    let new = looks(Some(new.blocks().iter()));
     let is_same = |(old, new): (&(BlockKind, Vec<_>), &(BlockKind, Vec<_>))| {
         old.0 == new.0 && (is_leaving || old.1 == new.1)
     };
@@ -820,7 +821,12 @@ fn is_before_symbols(draft: &Draft<'_>) -> Result<bool> {
 /// The blocks that a line would be by itself.
 fn alone(line: &str) -> Result<Vec<ViewBlock>> {
     let view = View::new(&Document::new([line]), 0, ViewMode::Faded);
-    Ok(view.context("the section has no view")?.blocks().to_vec())
+    Ok(view
+        .context("the section has no view")?
+        .blocks()
+        .iter()
+        .cloned()
+        .collect())
 }
 
 fn first_line(text: &str) -> &str {
@@ -1304,7 +1310,7 @@ struct Moved<'a> {
     /// `None` if it starts after a space, which can be written as a character code, or goes on in a
     /// block without selected text.
     is_inside: Option<bool>,
-    old: &'a [ViewBlock],
+    old: &'a BlockList<ViewBlock>,
     selected: Vec<bool>,
 }
 
@@ -1631,8 +1637,8 @@ fn check_indented_line(is_in: bool, before: &Draft<'_>, after: &Draft<'_>) -> Re
 }
 
 /// A nested list that gets another first item, or gets a new one, starts at 1.
-fn check_first_numbers(old: &[ViewBlock], new: &[ViewBlock]) -> Result<()> {
-    let firsts = |blocks: &[ViewBlock]| -> Vec<(String, u64)> {
+fn check_first_numbers(old: &BlockList<ViewBlock>, new: &BlockList<ViewBlock>) -> Result<()> {
+    let firsts = |blocks: &BlockList<ViewBlock>| -> Vec<(String, u64)> {
         let mut above: &[Container] = &[];
         let mut firsts = Vec::new();
         for block in blocks.iter().filter(|block| block.kind != BlockKind::Blank) {
@@ -1928,15 +1934,21 @@ fn view(draft: &Draft<'_>, section: usize, mode: ViewMode) -> Result<View> {
 }
 
 /// Compares what the blocks hold apart from their spaces, and what they're in.
-fn check_same(before: &[ViewBlock], after: &[ViewBlock]) -> Result<()> {
-    let looks = |blocks: &[ViewBlock]| -> Vec<_> {
-        let looks = blocks.iter().map(|block| {
+fn check_same<'a>(
+    before: impl IntoIterator<Item = &'a ViewBlock>,
+    after: impl IntoIterator<Item = &'a ViewBlock>,
+) -> Result<()> {
+    let looks = |blocks: &mut dyn Iterator<Item = &'a ViewBlock>| -> Vec<_> {
+        let looks = blocks.map(|block| {
             let words = block.text.split_whitespace().collect::<Vec<_>>().join(" ");
             (words, block.kind.clone(), nesting(block), addresses(block))
         });
         looks.collect()
     };
-    let (before, after) = (looks(before), looks(after));
+    let (before, after) = (
+        looks(&mut before.into_iter()),
+        looks(&mut after.into_iter()),
+    );
     ensure!(
         before == after,
         "the blocks changed: {before:?} became {after:?}"
@@ -1954,10 +1966,14 @@ fn check_elsewhere((before, place): (&View, usize), (after, end): (&View, usize)
 }
 
 /// The blocks above and below the one at a place in the source.
-fn around(view: &View, offset: usize) -> Result<[&[ViewBlock]; 2]> {
+fn around(view: &View, offset: usize) -> Result<[Blocks<'_, ViewBlock>; 2]> {
     let (index, _) = block_at(view, offset)?;
-    let (above, rest) = view.blocks().split_at_checked(index).unwrap_or_default();
-    Ok([above, rest.get(1..).unwrap_or_default()])
+    let above = view.blocks().range(..index);
+    let below = view.blocks().range(index + 1..);
+    above
+        .zip(below)
+        .map(<[_; 2]>::from)
+        .context("a place is in no block")
 }
 
 /// Where the links and images in a block go.
@@ -2274,16 +2290,17 @@ impl Edit<'_> {
 
         // What's left of raw source can turn into text, and so can whatever refers to a footnote or
         // a definition that goes.
-        let touched = before.blocks().get(start.block..=end).unwrap_or_default();
+        let touched = before.blocks().range(start.block..=end);
+        let mut touched = touched.into_iter().flatten();
         let is_only_spaces = !self.typed.is_empty() && self.typed.trim().is_empty();
         ensure!(
             !is_only_spaces
                 || !is_code(cursor)
-                || touched.iter().any(|block| is_code(block) || is_raw(block)),
+                || touched.clone().any(|block| is_code(block) || is_raw(block)),
             "a typed space made code"
         );
         if !is_plain
-            && (touched.iter().any(is_raw)
+            && (touched.any(is_raw)
                 || was_text && is_raw(cursor)
                 || footnotes(before) != footnotes(after))
         {
@@ -2315,8 +2332,9 @@ impl Edit<'_> {
         };
         let pairs = self.pairs(kept, screen_letters(after), Compared::Characters)?;
         self.check_blocks(&pairs, &place, before, after)?;
-        let touched = before.blocks().get(place.touched).unwrap_or_default();
-        let becomes_code = was_text && has_words && is_code(cursor) && !touched.iter().any(is_code);
+        let touched = before.blocks().range(place.touched);
+        let mut touched = touched.into_iter().flatten();
+        let becomes_code = was_text && has_words && is_code(cursor) && !touched.any(is_code);
         ensure!(!becomes_code, "some text became code");
         self.check_code(&pairs, before, after)?;
         if is_plain {
@@ -2665,8 +2683,9 @@ fn footnotes(view: &View) -> BTreeSet<&str> {
 type Shape = (BlockKind, Vec<ContainerKind>);
 
 /// The blocks that aren't blank lines.
-fn shapes(blocks: &[ViewBlock]) -> Vec<Shape> {
-    let filled = blocks.iter().filter(|block| block.kind != BlockKind::Blank);
+fn shapes<'a>(blocks: impl IntoIterator<Item = &'a ViewBlock>) -> Vec<Shape> {
+    let blocks = blocks.into_iter();
+    let filled = blocks.filter(|block| block.kind != BlockKind::Blank);
     let shapes = filled.map(|block| (block.kind.clone(), nesting(block)));
     shapes.collect()
 }
@@ -3047,13 +3066,8 @@ impl Paste<'_> {
         let is_in_code = formats.is_some_and(|formats| formats.contains(Format::Code));
         let pasted = shapes(self.alone.blocks());
         let actual = shapes(self.new.blocks());
-        let (above, rest) = self
-            .old
-            .blocks()
-            .split_at_checked(index)
-            .unwrap_or_default();
-        let rest_blocks = rest.get(1..).unwrap_or_default();
-        let (above, below) = (shapes(above), shapes(rest_blocks));
+        let [blocks_above, blocks_below] = around(self.old, offset)?;
+        let (above, below) = (shapes(blocks_above), shapes(blocks_below.clone()));
         // A tag that starts a line is raw HTML.
         let source = text(self.before, self.before.selection.head.section)?;
         let rest = first_line(source.get(offset..).unwrap_or(""));
@@ -3093,7 +3107,7 @@ impl Paste<'_> {
         // What's nested in a task goes along with the text to a new one, which isn't done. An empty
         // task has no box once it holds another block.
         let item = block.containers.last();
-        let filled = rest_blocks.iter().filter(|block| !is_blank(block));
+        let filled = blocks_below.filter(|block| !is_blank(block));
         let is_nested =
             |block: &&ViewBlock| item.is_some_and(|item| block.containers.contains(item));
         let nested = filled.take_while(is_nested).count();
@@ -3332,15 +3346,14 @@ impl Paste<'_> {
     fn is_inside_item(&self, block: &ViewBlock) -> bool {
         let blocks = self.old.blocks();
         let index = blocks.partition_point(|other| other.source.start < block.source.start);
-        let (above, below) = blocks.split_at_checked(index).unwrap_or_default();
+        let mut above = blocks.iter().take(index);
+        let mut below = blocks.iter().skip(index + 1);
         let has_item = |other: Option<&ViewBlock>| {
             let item = block.containers.last();
             other.is_some_and(|other| item.is_some_and(|item| other.containers.contains(item)))
         };
         let is_filled = |other: &&ViewBlock| !is_blank(other);
-        !has_text(block)
-            && has_item(above.iter().rfind(is_filled))
-            && has_item(below.iter().skip(1).find(is_filled))
+        !has_text(block) && has_item(above.rfind(is_filled)) && has_item(below.find(is_filled))
     }
 
     /// Whether all items of a list were selected, so that only the first is left, without text.

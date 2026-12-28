@@ -618,14 +618,14 @@ The end.
             characters.filter(|letter| letter.is_alphabetic()).collect()
         };
         let kind = |place: ScreenPosition| {
-            let block = &view.blocks()[place.block];
+            let block = view.blocks().get(place.block).unwrap();
             let is_text = matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_));
             let is_heading = matches!(block.kind, BlockKind::Heading(_));
             let depth = block.containers.len();
             (is_text && depth == 0, is_heading, depth)
         };
         let is_quote = |place: ScreenPosition| {
-            let mut containers = view.blocks()[place.block].containers.iter();
+            let mut containers = view.blocks().get(place.block).unwrap().containers.iter();
             containers.any(|own| own.kind == ContainerKind::Quote)
         };
         let places = places(&view);
@@ -653,7 +653,7 @@ The end.
                 let (is_plain, is_heading, depth) = kind(*first);
                 let (ends_plain, ends_in_heading, end_depth) = kind(*last);
                 let is_same_kind = is_plain && ends_plain && !is_heading && !ends_in_heading;
-                let own = &view.blocks()[last.block];
+                let own = view.blocks().get(last.block).unwrap();
                 let below = view.blocks().get(last.block + 1);
                 let goes_on = end_depth > 0
                     && below.is_some_and(|below| below.containers.starts_with(&own.containers));

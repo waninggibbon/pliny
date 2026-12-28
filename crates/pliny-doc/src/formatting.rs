@@ -79,7 +79,7 @@ pub(crate) struct Section {
     /// The empty line that the cursor is on.
     pub line: EmptyLine,
     /// What an edit has tried so far. Many ways to write one come to the same markdown.
-    tried: RefCell<HashMap<String, Rc<Self>>>,
+    tried: RefCell<HashMap<Edits, Rc<Self>>>,
     placed: RefCell<symbols::Found>,
 }
 
@@ -2461,18 +2461,11 @@ impl Section {
     }
 
     fn with_region(&self, rewrite: &Rewrite<'_>, written: &Written) -> Rc<Self> {
-        let part = |range: Range<usize>| self.text.get(range).unwrap_or("");
-        let source = &rewrite.source;
-        let text = [
-            part(0..source.start),
-            &written.text,
-            part(source.end..self.text.len()),
-        ]
-        .concat();
+        let edits = vec![(rewrite.source.clone(), written.text.clone())];
         let mut tried = self.tried.borrow_mut();
         let section = tried
-            .entry(text)
-            .or_insert_with_key(|text| Rc::new(Self::of(self.parsed.with_text(text.clone()))));
+            .entry(edits)
+            .or_insert_with_key(|edits| Rc::new(self.with_edits(edits)));
         Rc::clone(section)
     }
 
@@ -2616,13 +2609,14 @@ impl Section {
         let same = || {
             let blocks_after = self.blocks.len().checked_sub(region.end)?;
             let end = after.blocks.len().checked_sub(blocks_after)?;
-            let before = self.blocks.range(..region.start)?;
-            let rest = self.blocks.range(region.end..)?;
             let (above, below) = self.blocks.shared_with(&after.blocks);
             let above = above.min(region.start);
-            let below = below.min(rest.len());
-            let mut unshared_above = before.zip(&after.blocks).skip(above);
-            let mut unshared_below = rest.zip(after.blocks.range(end..)?).rev().skip(below);
+            let below = below.min(blocks_after);
+            let old = self.blocks.range(above..region.start)?;
+            let mut unshared_above = old.zip(after.blocks.range(above..)?);
+            let old = self.blocks.range(region.end..self.blocks.len() - below)?;
+            let new = after.blocks.range(end..after.blocks.len() - below)?;
+            let mut unshared_below = old.zip(new);
             let next = self.next_shown(region.end);
             let below = self
                 .blocks

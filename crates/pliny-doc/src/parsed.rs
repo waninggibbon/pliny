@@ -163,6 +163,10 @@ impl Parsed {
         before(part.start)..before(part.end)
     }
 
+    pub fn has_footnotes(&self) -> bool {
+        self.about().any(|about| !about.footnotes.is_empty())
+    }
+
     /// Where a definition is, by its index.
     pub fn definition(&self, index: usize) -> Option<&Range<usize>> {
         self.definition_places.get(index)
@@ -513,6 +517,27 @@ mod tests {
             .iter()
             .filter(|length| **length > draft.len() / 2)
             .count()
+    }
+
+    #[test]
+    fn a_key_in_ordinary_text_leaves_the_other_blocks_of_a_view() {
+        let draft = PARAGRAPH.repeat(40);
+        for mode in [ViewMode::Hidden, ViewMode::Faded] {
+            let mut document = Document::new([draft.as_str()]);
+            let cursor = Selection::cursor(Position {
+                section: 0,
+                offset: draft.len() / 2,
+            });
+            let mut viewpoint = Viewpoint::new(&document, cursor, mode);
+            let before = View::new(&document, 0, mode).unwrap();
+            let typed = Command::Type("a".into());
+            let outcome = typed.run(&mut document, &mut viewpoint);
+            assert_eq!(outcome, Ok(Outcome::Done));
+            let after = View::new(&document, 0, mode).unwrap();
+            let (above, below) = after.blocks().shared_with(before.blocks());
+            let count = before.blocks().len();
+            assert!(above + below + 10 > count, "{above} and {below} of {count}");
+        }
     }
 
     #[test]
