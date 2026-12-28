@@ -7,14 +7,15 @@ use std::{
 
 use futures_util::future::join_all;
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels,
-    PlatformDisplay, PromptButton, PromptLevel, Render, SharedString, Styled as _, Subscription,
-    Task, TaskExt as _, WeakEntity, Window, WindowAppearance, div,
+    App, AppContext as _, AsyncWindowContext, ClickEvent, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, PathPromptOptions,
+    Pixels, PlatformDisplay, PromptButton, PromptLevel, Render, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task,
+    TaskExt as _, WeakEntity, Window, WindowAppearance, deferred, div, prelude::FluentBuilder as _,
 };
 use pliny_core::{
-    Asked, Draft, FileAccess, FileError, FileSince, LastTab, LastTabs, Opened, Problem, Recovered,
-    WindowPlace,
+    Asked, Draft, FileAccess, FileError, FileSince, LastTab, LastTabs, MARKDOWN_ENDINGS, Opened,
+    Problem, Recovered, WindowPlace,
 };
 use pliny_doc::ViewMode;
 use pliny_editor::{Editor, EditorEvent, Tokens};
@@ -22,17 +23,21 @@ use pliny_theme::{Colors, Shade};
 
 use crate::{
     bars::{self, ConflictButtons, WindowTokens},
+    controls::{Icon, IconButton, MENU_PRIORITY, backdrop, shortcut},
+    launch::ShowOrHideSidebar,
     mac_files::real_path,
     open_draft::{CloseState, DraftEvent, OpenDraft, Pending, log},
     settings::{OpenSettings, SavingTabs, TabMemory},
-    tab_row::TabRow,
+    sidebar::{CurrentDraft, OpenDrafts, Sidebar, SidebarEvent},
+    tab_row::{TabRow, draft_title},
     toolbar::{Tools, step},
 };
 
 pub(crate) const UNTITLED: &str = "Untitled";
 
-/// Any other ending can be part of a title, such as "Why I left Next.js".
-const TEXT_EXTENSIONS: [&str; 7] = ["md", "markdown", "mdown", "mkd", "mdx", "txt", "text"];
+/// Endings of text files besides markdown. Any other one can be part of a title, such as "Why I left
+/// Next.js".
+const PLAIN_ENDINGS: [&str; 2] = ["txt", "text"];
 
 /// How much of a new draft tells the writer which one it was.
 const QUOTED_CHARACTERS: usize = 60;
@@ -58,7 +63,12 @@ pub(crate) struct DraftWindow {
     /// The draft that shows. It's in one of the tabs.
     pub draft: Entity<OpenDraft>,
     pub tab_row: TabRow,
+    pub sidebar: Entity<Sidebar>,
+    /// Whether the sidebar lies over the text in a window that's too narrow for both. It goes away
+    /// once the text has the focus.
+    is_sidebar_over: bool,
     _window_events: [Subscription; 6],
+    _sidebar_events: [Subscription; 2],
     conflict_buttons: ConflictButtons,
     pub tools: Tools,
 
@@ -87,6 +97,14 @@ pub(crate) struct DraftWindow {
     launch_problem: Option<SharedString>,
     /// The window's title, and whether the close button shows the unsaved dot.
     pub shown_title: Option<(SharedString, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SidebarPlace {
+    Hidden,
+    Beside,
+    /// Over the text, in a window that's too narrow for both.
+    Over,
 }
 
 /// An open file panel. The writer can go back to the text without answering it.
@@ -181,6 +199,7 @@ impl DraftWindow {
                     for draft in this.drafts() {
                         draft.update(cx, OpenDraft::check_file);
                     }
+                    this.sidebar.update(cx, Sidebar::look);
                 }
             }),
             cx.on_app_quit(|this, cx| this.save_what_it_can(cx)),
@@ -192,6 +211,7 @@ impl DraftWindow {
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.remember_place(window, cx);
                 this.close_menu(window, cx);
+                this.sidebar_place_changed(window, cx);
                 if let Some(index) = this.index_of(&this.draft) {
                     this.tab_row.scroll_to(index);
                 }
@@ -201,6 +221,23 @@ impl DraftWindow {
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.close(window, cx)).is_err()
         });
+        let open = OpenDrafts {
+            words: Vec::new(),
+            current: current_draft(&draft, 1, cx),
+        };
+        let folder = settings.read(cx).get().folder.clone();
+        let tokens = WindowTokens::new(colors);
+        let sidebar = cx.new(|cx| Sidebar::new(files.clone(), folder, open, tokens.clone(), cx));
+        let sidebar_events = [
+            cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
+            cx.observe_in(&sidebar, window, |_, sidebar, window, cx| {
+                sidebar.update(cx, |sidebar, cx| {
+                    if sidebar.has_lost_focus(window) {
+                        sidebar.focus(window, cx);
+                    }
+                });
+            }),
+        ];
         let mut this = Self {
             files,
             documents,
@@ -208,7 +245,7 @@ impl DraftWindow {
             last_id: id,
             settings,
             shade,
-            tokens: WindowTokens::new(colors),
+            tokens,
             tabs: vec![Tab {
                 draft: draft.clone(),
                 number: 1,
@@ -217,7 +254,10 @@ impl DraftWindow {
             }],
             draft,
             tab_row: TabRow::default(),
+            sidebar,
+            is_sidebar_over: false,
             _window_events: window_events,
+            _sidebar_events: sidebar_events,
             conflict_buttons: ConflictButtons::new(cx),
             tools: Tools::new(cx),
             openings: Vec::new(),
@@ -255,6 +295,9 @@ impl DraftWindow {
     fn show_theme(&mut self, cx: &mut Context<Self>) {
         let colors = self.colors(cx);
         self.tokens = WindowTokens::new(colors);
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_tokens(self.tokens.clone(), cx)
+        });
         for draft in self.drafts() {
             let editor = draft.read(cx).editor().clone();
             editor.update(cx, |editor, cx| editor.set_tokens(Tokens::new(colors), cx));
@@ -276,6 +319,9 @@ impl DraftWindow {
             window.set_window_edited(title.1);
             self.shown_title = Some(title);
         }
+        let open = self.open_drafts(cx);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.show_drafts(open, cx));
         let conflict = self.draft.read(cx).conflict();
         let is_focus_gone = self.conflict_buttons.have_lost_focus(conflict, window);
         if is_focus_gone {
@@ -285,6 +331,19 @@ impl DraftWindow {
             self.ask_next(window, cx);
         }
         cx.notify();
+    }
+
+    fn open_drafts(&self, cx: &App) -> OpenDrafts {
+        let words = self.tabs.iter().filter_map(|tab| {
+            let draft = tab.draft.read(cx);
+            Some((draft.path()?.to_path_buf(), draft.word_count()?.all))
+        });
+        let index = self.index_of(&self.draft);
+        let tab = index.and_then(|index| self.tabs.get(index));
+        OpenDrafts {
+            words: words.collect(),
+            current: current_draft(&self.draft, tab.map_or(1, |tab| tab.number), cx),
+        }
     }
 
     /// The open drafts, in the order of their tabs.
@@ -409,6 +468,7 @@ impl DraftWindow {
             }
             DraftEvent::SavedAs(path) => {
                 self.last_folder = path.parent().map(Into::into);
+                self.sidebar.update(cx, Sidebar::look);
                 self.remember_soon(cx);
             }
             DraftEvent::Closed => self.go_on_closing(window, cx),
@@ -420,7 +480,12 @@ impl DraftWindow {
         }
     }
 
+    /// Puts away a sidebar that lies over the text.
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_sidebar_over {
+            self.is_sidebar_over = false;
+            cx.notify();
+        }
         window.focus(&self.draft.focus_handle(cx), cx);
     }
 
@@ -435,8 +500,104 @@ impl DraftWindow {
             window.focus(&self.conflict_buttons.keep_mine, cx);
         } else if is_in_editor || self.conflict_buttons.have_focus(window) {
             self.focus_toolbar(window, cx);
+        } else if self.is_in_toolbar(window)
+            && self.sidebar_place(window, cx) != SidebarPlace::Hidden
+        {
+            self.focus_sidebar(window, cx);
         } else {
             self.focus_editor(window, cx);
+        }
+    }
+
+    fn has_space_for_sidebar(&self, window: &Window) -> bool {
+        let draft_width = window.viewport_size().width - self.tokens.sidebar_width;
+        draft_width >= self.tokens.draft_least_width
+    }
+
+    pub fn sidebar_place(&self, window: &Window, cx: &App) -> SidebarPlace {
+        if !self.has_space_for_sidebar(window) {
+            return if self.is_sidebar_over {
+                SidebarPlace::Over
+            } else {
+                SidebarPlace::Hidden
+            };
+        }
+        if self.settings.read(cx).get().is_sidebar_hidden {
+            SidebarPlace::Hidden
+        } else {
+            SidebarPlace::Beside
+        }
+    }
+
+    /// The width of everything beside the sidebar.
+    pub fn draft_width(&self, window: &Window, cx: &App) -> Pixels {
+        let width = window.viewport_size().width;
+        match self.sidebar_place(window, cx) {
+            SidebarPlace::Beside => width - self.tokens.sidebar_width,
+            SidebarPlace::Hidden | SidebarPlace::Over => width,
+        }
+    }
+
+    fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.focus(window, cx));
+    }
+
+    /// In a window that's too narrow, this doesn't change the setting.
+    pub fn show_or_hide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
+        if self.has_space_for_sidebar(window) {
+            self.settings.update(cx, |settings, cx| {
+                settings.change(
+                    |settings| settings.is_sidebar_hidden = !settings.is_sidebar_hidden,
+                    cx,
+                );
+            });
+            self.sidebar_place_changed(window, cx);
+        } else if self.is_sidebar_over {
+            self.focus_editor(window, cx);
+        } else {
+            self.is_sidebar_over = true;
+            self.focus_sidebar(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Nothing that's hidden keeps the focus.
+    fn sidebar_place_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_space_for_sidebar(window) {
+            self.is_sidebar_over = false;
+        }
+        let is_hidden = self.sidebar_place(window, cx) == SidebarPlace::Hidden;
+        if is_hidden && self.sidebar.read(cx).has_focus(window) {
+            self.focus_editor(window, cx);
+        }
+    }
+
+    fn on_sidebar_event(
+        &mut self,
+        _: &Entity<Sidebar>,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::Open(path) => {
+                if !self.is_busy(cx) {
+                    self.open(path.clone(), window, cx);
+                }
+            }
+            SidebarEvent::GoToPart { draft, part } => {
+                if self.draft.entity_id() == *draft {
+                    let page_margin = self.tokens.page_margin;
+                    self.draft
+                        .update(cx, |draft, cx| draft.go_to_part(*part, page_margin, cx));
+                    self.focus_editor(window, cx);
+                }
+            }
+            SidebarEvent::NewDraft => self.start_new(window, cx),
+            SidebarEvent::ChooseFolder => self.choose_folder(window, cx),
+            SidebarEvent::ShowCurrent | SidebarEvent::Leave => self.focus_editor(window, cx),
         }
     }
 
@@ -577,6 +738,7 @@ impl DraftWindow {
             self.show(&beside, window, cx);
         }
         self.show_state(window, cx);
+        self.sidebar.update(cx, Sidebar::look);
         self.remember_soon(cx);
     }
 
@@ -812,6 +974,7 @@ impl DraftWindow {
         let own_path = draft.read(cx).path();
         let own_folder = own_path.and_then(Path::parent);
         let folder = own_folder
+            .or(self.sidebar.read(cx).folder())
             .or(self.last_folder.as_deref())
             .unwrap_or(&self.documents);
         let name = self.name(&draft, cx);
@@ -913,13 +1076,45 @@ impl DraftWindow {
     }
 
     pub fn choose_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_path(false, Self::open, window, cx);
+    }
+
+    /// Chooses the folder that the sidebar shows. The tabs stay.
+    pub fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_path(true, Self::open_folder, window, cx);
+    }
+
+    fn open_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.update(cx, |settings, cx| {
+            settings.change(
+                |settings| {
+                    settings.folder = Some(path.clone());
+                    settings.is_sidebar_hidden = false;
+                },
+                cx,
+            );
+        });
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.open_folder(path, cx));
+        if self.sidebar_place(window, cx) == SidebarPlace::Hidden {
+            self.show_or_hide_sidebar(window, cx);
+        }
+    }
+
+    fn choose_path(
+        &mut self,
+        is_folder: bool,
+        open: fn(&mut Self, PathBuf, &mut Window, &mut Context<Self>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_busy(cx) {
             return;
         }
         self.panel_opens("open");
         let choosing = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !is_folder,
+            directories: is_folder,
             multiple: false,
             prompt: None,
         });
@@ -930,7 +1125,7 @@ impl DraftWindow {
                 match chosen {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            this.open(path, window, cx);
+                            open(this, path, window, cx);
                         }
                     }
                     Ok(Err(error)) => {
@@ -1412,6 +1607,20 @@ pub(crate) fn untitled(number: usize) -> String {
     }
 }
 
+fn current_draft(draft: &Entity<OpenDraft>, number: usize, cx: &App) -> CurrentDraft {
+    let id = draft.entity_id();
+    let draft = draft.read(cx);
+    let title = draft.path().map(draft_title);
+    CurrentDraft {
+        id,
+        path: draft.path().map(Into::into),
+        title: title.unwrap_or_else(|| untitled(number)).into(),
+        words: draft.word_count().map(|count| count.all),
+        outline: draft.outline().clone(),
+        part: draft.part(),
+    }
+}
+
 fn follow(
     draft: &Entity<OpenDraft>,
     window: &mut Window,
@@ -1437,9 +1646,8 @@ pub(crate) fn file_name(path: &Path) -> String {
 /// own, which the panel has asked about if there's such a file.
 fn with_extension(path: PathBuf) -> (PathBuf, bool) {
     let is_known = path.extension().is_some_and(|extension| {
-        TEXT_EXTENSIONS
-            .iter()
-            .any(|known| extension.eq_ignore_ascii_case(known))
+        let mut endings = MARKDOWN_ENDINGS.iter().chain(&PLAIN_ENDINGS);
+        endings.any(|known| extension.eq_ignore_ascii_case(known))
     });
     if is_known {
         return (path, true);
@@ -1560,6 +1768,58 @@ fn beginning(text: &str) -> String {
     beginning
 }
 
+impl DraftWindow {
+    /// The sidebar draws again only for its own changes, so typing doesn't cost more with it. A view
+    /// that GPUI doesn't draw again is missing for screen readers, so with one it always does.
+    fn sidebar_column(&self, window: &Window) -> impl IntoElement + use<> {
+        let sidebar = self.sidebar.clone();
+        let sidebar = if window.is_a11y_active() {
+            sidebar.into_any_element()
+        } else {
+            let style = StyleRefinement::default().size_full();
+            sidebar.cached(style).into_any_element()
+        };
+        div()
+            .flex_none()
+            .w(self.tokens.sidebar_width)
+            .h_full()
+            .child(sidebar)
+    }
+
+    /// It's in the same place whether the sidebar shows or not.
+    fn sidebar_button(
+        &self,
+        place: SidebarPlace,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tokens = &self.tokens;
+        let is_hidden = place == SidebarPlace::Hidden;
+        let button = IconButton {
+            id: "sidebar button".into(),
+            icon: Icon::Sidebar,
+            name: if is_hidden {
+                "Show sidebar"
+            } else {
+                "Hide sidebar"
+            },
+            shortcut: shortcut(&ShowOrHideSidebar, window, cx),
+            is_on: None,
+            is_dimmed: false,
+        };
+        button
+            .draw(tokens)
+            .debug_selector(|| "sidebar button".into())
+            .aria_expanded(!is_hidden)
+            .absolute()
+            .top((tokens.top_row_height - tokens.tool_size) / 2.)
+            .left(bars::sidebar_button_start(window.is_fullscreen(), tokens))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.show_or_hide_sidebar(window, cx);
+            }))
+    }
+}
+
 impl Render for DraftWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let draft = self.draft.clone();
@@ -1568,10 +1828,13 @@ impl Render for DraftWindow {
         });
         let shows_selection_bar = self.shows_selection_bar(window, cx);
         let selection_bar = shows_selection_bar.then(|| self.selection_bar(window, cx));
+        let sidebar_place = self.sidebar_place(window, cx);
         let content = div()
-            .id("window")
+            .id("draft side")
             .relative()
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
             .child(self.top_row(window, cx))
@@ -1582,11 +1845,41 @@ impl Render for DraftWindow {
                 draft.read(cx).word_count(),
                 self.problem(cx),
                 draft.read(cx).saved_state(),
-                window.viewport_size().width,
+                self.draft_width(window, cx),
                 &self.tokens,
-            ))
+            ));
+        let content = div()
+            .id("window")
+            .relative()
+            .size_full()
+            .flex()
+            .when(sidebar_place == SidebarPlace::Beside, |content| {
+                content.child(self.sidebar_column(window))
+            })
+            .child(content)
+            .when(sidebar_place != SidebarPlace::Over, |content| {
+                content.child(self.sidebar_button(sidebar_place, window, cx))
+            })
             .children(selection_bar)
-            .children(self.menu_backdrop(cx));
+            .children(self.menu_backdrop(cx))
+            .when(sidebar_place == SidebarPlace::Over, |content| {
+                let this = cx.weak_entity();
+                let close = move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                    log(this.update(cx, |this, cx| this.focus_editor(window, cx)));
+                };
+                let sidebar = div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .occlude()
+                    .shadow(self.tokens.shadows.clone())
+                    .child(self.sidebar_column(window))
+                    .child(self.sidebar_button(sidebar_place, window, cx));
+                content
+                    .child(backdrop(close))
+                    .child(deferred(sidebar).with_priority(MENU_PRIORITY))
+            });
         self.with_tool_keys(content, shows_selection_bar, cx)
     }
 }

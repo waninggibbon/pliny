@@ -8,16 +8,16 @@ use std::{
 
 use futures_util::{FutureExt as _, future::Shared};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Task, TaskExt as _, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
+    SharedString, Subscription, Task, TaskExt as _, px,
 };
 use pliny_core::{
     Asked, Draft, DraftPlace, Event, FileAccess, FileError, Finished, Problem, Recovered,
     SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Document, FormatState, Formats, ParagraphStyle, Position, SelectedStyle, Selection, ViewMode,
-    Viewpoint, Words,
+    Document, FormatState, Formats, Outline, ParagraphStyle, Position, SelectedStyle, Selection,
+    ViewMode, Viewpoint, Words,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Tokens};
 use pliny_theme::Colors;
@@ -37,7 +37,14 @@ pub(crate) struct OpenDraft {
 
     /// Where the draft's words are, unless that isn't known yet for the text as it is now.
     words: Option<Words>,
-    /// Finds the words. The next change to the text cancels it.
+    /// The draft's sections, which can be from right before the last change.
+    outline: Arc<Outline>,
+    /// The section with the cursor. It's an index into the parts of the outline.
+    part: Option<usize>,
+    /// The section that the writer chose while `words` wasn't known, and the space above the draft.
+    /// Whatever the writer does next cancels it.
+    next_part: Option<(usize, Pixels)>,
+    /// Finds the words and the sections. The next change to the text cancels it.
     counting: Option<Task<()>>,
     /// What the bottom row shows, which can be from right before the last change.
     word_count: Option<WordCount>,
@@ -143,6 +150,9 @@ impl OpenDraft {
             editor,
             _editor_events: editor_events,
             words: None,
+            outline: Arc::default(),
+            part: None,
+            next_part: None,
             counting: None,
             word_count: None,
             formats: FormatState {
@@ -207,6 +217,47 @@ impl OpenDraft {
         self.word_count
     }
 
+    pub fn outline(&self) -> &Arc<Outline> {
+        &self.outline
+    }
+
+    pub fn part(&self) -> Option<usize> {
+        self.part
+    }
+
+    /// Puts the cursor at the start of a section, and the section at the top of the page. If the text
+    /// just changed, it waits until the sections are known again.
+    pub fn go_to_part(&mut self, part: usize, page_margin: Pixels, cx: &mut Context<Self>) {
+        if self.finish_composition(cx) {
+            // The event about that change comes first.
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                log(this.update(cx, |this, cx| this.go_to_part(part, page_margin, cx)));
+            });
+            return;
+        }
+        if self.words.is_none() {
+            self.next_part = Some((part, page_margin));
+            return;
+        }
+        let Some(part) = self.outline.parts().get(part) else {
+            return;
+        };
+        let selection = Selection::cursor(part.cursor);
+        let is_first = part.start.section == 0 && part.start.offset == 0;
+        let place = EditorPlace {
+            selection,
+            page: part.start,
+            page_top: if is_first { page_margin } else { px(0.) },
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.go_back_to(place, cx);
+            // This is what tells everyone that the cursor moved. It's on the page already, so the
+            // page stays.
+            editor.select(selection, cx);
+        });
+    }
+
     pub fn formats(&self) -> &FormatState {
         &self.formats
     }
@@ -260,25 +311,41 @@ impl OpenDraft {
         Some(message.into())
     }
 
-    /// Counts the words again and reads the formats, away from the thread that draws the window.
-    /// This has to follow every change to the text.
+    /// Finds the words and the sections again and reads the formats, away from the thread that draws
+    /// the window. This has to follow every change to the text.
     fn read_text(&mut self, cx: &mut Context<Self>) {
         self.words = None;
         let texts = texts(self.editor.read(cx).document());
-        let counting = cx.background_spawn(async move { Words::of_sections(texts) });
+        let counting = cx.background_spawn(async move { Words::with_outline(texts) });
         self.counting = Some(cx.spawn(async move |this, cx| {
-            let words = counting.await;
+            let (words, outline) = counting.await;
             log(this.update(cx, |this, cx| {
                 this.words = Some(words);
+                if *this.outline != outline {
+                    this.outline = Arc::new(outline);
+                    cx.notify();
+                }
                 this.show_word_count(cx);
+                if let Some((part, page_margin)) = this.next_part.take() {
+                    this.go_to_part(part, page_margin, cx);
+                }
             }));
         }));
         self.show_word_count(cx);
         self.read_formats(cx);
     }
 
+    /// Works out the count and the current section from what's known. This is quick enough for every
+    /// key.
     fn show_word_count(&mut self, cx: &mut Context<Self>) {
         let selection = self.editor.read(cx).viewpoint().selection();
+        if self.words.is_some() {
+            let part = self.outline.part_at(selection.head);
+            if self.part != part {
+                self.part = part;
+                cx.notify();
+            }
+        }
         let word_count = match &self.words {
             Some(words) => Some(WordCount {
                 all: words.count(),
@@ -420,6 +487,7 @@ impl OpenDraft {
         if self.passing_problem.take().is_some() {
             cx.notify();
         }
+        self.next_part = None;
         match event {
             EditorEvent::CursorMoved => {
                 self.show_word_count(cx);

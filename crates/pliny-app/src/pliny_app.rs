@@ -22,6 +22,8 @@ mod open_draft;
 #[cfg(target_os = "macos")]
 mod settings;
 #[cfg(target_os = "macos")]
+mod sidebar;
+#[cfg(target_os = "macos")]
 mod tab_row;
 #[cfg(test)]
 mod tests;

@@ -1,17 +1,15 @@
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Deferred, Div, ElementId, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyContext, MouseButton, MouseDownEvent,
+    Action, AnyElement, AnyView, App, AppContext as _, Context, Deferred, Div, ElementId,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyContext, MouseButton, MouseDownEvent,
     ParentElement as _, Render, Role, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Svg, Window, accesskit::Toggled, anchored, deferred, div,
     prelude::FluentBuilder as _, svg,
 };
-use pliny_doc::Command;
-use pliny_editor::RunCommand;
 
 use crate::bars::WindowTokens;
 
 /// What's in front of the selection bar.
-const MENU_PRIORITY: usize = 2;
+pub(crate) const MENU_PRIORITY: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Icon {
@@ -26,6 +24,9 @@ pub(crate) enum Icon {
     Check,
     Close,
     Warning,
+    ChevronRight,
+    Sidebar,
+    Plus,
 }
 
 impl Icon {
@@ -42,6 +43,9 @@ impl Icon {
             Self::Check => include_bytes!("../icons/check.svg"),
             Self::Close => include_bytes!("../icons/close.svg"),
             Self::Warning => include_bytes!("../icons/warning.svg"),
+            Self::ChevronRight => include_bytes!("../icons/chevron_right.svg"),
+            Self::Sidebar => include_bytes!("../icons/sidebar.svg"),
+            Self::Plus => include_bytes!("../icons/plus.svg"),
         }
     }
 
@@ -62,10 +66,10 @@ pub(crate) fn keep_focus(_: &MouseDownEvent, window: &mut Window, cx: &mut App) 
     cx.stop_propagation();
 }
 
-/// The shortcut that runs a command in the text, as the Mac's menus write it.
-pub(crate) fn shortcut(command: &Command, window: &Window, cx: &App) -> Option<SharedString> {
+/// The shortcut that does something while the text has the focus, as the Mac's menus write it.
+pub(crate) fn shortcut(action: &dyn Action, window: &Window, cx: &App) -> Option<SharedString> {
     let context = KeyContext::parse(pliny_editor::KEY_CONTEXT).ok()?;
-    let bindings = window.bindings_for_action_in_context(&RunCommand(command.clone()), context);
+    let bindings = window.bindings_for_action_in_context(action, context);
     let keystroke = bindings.first()?.keystrokes().first()?;
     Some(keystroke.display(cx.platform_info().os).to_string().into())
 }

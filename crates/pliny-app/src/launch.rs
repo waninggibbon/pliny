@@ -27,7 +27,7 @@ use crate::{
     bars::{self, WindowTokens},
     draft_window::{DraftWindow, Start, display_name},
     settings::{OpenSettings, SetAppearance, SetPlanet, SetSide, TabMemory},
-    toolbar,
+    sidebar, toolbar,
 };
 
 actions!(
@@ -35,6 +35,7 @@ actions!(
     [
         NewDraft,
         OpenDraft,
+        OpenFolder,
         SaveDraft,
         SaveDraftAs,
         /// Closes the tab that shows, and the window with the last one.
@@ -43,12 +44,13 @@ actions!(
         MinimizeWindow,
         ShowNextTab,
         ShowPreviousTab,
+        ShowOrHideSidebar,
         HidePliny,
         HideOthers,
         ShowAll,
         Quit,
         /// Goes from the text to the question about a conflict if there is one, then to the
-        /// toolbar, and then back to the text.
+        /// toolbar, to the sidebar if it shows, and then back to the text.
         FocusBar,
     ]
 );
@@ -88,6 +90,7 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     pliny_editor::bind_keys(cx);
     bars::bind_keys(cx);
+    sidebar::bind_keys(cx);
     toolbar::bind_keys(cx);
     bind_keys(cx);
     add_actions(cx);
@@ -318,6 +321,7 @@ fn add_actions(cx: &mut App) {
     }
     add::<NewDraft>(DraftWindow::start_new, cx);
     add::<OpenDraft>(DraftWindow::choose_draft, cx);
+    add::<OpenFolder>(DraftWindow::choose_folder, cx);
     add::<SaveDraft>(DraftWindow::save, cx);
     add::<SaveDraftAs>(DraftWindow::save_as_another, cx);
     add::<CloseTab>(DraftWindow::close_tab, cx);
@@ -330,6 +334,7 @@ fn add_actions(cx: &mut App) {
             in_window(|this, window, cx| this.show_tab(index, window, cx), cx);
         });
     });
+    add::<ShowOrHideSidebar>(DraftWindow::show_or_hide_sidebar, cx);
     add::<FocusBar>(DraftWindow::focus_bar, cx);
     add::<MinimizeWindow>(|_, window, _| window.minimize_window(), cx);
     cx.on_action(|_: &HidePliny, cx| cx.hide());
@@ -364,6 +369,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-n", NewDraft, None),
         KeyBinding::new("cmd-o", OpenDraft, None),
+        KeyBinding::new("cmd-shift-o", OpenFolder, None),
         KeyBinding::new("cmd-s", SaveDraft, None),
         KeyBinding::new("cmd-shift-s", SaveDraftAs, None),
         KeyBinding::new("cmd-w", CloseTab, None),
@@ -374,6 +380,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-h", HidePliny, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-\\", ShowOrHideSidebar, None),
         KeyBinding::new("f6", FocusBar, None),
     ]);
     // A Mac can report these keys as the characters that Shift makes of them.
@@ -426,6 +433,7 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
             vec![
                 MenuItem::action("New", NewDraft),
                 MenuItem::action("Open…", OpenDraft),
+                MenuItem::action("Open Folder…", OpenFolder),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
                 MenuItem::action("Close Window", CloseWindow),
@@ -470,6 +478,7 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
             "View",
             vec![
                 MenuItem::action("Show or Hide Markdown Symbols", SwitchView),
+                MenuItem::action("Show or Hide Sidebar", ShowOrHideSidebar),
                 MenuItem::separator(),
                 MenuItem::submenu(menu("Appearance", appearances.into())),
                 MenuItem::submenu(menu("Planet", planets.collect())),

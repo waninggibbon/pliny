@@ -364,6 +364,15 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 
 **An open draft works without its tab.** It has the text, the editor, the undo history and everything about saving, so it goes on by itself while another tab shows. The window has the tabs, asks the questions, and draws what's around the text.
 
+**The sidebar only reads the folder.** It writes nothing there, and it opens drafts the same way as File > Open. It looks through the folder when it opens, when the window becomes active, and after a draft gets a new file or its tab closes. Nothing watches the folder in between.
+
+- **What it lists:** files that end in `.md`, `.markdown`, `.mdown`, `.mkd` or `.mdx`, in the folder and the folders inside it. It leaves out hidden files and folders, `node_modules`, `bower_components`, `__pycache__`, and folders with a `CACHEDIR.TAG`, which build tools put in what they can make again. It doesn't leave out folders by names like `build`, because a writer's folder can have that name.
+- **It never follows links,** so it can't leave the folder or go in circles.
+- **It stops at 5,000 drafts, or 100,000 files and folders of any kind,** and says so. It starts with the folders nearest to the top, so the deepest ones are missing.
+- **Names come first, and then the word counts.** All of it happens away from the thread that draws the window. A file is read again only if its number on the disk, its size or the time of its last change is different. A file that isn't text, can't be read or is only in the cloud has no count.
+- **An open draft shows the count of its text,** also before that's saved.
+- **It draws again only when something in it changes,** so typing doesn't cost more with a large folder.
+
 **Themes later, tokens now.** Every color, font, size and spacing comes from a named token in one file, `crates/pliny-theme/src/tokens.rs`. It's a list of Rust constants, so a value that's missing or misspelled stops the build and nothing can fail when Pliny opens. Tests compare the colors with [design.md](design.md#planet-colors) and check their contrast. No view contains a literal color. 0.5 ships a light and a dark theme with accent colors from a planet the user picks, plus settings for font, size, line spacing and column width. Each planet is a fixed set of colors in that file, listed in [design.md](design.md#planet-colors). Custom themes can follow without touching the views.
 
 **Commands have names.** Menus, shortcuts and the selection bar all run commands by id, such as `format.bold`. Shortcuts live in a data file. Panels register by id too. Plugins will use the same lists.

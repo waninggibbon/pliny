@@ -13,7 +13,7 @@ use gpui::{
 use crate::{
     bars::{self, WindowTokens},
     controls::{self, Icon, MenuRow, control, floating, keep_focus, tooltip, with_pointer},
-    draft_window::{DraftWindow, file_name, untitled},
+    draft_window::{DraftWindow, SidebarPlace, file_name, untitled},
     open_draft::OpenDraft,
     toolbar::MenuKind,
 };
@@ -116,11 +116,7 @@ struct TabLook {
 /// number that it got when it was new.
 pub(crate) fn tab_names(drafts: &[(Option<&Path>, usize)]) -> Vec<TabName> {
     let short = |(path, number): &(Option<&Path>, usize)| match path {
-        Some(path) => {
-            let name = file_name(path);
-            let title = name.strip_suffix(".md").filter(|title| !title.is_empty());
-            title.map(Into::into).unwrap_or(name)
-        }
+        Some(path) => draft_title(path),
         None => untitled(*number),
     };
     let names: Vec<String> = drafts.iter().map(short).collect();
@@ -137,6 +133,13 @@ pub(crate) fn tab_names(drafts: &[(Option<&Path>, usize)]) -> Vec<TabName> {
         });
     }
     told_apart
+}
+
+/// The name of a file as the window shows it.
+pub(crate) fn draft_title(path: &Path) -> String {
+    let name = file_name(path);
+    let title = name.strip_suffix(".md").filter(|title| !title.is_empty());
+    title.map(Into::into).unwrap_or(name)
 }
 
 fn tell_apart(path: &Path, name: &str, rivals: &[Option<&Path>]) -> TabName {
@@ -195,9 +198,14 @@ impl DraftWindow {
     pub fn top_row(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let tokens = &self.tokens;
         let looks = self.tab_looks(cx);
-        let row = bars::top_row(window.is_fullscreen(), tokens).key_context(KEY_CONTEXT);
-        let taken = bars::top_row_start(window.is_fullscreen(), tokens) + tokens.side_padding;
-        let space = window.viewport_size().width - taken - tokens.window_handle_width;
+        let start = if self.sidebar_place(window, cx) == SidebarPlace::Beside {
+            tokens.side_padding
+        } else {
+            bars::after_sidebar_button(window.is_fullscreen(), tokens)
+        };
+        let row = bars::top_row(start, tokens).key_context(KEY_CONTEXT);
+        let taken = start + tokens.side_padding + tokens.window_handle_width;
+        let space = self.draft_width(window, cx) - taken;
         let menu =
             (self.least_tabs_width() > space).then(|| self.tab_menu_control(&looks, window, cx));
         let tabs = looks

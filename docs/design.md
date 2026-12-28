@@ -34,7 +34,13 @@ This is the v1 window. 0.5 has no Progress, Practice, Export, Review, Checks, Sn
 
 The sidebar and side panel both collapse. Research opens in a second pane beside the draft, and the sidebar closes to make room when the window is narrow.
 
-**If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes from the text to its buttons, then to the toolbar, and back to the text.
+**The sidebar shows one folder.** Its own drafts come first, and then a group for each folder inside it, named after its path and sorted by name as in Finder. Groups close. The draft that shows is bold and can take two lines, and the others end in an ellipsis. If it isn't in the folder, it's above the list. Without a folder there's only that draft and a button to open one. If the folder can't be read, the sidebar says why.
+
+**The draft that shows has its sections below it,** one for each heading, and "Opening" for the text before the first. If the first heading has nothing before it and no other heading is on its level or above, it's the draft's title and doesn't get a section. Its words count in "Opening". A draft with only one part shows none. A small square in the writer's color marks the section with the cursor. A click goes to the start of a section.
+
+**The sidebar is beside the draft only if that leaves the draft 480 px.** In a narrower window it's closed. Its button then lays it over the text until you choose something, click outside it or press Esc. That doesn't change whether it's open in a wide window.
+
+**If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes from the text to its buttons, then to the toolbar, to the sidebar if it shows, and back to the text.
 
 **Tabs** show the file name without `.md`. Two drafts with the same name also show their folders. The tab in front is filled and has a close button, and the others get one under the mouse. A draft that isn't safe, or that another app changed too, has a warning sign on its tab, and the tooltip says why. Tabs get narrower before a menu with all of them appears beside them. The rest of the row always has space to move the window by.
 

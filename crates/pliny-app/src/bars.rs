@@ -35,6 +35,7 @@ pub(crate) struct WindowTokens {
     pub control_line: Hsla,
     pub focus_line: Hsla,
     pub accent_text: Hsla,
+    pub writer: Hsla,
     pub hovered: Hsla,
     pub on: Hsla,
     pub pressed: Hsla,
@@ -48,6 +49,7 @@ pub(crate) struct WindowTokens {
     pub text_size: Pixels,
     pub small_text_size: Pixels,
     pub title_weight: FontWeight,
+    pub strong_weight: FontWeight,
 
     pub window_size: Size<Pixels>,
     pub smallest_window: Size<Pixels>,
@@ -57,6 +59,27 @@ pub(crate) struct WindowTokens {
     pub system_buttons: Point<Pixels>,
     /// How much of the top row the system's window buttons take, from the left of the window.
     pub system_buttons_width: Pixels,
+    /// Between the button that opens the sidebar and what's beside it.
+    pub sidebar_button_gap: Pixels,
+    pub sidebar_width: Pixels,
+    /// The sidebar goes beside the draft only if that leaves the draft this much.
+    pub draft_least_width: Pixels,
+    pub sidebar_title_size: Pixels,
+    pub sidebar_padding: Pixels,
+    /// From the sidebar's edges to its text.
+    pub sidebar_text_margin: Pixels,
+    pub sidebar_gap: Pixels,
+    pub sidebar_line_height: Pixels,
+    pub sidebar_row_height: Pixels,
+    pub sidebar_part_height: Pixels,
+    pub sidebar_group_height: Pixels,
+    /// Above a group.
+    pub sidebar_group_gap: Pixels,
+    /// Below the sections of a draft.
+    pub sidebar_parts_margin: Pixels,
+    pub sidebar_part_indent: Pixels,
+    pub sidebar_twist_width: Pixels,
+    pub sidebar_marker_size: Pixels,
     pub tab_height: Pixels,
     pub tab_gap: Pixels,
     pub tab_padding: Pixels,
@@ -68,7 +91,7 @@ pub(crate) struct WindowTokens {
     pub tab_menu_width: Pixels,
     /// What the tabs always leave free, to move the window by.
     pub window_handle_width: Pixels,
-    /// A problem gets lines of its own in windows that are less wide than this.
+    /// A problem gets lines of its own if the draft's side of the window is less wide than this.
     pub problem_beside_width: Pixels,
     pub bar_padding: Pixels,
     pub side_padding: Pixels,
@@ -80,6 +103,8 @@ pub(crate) struct WindowTokens {
 
     /// How wide the text can get.
     pub column_width: Pixels,
+    /// The space above the text.
+    pub page_margin: Pixels,
     pub toolbar_height: Pixels,
     pub toolbar_least_width: Pixels,
     pub tool_size: Pixels,
@@ -132,6 +157,7 @@ impl WindowTokens {
             control_line: color(greys.strong_line),
             focus_line: color(planet.text),
             accent_text: color(planet.text),
+            writer: color(planet.cursor),
             hovered: sheer(overlays.hovered),
             on: sheer(overlays.on),
             pressed: sheer(overlays.pressed),
@@ -146,12 +172,29 @@ impl WindowTokens {
             text_size: px(window::TEXT_SIZE),
             small_text_size: px(window::SMALL_TEXT_SIZE),
             title_weight: FontWeight(window::TITLE_WEIGHT),
+            strong_weight: FontWeight(window::STRONG_WEIGHT),
             window_size: area(window::SIZE),
             smallest_window: area(window::SMALLEST_SIZE),
             top_row_height: px(window::TOP_ROW_HEIGHT),
             bottom_row_height: px(window::BOTTOM_ROW_HEIGHT),
             system_buttons: point(px(buttons_left), px(buttons_top)),
             system_buttons_width: px(window::SYSTEM_BUTTONS_WIDTH),
+            sidebar_button_gap: px(window::SIDEBAR_BUTTON_GAP),
+            sidebar_width: px(window::SIDEBAR_WIDTH),
+            draft_least_width: px(window::DRAFT_LEAST_WIDTH),
+            sidebar_title_size: px(window::SIDEBAR_TITLE_SIZE),
+            sidebar_padding: px(window::SIDEBAR_PADDING),
+            sidebar_text_margin: px(window::SIDEBAR_TEXT_MARGIN),
+            sidebar_gap: px(window::SIDEBAR_GAP),
+            sidebar_line_height: px(window::SIDEBAR_LINE_HEIGHT),
+            sidebar_row_height: px(window::SIDEBAR_ROW_HEIGHT),
+            sidebar_part_height: px(window::SIDEBAR_PART_HEIGHT),
+            sidebar_group_height: px(window::SIDEBAR_GROUP_HEIGHT),
+            sidebar_group_gap: px(window::SIDEBAR_GROUP_GAP),
+            sidebar_parts_margin: px(window::SIDEBAR_PARTS_MARGIN),
+            sidebar_part_indent: px(window::SIDEBAR_PART_INDENT),
+            sidebar_twist_width: px(window::SIDEBAR_TWIST_WIDTH),
+            sidebar_marker_size: px(window::SIDEBAR_MARKER_SIZE),
             tab_height: px(window::TAB_HEIGHT),
             tab_gap: px(window::TAB_GAP),
             tab_padding: px(window::TAB_PADDING),
@@ -171,6 +214,7 @@ impl WindowTokens {
             corner: px(window::CORNER),
             line_width: px(window::LINE_WIDTH),
             column_width: px(editor::COLUMN_WIDTH),
+            page_margin: px(editor::PAGE_MARGIN),
             toolbar_height: px(window::TOOLBAR_HEIGHT),
             toolbar_least_width: px(window::TOOLBAR_LEAST_WIDTH),
             tool_size: px(window::TOOL_SIZE),
@@ -225,7 +269,7 @@ impl fmt::Display for WordCount {
     }
 }
 
-fn with_separators(number: usize) -> String {
+pub(crate) fn with_separators(number: usize) -> String {
     let digits = number.to_string();
     let mut separated = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -237,8 +281,9 @@ fn with_separators(number: usize) -> String {
     separated
 }
 
-/// Where the top row's own content starts. The system hides its buttons in full screen.
-pub(crate) fn top_row_start(is_full_screen: bool, tokens: &WindowTokens) -> Pixels {
+/// Where the button for the sidebar is, from the left of the window. The system hides its own
+/// buttons in full screen.
+pub(crate) fn sidebar_button_start(is_full_screen: bool, tokens: &WindowTokens) -> Pixels {
     if is_full_screen {
         tokens.side_padding
     } else {
@@ -246,10 +291,16 @@ pub(crate) fn top_row_start(is_full_screen: bool, tokens: &WindowTokens) -> Pixe
     }
 }
 
-/// The row at the top, which stands in for the system's title bar.
-pub(crate) fn top_row(is_full_screen: bool, tokens: &WindowTokens) -> Stateful<Div> {
+/// Where there's space beside the system's buttons and the one for the sidebar.
+pub(crate) fn after_sidebar_button(is_full_screen: bool, tokens: &WindowTokens) -> Pixels {
+    let start = sidebar_button_start(is_full_screen, tokens);
+    start + tokens.tool_size + tokens.sidebar_button_gap
+}
+
+/// A part of the window to move it by, in place of the system's title bar.
+pub(crate) fn window_handle(id: &'static str) -> Stateful<Div> {
     div()
-        .id("top row")
+        .id(id)
         .role(Role::TitleBar)
         .on_mouse_down(MouseButton::Left, |event, window, _| {
             if event.click_count == 2 {
@@ -258,11 +309,16 @@ pub(crate) fn top_row(is_full_screen: bool, tokens: &WindowTokens) -> Stateful<D
                 window.start_window_move();
             }
         })
+}
+
+/// The row at the top, over the draft.
+pub(crate) fn top_row(start: Pixels, tokens: &WindowTokens) -> Stateful<Div> {
+    window_handle("top row")
         .flex()
         .flex_none()
         .items_center()
         .h(tokens.top_row_height)
-        .pl(top_row_start(is_full_screen, tokens))
+        .pl(start)
         .pr(tokens.side_padding)
         .bg(tokens.page)
         .font_family(tokens.font.clone())
@@ -273,7 +329,7 @@ pub(crate) fn bottom_row(
     word_count: Option<WordCount>,
     problem: Option<SharedString>,
     state: &'static str,
-    window_width: Pixels,
+    width: Pixels,
     tokens: &WindowTokens,
 ) -> impl IntoElement {
     let words = |id: &'static str, role: Role, words: SharedString| {
@@ -299,7 +355,7 @@ pub(crate) fn bottom_row(
             .min_w_0()
             .text_color(tokens.text)
     });
-    let (above, beside) = if window_width < tokens.problem_beside_width {
+    let (above, beside) = if width < tokens.problem_beside_width {
         (problem, None)
     } else {
         (None, problem.map(Styled::flex_1))

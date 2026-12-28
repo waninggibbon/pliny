@@ -275,6 +275,7 @@ pub mod window {
     pub const TEXT_SIZE: f32 = 13.;
     pub const SMALL_TEXT_SIZE: f32 = 12.;
     pub const TITLE_WEIGHT: f32 = 500.;
+    pub const STRONG_WEIGHT: f32 = 600.;
     /// Width and height.
     pub const SIZE: (f32, f32) = (1080., 820.);
     pub const SMALLEST_SIZE: (f32, f32) = (480., 360.);
@@ -284,6 +285,29 @@ pub mod window {
     pub const SYSTEM_BUTTONS: (f32, f32) = (18., 17.);
     /// How much of the top row the system's window buttons take, from the left of the window.
     pub const SYSTEM_BUTTONS_WIDTH: f32 = 86.;
+
+    /// Between the button that opens the sidebar and what's beside it.
+    pub const SIDEBAR_BUTTON_GAP: f32 = 10.;
+    pub const SIDEBAR_WIDTH: f32 = 272.;
+    /// The sidebar goes beside the draft only if that leaves the draft this much.
+    pub const DRAFT_LEAST_WIDTH: f32 = SMALLEST_SIZE.0;
+    pub const SIDEBAR_TITLE_SIZE: f32 = 14.;
+    pub const SIDEBAR_PADDING: f32 = 8.;
+    /// From the sidebar's edges to its text.
+    pub const SIDEBAR_TEXT_MARGIN: f32 = 18.;
+    pub const SIDEBAR_GAP: f32 = 2.;
+    pub const SIDEBAR_LINE_HEIGHT: f32 = 20.;
+    pub const SIDEBAR_ROW_HEIGHT: f32 = 30.;
+    pub const SIDEBAR_PART_HEIGHT: f32 = 28.;
+    pub const SIDEBAR_GROUP_HEIGHT: f32 = 26.;
+    /// Above a group.
+    pub const SIDEBAR_GROUP_GAP: f32 = 18.;
+    /// Below the sections of a draft.
+    pub const SIDEBAR_PARTS_MARGIN: f32 = 6.;
+    pub const SIDEBAR_PART_INDENT: f32 = 12.;
+    pub const SIDEBAR_TWIST_WIDTH: f32 = 22.;
+    pub const SIDEBAR_MARKER_SIZE: f32 = 6.;
+
     pub const TAB_HEIGHT: f32 = 32.;
     pub const TAB_GAP: f32 = 2.;
     pub const TAB_PADDING: f32 = 12.;
@@ -296,7 +320,7 @@ pub mod window {
     pub const TAB_MENU_WIDTH: f32 = 280.;
     /// What the tabs always leave free, to move the window by.
     pub const WINDOW_HANDLE_WIDTH: f32 = 48.;
-    /// A problem gets lines of its own in windows that are less wide than this.
+    /// A problem gets lines of its own if the draft's side of the window is less wide than this.
     pub const PROBLEM_BESIDE_WIDTH: f32 = 760.;
     pub const BAR_PADDING: f32 = 6.;
     pub const SIDE_PADDING: f32 = 12.;

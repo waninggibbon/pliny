@@ -11,7 +11,7 @@ use gpui::{
 use pliny_doc::{
     BlockFormat, Command, Document, Format, FormatState, ParagraphStyle, SelectedStyle,
 };
-use pliny_editor::Editor;
+use pliny_editor::{Editor, RunCommand};
 
 use crate::{
     bars::WindowTokens,
@@ -53,7 +53,8 @@ actions!(
     ]
 );
 
-/// Call this after adding the editor's keys, because the later of two bindings wins.
+/// Call this after adding the keys of the editor and the sidebar, because the later of two bindings
+/// wins.
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", NextTool, Some(KEY_CONTEXT)),
@@ -63,7 +64,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", LeaveToolbar, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", HideSelectionBar, Some("SelectionBar > Editor")),
     ]);
-    for context in ["Menu > Editor", "Menu > Toolbar", "Menu > TabRow"] {
+    for context in [
+        "Menu > Editor",
+        "Menu > Toolbar",
+        "Menu > TabRow",
+        "Menu > Sidebar",
+    ] {
         cx.bind_keys([
             KeyBinding::new("down", NextRow, Some(context)),
             KeyBinding::new("up", PreviousRow, Some(context)),
@@ -284,6 +290,11 @@ impl DraftWindow {
         cx.notify();
     }
 
+    pub fn is_in_toolbar(&self, window: &Window) -> bool {
+        let mut focuses = self.tools.tool_focuses.iter();
+        self.tools.style_focus.is_focused(window) || focuses.any(|it| it.is_focused(window))
+    }
+
     pub fn focus_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.tools.style_focus, cx);
     }
@@ -407,7 +418,7 @@ impl DraftWindow {
             id: id.clone().into(),
             icon,
             name,
-            shortcut: shortcut(&tool.command(), window, cx),
+            shortcut: shortcut(&RunCommand(tool.command()), window, cx),
             is_on: tool.is_on(self.formats(cx)),
             is_dimmed,
         };
@@ -529,7 +540,7 @@ impl DraftWindow {
                 label: label.into(),
                 is_chosen: self.formats(cx).style == SelectedStyle::Shared(style),
                 is_highlighted: index == highlighted,
-                shortcut: shortcut(&command(style), window, cx),
+                shortcut: shortcut(&RunCommand(command(style)), window, cx),
                 content: style_sample(style, tokens),
             };
             row.draw(label, tokens)
