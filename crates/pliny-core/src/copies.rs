@@ -66,6 +66,10 @@ pub(crate) enum Reason {
     Replaced,
     /// The writer took other text instead.
     NotKept,
+    /// The document's text, before what another app wrote took its place.
+    Reloaded,
+    FromAnotherApp,
+    Recovered,
     RecoveryDeclined,
     ClosedWithoutSaving,
 }
@@ -76,6 +80,9 @@ impl Reason {
             Self::Opened => "when opened",
             Self::Replaced => "replaced",
             Self::NotKept => "not kept",
+            Self::Reloaded => "before a reload",
+            Self::FromAnotherApp => "from another app",
+            Self::Recovered => "recovered",
             Self::RecoveryDeclined => "recovered but not used",
             Self::ClosedWithoutSaving => "closed without saving",
         }

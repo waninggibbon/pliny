@@ -47,14 +47,17 @@ pub struct Disk {
     pub random_failures: Option<(Rng, u32)>,
     app_has_failed: bool,
     /// Another app writes this after so many more operations.
-    pub other_app: Option<(usize, Option<String>)>,
+    pub other_app: Option<(usize, Option<Vec<u8>>)>,
     pub writes: usize,
     /// The files that have what another app wrote.
     by_others: BTreeSet<PathBuf>,
-    /// What another app wrote and the document then started from.
-    loaded: Option<Vec<u8>>,
-    /// What another app wrote over or deleted.
+    /// What another app wrote and the document was opened with.
+    opened: Option<Vec<u8>>,
+    /// What another app wrote over or deleted before Pliny looked at the file again.
     lost_by_others: Vec<Vec<u8>>,
+    /// The same, but Pliny has looked. From then on it has to keep the text, and a crash can lose
+    /// it only during that work or while the app folder can't be written.
+    lost_and_noticed: Vec<Vec<u8>>,
     mistakes: Vec<String>,
 }
 
@@ -151,9 +154,9 @@ impl Disk {
     }
 
     /// Writes the post, or deletes it.
-    pub fn write_as_other(&mut self, text: Option<&str>) {
+    pub fn write_as_other(&mut self, text: Option<&[u8]>) {
         let path = PathBuf::from(POST);
-        if self.text(POST) == text {
+        if self.drafts.get(&path).map(Vec::as_slice) == text {
             return;
         }
         let old = match text {
@@ -173,8 +176,9 @@ impl Disk {
             self.mistakes.push("wrote the same text again".into());
         }
         let is_kept = self.copies().any(|(_, contents)| contents == old);
-        let is_loaded = self.loaded.as_ref() == Some(&old);
-        if is_by_other && !old.is_empty() && !is_loaded && !is_kept {
+        // The writer's own words matter more than a copy that can't be written.
+        let is_excused = self.app_has_failed && self.opened.as_ref() == Some(&old);
+        if is_by_other && !old.is_empty() && !is_excused && !is_kept {
             let text = String::from_utf8_lossy(&old);
             self.mistakes
                 .push(format!("lost another app's text {text:?}"));
@@ -184,7 +188,13 @@ impl Disk {
 
 impl FileAccess for Files {
     fn read_draft(&self, draft: &Path) -> Result<Vec<u8>, FileError> {
-        let read = |disk: &mut Disk| disk.drafts.get(draft).cloned().ok_or(FileError::Gone);
+        let read = |disk: &mut Disk| {
+            if draft == Path::new(POST) {
+                let lost = std::mem::take(&mut disk.lost_by_others);
+                disk.lost_and_noticed.extend(lost);
+            }
+            disk.drafts.get(draft).cloned().ok_or(FileError::Gone)
+        };
         self.operation(true, READ_TIME, read, |_| {})
     }
 
@@ -263,15 +273,18 @@ pub enum Step {
     Type(usize),
     /// Undoes this many of the last changes.
     Undo(usize),
+    Redo(usize),
     Wait(u64),
     Save,
     SaveAs(&'static str, bool),
     /// Another app writes the post, or deletes it.
-    Other(Option<&'static str>),
+    Other(Option<&'static [u8]>),
     /// The same after some of the next file operations.
-    OtherDuring(usize, Option<&'static str>),
+    OtherDuring(usize, Option<&'static [u8]>),
     /// The window becomes active.
     Check,
+    /// The window ignores the next text that the document should get.
+    DropEvent,
     KeepMine,
     KeepTheirs,
     /// Closes the draft, without saving if it has to, and opens it again.
@@ -319,6 +332,7 @@ pub struct App {
     /// Text that was offered and has no answer yet.
     unanswered: Vec<String>,
     pub events: Vec<Event>,
+    drops_event: bool,
     pub answer: Answer,
     next_id: u64,
     keys: u32,
@@ -362,6 +376,7 @@ impl App {
             unprotected_since: None,
             unanswered: Vec::new(),
             events: Vec::new(),
+            drops_event: false,
             answer: Answer::Recover,
             next_id: 1,
             keys: 0,
@@ -371,7 +386,7 @@ impl App {
 
     pub fn open(text: &str) -> Self {
         let mut app = Self::new_draft();
-        app.files.disk().write_as_other(Some(text));
+        app.files.disk().write_as_other(Some(text.as_bytes()));
         app.path = Some(POST.into());
         app
     }
@@ -392,6 +407,7 @@ impl App {
     /// Opens the draft as the app does at launch, and answers what to do with recovered text.
     pub fn launch(&mut self) -> Result<(), Crashed> {
         self.working = None;
+        self.drops_event = false;
         let files = self.files.clone();
         // The check of what's offered needs the file as it was read.
         files.disk().other_app = None;
@@ -423,13 +439,13 @@ impl App {
             .into_iter()
             .partition(|recovered| recovered.path == self.path);
         let mut offers = Vec::new();
-        self.files.disk().loaded = None;
+        self.files.disk().opened = None;
         if let Some(Ok(opened)) = opened {
             self.draft = opened.draft;
             self.start_with(&opened.text);
             self.check_offers(&opened.recovered);
             offers = opened.recovered;
-            self.files.disk().loaded = Some(opened.text.as_bytes().into());
+            self.files.disk().opened = Some(opened.text.as_bytes().into());
         } else if !same.is_empty() {
             let newest = same.remove(0);
             self.draft = Draft::from_recovered(id, &newest, self.now);
@@ -444,6 +460,7 @@ impl App {
             self.decline(recovered)?;
         }
         files.disk().app_has_failed = false;
+        files.disk().lost_and_noticed.clear();
         let is_unprotected = self.draft.recovery_problem().is_some();
         self.unprotected_since = is_unprotected.then_some(self.now);
         for recovered in offers {
@@ -492,9 +509,12 @@ impl App {
                     self.pass(KEY)?;
                 }
             }
-            Step::Undo(count) => {
+            Step::Undo(count) | Step::Redo(count) => {
                 for _ in 0..*count {
-                    self.document.undo().unwrap();
+                    match step {
+                        Step::Undo(_) => self.document.undo().unwrap(),
+                        _ => self.document.redo().unwrap(),
+                    };
                 }
                 self.selection = Selection::cursor(Position {
                     section: 0,
@@ -513,6 +533,7 @@ impl App {
                 self.files.disk().other_app = Some((*count, text.map(Into::into)));
             }
             Step::Check => self.draft.check_file(),
+            Step::DropEvent => self.drops_event = true,
             Step::KeepMine => self.draft.keep_mine(),
             Step::KeepTheirs => self.draft.keep_theirs(),
             Step::Reopen => {
@@ -535,7 +556,7 @@ impl App {
                 self.pass(Duration::from_millis(100))?;
                 match self.events.last() {
                     Some(Event::Closed) => return Ok(true),
-                    Some(Event::Refused(_)) => break,
+                    Some(Event::Refused { .. }) => break,
                     _ => {}
                 }
             }
@@ -636,10 +657,13 @@ impl App {
         self.files.disk().app_has_failed = false;
         if self.draft.recovery_problem().is_none() {
             self.unprotected_since = None;
+            self.files.disk().lost_and_noticed.clear();
         }
         self.path = self.draft.path().map(Into::into);
         if let Some(event) = event {
-            if let Event::Reload(text) = &event {
+            if let Event::Reload(text) = &event
+                && !std::mem::take(&mut self.drops_event)
+            {
                 self.reload(text);
             }
             if event == Event::Closed {
@@ -647,16 +671,20 @@ impl App {
             }
             self.events.push(event);
         }
+        if self.draft.is_saved() {
+            self.check_is_kept("saying that it's saved");
+        }
     }
 
     fn reload(&mut self, text: &str) {
         self.check_is_kept("a reload");
         self.selection = self.document.reload(0, text, self.selection).unwrap();
         assert_eq!(self.text(), text);
-        let mut disk = self.files.disk();
-        let mut files = disk.drafts.values().chain(&disk.lost_by_others);
-        let is_from_file = files.any(|file| file == text.as_bytes());
-        disk.loaded = is_from_file.then(|| text.into());
+        // Undo can take it out of the document again.
+        assert!(
+            text.is_empty() || self.files.disk().has_copy(text),
+            "there's no copy of {text:?}, which a reload brought in"
+        );
         self.unanswered.retain(|unanswered| unanswered != text);
         self.versions.push(Version {
             text: text.into(),
@@ -666,9 +694,8 @@ impl App {
 
     fn is_on_disk(&self, text: &str) -> bool {
         let disk = self.files.disk();
-        disk.has_copy(text)
-            || disk.drafts.values().any(|it| it == text.as_bytes())
-            || disk.lost_by_others.iter().any(|it| it == text.as_bytes())
+        let mut files = disk.drafts.values().chain(&disk.lost_by_others);
+        disk.has_copy(text) || files.any(|contents| contents == text.as_bytes())
     }
 
     fn check_is_kept(&self, what: &str) {
@@ -680,8 +707,11 @@ impl App {
     }
 
     fn check_nothing_is_lost(&self, offers: &[String]) {
-        let is_safe =
-            |text: &String| text.is_empty() || self.is_on_disk(text) || offers.contains(text);
+        let noticed = self.files.disk().lost_and_noticed.clone();
+        let is_safe = |text: &String| {
+            let is_excused = noticed.iter().any(|lost| lost == text.as_bytes());
+            text.is_empty() || self.is_on_disk(text) || offers.contains(text) || is_excused
+        };
         let end = self.unprotected_since.unwrap_or(self.now);
         let is_old = |version: &Version| {
             version

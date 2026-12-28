@@ -30,22 +30,22 @@ pub const RECOVERY_INTERVAL: Duration = Duration::from_millis(1500);
 /// 1. It calls `changed` after every change to the text, and the other methods when the writer
 ///    asks for something.
 /// 2. After each of those calls it calls `next_work`. If there's some, it runs that on a background
-///    thread, always to the end, and gives the result to `finish`. Then it calls `next_work` again.
+///    thread, always to the end, and gives the result to `finish`. It does what the event says and
+///    calls `next_work` again right away, which looks whether the document got the text.
 /// 3. If there's none, it calls `next_work` again at the time that `next_due` gives.
-/// 4. After `finish` it shows what `conflict`, `save_problem` and `recovery_problem` say now.
+/// 4. After `finish` it shows what `is_saved`, `conflict` and the three problems say now.
 ///
 /// The document has one section, which is the whole file. A file can only be open in one draft at a
 /// time.
 #[derive(Debug)]
 pub struct Draft {
     id: u64,
-    path: Option<PathBuf>,
-    /// What the file held when Pliny last read or wrote it.
-    known: Option<Arc<str>>,
-    /// There's a copy of `known`, so that recovered text can take its place.
-    is_known_kept: bool,
-    /// The file was there and isn't any more.
-    is_gone: bool,
+    /// A new draft has none.
+    file: Option<DraftFile>,
+    /// What the file had when it was opened, as long as there's no copy of it, and why.
+    uncopied: Option<(Arc<str>, FileError)>,
+    /// Text from the last event, until the document has it.
+    given: Option<Given>,
     /// Counts the changes to the text.
     changes: u64,
     /// Whether the text could be different from the file. Undo can make it the same again.
@@ -62,9 +62,64 @@ pub struct Draft {
     cleanup_failed: bool,
     requests: VecDeque<Request>,
     is_working: bool,
-    conflict: Option<Arc<str>>,
     save_problem: Option<Problem>,
     recovery_problem: Option<FileError>,
+}
+
+#[derive(Clone, Debug)]
+struct DraftFile {
+    path: PathBuf,
+    state: FileState,
+}
+
+/// How a draft's file relates to its document.
+#[derive(Clone, Debug)]
+enum FileState {
+    /// It had this when Pliny last read or wrote it, and the document may replace that.
+    Seen(Arc<str>),
+    /// It's gone, or Pliny couldn't read it yet. Only what it had before may be replaced.
+    Missing(Option<Arc<str>>),
+    /// Another app wrote something that the document doesn't have. `last` is what it had before.
+    Conflict {
+        theirs: Theirs,
+        last: Option<Arc<str>>,
+    },
+}
+
+impl FileState {
+    /// What the file had when Pliny and it last agreed.
+    fn last(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Seen(text) => Some(text),
+            Self::Missing(last) | Self::Conflict { last, .. } => last.as_ref(),
+        }
+    }
+}
+
+/// What another app wrote to a draft's file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Theirs {
+    Text(Arc<str>),
+    /// It isn't UTF-8. `keep_theirs` is refused, and `keep_mine` keeps a copy of its exact bytes.
+    NotText,
+}
+
+impl Theirs {
+    fn new(contents: Vec<u8>) -> Self {
+        into_text(contents).map_or(Self::NotText, Self::Text)
+    }
+
+    fn is(&self, text: &str) -> bool {
+        matches!(self, Self::Text(theirs) if **theirs == *text)
+    }
+}
+
+#[derive(Debug)]
+struct Given {
+    text: Arc<str>,
+    at: Instant,
+    /// The recovery copies it's from, which go once the text is safe somewhere else.
+    recovery_files: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -79,15 +134,31 @@ pub struct Opened {
 }
 
 /// What the app has to do after some work.
+#[must_use = "the writer's text can depend on it"]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Give this text to `Document::reload` now, before the writer can type.
+    /// Give this text to `Document::reload` now, before the writer can type. If the document
+    /// doesn't have it at the next `next_work`, the draft goes on with the text it had, and what
+    /// another app wrote is a conflict.
     Reload(Arc<str>),
+    /// `save_as` or `keep_mine` worked. `path` says which file the draft has now.
+    SavedAs,
     /// All of the text is in the file or in a kept copy, so the document can go.
     Closed,
-    /// Something the writer asked for wasn't done: closing, saving as another file, or taking
-    /// other text. Nothing is lost, and the draft goes on as before.
-    Refused(Problem),
+    /// Something the writer asked for wasn't done. Nothing is lost, and the draft goes on as
+    /// before.
+    Refused { asked: Asked, problem: Problem },
+}
+
+/// The method of `Draft` that something was asked with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    SaveAs,
+    KeepMine,
+    KeepTheirs,
+    Recover,
+    Close,
+    CloseWithoutSaving,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,22 +189,23 @@ impl Error for Problem {}
 #[derive(Clone, Debug)]
 enum Request {
     Save,
-    SaveAs { path: PathBuf, can_replace: bool },
-    Take(OtherText),
+    SaveAs {
+        path: PathBuf,
+        can_replace: bool,
+        asked: Asked,
+    },
     Check,
-    Close,
-    CloseWithoutSaving,
-}
-
-/// Text that takes the place of what's in the document.
-#[derive(Clone, Debug)]
-enum OtherText {
-    /// What another app wrote to the file.
-    OfFile(Arc<str>),
-    Recovered {
+    /// Set once there's a copy of the other app's text.
+    KeepTheirs {
+        is_copied: bool,
+    },
+    Recover {
         text: Arc<str>,
         files: Vec<String>,
+        is_copied: bool,
     },
+    Close,
+    CloseWithoutSaving,
 }
 
 impl Draft {
@@ -144,10 +216,9 @@ impl Draft {
     pub fn new(id: u64) -> Self {
         Self {
             id,
-            path: None,
-            known: None,
-            is_known_kept: false,
-            is_gone: false,
+            file: None,
+            uncopied: None,
+            given: None,
             changes: 0,
             is_changed: false,
             last_change: None,
@@ -158,7 +229,6 @@ impl Draft {
             cleanup_failed: false,
             requests: VecDeque::new(),
             is_working: false,
-            conflict: None,
             save_problem: None,
             recovery_problem: None,
         }
@@ -167,17 +237,20 @@ impl Draft {
     /// Reads a draft, keeps a copy of it as it is, and looks for text from before a crash. This
     /// reads and writes files, so it belongs on a background thread. The id is as for `new`.
     ///
-    /// If only the app folder has a problem, the draft still opens and `recovery_problem` has it.
+    /// If only the app folder has a problem, the draft still opens, and `recovery_problem` and
+    /// `copy_problem` have it.
     pub fn open(id: u64, path: PathBuf, files: &dyn FileAccess) -> Result<Opened, FileError> {
         let text = into_text(files.read_draft(&path)?)?;
         let contents = text.as_bytes();
         let recoverable = recovery::find_for(files, &path, contents);
         let copying = copies::keep(files, Owner::File(&path), contents, Reason::Opened);
         let draft = Self {
-            path: Some(path),
-            known: Some(text.clone()),
-            is_known_kept: copying.is_ok(),
-            recovery_problem: recoverable.problem.or(copying.err()),
+            file: Some(DraftFile {
+                path,
+                state: FileState::Seen(text.clone()),
+            }),
+            uncopied: copying.err().map(|error| (text.clone(), error)),
+            recovery_problem: recoverable.problem,
             ..Self::new(id)
         };
         Ok(Opened {
@@ -192,8 +265,10 @@ impl Draft {
     pub fn from_recovered(id: u64, recovered: &Recovered, now: Instant) -> Self {
         let is_gone = recovered.file == FileSince::Gone;
         Self {
-            path: recovered.path.clone(),
-            is_gone,
+            file: recovered.path.clone().map(|path| DraftFile {
+                path,
+                state: FileState::Missing(None),
+            }),
             save_problem: is_gone.then_some(Problem::File(FileError::Gone)),
             is_changed: true,
             first_unrecorded: Some(now),
@@ -203,13 +278,27 @@ impl Draft {
     }
 
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        Some(&self.file.as_ref()?.path)
     }
 
-    /// What another app wrote to the file while the draft had unsaved text of its own. Nothing is
-    /// saved until the writer chooses, with `keep_mine`, `keep_theirs` or `save_as` another file.
-    pub fn conflict(&self) -> Option<&Arc<str>> {
-        self.conflict.as_ref()
+    fn state(&self) -> Option<&FileState> {
+        Some(&self.file.as_ref()?.state)
+    }
+
+    /// Whether all of the text is in the file, as far as Pliny knows. A new draft without text has
+    /// nothing to save either. After undoing back to what's in the file, this takes until the next
+    /// pause.
+    pub fn is_saved(&self) -> bool {
+        !self.is_changed && self.given.is_none()
+    }
+
+    /// What another app wrote to the file that the document doesn't have. Nothing is saved until
+    /// the writer chooses, with `keep_mine`, `keep_theirs` or `save_as` another file.
+    pub fn conflict(&self) -> Option<&Theirs> {
+        match self.state()? {
+            FileState::Conflict { theirs, .. } if self.given.is_none() => Some(theirs),
+            _ => None,
+        }
     }
 
     /// Why the text isn't in its file, if the last try to read or write that failed. It's tried
@@ -225,6 +314,12 @@ impl Draft {
         self.recovery_problem.as_ref()
     }
 
+    /// Why there's no copy of the draft as it was when it was opened. It's tried again before every
+    /// save, but a save doesn't wait for it.
+    pub fn copy_problem(&self) -> Option<&FileError> {
+        self.uncopied.as_ref().map(|(_, error)| error)
+    }
+
     /// Call this after every change to the text. It takes no time to speak of.
     pub fn changed(&mut self, now: Instant) {
         self.changes = self.changes.wrapping_add(1);
@@ -236,7 +331,7 @@ impl Draft {
 
     /// Saves without waiting for a pause. A new draft needs `save_as`.
     pub fn save(&mut self) {
-        if self.path.is_none() {
+        if self.file.is_none() {
             self.save_problem = Some(Problem::NoFile);
         } else {
             self.requests.push_back(Request::Save);
@@ -246,43 +341,53 @@ impl Draft {
     /// Saves the draft as another file, or creates its own again, and goes on with that one.
     ///
     /// If there's a file already, it's refused with `AlreadyExists` unless the writer agreed to
-    /// replace that. Then a copy of the old one is kept.
+    /// replace that. Then a copy of the old one is kept. The answer is `SavedAs` or `Refused`.
     pub fn save_as(&mut self, path: PathBuf, can_replace: bool) {
-        self.requests
-            .push_back(Request::SaveAs { path, can_replace });
+        self.requests.push_back(Request::SaveAs {
+            path,
+            can_replace,
+            asked: Asked::SaveAs,
+        });
     }
 
     /// Looks whether another app changed the file. Call it when the window becomes active and when
     /// something says that the file changed. Pliny's own saves don't count.
     pub fn check_file(&mut self) {
-        if self.path.is_some() {
+        if self.file.is_some() {
             self.requests.push_back(Request::Check);
         }
     }
 
-    /// Ends a conflict by saving the text of the document. A copy of the file is kept first.
+    /// Ends a conflict by saving the text of the document. A copy of the file is kept first. The
+    /// answer is `SavedAs` or `Refused`.
     pub fn keep_mine(&mut self) {
-        if let (Some(_), Some(path)) = (&self.conflict, self.path.clone()) {
-            self.save_as(path, true);
-        }
-    }
-
-    /// Ends a conflict with what's in the file. A copy of the document's text is kept first, and
-    /// then an event has the new text.
-    pub fn keep_theirs(&mut self) {
-        if let Some(text) = self.conflict.clone() {
-            let request = Request::Take(OtherText::OfFile(text));
+        if let (Some(_), Some(path)) = (self.conflict(), self.path()) {
+            let request = Request::SaveAs {
+                path: path.into(),
+                can_replace: true,
+                asked: Asked::KeepMine,
+            };
             self.requests.push_back(request);
         }
     }
 
-    /// Goes on with text that `open` found. A copy is kept of anything it replaces that isn't
-    /// saved, and then an event has the text, which counts as unsaved.
+    /// Ends a conflict with what's in the file. Copies of both texts are kept first. The answer is
+    /// `Reload` or `Refused`.
+    pub fn keep_theirs(&mut self) {
+        if self.conflict().is_some() {
+            let request = Request::KeepTheirs { is_copied: false };
+            self.requests.push_back(request);
+        }
+    }
+
+    /// Goes on with text that `open` found, which then counts as unsaved. Copies of both texts are
+    /// kept first. The answer is `Reload` or `Refused`.
     pub fn recover(&mut self, recovered: &Recovered) {
-        self.requests.push_back(Request::Take(OtherText::Recovered {
+        self.requests.push_back(Request::Recover {
             text: recovered.text.clone(),
             files: recovered.files.clone(),
-        }));
+            is_copied: false,
+        });
     }
 
     /// Saves if there's something to save, and answers with `Closed` or `Refused`.
@@ -302,7 +407,8 @@ impl Draft {
             return None;
         }
         let save = self.last_change.and_then(|it| it.checked_add(SAVE_PAUSE));
-        let dues = [save, self.recovery_due()];
+        let given = self.given.as_ref().map(|given| given.at);
+        let dues = [given, save, self.recovery_due()];
         dues.into_iter().flatten().min()
     }
 
@@ -317,6 +423,9 @@ impl Draft {
     pub fn next_work(&mut self, now: Instant, document: &Document) -> Option<Work> {
         if self.is_working {
             return None;
+        }
+        if let Some(given) = self.given.take() {
+            self.take(given, now, document);
         }
         let is_save_due = self
             .last_change
@@ -339,26 +448,46 @@ impl Draft {
             self.settle();
         }
         let request = self.requests.pop_front();
+        let copy_incoming = |text: &Arc<str>, is_copied: &bool, reason| {
+            let incoming = (!is_copied).then(|| text.clone());
+            incoming.map(|text| (text, reason))
+        };
         let task = match &request {
             None | Some(Request::Save | Request::Close) if !is_unsaved => Task::CleanUp,
             None if !is_save_due => Task::Record,
-            Some(Request::Close) if self.conflict.is_some() => Task::Check,
-            None | Some(Request::Save | Request::Close) => self.save_task(),
-            Some(Request::SaveAs { path, can_replace }) => Task::SaveAs {
+            None | Some(Request::Save) => self.save_task(),
+            Some(Request::Close) => match self.state() {
+                Some(FileState::Conflict { .. }) => Task::Check,
+                _ => self.save_task(),
+            },
+            Some(Request::SaveAs {
+                path, can_replace, ..
+            }) => Task::SaveAs {
                 path: path.clone(),
                 can_replace: *can_replace,
             },
             Some(Request::Check) => Task::Check,
-            Some(Request::Take(other)) => Task::KeepCopies {
-                of_file: matches!(other, OtherText::Recovered { .. }) && !self.is_known_kept,
-                reason: Reason::NotKept,
+            Some(Request::KeepTheirs { is_copied }) => match self.conflict() {
+                None => Task::Record,
+                Some(Theirs::NotText) => Task::Refuse(Problem::File(FileError::NotText)),
+                Some(Theirs::Text(theirs)) => Task::KeepCopies {
+                    outgoing: Some(Reason::NotKept),
+                    incoming: copy_incoming(theirs, is_copied, Reason::FromAnotherApp),
+                },
+            },
+            Some(Request::Recover {
+                text, is_copied, ..
+            }) => Task::KeepCopies {
+                outgoing: Some(Reason::NotKept),
+                incoming: copy_incoming(text, is_copied, Reason::Recovered),
             },
             Some(Request::CloseWithoutSaving) => Task::KeepCopies {
-                of_file: false,
-                reason: Reason::ClosedWithoutSaving,
+                outgoing: is_unsaved.then_some(Reason::ClosedWithoutSaving),
+                incoming: None,
             },
         };
-        if is_save_due || matches!(task, Task::Save) {
+        let is_saving = matches!(request, None | Some(Request::Save | Request::Close));
+        if is_saving && (is_save_due || matches!(task, Task::Save)) {
             self.last_change = None;
         }
         let first_unrecorded = self.first_unrecorded.take();
@@ -375,8 +504,8 @@ impl Draft {
         self.is_working = true;
         Some(Work {
             id: self.id,
-            path: self.path.clone(),
-            known: self.known.clone(),
+            file: self.file.clone(),
+            uncopied: self.uncopied.clone(),
             text: text.into(),
             is_unsaved,
             changes: self.changes,
@@ -390,17 +519,16 @@ impl Draft {
     }
 
     fn save_task(&self) -> Task {
-        if self.path.is_none() || self.conflict.is_some() {
-            Task::Record
-        } else if self.known.is_none() || self.is_gone {
-            Task::Check
-        } else {
-            Task::Save
+        match self.state() {
+            None | Some(FileState::Conflict { .. }) => Task::Record,
+            Some(FileState::Missing(_)) => Task::Check,
+            Some(FileState::Seen(_)) => Task::Save,
         }
     }
 
     /// Takes in the result of some work. The document is the one the writer has now, with
     /// everything typed since.
+    #[must_use = "the writer's text can depend on it"]
     pub fn finish(
         &mut self,
         finished: Finished,
@@ -410,6 +538,8 @@ impl Draft {
         self.is_working = false;
         self.cleanup_failed = finished.tried_cleanup && !finished.recovery_files.is_empty();
         self.recovery_files = finished.recovery_files;
+        self.uncopied = finished.uncopied;
+        let is_recorded = matches!(finished.recording, Some(Ok(())));
         match finished.recording {
             Some(Ok(())) => {
                 self.recovery_problem = None;
@@ -419,7 +549,8 @@ impl Draft {
                 self.recovery_problem = Some(error);
                 self.recovery_failed = Some(now);
                 if !matches!(finished.result, Ok(Outcome::Saved { .. })) {
-                    self.first_unrecorded = finished.first_unrecorded;
+                    let first = finished.first_unrecorded.or(self.first_unrecorded);
+                    self.first_unrecorded = first;
                 }
             }
             None => {}
@@ -431,30 +562,27 @@ impl Draft {
         match finished.result {
             Ok(Outcome::Nothing) => {}
             Ok(Outcome::Saved { path, text }) => {
-                self.path = Some(path);
-                self.has_read(text);
+                let state = FileState::Seen(text);
+                self.file = Some(DraftFile { path, state });
                 self.save_problem = None;
                 if !has_changed_since {
                     self.settle();
                 }
             }
-            Ok(Outcome::Found(contents)) => {
-                event = self.compare(contents, now, document).map(Event::Reload);
+            Ok(Outcome::Found { contents, copying }) => {
+                let copying = copying.filter(|_| !has_changed_since);
+                event = self.compare(contents, copying, now, document);
             }
-            Ok(Outcome::Copied) => {
-                if let Some(Request::Take(OtherText::Recovered { .. })) = finished.request {
-                    self.is_known_kept = true;
-                }
-                return match finished.request {
-                    Some(request) if has_changed_since => {
-                        self.requests.push_front(request);
-                        None
-                    }
-                    Some(Request::Take(other)) => Some(Event::Reload(self.take(other, now))),
-                    _ => Some(Event::Closed),
-                };
+            Ok(Outcome::Copied) if has_changed_since => {
+                let request = finished.request?;
+                self.requests.push_front(request.with_incoming_copied());
+                return None;
             }
+            Ok(Outcome::Copied) => return self.replace(finished.request?, now),
             Err(error) => problem = Some(error),
+        }
+        if is_recorded && !has_changed_since {
+            self.first_unrecorded = None;
         }
         self.answer(finished.request, problem, event, now)
     }
@@ -466,49 +594,73 @@ impl Draft {
         event: Option<Event>,
         now: Instant,
     ) -> Option<Event> {
-        let is_closing = matches!(request, Some(Request::Close));
-        match request {
-            None | Some(Request::Save | Request::Check | Request::Close) => {
+        let conflict = self.conflict().map(|_| Problem::Conflict);
+        let asked = match request {
+            None | Some(Request::Save | Request::Check) => {
+                if let Some(problem) = problem {
+                    self.file_failed(problem, now);
+                }
+                return event;
+            }
+            Some(Request::Close) => {
                 if let Some(problem) = &problem {
                     self.file_failed(problem.clone(), now);
                 }
+                if !self.is_changed {
+                    return Some(Event::Closed);
+                }
+                let no_file = self.file.is_none().then_some(Problem::NoFile);
+                let Some(problem) = problem.or(conflict).or(no_file) else {
+                    self.requests.push_front(Request::Close);
+                    return None;
+                };
+                let asked = Asked::Close;
+                return Some(Event::Refused { asked, problem });
             }
-            Some(_) => {
-                if self.is_changed && problem.is_some() {
+            Some(Request::SaveAs { path, asked, .. }) => {
+                let Some(problem) = problem.or(conflict) else {
+                    return Some(Event::SavedAs);
+                };
+                if let Some(DraftFile { path: own, state }) = &mut self.file
+                    && let FileState::Seen(last) = state
+                    && *own == path
+                {
+                    // It can have failed because the file isn't what it was.
+                    *state = FileState::Missing(Some(last.clone()));
+                    self.requests.push_front(Request::Check);
+                    self.unsettle(now);
+                }
+                if self.is_changed {
                     // The newest recovery copy can name the file that the draft didn't get.
                     self.first_unrecorded.get_or_insert(now);
                 }
-                let conflict = self.conflict.as_ref().map(|_| Problem::Conflict);
-                return event.or(problem.or(conflict).map(Event::Refused));
+                return Some(Event::Refused { asked, problem });
             }
-        }
-        if !is_closing {
-            return event;
-        }
-        if event.is_none() {
-            if !self.is_changed {
-                return Some(Event::Closed);
-            }
-            let conflict = self.conflict.as_ref().map(|_| Problem::Conflict);
-            let no_file = self.path.is_none().then_some(Problem::NoFile);
-            if let Some(problem) = problem.or(conflict).or(no_file) {
-                return Some(Event::Refused(problem));
-            }
-        }
-        self.requests.push_front(Request::Close);
-        event
+            Some(Request::KeepTheirs { .. }) => Asked::KeepTheirs,
+            Some(Request::Recover { .. }) => Asked::Recover,
+            Some(Request::CloseWithoutSaving) => Asked::CloseWithoutSaving,
+        };
+        problem.map(|problem| Event::Refused { asked, problem })
     }
 
     fn is_unsaved(&self, text: &str) -> bool {
-        self.is_changed
-            && match &self.known {
-                Some(known) if !self.is_gone => **known != *text,
-                _ => !text.is_empty(),
-            }
+        match self.state() {
+            None | Some(FileState::Missing(_)) => !text.is_empty(),
+            Some(FileState::Seen(contents)) => **contents != *text,
+            Some(FileState::Conflict { theirs, .. }) => !theirs.is(text),
+        }
     }
 
     /// The text of the document is in the file, or there is none.
     fn settle(&mut self) {
+        if let Some(DraftFile { state, .. }) = &mut self.file
+            && let FileState::Conflict {
+                theirs: Theirs::Text(theirs),
+                ..
+            } = state
+        {
+            *state = FileState::Seen(theirs.clone());
+        }
         self.is_changed = false;
         self.last_change = None;
         self.first_unrecorded = None;
@@ -516,67 +668,108 @@ impl Draft {
         self.save_problem = None;
     }
 
-    fn has_read(&mut self, contents: Arc<str>) {
-        self.is_known_kept &= self.known.as_ref() == Some(&contents);
-        self.known = Some(contents);
-        self.is_gone = false;
-        self.conflict = None;
+    /// The file doesn't have the text any more, though the writer changed nothing.
+    fn unsettle(&mut self, now: Instant) {
+        if !self.is_changed {
+            self.is_changed = true;
+            self.first_unrecorded = Some(now);
+        }
     }
 
-    /// Works out what the contents of the file mean, and returns them if they go in the document.
+    /// Works out what the contents of the file mean. The document gets them only if copies of both
+    /// were made.
     fn compare(
         &mut self,
-        contents: Arc<str>,
+        contents: Theirs,
+        copying: Option<Result<(), FileError>>,
         now: Instant,
         document: &Document,
-    ) -> Option<Arc<str>> {
-        use FileError::{Gone, NoPermission, NotText};
-        if let Some(Problem::File(Gone | NoPermission | NotText)) = self.save_problem {
+    ) -> Option<Event> {
+        use FileError::{Gone, NoPermission};
+        if let Some(Problem::File(Gone | NoPermission) | Problem::Copy(_)) = self.save_problem {
             self.save_problem = None;
         }
-        self.is_gone = false;
         let text = document.file_text(0)?;
-        if *contents == *text {
-            self.has_read(contents);
-            self.settle();
-        } else if self.known.as_ref() == Some(&contents) {
-            self.conflict = None;
-            self.last_change.get_or_insert(now);
-        } else if self.known.as_deref() == Some(text.as_str()) {
-            self.has_read(contents.clone());
-            self.settle();
-            return Some(contents);
-        } else {
-            self.conflict = Some(contents);
+        let file = self.file.as_mut()?;
+        let last = file.state.last().cloned();
+        let theirs = match contents {
+            Theirs::Text(contents) if *contents == *text => {
+                file.state = FileState::Seen(contents);
+                self.settle();
+                return None;
+            }
+            Theirs::Text(contents) if Some(&contents) == last.as_ref() => {
+                file.state = FileState::Seen(contents);
+                self.last_change.get_or_insert(now);
+                return None;
+            }
+            theirs => theirs,
+        };
+        file.state = FileState::Conflict {
+            theirs: theirs.clone(),
+            last,
+        };
+        match (theirs, copying) {
+            (Theirs::Text(text), Some(Ok(()))) => return Some(self.give(text, Vec::new(), now)),
+            (_, Some(Err(error))) => self.save_problem = Some(Problem::Copy(error)),
+            _ => {}
         }
+        self.unsettle(now);
         None
     }
 
-    fn take(&mut self, other: OtherText, now: Instant) -> Arc<str> {
-        match other {
-            OtherText::OfFile(text) => {
-                self.has_read(text.clone());
-                self.settle();
-                text
-            }
-            OtherText::Recovered { text, mut files } => {
-                files.append(&mut self.recovery_files);
-                self.recovery_files = files;
-                self.changed(now);
-                text
-            }
+    /// There are copies of everything that goes now.
+    fn replace(&mut self, request: Request, now: Instant) -> Option<Event> {
+        match request {
+            Request::CloseWithoutSaving => Some(Event::Closed),
+            Request::Recover { text, files, .. } => Some(self.give(text, files, now)),
+            _ => match self.conflict().cloned() {
+                Some(Theirs::Text(theirs)) => Some(self.give(theirs, Vec::new(), now)),
+                _ => None,
+            },
+        }
+    }
+
+    fn give(&mut self, text: Arc<str>, recovery_files: Vec<String>, at: Instant) -> Event {
+        self.given = Some(Given {
+            text: text.clone(),
+            at,
+            recovery_files,
+        });
+        Event::Reload(text)
+    }
+
+    /// Goes on with the text of the last event if the document got it, and with its own otherwise.
+    fn take(&mut self, given: Given, now: Instant, document: &Document) {
+        self.changed(now);
+        let text = document.file_text(0);
+        if text.is_none_or(|text| *text != *given.text) {
+            return;
+        }
+        let own = std::mem::replace(&mut self.recovery_files, given.recovery_files);
+        self.recovery_files.extend(own);
+        if !self.is_unsaved(&given.text) {
+            self.settle();
         }
     }
 
     fn file_failed(&mut self, problem: Problem, now: Instant) {
-        if problem == Problem::File(FileError::Gone) {
-            self.is_gone = true;
-            if !self.is_changed {
-                self.is_changed = true;
-                self.first_unrecorded = Some(now);
-            }
+        if let Some(file) = &mut self.file
+            && problem == Problem::File(FileError::Gone)
+        {
+            file.state = FileState::Missing(file.state.last().cloned());
+            self.unsettle(now);
         }
         self.save_problem = Some(problem);
+    }
+}
+
+impl Request {
+    fn with_incoming_copied(mut self) -> Self {
+        if let Self::KeepTheirs { is_copied } | Self::Recover { is_copied, .. } = &mut self {
+            *is_copied = true;
+        }
+        self
     }
 }
 
@@ -585,8 +778,8 @@ impl Draft {
 #[derive(Debug)]
 pub struct Work {
     id: u64,
-    path: Option<PathBuf>,
-    known: Option<Arc<str>>,
+    file: Option<DraftFile>,
+    uncopied: Option<(Arc<str>, FileError)>,
     text: Arc<str>,
     is_unsaved: bool,
     changes: u64,
@@ -611,10 +804,12 @@ enum Task {
         can_replace: bool,
     },
     Check,
+    /// Of the document's text, and of what takes its place.
     KeepCopies {
-        of_file: bool,
-        reason: Reason,
+        outgoing: Option<Reason>,
+        incoming: Option<(Arc<str>, Reason)>,
     },
+    Refuse(Problem),
 }
 
 /// The result of some work, for `Draft::finish`.
@@ -625,6 +820,7 @@ pub struct Finished {
     first_unrecorded: Option<Instant>,
     recording: Option<Result<(), FileError>>,
     recovery_files: Vec<String>,
+    uncopied: Option<(Arc<str>, FileError)>,
     tried_cleanup: bool,
     request: Option<Request>,
     result: Result<Outcome, Problem>,
@@ -638,8 +834,12 @@ enum Outcome {
         path: PathBuf,
         text: Arc<str>,
     },
-    /// Nothing was written, because the file has this.
-    Found(Arc<str>),
+    /// Nothing was written, because the file has this. If the document may get it, `copying` says
+    /// whether there are copies of both texts.
+    Found {
+        contents: Theirs,
+        copying: Option<Result<(), FileError>>,
+    },
     /// There are copies of everything that goes.
     Copied,
 }
@@ -651,11 +851,28 @@ impl Work {
     /// Reads and writes. This can take long, so it belongs on a background thread.
     pub fn run(mut self, files: &dyn FileAccess) -> Finished {
         if self.first_unrecorded.is_some() {
-            let known = self.known.clone();
-            let known = known.as_deref().map(str::as_bytes);
-            self.record(files, self.path.clone(), known);
+            self.record(files);
+        }
+        if !matches!(self.task, Task::Record | Task::CleanUp) {
+            let uncopied = self.uncopied.take();
+            self.uncopied = uncopied.and_then(|(text, _)| {
+                let error = self.keep(files, &text, Reason::Opened).err()?;
+                Some((text, error))
+            });
         }
         let result = self.run_task(files);
+        // What the writer saved long ago can be only in the document now.
+        let could_be_alone = match &result {
+            Ok(Outcome::Found { contents, copying }) => {
+                !contents.is(&self.text) && !matches!(copying, Some(Ok(())))
+            }
+            Err(Problem::File(FileError::Gone)) => true,
+            Err(_) => matches!(self.task, Task::SaveAs { .. }),
+            _ => false,
+        };
+        if could_be_alone && !self.is_unsaved {
+            self.record(files);
+        }
         let tried_cleanup = match (&result, &self.request) {
             (Ok(Outcome::Saved { .. }), _) => true,
             (Ok(Outcome::Copied), Some(Request::CloseWithoutSaving)) => true,
@@ -674,6 +891,7 @@ impl Work {
             first_unrecorded: self.first_unrecorded,
             recording: self.recording,
             recovery_files,
+            uncopied: self.uncopied,
             tried_cleanup,
             request: self.request,
             result,
@@ -689,26 +907,37 @@ impl Work {
                 self.save_as(files, path, can_replace)
             }
             Task::Check => self.read(files),
-            Task::KeepCopies { of_file, reason } => {
-                let owner = Owner::new(self.path.as_deref(), self.id);
-                if let Some(known) = self.known.as_ref().filter(|_| *of_file) {
-                    copies::keep(files, owner, known.as_bytes(), Reason::Opened)
-                        .map_err(Problem::Copy)?;
-                }
-                if self.is_unsaved {
-                    copies::keep(files, owner, self.text.as_bytes(), *reason)
-                        .map_err(Problem::Copy)?;
-                }
+            Task::KeepCopies { outgoing, incoming } => {
+                let outgoing = outgoing.map(|reason| (&self.text, reason));
+                let incoming = incoming.as_ref().map(|(text, reason)| (text, *reason));
+                [outgoing, incoming]
+                    .into_iter()
+                    .flatten()
+                    .try_for_each(|(text, reason)| self.keep(files, text, reason))
+                    .map_err(Problem::Copy)?;
                 Ok(Outcome::Copied)
             }
+            Task::Refuse(problem) => Err(problem.clone()),
         }
     }
 
+    fn keep(&self, files: &dyn FileAccess, text: &str, reason: Reason) -> Result<(), FileError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let path = self.file.as_ref().map(|file| file.path.as_path());
+        copies::keep(files, Owner::new(path, self.id), text.as_bytes(), reason)
+    }
+
     fn save(&self, files: &dyn FileAccess) -> Result<Outcome, Problem> {
-        let (Some(path), Some(known)) = (&self.path, &self.known) else {
+        let Some(DraftFile {
+            path,
+            state: FileState::Seen(contents),
+        }) = &self.file
+        else {
             return Ok(Outcome::Nothing);
         };
-        match files.replace_draft(path, known.as_bytes(), self.text.as_bytes()) {
+        match files.replace_draft(path, contents.as_bytes(), self.text.as_bytes()) {
             Ok(()) => Ok(Outcome::Saved {
                 path: path.clone(),
                 text: self.text.clone(),
@@ -719,11 +948,19 @@ impl Work {
     }
 
     fn read(&self, files: &dyn FileAccess) -> Result<Outcome, Problem> {
-        let Some(path) = &self.path else {
+        let Some(DraftFile { path, state }) = &self.file else {
             return Ok(Outcome::Nothing);
         };
-        let contents = files.read_draft(path).and_then(into_text);
-        contents.map(Outcome::Found).map_err(Problem::File)
+        let contents = Theirs::new(files.read_draft(path).map_err(Problem::File)?);
+        let can_reload = !self.is_unsaved && matches!(state, FileState::Seen(_));
+        let copying = match &contents {
+            Theirs::Text(theirs) if can_reload && *theirs != self.text => {
+                let outgoing = self.keep(files, &self.text, Reason::Reloaded);
+                Some(outgoing.and_then(|()| self.keep(files, theirs, Reason::FromAnotherApp)))
+            }
+            _ => None,
+        };
+        Ok(Outcome::Found { contents, copying })
     }
 
     fn save_as(
@@ -732,7 +969,9 @@ impl Work {
         path: PathBuf,
         can_replace: bool,
     ) -> Result<Outcome, Problem> {
-        let is_same_path = self.path.as_ref() == Some(&path);
+        let own = self.file.as_ref().filter(|file| file.path == path);
+        let last = own.and_then(|file| file.state.last());
+        let is_own = own.is_some();
         let existing = match files.read_draft(&path) {
             Ok(existing) => Some(existing),
             Err(FileError::Gone) => None,
@@ -740,23 +979,24 @@ impl Work {
         };
         let text = self.text.clone();
         let is_done = existing.as_deref() == Some(text.as_bytes());
-        if let Some(existing) = existing.as_deref().filter(|_| !is_done) {
-            let known = self.known.as_ref().filter(|_| is_same_path);
-            if known.is_none_or(|known| known.as_bytes() != existing) {
-                if !can_replace && is_same_path {
-                    return self.read(files);
-                }
-                if !can_replace {
-                    return Err(Problem::File(FileError::AlreadyExists));
-                }
-                copies::keep(files, Owner::File(&path), existing, Reason::Replaced)
-                    .map_err(Problem::Copy)?;
+        if let Some(existing) = existing.as_ref().filter(|_| !is_done)
+            && last.is_none_or(|last| last.as_bytes() != existing)
+        {
+            if !can_replace && is_own {
+                let contents = Theirs::new(existing.clone());
+                let copying = None;
+                return Ok(Outcome::Found { contents, copying });
             }
+            if !can_replace {
+                return Err(Problem::File(FileError::AlreadyExists));
+            }
+            copies::keep(files, Owner::File(&path), existing, Reason::Replaced)
+                .map_err(Problem::Copy)?;
         }
-        if !is_done && !is_same_path && self.is_unsaved {
+        if !is_done && !is_own && self.is_unsaved {
             // Without this one, a crash right after the save would offer the text for recovery as
             // if it had never been saved.
-            self.record(files, Some(path.clone()), existing.as_deref());
+            self.record_for(files, Some(path.clone()), existing.as_deref());
         }
         match existing.filter(|_| !is_done) {
             Some(existing) => files.replace_draft(&path, &existing, text.as_bytes()),
@@ -767,7 +1007,14 @@ impl Work {
         Ok(Outcome::Saved { path, text })
     }
 
-    fn record(&mut self, files: &dyn FileAccess, path: Option<PathBuf>, file: Option<&[u8]>) {
+    fn record(&mut self, files: &dyn FileAccess) {
+        let file = self.file.as_ref();
+        let last = file.and_then(|file| file.state.last()).cloned();
+        let path = file.map(|file| file.path.clone());
+        self.record_for(files, path, last.as_deref().map(str::as_bytes));
+    }
+
+    fn record_for(&mut self, files: &dyn FileAccess, path: Option<PathBuf>, file: Option<&[u8]>) {
         let name = recovery::name(self.id, self.next_recovery);
         self.next_recovery = self.next_recovery.saturating_add(1);
         let copy = Copy {

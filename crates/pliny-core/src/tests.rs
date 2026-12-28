@@ -6,21 +6,28 @@ use fastrand::Rng;
 use pliny_doc::Document;
 
 use crate::{
-    Draft, Event, FileAccess as _, FileError, FileSince, Problem, find_recoverable, recovery,
+    Asked, Draft, Event, FileAccess as _, FileError, FileSince, Problem, Recovered, SAVE_PAUSE,
+    Theirs, find_recoverable, recovery,
 };
 use pretend::{ANSWERS, Answer, App, Crashed, Files, MOMENTS, Moment, POST, Step};
 
 const OLD: &str = "\u{feff}# Post\r\n\r\nOne 👍🏽\r\n";
 const THEIRS: &str = "# Post\n\nOne and two\n";
+/// The same as bytes, and more that another app writes.
+const THEIR_BYTES: Option<&[u8]> = Some(THEIRS.as_bytes());
+const OLD_BYTES: Option<&[u8]> = Some(OLD.as_bytes());
+const PUT_BACK: Option<&[u8]> = Some(b"# Put back\n");
+const NOT_TEXT: Option<&[u8]> = Some(b"caf\xe9\n");
 
 const RANDOM_SESSIONS: u64 = 10_000;
 
 /// Writing sessions that start with an open post, or with a new draft.
 fn sessions() -> Vec<(&'static str, bool, Vec<Step>)> {
     use Step::{
-        Check, KeepMine, KeepTheirs, Other, OtherDuring, Reopen, Save, SaveAs, Type, Undo, Wait,
+        Check, DropEvent, KeepMine, KeepTheirs, Other, OtherDuring, Redo, Reopen, Save, SaveAs,
+        Type, Undo, Wait,
     };
-    vec![
+    let mut sessions = vec![
         ("typing without a pause", true, vec![Type(80), Wait(3000)]),
         (
             "typing in bursts, and while a save is running",
@@ -49,9 +56,9 @@ fn sessions() -> Vec<(&'static str, bool, Vec<Step>)> {
             vec![
                 Type(3),
                 Wait(3000),
-                Other(Some(THEIRS)),
+                Other(THEIR_BYTES),
                 Check,
-                Wait(100),
+                Wait(1000),
                 Type(9),
                 Wait(2000),
             ],
@@ -62,7 +69,7 @@ fn sessions() -> Vec<(&'static str, bool, Vec<Step>)> {
             vec![
                 Type(3),
                 Wait(3000),
-                Other(Some(THEIRS)),
+                Other(THEIR_BYTES),
                 Check,
                 Type(9),
                 KeepMine,
@@ -74,7 +81,7 @@ fn sessions() -> Vec<(&'static str, bool, Vec<Step>)> {
             true,
             vec![
                 Type(3),
-                Other(Some(THEIRS)),
+                Other(THEIR_BYTES),
                 Check,
                 Type(20),
                 KeepMine,
@@ -87,7 +94,7 @@ fn sessions() -> Vec<(&'static str, bool, Vec<Step>)> {
             true,
             vec![
                 Type(3),
-                Other(Some(THEIRS)),
+                Other(THEIR_BYTES),
                 Wait(2000),
                 Type(9),
                 KeepTheirs,
@@ -100,7 +107,7 @@ fn sessions() -> Vec<(&'static str, bool, Vec<Step>)> {
             true,
             vec![
                 Type(3),
-                OtherDuring(1, Some(THEIRS)),
+                OtherDuring(1, THEIR_BYTES),
                 Wait(3000),
                 KeepMine,
                 Wait(3000),
@@ -149,7 +156,7 @@ fn sessions() -> Vec<(&'static str, bool, Vec<Step>)> {
             "a new draft over another app's file",
             false,
             vec![
-                Other(Some(THEIRS)),
+                Other(THEIR_BYTES),
                 Type(9),
                 SaveAs(POST, false),
                 Type(9),
@@ -168,7 +175,60 @@ fn sessions() -> Vec<(&'static str, bool, Vec<Step>)> {
                 Wait(3000),
             ],
         ),
-    ]
+    ];
+    let undone_conflict = [
+        Type(9),
+        Wait(3000),
+        Type(1),
+        Other(THEIR_BYTES),
+        Wait(2000),
+        Undo(1),
+    ];
+    for (name, rest) in [
+        ("closing after undoing in a conflict", vec![Reopen]),
+        ("undoing in a conflict", vec![KeepTheirs]),
+        (
+            "undoing in a conflict and looking again",
+            vec![Check, Wait(1000), KeepTheirs],
+        ),
+    ] {
+        let steps = undone_conflict.iter().cloned().chain(rest);
+        sessions.push((name, true, steps.chain([Type(2), Wait(3000)]).collect()));
+    }
+    for (name, theirs, rest) in [
+        ("a reload over saved text", THEIR_BYTES, vec![Reopen]),
+        ("undoing a reload", THEIR_BYTES, vec![Undo(1)]),
+        (
+            "undoing and redoing a reload",
+            THEIR_BYTES,
+            vec![Undo(1), Wait(2000), Redo(1)],
+        ),
+        (
+            "a reload that the window drops",
+            THEIR_BYTES,
+            vec![Type(5), Wait(2000), KeepMine],
+        ),
+        (
+            "a file that comes back with other text",
+            None,
+            vec![Other(PUT_BACK), Check, Wait(1000), KeepMine],
+        ),
+        (
+            "a file that isn't text any more",
+            NOT_TEXT,
+            vec![Type(3), Wait(2000), KeepMine],
+        ),
+    ] {
+        let mut steps = vec![Type(9), Wait(3000), Other(theirs)];
+        if name.ends_with("drops") {
+            steps.push(DropEvent);
+        }
+        steps.extend([Check, Wait(1000)]);
+        steps.extend(rest);
+        steps.extend([Type(2), Wait(3000)]);
+        sessions.push((name, true, steps));
+    }
+    sessions
 }
 
 fn start(is_open: bool) -> App {
@@ -257,8 +317,11 @@ fn random_step(random: &mut Rng, can_fail: bool) -> Step {
         let problems = [FileError::DiskFull, FileError::ReadOnly, FileError::Gone];
         random.bool().then(|| random.choice(problems)).flatten()
     };
-    let other = |random: &mut Rng| random.choice([None, Some(OLD), Some(THEIRS), Some("")])?;
-    match random.u32(0..if can_fail { 24 } else { 21 }) {
+    let other = |random: &mut Rng| {
+        let texts = [OLD_BYTES, THEIR_BYTES, PUT_BACK, Some(b""), NOT_TEXT, None];
+        random.choice(texts).flatten()
+    };
+    match random.u32(0..if can_fail { 26 } else { 23 }) {
         0..=5 => Step::Type(random.usize(1..30)),
         6 => Step::Undo(random.usize(1..12)),
         7..=10 => Step::Wait(random.u64(0..3000)),
@@ -273,7 +336,9 @@ fn random_step(random: &mut Rng, can_fail: bool) -> Step {
         18 => Step::KeepMine,
         19 => Step::KeepTheirs,
         20 => Step::Reopen,
-        21 | 22 => Step::DraftProblem(problem(random)),
+        21 => Step::Redo(random.usize(1..12)),
+        22 => Step::DropEvent,
+        23 | 24 => Step::DraftProblem(problem(random)),
         _ => Step::AppProblem(problem(random)),
     }
 }
@@ -323,6 +388,10 @@ fn random_sessions_lose_nothing() {
     }
 }
 
+fn refused(asked: Asked, problem: Problem) -> Event {
+    Event::Refused { asked, problem }
+}
+
 fn opened(text: &str) -> App {
     let mut app = App::open(text);
     app.launch().unwrap();
@@ -332,9 +401,9 @@ fn opened(text: &str) -> App {
 /// Opens a post, types in it and lets another app write it before the text is saved.
 fn conflicted() -> App {
     let mut app = opened(OLD);
-    let steps = [Step::Type(2), Step::Other(Some(THEIRS)), Step::Wait(2000)];
+    let steps = [Step::Type(2), Step::Other(THEIR_BYTES), Step::Wait(2000)];
     app.run(&steps).unwrap();
-    assert_eq!(app.draft.conflict().map(|text| &**text), Some(THEIRS));
+    assert_eq!(app.draft.conflict(), Some(&Theirs::Text(THEIRS.into())));
     app
 }
 
@@ -498,8 +567,12 @@ fn both_problems_together_keep_the_text_in_the_document() {
     app.step(&Step::Wait(1000)).unwrap();
     app.draft.close_without_saving();
     app.step(&Step::Wait(1000)).unwrap();
-    let refused = [Problem::File, Problem::Copy].map(|it| Event::Refused(it(FileError::DiskFull)));
-    assert_eq!(app.events, refused);
+    let full = FileError::DiskFull;
+    let events = [
+        refused(Asked::Close, Problem::File(full.clone())),
+        refused(Asked::CloseWithoutSaving, Problem::Copy(full)),
+    ];
+    assert_eq!(app.events, events);
 
     app.files.disk().app_problem = None;
     app.files.disk().draft_problem = None;
@@ -544,8 +617,8 @@ fn another_apps_change_is_reloaded_as_one_undo_step() {
         &OLD.replace("One", "Two"),
     ] {
         let mut app = opened(OLD);
-        app.files.disk().write_as_other(Some(theirs));
-        app.run(&[Step::Check, Step::Wait(100)]).unwrap();
+        app.files.disk().write_as_other(Some(theirs.as_bytes()));
+        app.run(&[Step::Check, Step::Wait(1000)]).unwrap();
         assert_eq!(app.events, [Event::Reload(theirs.into())]);
         assert_eq!(app.text(), theirs);
 
@@ -554,7 +627,7 @@ fn another_apps_change_is_reloaded_as_one_undo_step() {
             Step::Type(1),
             Step::Wait(3000),
             Step::Check,
-            Step::Wait(100),
+            Step::Wait(1000),
         ])
         .unwrap();
         assert_eq!(app.events.len(), 1);
@@ -577,7 +650,7 @@ fn a_conflict_waits_for_an_answer() {
 
     app.draft.close();
     app.step(&Step::Wait(1000)).unwrap();
-    assert_eq!(app.events, [Event::Refused(Problem::Conflict)]);
+    assert_eq!(app.events, [refused(Asked::Close, Problem::Conflict)]);
 }
 
 #[test]
@@ -598,14 +671,17 @@ fn a_conflict_keeps_the_text_that_goes_as_a_copy() {
 
 #[test]
 fn a_conflict_without_a_copy_stays_one() {
-    for step in [Step::KeepMine, Step::KeepTheirs] {
+    for (step, asked) in [
+        (Step::KeepMine, Asked::KeepMine),
+        (Step::KeepTheirs, Asked::KeepTheirs),
+    ] {
         let mut app = conflicted();
         let mine = app.text();
         app.files.disk().app_problem = Some(FileError::DiskFull);
         app.run(&[step.clone(), Step::Wait(3000)]).unwrap();
 
         let problem = Problem::Copy(FileError::DiskFull);
-        assert_eq!(app.events, [Event::Refused(problem)], "{step:?}");
+        assert_eq!(app.events, [refused(asked, problem)], "{step:?}");
         assert_eq!((app.text(), app.file().unwrap()), (mine, THEIRS.into()));
         assert!(app.draft.conflict().is_some());
     }
@@ -615,26 +691,246 @@ fn a_conflict_without_a_copy_stays_one() {
 fn a_conflict_ends_when_both_texts_are_the_same_again() {
     let mut app = conflicted();
     let mine = app.text();
-    app.files.disk().write_as_other(Some(&mine));
+    app.files.disk().write_as_other(Some(mine.as_bytes()));
     app.run(&[Step::Check, Step::Wait(1000)]).unwrap();
     assert_eq!(app.draft.conflict(), None);
     app.check_is_saved();
 
     let mut app = conflicted();
-    app.run(&[Step::Other(Some(OLD)), Step::Check, Step::Wait(3000)])
+    app.run(&[Step::Other(OLD_BYTES), Step::Check, Step::Wait(3000)])
         .unwrap();
     assert_eq!(app.draft.conflict(), None);
     app.check_is_saved();
 }
 
 #[test]
+fn undoing_in_a_conflict_leaves_the_last_save_unsaved() {
+    for step in [Step::Check, Step::Reopen, Step::KeepTheirs] {
+        let mut app = opened(OLD);
+        app.run(&[Step::Type(9), Step::Wait(3000), Step::Type(1)])
+            .unwrap();
+        app.run(&[Step::Other(THEIR_BYTES), Step::Wait(2000), Step::Undo(1)])
+            .unwrap();
+        let mine = app.text();
+        app.run(&[step.clone(), Step::Wait(1000)]).unwrap();
+        let is_kept = app.files.disk().has_copy(&mine);
+        assert!(is_kept || app.draft.conflict().is_some(), "{step:?}");
+        assert!(is_kept || app.text() == mine, "{step:?}");
+    }
+}
+
+#[test]
+fn a_reload_waits_for_copies_of_both_texts() {
+    let mut app = opened(OLD);
+    app.run(&[Step::Type(9), Step::Wait(3000)]).unwrap();
+    let mine = app.text();
+    app.files.disk().app_problem = Some(FileError::DiskFull);
+    app.run(&[Step::Other(THEIR_BYTES), Step::Check, Step::Wait(1000)])
+        .unwrap();
+    assert_eq!((app.text(), app.events.len()), (mine.clone(), 0));
+    let problem = Problem::Copy(FileError::DiskFull);
+    assert_eq!(app.draft.save_problem(), Some(&problem));
+
+    app.files.disk().app_problem = None;
+    app.run(&[Step::KeepTheirs, Step::Wait(1000)]).unwrap();
+    assert_eq!(app.text(), THEIRS);
+    let disk = app.files.disk();
+    assert!(disk.has_copy(&mine) && disk.has_copy(THEIRS));
+}
+
+#[test]
+fn a_file_that_comes_back_with_other_text_is_a_conflict() {
+    let mut app = opened(OLD);
+    let steps = [Step::Other(None), Step::Check, Step::Wait(1000)];
+    app.run(&steps).unwrap();
+    app.run(&[Step::Other(PUT_BACK), Step::Check, Step::Wait(1000)])
+        .unwrap();
+    assert!(app.draft.conflict().is_some());
+    assert_eq!((app.text(), app.events.len()), (OLD.into(), 0));
+
+    let mut app = opened(OLD);
+    app.run(&steps).unwrap();
+    app.run(&[Step::Other(OLD_BYTES), Step::Check, Step::Wait(1000)])
+        .unwrap();
+    assert_eq!(app.draft.conflict(), None);
+    app.check_is_saved();
+}
+
+#[test]
+fn the_copy_of_the_opened_draft_is_tried_again_at_every_save() {
+    let mut app = App::open(OLD);
+    app.files.disk().app_problem = Some(FileError::DiskFull);
+    app.launch().unwrap();
+    assert_eq!(app.draft.copy_problem(), Some(&FileError::DiskFull));
+    app.run(&[Step::Type(1), Step::Wait(3000)]).unwrap();
+    assert_eq!(app.file().unwrap(), app.text());
+
+    app.files.disk().app_problem = None;
+    app.type_key();
+    app.step(&Step::Wait(500)).unwrap();
+    app.type_key();
+    app.step(&Step::Wait(950)).unwrap();
+    app.type_key();
+    app.step(&Step::Wait(500)).unwrap();
+    assert_eq!(app.draft.recovery_problem(), None);
+    assert_eq!(app.draft.copy_problem(), Some(&FileError::DiskFull));
+
+    app.step(&Step::Wait(3000)).unwrap();
+    assert_eq!(app.draft.copy_problem(), None);
+    assert!(app.files.disk().has_copy(OLD));
+}
+
+#[test]
+fn a_refused_request_leaves_the_save_due() {
+    type Ask = fn(&mut Draft);
+    let asking: [(Asked, Ask); 3] = [
+        (Asked::SaveAs, |draft| {
+            draft.save_as("/blog/other.md".into(), false);
+        }),
+        (Asked::Recover, |draft| {
+            let recovered = Recovered {
+                path: None,
+                text: "recovered".into(),
+                file: FileSince::NoFile,
+                id: 0,
+                files: vec![],
+            };
+            draft.recover(&recovered);
+        }),
+        (Asked::CloseWithoutSaving, Draft::close_without_saving),
+    ];
+    for (asked, ask) in asking {
+        let mut app = opened(OLD);
+        let other = Path::new("/blog/other.md");
+        app.files.disk().drafts.insert(other.into(), vec![]);
+        app.type_key();
+        app.files.disk().app_problem = Some(FileError::DiskFull);
+        app.now += SAVE_PAUSE;
+        ask(&mut app.draft);
+        app.step(&Step::Wait(1500)).unwrap();
+
+        assert!(
+            matches!(&app.events[..], [Event::Refused { asked: it, .. }] if *it == asked),
+            "{asked:?}: {:?}",
+            app.events
+        );
+        assert_eq!(app.file().unwrap(), app.text(), "{asked:?}");
+    }
+}
+
+#[test]
+fn a_file_that_stops_being_text_can_be_replaced_but_not_taken() {
+    for is_unsaved in [false, true] {
+        let mut app = opened(OLD);
+        app.step(&Step::Type(usize::from(is_unsaved))).unwrap();
+        app.run(&[Step::Other(NOT_TEXT), Step::Check, Step::Wait(1000)])
+            .unwrap();
+        assert_eq!(app.draft.conflict(), Some(&Theirs::NotText));
+        assert!(!app.draft.is_saved());
+        let mine = app.text();
+
+        app.draft.close();
+        app.run(&[Step::Wait(1000), Step::KeepTheirs, Step::Wait(1000)])
+            .unwrap();
+        let not_text = Problem::File(FileError::NotText);
+        let events = [
+            refused(Asked::Close, Problem::Conflict),
+            refused(Asked::KeepTheirs, not_text),
+        ];
+        assert_eq!(app.events, events);
+
+        app.run(&[Step::KeepMine, Step::Wait(1000)]).unwrap();
+        assert_eq!(app.events.last(), Some(&Event::SavedAs));
+        assert_eq!(app.text(), mine);
+        app.check_is_saved();
+        let disk = app.files.disk();
+        assert!(disk.copies().any(|(_, bytes)| Some(bytes) == NOT_TEXT));
+    }
+}
+
+#[test]
+fn a_reload_that_the_window_drops_is_a_conflict() {
+    for typed in [0, 1] {
+        let mut app = opened(OLD);
+        let steps = [Step::Other(THEIR_BYTES), Step::DropEvent, Step::Check];
+        app.run(&steps).unwrap();
+        app.run(&[Step::Wait(1000), Step::Type(typed), Step::Wait(3000)])
+            .unwrap();
+        assert_eq!(app.events, [Event::Reload(THEIRS.into())]);
+        assert_eq!(app.file().unwrap(), THEIRS);
+        assert!(app.draft.conflict().is_some());
+        assert!(!app.draft.is_saved());
+    }
+}
+
+#[test]
+fn a_draft_says_whether_it_is_saved() {
+    let mut app = opened(OLD);
+    assert!(app.draft.is_saved());
+    app.type_key();
+    assert!(!app.draft.is_saved());
+    app.step(&Step::Wait(3000)).unwrap();
+    assert!(app.draft.is_saved());
+    assert!(!conflicted().draft.is_saved());
+}
+
+#[test]
+fn a_crash_right_after_save_as_has_nothing_to_recover() {
+    let mut saved = 0;
+    for crash in 0..8 {
+        let mut app = App::new_draft();
+        app.launch().unwrap();
+        app.run(&[Step::Type(5)]).unwrap();
+        app.draft.save_as(POST.into(), false);
+        let next = app.files.disk().operations;
+        app.files.disk().crashes = vec![(next + crash, Moment::After)];
+        if app.step(&Step::Wait(3000)).is_err() && app.file().is_some() {
+            saved += 1;
+            let found = find_recoverable(&app.files).drafts;
+            assert!(found.is_empty(), "{crash}: {found:?}");
+        }
+    }
+    assert!(saved > 0);
+}
+
+#[test]
+fn a_refused_save_over_the_own_file_shows_what_changed_there() {
+    let mut app = opened(OLD);
+    app.files.disk().write_as_other(THEIR_BYTES);
+    app.files.disk().app_problem = Some(FileError::DiskFull);
+    app.run(&[Step::SaveAs(POST, true), Step::Wait(1000)])
+        .unwrap();
+    let problem = Problem::Copy(FileError::DiskFull);
+    assert_eq!(app.events, [refused(Asked::SaveAs, problem)]);
+    assert!(app.draft.conflict().is_some());
+    assert!(!app.draft.is_saved());
+}
+
+#[test]
+fn a_failed_cleanup_waits_for_the_next_change() {
+    let mut app = opened(OLD);
+    app.run(&[Step::Type(20)]).unwrap();
+    assert!(!app.files.disk().recovery_copies().is_empty());
+    app.files.disk().app_problem = Some(FileError::ReadOnly);
+    app.step(&Step::Wait(3000)).unwrap();
+    assert_eq!(app.file().unwrap(), app.text());
+    let operations = app.files.disk().operations;
+    app.step(&Step::Wait(60_000)).unwrap();
+    assert_eq!(app.files.disk().operations, operations);
+
+    app.files.disk().app_problem = None;
+    app.run(&[Step::Type(1), Step::Wait(3000)]).unwrap();
+    app.check_is_saved();
+}
+
+#[test]
 fn text_typed_while_the_file_is_read_is_a_conflict() {
     let mut app = opened(OLD);
-    app.files.disk().write_as_other(Some(THEIRS));
+    app.files.disk().write_as_other(THEIR_BYTES);
     app.draft.check_file();
     app.pass(Duration::ZERO).unwrap();
     app.type_key();
-    app.step(&Step::Wait(500)).unwrap();
+    app.step(&Step::Wait(1000)).unwrap();
     assert_eq!(app.events, []);
     assert!(app.draft.conflict().is_some());
     assert_eq!(app.text(), format!("{OLD}\u{4e00}"));
@@ -654,7 +950,7 @@ fn closing_saves_first() {
     app.step(&Step::Type(2)).unwrap();
     app.draft.close();
     app.step(&Step::Wait(1000)).unwrap();
-    assert_eq!(app.events, [Event::Refused(Problem::NoFile)]);
+    assert_eq!(app.events, [refused(Asked::Close, Problem::NoFile)]);
     app.draft.close_without_saving();
     app.step(&Step::Wait(1000)).unwrap();
     assert_eq!(app.events.last(), Some(&Event::Closed));
@@ -679,16 +975,17 @@ fn an_untouched_new_draft_leaves_nothing() {
 fn saving_over_a_file_needs_the_writers_word() {
     let mut app = App::new_draft();
     app.launch().unwrap();
-    app.files.disk().write_as_other(Some(THEIRS));
+    app.files.disk().write_as_other(THEIR_BYTES);
     app.run(&[Step::Type(5), Step::SaveAs(POST, false), Step::Wait(3000)])
         .unwrap();
     let exists = Problem::File(FileError::AlreadyExists);
-    assert_eq!(app.events, [Event::Refused(exists)]);
+    assert_eq!(app.events, [refused(Asked::SaveAs, exists)]);
     assert_eq!(app.draft.path(), None);
     assert_eq!(app.file().unwrap(), THEIRS);
 
     app.run(&[Step::SaveAs(POST, true), Step::Wait(3000)])
         .unwrap();
+    assert_eq!(app.events.last(), Some(&Event::SavedAs));
     assert!(app.files.disk().has_copy(THEIRS));
     app.check_is_saved();
 }
@@ -714,7 +1011,7 @@ fn everything_unsaved_can_be_recovered_at_launch() {
     assert_eq!(found(Some(FileError::Gone)), FileSince::Gone);
     let unreadable = FileSince::Unreadable(FileError::NoPermission);
     assert_eq!(found(Some(FileError::NoPermission)), unreadable);
-    files.disk().write_as_other(Some(THEIRS));
+    files.disk().write_as_other(THEIR_BYTES);
     assert_eq!(found(None), FileSince::Changed);
 
     let mut app = App::new_draft();

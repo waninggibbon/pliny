@@ -14,6 +14,8 @@ mod recovery;
 #[cfg(test)]
 mod tests;
 
-pub use draft::{Draft, Event, Finished, Opened, Problem, RECOVERY_INTERVAL, SAVE_PAUSE, Work};
+pub use draft::{
+    Asked, Draft, Event, Finished, Opened, Problem, RECOVERY_INTERVAL, SAVE_PAUSE, Theirs, Work,
+};
 pub use files::{FileAccess, FileError};
 pub use recovery::{FileSince, Recoverable, Recovered, find_recoverable};

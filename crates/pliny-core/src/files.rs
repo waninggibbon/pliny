@@ -15,7 +15,8 @@ pub trait FileAccess: Send + Sync {
     ///
     /// Whatever goes wrong, even a crash, the draft holds all of the old contents or all of the
     /// new ones, and nothing else is left in its folder. The file keeps everything that isn't its
-    /// contents, such as permissions and tags. A link stays a link. This never creates a draft.
+    /// contents, such as permissions and tags. If it can't keep its group, nobody gets more access
+    /// than before. A link stays a link. This never creates a draft.
     fn replace_draft(
         &self,
         draft: &Path,
