@@ -161,14 +161,10 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         run("enter", Command::NewLine),
         run("shift-enter", Command::LineBreak),
-        run("backspace", Command::Backspace),
-        run("delete", Command::Delete),
-        run("alt-backspace", Command::DeleteWordBefore),
-        run("alt-delete", Command::DeleteWordAfter),
-        run("ctrl-h", Command::Backspace),
-        run("ctrl-d", Command::Delete),
-        bind("cmd-backspace", DeleteTo::RowStart),
-        bind("ctrl-k", DeleteTo::ParagraphEnd),
+        run("alt-enter", Command::NewLine),
+        run("alt-shift-enter", Command::NewLine),
+        run("ctrl-enter", Command::LineBreak),
+        run("ctrl-shift-enter", Command::LineBreak),
         run("tab", Command::Indent),
         run("shift-tab", Command::Outdent),
         run("cmd-z", Command::Undo),
@@ -191,6 +187,28 @@ pub fn bind_keys(cx: &mut App) {
         bind("cmd-/", SwitchView),
         bind("home", ScrollTo::DraftStart),
         bind("end", ScrollTo::DraftEnd),
+    ]);
+    // Shift can still be down from the capital that was typed before.
+    for (keys, with_shift, command) in [
+        ("backspace", "shift-backspace", Command::Backspace),
+        ("delete", "shift-delete", Command::Delete),
+        (
+            "alt-backspace",
+            "alt-shift-backspace",
+            Command::DeleteWordBefore,
+        ),
+        ("alt-delete", "alt-shift-delete", Command::DeleteWordAfter),
+        ("ctrl-backspace", "ctrl-shift-backspace", Command::Backspace),
+        ("ctrl-h", "ctrl-shift-h", Command::Backspace),
+        ("ctrl-d", "ctrl-shift-d", Command::Delete),
+    ] {
+        cx.bind_keys([run(keys, command.clone()), run(with_shift, command)]);
+    }
+    cx.bind_keys([
+        bind("cmd-backspace", DeleteTo::RowStart),
+        bind("cmd-shift-backspace", DeleteTo::RowStart),
+        bind("ctrl-k", DeleteTo::ParagraphEnd),
+        bind("ctrl-shift-k", DeleteTo::ParagraphEnd),
     ]);
     // A Mac says which character Shift and a digit type, and not which digit it was. These are the
     // characters on a US keyboard. A menu shows the first of two bindings.
@@ -217,6 +235,12 @@ pub fn bind_keys(cx: &mut App) {
         ("cmd-down", "cmd-shift-down", Direction::DraftEnd),
         ("pageup", "shift-pageup", Direction::PageUp),
         ("pagedown", "shift-pagedown", Direction::PageDown),
+        ("ctrl-a", "ctrl-shift-a", Direction::ParagraphStart),
+        ("ctrl-e", "ctrl-shift-e", Direction::ParagraphEnd),
+        ("ctrl-f", "ctrl-shift-f", Direction::Right),
+        ("ctrl-b", "ctrl-shift-b", Direction::Left),
+        ("ctrl-n", "ctrl-shift-n", Direction::Down),
+        ("ctrl-p", "ctrl-shift-p", Direction::Up),
     ];
     let step = |keys: &'static str, direction, selects| bind(keys, Move { direction, selects });
     for (keys, with_shift, direction) in moves {
@@ -228,12 +252,6 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         step("shift-home", Direction::DraftStart, true),
         step("shift-end", Direction::DraftEnd, true),
-        step("ctrl-a", Direction::ParagraphStart, false),
-        step("ctrl-e", Direction::ParagraphEnd, false),
-        step("ctrl-f", Direction::Right, false),
-        step("ctrl-b", Direction::Left, false),
-        step("ctrl-n", Direction::Down, false),
-        step("ctrl-p", Direction::Up, false),
     ]);
 }
 

@@ -1103,6 +1103,51 @@ fn keys_delete_words_and_rows() {
 }
 
 #[test]
+fn shift_makes_no_difference_to_keys_that_delete() {
+    let cases = [
+        ("one two⟦⟧ three\n", "shift-backspace", "one tw⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "shift-delete", "one two⟦⟧three\n"),
+        ("one two⟦⟧ three\n", "alt-shift-backspace", "one ⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "alt-shift-delete", "one two⟦⟧\n"),
+        ("one two⟦⟧ three\n", "cmd-shift-backspace", "⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "ctrl-shift-h", "one tw⟦⟧ three\n"),
+        ("one two⟦⟧ three\n", "ctrl-shift-d", "one two⟦⟧three\n"),
+        ("one two⟦⟧ three\n", "ctrl-shift-k", "one two⟦⟧\n"),
+        ("one two⟦⟧ three\n", "ctrl-backspace", "one tw⟦⟧ three\n"),
+        ("one t⟦wo⟧ three\n", "shift-backspace", "one t⟦⟧ three\n"),
+    ];
+    for mode in MODES {
+        check_keys(mode, &cases);
+    }
+}
+
+#[test]
+fn enter_works_with_option_and_control() {
+    let cases = [
+        ("one⟦⟧two\n", "alt-enter", "one\n\n⟦⟧two\n"),
+        ("one⟦⟧two\n", "alt-shift-enter", "one\n\n⟦⟧two\n"),
+        ("one⟦⟧two\n", "ctrl-enter", "one\n⟦⟧two\n"),
+        ("one⟦⟧two\n", "ctrl-shift-enter", "one\n⟦⟧two\n"),
+    ];
+    for mode in MODES {
+        check_keys(mode, &cases);
+    }
+}
+
+#[test]
+fn control_and_shift_select() {
+    let cases = [
+        ("one two⟦⟧\n", "ctrl-shift-a", "⟦one two⟧\n"),
+        ("⟦⟧one two\n", "ctrl-shift-e", "⟦one two⟧\n"),
+        ("one ⟦⟧two\n", "ctrl-shift-f", "one ⟦t⟧wo\n"),
+        ("one ⟦⟧two\n", "ctrl-shift-b", "one⟦ ⟧two\n"),
+        ("- ⟦⟧one\n- two\n", "ctrl-shift-n", "- ⟦one\n- ⟧two\n"),
+        ("- one\n- ⟦⟧two\n", "ctrl-shift-p", "- ⟦one\n- ⟧two\n"),
+    ];
+    check_keys(ViewMode::Hidden, &cases);
+}
+
+#[test]
 fn deleting_to_the_start_of_a_row_stops_where_the_text_wraps() {
     let sentence = "The kettle clicked off and nobody in the workshop looked up from the bench. ";
     let draft = sentence.repeat(4);
