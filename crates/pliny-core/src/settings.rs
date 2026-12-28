@@ -1,0 +1,476 @@
+use std::{fmt, path::PathBuf};
+
+use pliny_doc::ViewMode;
+use pliny_theme::{Appearance, Column, Face, LineSpacing, Planet, Reading, Side, TextSize, Theme};
+
+use crate::{
+    FileAccess, FileError,
+    numbered::{NumberedFiles, SavedFileProblem, read_path, write_path},
+};
+
+const FILES: NumberedFiles = NumberedFiles {
+    folder: "settings",
+    extension: ".settings",
+    first_words: "pliny settings ",
+    version: "1",
+};
+
+/// What Pliny remembers for all drafts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub theme: Theme,
+    pub reading: Reading,
+    /// Whether a new tab shows the markdown symbols.
+    pub mode: ViewMode,
+    pub window: Option<WindowPlace>,
+    /// The folder whose drafts are in the sidebar.
+    pub folder: Option<PathBuf>,
+    pub is_sidebar_hidden: bool,
+}
+
+/// Where the window was. All numbers are in pixels that don't depend on the screen's scale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowPlace {
+    /// From the left edge of the display.
+    pub left: i32,
+    /// From the top edge of the display.
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    /// The system's id for the display, or nothing if it has none.
+    pub display: String,
+}
+
+impl WindowPlace {
+    fn read(text: &str) -> Option<Self> {
+        let mut parts = text.splitn(5, ' ');
+        Some(Self {
+            left: parts.next()?.parse().ok()?,
+            top: parts.next()?.parse().ok()?,
+            width: parts.next()?.parse().ok()?,
+            height: parts.next()?.parse().ok()?,
+            display: parts.next()?.into(),
+        })
+    }
+}
+
+impl fmt::Display for WindowPlace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            left,
+            top,
+            width,
+            height,
+            display,
+        } = self;
+        write!(formatter, "{left} {top} {width} {height} {display}")
+    }
+}
+
+/// How one setting is written. One that isn't in the file keeps its default.
+struct Setting {
+    name: &'static str,
+    /// Returns nothing if there's nothing to remember.
+    write: fn(&Settings) -> Option<String>,
+    /// Returns nothing if the value isn't one that this Pliny knows.
+    read: fn(&mut Settings, &str) -> Option<()>,
+}
+
+const HIDDEN: &str = "hidden";
+const FADED: &str = "faded";
+
+const SETTINGS: [Setting; 11] = [
+    Setting {
+        name: "appearance",
+        write: |settings| Some(settings.theme.appearance.name().into()),
+        read: |settings, value| {
+            settings.theme.appearance = named(Appearance::ALL, Appearance::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "planet",
+        write: |settings| Some(settings.theme.planet.name().into()),
+        read: |settings, value| {
+            settings.theme.planet = named(Planet::ALL, Planet::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "side of Terra",
+        write: |settings| Some(settings.theme.side.name().into()),
+        read: |settings, value| {
+            settings.theme.side = named(Side::ALL, Side::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "window",
+        write: |settings| settings.window.as_ref().map(WindowPlace::to_string),
+        read: |settings, value| {
+            settings.window = Some(WindowPlace::read(value)?);
+            Some(())
+        },
+    },
+    Setting {
+        name: "folder",
+        write: |settings| settings.folder.as_deref().map(write_path),
+        read: |settings, value| {
+            settings.folder = Some(read_path(value)?);
+            Some(())
+        },
+    },
+    Setting {
+        name: "sidebar",
+        write: |settings| settings.is_sidebar_hidden.then(|| HIDDEN.into()),
+        read: |settings, value| {
+            settings.is_sidebar_hidden = (value == HIDDEN).then_some(true)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "reading font",
+        write: |settings| unless_default(settings.reading.face, |face| face.name().into()),
+        read: |settings, value| {
+            settings.reading.face = named(Face::ALL, Face::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "text size",
+        write: |settings| unless_default(settings.reading.size, |size| size.get().to_string()),
+        read: |settings, value| {
+            settings.reading.size = TextSize::new(value.parse().ok()?)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "line spacing",
+        write: |settings| {
+            unless_default(settings.reading.line_spacing, |spacing| {
+                spacing.name().into()
+            })
+        },
+        read: |settings, value| {
+            settings.reading.line_spacing = named(LineSpacing::ALL, LineSpacing::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "column",
+        write: |settings| unless_default(settings.reading.column, |column| column.name().into()),
+        read: |settings, value| {
+            settings.reading.column = named(Column::ALL, Column::name, value)?;
+            Some(())
+        },
+    },
+    Setting {
+        name: "symbols",
+        write: |settings| (settings.mode == ViewMode::Faded).then(|| FADED.into()),
+        read: |settings, value| {
+            settings.mode = (value == FADED).then_some(ViewMode::Faded)?;
+            Some(())
+        },
+    },
+];
+
+fn unless_default<T: Default + PartialEq>(value: T, write: fn(T) -> String) -> Option<String> {
+    (value != T::default()).then(|| write(value))
+}
+
+fn named<T: Copy, const N: usize>(all: [T; N], name: fn(T) -> &'static str, it: &str) -> Option<T> {
+    all.into_iter().find(|choice| name(*choice) == it)
+}
+
+/// The settings to start with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoundSettings {
+    /// The newest that can be read, or the defaults.
+    pub settings: Settings,
+    /// Why there are newer ones that can't be read, if there are.
+    pub problem: Option<SavedFileProblem>,
+}
+
+pub fn find_settings(files: &dyn FileAccess) -> FoundSettings {
+    let (found, problem) = FILES.newest(files, Settings::read);
+    FoundSettings {
+        settings: found.unwrap_or_default(),
+        problem,
+    }
+}
+
+impl Settings {
+    /// Writes a new file and then removes the older ones. Two of these can't run at the same time.
+    pub fn save(&self, files: &dyn FileAccess) -> Result<(), FileError> {
+        FILES.save(files, &self.lines(), Self::read)
+    }
+
+    fn lines(&self) -> String {
+        let lines = SETTINGS.iter();
+        let lines = lines.filter_map(|it| Some(format!("{}: {}\n", it.name, (it.write)(self)?)));
+        lines.collect()
+    }
+
+    fn read(lines: &str) -> Option<Self> {
+        let mut settings = Self::default();
+        for line in lines.split_terminator('\n') {
+            settings.read_line(line)?;
+        }
+        Some(settings)
+    }
+
+    fn read_line(&mut self, line: &str) -> Option<()> {
+        let (name, value) = line.split_once(": ")?;
+        let setting = SETTINGS.iter().find(|setting| setting.name == name)?;
+        (setting.read)(self, value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recovery::fingerprint;
+    use crate::tests::pretend::{Files, MOMENTS};
+
+    fn every_theme() -> impl Iterator<Item = Settings> {
+        Appearance::ALL.into_iter().flat_map(|appearance| {
+            Planet::ALL.into_iter().flat_map(move |planet| {
+                Side::ALL.into_iter().map(move |side| Settings {
+                    theme: Theme {
+                        appearance,
+                        planet,
+                        side,
+                    },
+                    ..Settings::default()
+                })
+            })
+        })
+    }
+
+    fn dark_mars() -> Settings {
+        Settings {
+            theme: Theme {
+                appearance: Appearance::Dark,
+                planet: Planet::Mars,
+                side: Side::Land,
+            },
+            ..Settings::default()
+        }
+    }
+
+    fn with_window() -> Settings {
+        Settings {
+            window: Some(WindowPlace {
+                left: -40,
+                top: 25,
+                width: 1080,
+                height: 820,
+                display: "37D8832A-2D66-02CA-B9F7-8F30A301B230".into(),
+            }),
+            ..dark_mars()
+        }
+    }
+
+    fn with_sidebar() -> Settings {
+        Settings {
+            folder: Some("/blog/two\nlines, 日本語 \r".into()),
+            is_sidebar_hidden: true,
+            ..dark_mars()
+        }
+    }
+
+    fn with_reading() -> Settings {
+        Settings {
+            reading: Reading {
+                face: Face::Typewriter,
+                size: TextSize::LARGEST,
+                line_spacing: LineSpacing::Open,
+                column: Column::Wide,
+            },
+            mode: ViewMode::Faded,
+            ..dark_mars()
+        }
+    }
+
+    fn every_reading() -> impl Iterator<Item = Settings> {
+        let sizes = TextSize::SMALLEST.get()..=TextSize::LARGEST.get();
+        let faces = Face::ALL.map(|face| Reading {
+            face,
+            ..Reading::default()
+        });
+        let sizes = sizes.map(|size| Reading {
+            size: TextSize::new(size).unwrap(),
+            ..Reading::default()
+        });
+        let spacings = LineSpacing::ALL.map(|line_spacing| Reading {
+            line_spacing,
+            ..Reading::default()
+        });
+        let columns = Column::ALL.map(|column| Reading {
+            column,
+            ..Reading::default()
+        });
+        let readings = faces.into_iter().chain(sizes).chain(spacings);
+        readings.chain(columns).map(|reading| Settings {
+            reading,
+            ..Settings::default()
+        })
+    }
+
+    fn found(settings: Settings, problem: Option<SavedFileProblem>) -> FoundSettings {
+        FoundSettings { settings, problem }
+    }
+
+    #[test]
+    fn settings_come_back_as_they_were() {
+        let files = Files::default();
+        assert_eq!(find_settings(&files), FoundSettings::default());
+        let mut without_display = with_window();
+        if let Some(window) = &mut without_display.window {
+            window.display.clear();
+        }
+        let others = [
+            with_window(),
+            without_display,
+            with_sidebar(),
+            with_reading(),
+        ];
+        for settings in every_theme().chain(every_reading()).chain(others) {
+            settings.save(&files).unwrap();
+            assert_eq!(find_settings(&files), found(settings, None));
+            assert_eq!(files.disk().app.len(), 1, "older ones go");
+        }
+    }
+
+    /// A change to one of these words would lose what's saved.
+    #[test]
+    fn settings_have_the_same_words_in_every_version() {
+        let words =
+            |settings: Settings| String::from_utf8(FILES.encode(&settings.lines())).unwrap();
+        assert_eq!(
+            words(dark_mars()),
+            "pliny settings 1\n44d4b14ea5301117\nappearance: Dark\nplanet: Mars\nside of Terra: Land\n"
+        );
+        assert_eq!(
+            words(Settings::default()),
+            "pliny settings 1\n84d0ee530e0b6072\nappearance: Match System\nplanet: Terra\n\
+             side of Terra: Sea\n"
+        );
+        let with_window = words(with_window());
+        let window = "\nwindow: -40 25 1080 820 37D8832A-2D66-02CA-B9F7-8F30A301B230\n";
+        assert!(with_window.ends_with(window), "{with_window}");
+        let with_sidebar = words(with_sidebar());
+        let sidebar = "\nfolder: /blog/two\\nlines, 日本語 \r\nsidebar: hidden\n";
+        assert!(with_sidebar.ends_with(sidebar), "{with_sidebar}");
+        let with_reading = words(with_reading());
+        let reading = "\nreading font: Typewriter\ntext size: 26\nline spacing: Open\n\
+                       column: Wide\nsymbols: faded\n";
+        assert!(with_reading.ends_with(reading), "{with_reading}");
+    }
+
+    #[test]
+    fn a_file_without_some_settings_leaves_them_at_their_defaults() {
+        let files = Files::default();
+        let lines = "planet: Pluto\n";
+        let checksum = fingerprint(lines.as_bytes());
+        let text = format!("pliny settings 1\n{checksum:016x}\n{lines}");
+        files.disk().app.insert(FILES.path(1), text.into());
+        let mut settings = Settings::default();
+        settings.theme.planet = Planet::Pluto;
+        assert_eq!(find_settings(&files), found(settings, None));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_gives_defaults_and_stays() {
+        let good = FILES.encode(&dark_mars().lines());
+        let mut cases: Vec<(Vec<u8>, SavedFileProblem)> = Vec::new();
+        for length in 0..good.len() {
+            cases.push((good[..length].to_vec(), SavedFileProblem::Damaged));
+        }
+        let unknown = "planet: Vulcan\n";
+        let unknown_name = "moon: Titan\n";
+        let unknown_window = "window: 40 25 wide 820 \n";
+        let unknown_sidebar = "sidebar: right\n";
+        let unknown_folder = "folder: /a\\b\n";
+        for lines in [
+            "text size: 27\n",
+            "text size: large\n",
+            "reading font: Script\n",
+            "line spacing: Double\n",
+            "column: 620\n",
+            "symbols: shown\n",
+            unknown,
+            unknown_name,
+            unknown_window,
+            unknown_sidebar,
+            unknown_folder,
+        ] {
+            let checksum = fingerprint(lines.as_bytes());
+            let text = format!("pliny settings 1\n{checksum:016x}\n{lines}");
+            cases.push((text.into(), SavedFileProblem::Newer));
+        }
+        cases.push((
+            b"pliny settings 2\nanything".into(),
+            SavedFileProblem::Newer,
+        ));
+        cases.push((b"\xff\xfe".into(), SavedFileProblem::Damaged));
+        for (contents, problem) in cases {
+            let files = Files::default();
+            files.disk().app.insert(FILES.path(7), contents.clone());
+            let expected = found(Settings::default(), Some(problem));
+            assert_eq!(find_settings(&files), expected, "{contents:?}");
+
+            for _ in 0..2 {
+                dark_mars().save(&files).unwrap();
+            }
+            assert_eq!(find_settings(&files), found(dark_mars(), None));
+            assert_eq!(files.disk().app.get(&FILES.path(7)), Some(&contents));
+            assert_eq!(files.disk().app.len(), 2);
+        }
+    }
+
+    #[test]
+    fn older_settings_count_if_the_newest_are_damaged() {
+        let files = Files::default();
+        dark_mars().save(&files).unwrap();
+        files.disk().app.insert(FILES.path(2), b"pliny".into());
+        let expected = found(dark_mars(), Some(SavedFileProblem::Damaged));
+        assert_eq!(find_settings(&files), expected);
+    }
+
+    #[test]
+    fn a_problem_with_the_folder_is_reported() {
+        let files = Files::default();
+        dark_mars().save(&files).unwrap();
+        files.disk().app_problem = Some(FileError::DiskFull);
+        let problem = SavedFileProblem::File(FileError::DiskFull);
+        assert_eq!(
+            find_settings(&files),
+            found(Settings::default(), Some(problem))
+        );
+        let saved = Settings::default().save(&files);
+        assert_eq!(saved, Err(FileError::DiskFull));
+        files.disk().app_problem = None;
+        assert_eq!(find_settings(&files), found(dark_mars(), None));
+    }
+
+    #[test]
+    fn a_crash_leaves_the_old_settings_or_the_new_ones() {
+        for step in 0..6 {
+            for moment in MOMENTS {
+                let files = Files::default();
+                dark_mars().save(&files).unwrap();
+                let crash = files.disk().operations + step;
+                files.disk().crashes = vec![(crash, moment)];
+                let new = Settings::default();
+                let is_saved = new.save(&files).is_ok();
+                let app = files.disk().app.clone();
+                let after = Files::default();
+                after.disk().app = app;
+                let found = find_settings(&after).settings;
+                assert!(found == dark_mars() || found == new);
+                assert!(!is_saved || found == new, "{step} {moment:?}");
+            }
+        }
+    }
+}

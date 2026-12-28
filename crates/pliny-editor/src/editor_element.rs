@@ -12,6 +12,7 @@ use crate::{
     accessibility::TextRuns,
     editor::{Editor, PassageLook, Problem},
     frame::{Anchor, Frame, PlacedPiece},
+    layout::Geometry,
     piece::{Piece, Surroundings, piece_around},
 };
 
@@ -96,7 +97,9 @@ impl Element for EditorElement {
                 editor.update(cx, |editor, cx| editor.on_mouse_move(event, window, cx));
             }
         });
-        let mask = ContentMask { bounds };
+        let mask = ContentMask {
+            bounds: self.0.read(cx).reached(bounds),
+        };
         self.0.update(cx, |editor, cx| {
             let painted = window.with_content_mask(Some(mask), |window| editor.paint(window, cx));
             if let Err(error) = painted {
@@ -109,10 +112,12 @@ impl Element for EditorElement {
 impl Editor {
     fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         self.bounds = bounds;
+        let is_moving_held = self.held.is_some_and(|held| held.anchor.is_none());
         for attempt in 1..=ATTEMPTS {
             let placed = window.transact(|window| {
                 let frame = self.try_to_lay_out(bounds, window);
-                match self.better_anchor(&frame, bounds) {
+                let anchor = self.anchor_for_held(&frame, bounds);
+                match anchor.or_else(|| self.better_anchor(&frame, bounds)) {
                     Some(anchor) if attempt < ATTEMPTS => Err(anchor),
                     _ => Ok(frame),
                 }
@@ -120,6 +125,9 @@ impl Editor {
             match placed {
                 Ok(frame) => {
                     self.keep_still(&frame, bounds);
+                    if let Some(held) = self.held.as_mut().filter(|_| is_moving_held) {
+                        held.anchor = Some(self.anchor);
+                    }
                     self.frame = Some(frame);
                     self.is_frame_current = true;
                     self.should_show_cursor = false;
@@ -134,6 +142,7 @@ impl Editor {
     /// cursor can move there.
     fn try_to_lay_out(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Frame {
         self.layout.start_frame();
+        let seen = self.reached(bounds);
         let mut pieces = Vec::new();
         let Some(first) = self.piece_at(self.anchor.position) else {
             return Frame::default();
@@ -142,7 +151,7 @@ impl Editor {
         let mut next = Some(first.clone());
         while let Some(piecing) = next {
             let piece = self.place(&piecing, top, bounds, pieces.len(), window);
-            let is_past_edge = top > bounds.bottom();
+            let is_past_edge = top > seen.bottom();
             top = piece.bottom();
             pieces.push(piece);
             next = if is_past_edge {
@@ -157,7 +166,7 @@ impl Editor {
         while let Some(piecing) = next {
             let slot = pieces.len() + above.len();
             let mut piece = self.place(&piecing, bottom, bounds, slot, window);
-            let is_past_edge = bottom < bounds.top();
+            let is_past_edge = bottom < seen.top();
             bottom -= piece.height;
             piece.origin.y = bottom;
             above.push(piece);
@@ -205,11 +214,12 @@ impl Editor {
         let tokens = &self.tokens;
         let column = tokens
             .column_width
-            .min(bounds.size.width - tokens.page_margin * 2.);
+            .min(bounds.size.width - tokens.side_margin * 2.);
         let left = bounds.left() + (bounds.size.width - column) / 2.;
         let indent = tokens.indent * surroundings.levels as f32;
         let width = (column - indent).max(tokens.indent);
-        let mut height = self.layout.lay_out(&piece, width, window);
+        let is_first = piecing.section == 0 && blocks.start == 0;
+        let mut height = self.layout.lay_out(&piece, width, is_first, window);
         for picture in &surroundings.pictures {
             height += picture.size(width).height;
         }
@@ -264,6 +274,37 @@ impl Editor {
             blocks: piece_around(&view, block),
             view,
         })
+    }
+
+    /// Returns another anchor if this frame moves the row that has to stay where it is.
+    fn anchor_for_held(&mut self, frame: &Frame, bounds: Bounds<Pixels>) -> Option<Anchor> {
+        let held = self.held.filter(|held| held.anchor.is_none())?;
+        let position = held.row_start.map_or(held.cursor, |start| start.position);
+        let place = match held.row_start {
+            None => self.cursor_place(position, frame),
+            Some(start) => {
+                let screen = self.screen_position(position)?;
+                let unfinished = start.unfinished;
+                frame.place(&self.layout, position.section, screen, unfinished, false)
+            }
+        };
+        let Some(row) = place.and_then(|place| frame.row_bounds(&self.layout, place)) else {
+            return Some(Anchor {
+                position: self.piece_start(position)?,
+                top: held.top,
+            });
+        };
+        let shift = held.top - (row.top() - bounds.top());
+        if shift.abs() > px(0.5) {
+            return Some(Anchor {
+                top: self.anchor.top + shift,
+                ..self.anchor
+            });
+        }
+        if let Some(held) = &mut self.held {
+            held.anchor = Some(self.anchor);
+        }
+        None
     }
 
     /// Returns another anchor if this frame leaves a gap at the start or end of the document, or
@@ -368,6 +409,7 @@ impl Editor {
         let tokens = self.tokens.clone();
         let selection = self.viewpoint.selection();
         let mut underlines = Vec::new();
+        let mut selected_until = None;
         for piece in &frame.pieces {
             for passage in self.passages.clone() {
                 let start = Position {
@@ -392,7 +434,13 @@ impl Editor {
             }
             if !selection.is_cursor() {
                 let (start, end) = (selection.start(), selection.end());
-                for part in self.boxes(piece, start, end, tokens.line_break_width) {
+                let mut parts = self.boxes(piece, start, end, tokens.line_break_width);
+                // The space around a heading is selected with it.
+                if let Some((first, top)) = parts.first_mut().zip(selected_until) {
+                    *first = Bounds::from_corners(point(first.left(), top), first.bottom_right());
+                }
+                selected_until = parts.last().map(Bounds::bottom);
+                for part in parts {
                     window.paint_quad(fill(part, tokens.selection));
                 }
             }
@@ -412,6 +460,22 @@ impl Editor {
         }
         self.paint_unfinished_and_cursor(frame, window);
         Ok(())
+    }
+
+    /// Where the selected text is in the window, as last drawn. There's a box for each row that at
+    /// least a part of is in the editor.
+    pub fn selection_boxes(&mut self) -> Vec<Bounds<Pixels>> {
+        let selection = self.viewpoint.selection();
+        let bounds = self.reached(self.bounds);
+        let boxes = self.with_last_frame(|editor, frame| {
+            let mut boxes = Vec::new();
+            for piece in &frame.pieces {
+                boxes.extend(editor.boxes(piece, selection.start(), selection.end(), px(0.)));
+            }
+            boxes.retain(|part| part.size.width > px(0.) && part.intersects(&bounds));
+            Some(boxes)
+        });
+        boxes.unwrap_or_default()
     }
 
     /// Where the part of a piece between two places in the document is.
@@ -459,22 +523,20 @@ impl Editor {
         let level_left = |level: usize| {
             piece.origin.x - tokens.indent * (piece.surroundings.levels - level) as f32
         };
-        for level in &piece.surroundings.quotes {
-            let corner = point(level_left(*level), piece.origin.y);
-            let line = Bounds::new(corner, size(tokens.quote_line_width, piece.height));
-            window.paint_quad(fill(line, tokens.line));
-        }
         if piece.surroundings.is_scene_break {
             let place = point(piece.origin.x, piece.origin.y + piece.height / 2.);
             let line = Bounds::new(place, size(piece.width, tokens.line_width));
             window.paint_quad(fill(line, tokens.line));
         }
         let text_size = tokens.text_size;
+        let rows = piece.geometry(&self.layout).map(Geometry::rows);
+        let first_row = rows.and_then(|rows| rows.first());
+        let top = piece.origin.y + first_row.map_or(px(0.), |row| row.bounds.top());
         for (marker, level) in &piece.surroundings.markers {
             let run = TextRun {
                 len: marker.len(),
                 font: font(tokens.reading_font.clone()),
-                color: tokens.faded,
+                color: tokens.marker,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -482,7 +544,7 @@ impl Editor {
             let text_system = window.text_system().clone();
             let marker = text_system.shape_line(marker.clone(), text_size, &[run], None);
             let left = level_left(*level) - marker.width() - tokens.marker_gap;
-            let place = point(left, piece.origin.y);
+            let place = point(left, top);
             let line_height = piece.piece.kind.line_height(tokens);
             marker.paint(place, line_height, TextAlign::Left, None, window, cx)?;
         }

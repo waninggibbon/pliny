@@ -1,10 +1,11 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
-use gpui::{Pixels, RenderImage, SharedString, Size, px};
+use gpui::{FontWeight, Pixels, RenderImage, SharedString, Size, px};
 use pliny_doc::{
     Alignment, BlockKind, Container, ContainerKind, Format, RunKind, ScreenPosition, View,
     ViewBlock, ViewMode,
 };
+use pliny_theme::Heading;
 
 use crate::tokens::Tokens;
 
@@ -62,6 +63,7 @@ pub struct SpanStyle {
     pub is_symbol: bool,
     pub is_link: bool,
     pub is_reference: bool,
+    pub is_quoted: bool,
     pub picture: Option<Picture>,
 }
 
@@ -97,19 +99,44 @@ pub(crate) struct Unfinished {
 }
 
 impl PieceKind {
+    fn heading<'a>(&self, tokens: &'a Tokens) -> Option<&'a Heading> {
+        match self {
+            Self::Heading(level) => tokens.heading(*level),
+            _ => None,
+        }
+    }
+
     pub fn text_size(&self, tokens: &Tokens) -> Pixels {
         match self {
-            Self::Heading(level) => tokens.heading_size(*level),
             Self::Code => tokens.code_size,
-            Self::Body | Self::Blank | Self::Table { .. } => tokens.text_size,
+            _ => {
+                let scale = self.heading(tokens).map_or(1., |heading| heading.size);
+                tokens.text_size * scale
+            }
         }
     }
 
     pub fn line_height(&self, tokens: &Tokens) -> Pixels {
-        match self {
-            Self::Blank => tokens.blank_line_height,
-            _ => (self.text_size(tokens) * tokens.line_height).round(),
+        if *self == Self::Blank {
+            return tokens.blank_line_height;
         }
+        let heading = self.heading(tokens);
+        let line_height = heading.map_or(tokens.line_height, |heading| heading.line_height);
+        (self.text_size(tokens) * line_height).round()
+    }
+
+    pub fn weight(&self, tokens: &Tokens) -> FontWeight {
+        let heading = self.heading(tokens);
+        heading.map_or(FontWeight::NORMAL, |heading| FontWeight(heading.weight))
+    }
+
+    /// The space above and below the text that belongs to the piece.
+    pub fn spaces(&self, tokens: &Tokens) -> (Pixels, Pixels) {
+        let heading = self.heading(tokens);
+        let space = |scale: f32| (tokens.text_size * scale).round();
+        heading.map_or_else(Default::default, |heading| {
+            (space(heading.space_above), space(heading.space_below))
+        })
     }
 
     pub fn font_family(&self, tokens: &Tokens) -> SharedString {
@@ -124,8 +151,12 @@ impl SpanStyle {
     pub fn color(&self, tokens: &Tokens) -> gpui::Hsla {
         if self.is_symbol {
             tokens.faded
-        } else if self.is_link || self.is_reference {
+        } else if self.is_link {
             tokens.link
+        } else if self.is_reference {
+            tokens.reference
+        } else if self.is_quoted {
+            tokens.quote
         } else {
             tokens.text
         }
@@ -267,19 +298,22 @@ fn leaf(
     pictures: &Pictures,
 ) -> Leaf {
     let mut spans: Vec<Span> = Vec::new();
+    let is_quoted = is_quoted(block);
     for run in &block.runs {
         let picture = match mode {
             ViewMode::Hidden => picture(&run.kind, pictures),
             ViewMode::Faded => None,
         };
+        let is_prose = run.kind != RunKind::Symbol && !run.formats.contains(Format::Code);
         let style = SpanStyle {
             is_bold: run.formats.contains(Format::Bold),
-            is_italic: run.formats.contains(Format::Italic),
+            is_italic: run.formats.contains(Format::Italic) != (is_quoted && is_prose),
             is_struck: run.formats.contains(Format::Strikethrough),
             is_code: run.formats.contains(Format::Code),
             is_symbol: run.kind == RunKind::Symbol || block.kind == BlockKind::TableRule,
             is_link: run.link.is_some() && run.kind != RunKind::Symbol,
             is_reference: run.kind == RunKind::FootnoteReference && mode == ViewMode::Hidden,
+            is_quoted,
             picture,
         };
         match spans.last_mut() {
@@ -298,7 +332,12 @@ fn leaf(
         && let Some((before, after)) = block.text.split_at_checked(position.offset)
     {
         text = [before, added, after].concat();
-        insert_into_spans(&mut spans, position.offset, added.len());
+        let plain = SpanStyle {
+            is_italic: is_quoted,
+            is_quoted,
+            ..SpanStyle::default()
+        };
+        insert_into_spans(&mut spans, position.offset, added.len(), &plain);
     }
     Leaf {
         block: relative,
@@ -310,8 +349,18 @@ fn leaf(
     }
 }
 
-/// Text that isn't finished looks like the character before it.
-fn insert_into_spans(spans: &mut Vec<Span>, offset: usize, length: usize) {
+/// Whether the block is prose in a quote, which is grey and italic.
+fn is_quoted(block: &ViewBlock) -> bool {
+    let is_quote = |container: &Container| container.kind == ContainerKind::Quote;
+    let is_code = matches!(
+        block.kind,
+        BlockKind::Code { .. } | BlockKind::Properties | BlockKind::Source
+    );
+    !is_code && block.containers.iter().any(is_quote)
+}
+
+/// Text that isn't finished looks like the character before it, or like `plain` if there's none.
+fn insert_into_spans(spans: &mut Vec<Span>, offset: usize, length: usize, plain: &SpanStyle) {
     let holds = |span: &Span| span.range.start < offset && offset <= span.range.end;
     let takes_text = |span: &Span| {
         holds(span) && span.style.picture.is_none() && !span.style.is_link && !span.style.is_code
@@ -336,7 +385,7 @@ fn insert_into_spans(spans: &mut Vec<Span>, offset: usize, length: usize) {
             span.range = offset + length..span.range.end + length;
         } else if span.range.start >= offset {
             if !is_placed {
-                result.push(added(SpanStyle::default()));
+                result.push(added(plain.clone()));
                 is_placed = true;
             }
             span.range = span.range.start + length..span.range.end + length;
@@ -344,7 +393,7 @@ fn insert_into_spans(spans: &mut Vec<Span>, offset: usize, length: usize) {
         result.push(span);
     }
     if !is_placed {
-        result.push(added(SpanStyle::default()));
+        result.push(added(plain.clone()));
     }
     *spans = result;
 }
@@ -356,8 +405,6 @@ pub(crate) struct Surroundings {
     pub levels: usize,
     /// Each marker, and the level its text starts at.
     pub markers: Vec<(SharedString, usize)>,
-    /// The levels with a line beside them, for quotes.
-    pub quotes: Vec<usize>,
     pub is_scene_break: bool,
     /// Faded mode shows a picture's source as text, and the picture below it.
     pub pictures: Vec<Picture>,
@@ -389,7 +436,6 @@ impl Surroundings {
             let marker: SharedString = match &container.kind {
                 ContainerKind::Table => continue,
                 ContainerKind::Quote => {
-                    result.quotes.push(result.levels);
                     result.levels += 1;
                     continue;
                 }

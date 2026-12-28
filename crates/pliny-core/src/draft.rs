@@ -133,6 +133,9 @@ pub struct Opened {
     /// Text from before a crash that isn't in the file, the newest first. Ask the writer about
     /// each, and answer with `Draft::recover` or `Recovered::decline`. What has no answer is found
     /// again the next time.
+    ///
+    /// Leave out what has the id of another open draft. That one can have tried to save as this
+    /// file, and its text isn't from before a crash.
     pub recovered: Vec<Recovered>,
 }
 
@@ -282,6 +285,10 @@ impl Draft {
             recovery_files: recovered.files.clone(),
             ..Self::new(id)
         }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -529,8 +536,8 @@ impl Draft {
     }
 
     /// Writes a recovery copy before it returns, for when the system quits the app and nothing
-    /// says how long that takes. Other work can still be running. It writes nothing if all of the
-    /// text is saved.
+    /// says how long that takes. Other work can still be running. The older copies go once this one
+    /// is complete. It writes nothing if all of the text is saved.
     ///
     /// The draft can go on after this, to try to save as well. That removes the copy if it works.
     pub fn record_now(
@@ -550,9 +557,11 @@ impl Draft {
         work.record(files);
         work.recording.unwrap_or(Ok(()))?;
         let recorded = work.recovery_files.pop();
+        let left = recovery::remove(files, work.recovery_files);
         if self.is_working {
             self.recorded_meanwhile.extend(recorded);
         } else {
+            self.recovery_files = left;
             self.recovery_files.extend(recorded);
         }
         Ok(())

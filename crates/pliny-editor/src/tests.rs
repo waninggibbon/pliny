@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -10,17 +10,21 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _, Focusable as _,
-    HeadlessAppContext, Hsla, Modifiers, MouseButton, MouseDownEvent, Pixels, ScaledPixels,
-    ScrollDelta, ScrollEvent, Size, TestAppContext, TestDispatcher, VisualTestContext,
+    AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _, Focusable as _, Font,
+    FontStyle, FontWeight, HeadlessAppContext, Hsla, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Render, ScaledPixels, ScrollDelta, ScrollEvent,
+    Size, Styled as _, TestAppContext, TestDispatcher, VisualTestContext, Window,
     accesskit::{ActionData, TextPosition, TextSelection},
-    point, px, size,
+    div, font, point, px, size,
 };
 use pliny_doc::{Command, Document, Format, Position, Selection, ViewMode};
+use pliny_theme::{
+    Column, Face, LineSpacing, Planet, Reading, Shade, TextSize, Theme, tokens::fonts,
+};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    Editor, EditorEvent, Passage, PassageLook, Problem, Tokens,
+    Editor, EditorEvent, EditorPlace, Passage, PassageLook, Problem, Reach, Tokens,
     accessibility::TextRuns,
     bind_keys,
     editor::{changes, follow},
@@ -34,7 +38,17 @@ mod sample;
 const WINDOW: Size<Pixels> = size(px(760.), px(1600.));
 const MODES: [ViewMode; 2] = [ViewMode::Hidden, ViewMode::Faded];
 
-/// An editor in a window that's never on screen, with the Mac's real fonts.
+fn tokens() -> Tokens {
+    Tokens::new(Theme::default().colors(Shade::Light), Reading::default())
+}
+
+/// The Mac's real fonts, and Pliny's own.
+fn text_system() -> Arc<gpui_platform_apple::AppleTextSystem> {
+    sample::register_fonts().unwrap();
+    Arc::new(gpui_platform_apple::AppleTextSystem::new())
+}
+
+/// An editor in a window that's never on screen, with real fonts.
 struct Page {
     editor: Entity<Editor>,
     mode: ViewMode,
@@ -44,7 +58,7 @@ struct Page {
 fn new_editor(draft: &str, mode: ViewMode, cx: &mut gpui::Context<Editor>) -> Editor {
     let pictures = sample::pictures(cx).unwrap();
     let document = Document::new([draft]);
-    let mut editor = Editor::new(document, mode, Tokens::light(), pictures, cx);
+    let mut editor = Editor::new(document, mode, tokens(), pictures, cx);
     if draft == sample::DRAFT {
         editor.set_passages(sample::passages(), cx);
     }
@@ -53,7 +67,7 @@ fn new_editor(draft: &str, mode: ViewMode, cx: &mut gpui::Context<Editor>) -> Ed
 
 impl Page {
     fn open(draft: &str, mode: ViewMode, window: Size<Pixels>) -> Self {
-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let text_system = text_system();
         let mut cx =
             TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
         cx.update(bind_keys);
@@ -290,7 +304,7 @@ fn up_and_down_visit_every_row_and_come_back() {
 #[test]
 fn up_and_down_keep_their_column_past_short_rows() {
     Page::each(|page| {
-        page.go_to("looked up");
+        page.go_to("anyone");
         let start = page.cursor();
         page.press("up");
         assert_eq!(
@@ -325,6 +339,77 @@ fn up_and_down_go_through_a_table_by_its_rows() {
         page.press("left down shift-right");
         assert!("the **good** screws".contains(&page.selected_text()));
     });
+}
+
+#[test]
+fn every_weight_and_slant_is_a_face_of_its_own() {
+    let text_system = text_system();
+    let cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+    let text_system = cx.text_system();
+    let look = |family: &'static str, weight, style| {
+        let font = Font {
+            weight: FontWeight(weight),
+            style,
+            ..font(family)
+        };
+        let id = text_system.resolve_font(&font);
+        text_system.typographic_bounds(id, px(100.), 'a').unwrap()
+    };
+    let interface = (fonts::INTERFACE, &[400., 500., 600., 700.][..]);
+    let reading = Face::ALL.map(|face| (face.font().family, &[400., 700.][..]));
+    let heading = (Face::Clear.font().family, &[600., 700.][..]);
+    for (family, weights) in reading.into_iter().chain([heading, interface]) {
+        assert!(text_system.all_font_names().iter().any(|it| it == family));
+        let mut looks = Vec::new();
+        for weight in [&[400.], weights].concat() {
+            for style in [FontStyle::Normal, FontStyle::Italic] {
+                looks.push((weight, style, look(family, weight, style)));
+            }
+        }
+        for (index, (weight, style, look)) in looks.iter().enumerate() {
+            for (other_weight, other_style, other) in &looks[..index] {
+                let is_same = weight == other_weight && style == other_style;
+                assert_eq!(look == other, is_same, "{family} {weight} {style:?}");
+            }
+        }
+    }
+
+    let book = |weight, style| look(Face::Book.font().family, weight, style);
+    let heading = book(600., FontStyle::Normal);
+    assert_ne!(heading, book(400., FontStyle::Normal));
+    assert_ne!(heading, book(700., FontStyle::Normal));
+    assert_eq!(
+        book(600., FontStyle::Italic),
+        book(700., FontStyle::Italic),
+        "the book face has no semibold italic, so bold italic stands in"
+    );
+}
+
+/// Fonts that join letters, such as "fi", would leave the cursor no place inside a pair.
+#[test]
+fn the_cursor_has_a_place_after_every_letter_in_every_font() {
+    let words = "The first official waffle fjord";
+    let draft = format!("{words}\n\n*{words}*\n\n**{words}**\n\n***{words}***\n\n# {words}\n");
+    for face in Face::ALL {
+        let mut page = Page::open(&draft, ViewMode::Hidden, WINDOW);
+        let reading = Reading {
+            face,
+            ..Reading::default()
+        };
+        let tokens = Tokens::new(Theme::default().colors(Shade::Light), reading);
+        page.update(|editor, cx| editor.set_tokens(tokens, cx));
+        page.cx.run_until_parked();
+        for (start, _) in draft.match_indices(words) {
+            page.select(start..start);
+            let mut last = page.cursor().left();
+            for letter in words.chars() {
+                page.press("right");
+                let next = page.cursor().left();
+                assert!(next > last + px(1.), "{face:?}: {letter} in {words:?}");
+                last = next;
+            }
+        }
+    }
 }
 
 #[test]
@@ -410,7 +495,7 @@ fn a_click_beside_a_row_goes_to_its_end() {
 #[test]
 fn a_selection_covers_what_is_between_its_ends() {
     Page::each(|page| {
-        let color = Tokens::light().selection;
+        let color = tokens().selection;
         page.go_to("looked up");
         let start = page.cursor();
         let text = page.text();
@@ -682,6 +767,66 @@ fn a_scrolled_page_stays_still() {
     }
 }
 
+/// An editor with bars above and below it.
+struct Framed(Entity<Editor>);
+
+const BARS: Reach = Reach {
+    above: px(90.),
+    below: px(40.),
+};
+
+impl Render for Framed {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let editor = self.0.clone();
+        div()
+            .size_full()
+            .pt(BARS.above)
+            .pb(BARS.below)
+            .child(editor)
+    }
+}
+
+#[test]
+fn text_reaches_past_the_edges_without_moving() {
+    for mode in MODES {
+        let mut page = Page::open(&sample::DRAFT.repeat(3), mode, WINDOW);
+        let framed = page.editor.clone();
+        page.cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| Framed(framed));
+        });
+        page.scroll(px(-1500.));
+        let scale = page.cx.update(|window, _| window.scale_factor());
+        let top = BARS.above.scale(scale);
+        let bottom = (WINDOW.height - BARS.below).scale(scale);
+        let is_inside =
+            |letter: &Bounds<ScaledPixels>| letter.bottom() > top && letter.top() < bottom;
+        let letters = page.letters();
+        assert!(letters.iter().all(is_inside));
+
+        page.update(|editor, cx| {
+            editor.set_reach(BARS);
+            cx.notify();
+        });
+        let (inside, outside): (Vec<_>, Vec<_>) = page.letters().into_iter().partition(is_inside);
+        assert_eq!(inside, letters);
+        assert!(outside.iter().any(|letter| letter.top() < top));
+        assert!(outside.iter().any(|letter| letter.top() >= bottom));
+
+        page.press_mouse(point(WINDOW.width / 2., BARS.above / 2.), 1);
+        assert!(page.cursor().top() < BARS.above, "a click there works");
+        page.drag_mouse(point(WINDOW.width / 2., BARS.above / 4.));
+        page.release_mouse(point(WINDOW.width / 2., BARS.above / 4.));
+        let (inside, _): (Vec<_>, Vec<_>) = page.letters().into_iter().partition(is_inside);
+        assert_eq!(inside, letters, "the mouse moved the text");
+
+        page.update(|editor, cx| {
+            editor.set_reach(Reach::default());
+            cx.notify();
+        });
+        assert_eq!(page.letters(), letters);
+    }
+}
+
 #[test]
 fn an_edited_page_looks_like_a_newly_opened_one() {
     for mode in MODES {
@@ -705,7 +850,7 @@ fn an_edited_page_looks_like_a_newly_opened_one() {
 #[test]
 fn passages_wrap_and_follow_edits() {
     Page::each(|page| {
-        let tint = Tokens::light().passage_tint;
+        let tint = tokens().passage_tint;
         let words = |page: &mut Page| {
             let text = page.text();
             page.update(|editor, _| {
@@ -753,11 +898,10 @@ fn passages_wrap_and_follow_edits() {
 #[test]
 fn underlines_wrap_with_their_passage() {
     Page::each(|page| {
-        let color = Tokens::light().passage_line;
+        let color = tokens().passage_line;
         let underlines = page.cx.update(|window, _| window.painted_underlines());
         let mine = underlines.iter().filter(|line| line.color == color).count();
-        let is_hidden = page.update(|editor, _| editor.viewpoint().mode()) == ViewMode::Hidden;
-        assert_eq!(mine, if is_hidden { 2 } else { 1 });
+        assert_eq!(mine, 2);
     });
 }
 
@@ -871,7 +1015,7 @@ fn the_cursor_stays_in_sight_and_scrolling_is_exact() {
     assert!(cursor.top() >= px(0.) && cursor.bottom() <= window.height);
 
     page.scroll(px(100_000.));
-    assert!(close(page.rows()[0].1.top(), Tokens::light().page_margin));
+    assert!(close(page.rows()[0].1.top(), tokens().page_margin));
     page.press("down");
     let cursor = page.cursor();
     assert!(cursor.top() >= px(0.) && cursor.bottom() <= window.height);
@@ -884,7 +1028,7 @@ fn moves_between_sections() {
         let pictures = editor.pictures.clone();
         let document = Document::new(["One\n", "Two\n"]);
         let mode = ViewMode::Hidden;
-        *editor = Editor::new(document, mode, Tokens::light(), pictures, cx);
+        *editor = Editor::new(document, mode, tokens(), pictures, cx);
     });
     page.cx.update(|window, cx| {
         let focus = page.editor.focus_handle(cx);
@@ -1323,7 +1467,7 @@ fn home_and_end_scroll_and_leave_the_cursor() {
     let mut page = Page::open(&draft, ViewMode::Hidden, window);
     page.press("end");
     assert_eq!(page.selection().head.offset, 0);
-    let margin = Tokens::light().page_margin;
+    let margin = tokens().page_margin;
     let bottom = page.rows().last().unwrap().1.bottom();
     assert!(close(bottom, window.height - margin), "{bottom}");
     page.press("home");
@@ -1431,7 +1575,7 @@ fn dragging_past_the_edge_scrolls_until_the_button_is_up() {
     for _ in 0..200 {
         wait(&mut page, 30);
     }
-    assert!(close(page.rows()[0].1.top(), Tokens::light().page_margin));
+    assert!(close(page.rows()[0].1.top(), tokens().page_margin));
     page.release_mouse(inside);
     page.press("cmd-down");
     let still = page.rows();
@@ -1472,7 +1616,11 @@ fn an_editor_says_when_the_draft_changes() {
             page.press(keys);
             assert_eq!(happened(), [EditorEvent::CursorMoved], "{keys}");
         }
-        page.press("cmd-/ cmd-c");
+        for keys in ["cmd-/", "cmd-b"] {
+            page.press(keys);
+            assert_eq!(happened(), [EditorEvent::ViewpointChanged], "{keys}");
+        }
+        page.press("cmd-c");
         assert_eq!(happened(), []);
         page.update(|editor, cx| editor.reload(0, "four\n", cx).unwrap());
         assert_eq!(happened(), [], "the app knows what it put there");
@@ -1506,6 +1654,101 @@ fn a_reloaded_draft_keeps_the_page_the_cursor_and_the_passages() {
 
         page.press("cmd-z");
         assert_eq!(page.text(), draft, "undo brings back the draft from before");
+    }
+}
+
+#[test]
+fn an_editor_goes_back_to_a_place_from_another_one() {
+    let window = size(px(600.), px(400.));
+    for mode in MODES {
+        let draft = LONG_PARAGRAPH.repeat(20) + "Rain moved over the roof.\n";
+        let mut page = Page::open(&draft, mode, window);
+        page.go_to("moved");
+        page.press("shift-alt-right");
+        page.scroll(px(100.));
+        let (seen, place) = (
+            page.cursor(),
+            page.update(|editor, _| editor.writer_place()),
+        );
+
+        let mut again = Page::open(&draft, mode, window);
+        let events = Rc::new(RefCell::new(0));
+        let editor = again.editor.clone();
+        let _events = again.cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&editor, move |_, _: &EditorEvent, _| {
+                *events.borrow_mut() += 1
+            })
+        });
+        again.update(|editor, cx| editor.go_back_to(place, cx));
+        assert_eq!(again.selected_text(), "moved");
+        assert_eq!(again.update(|editor, _| editor.writer_place()), place);
+        assert!(close(again.cursor().top(), seen.top()), "the page moved");
+        assert_eq!(*events.borrow(), 0);
+
+        let mut shorter = Page::open("日本", mode, window);
+        shorter.update(|editor, cx| editor.go_back_to(place, cx));
+        assert_eq!(shorter.selection().head.offset, "日本".len());
+        let inside = Position {
+            section: 3,
+            offset: 4,
+        };
+        let place = EditorPlace {
+            selection: Selection {
+                anchor: inside,
+                head: inside,
+            },
+            page: inside,
+            page_top: px(0.),
+        };
+        shorter.update(|editor, cx| editor.go_back_to(place, cx));
+        assert_eq!(shorter.selection().head.offset, "日".len());
+    }
+}
+
+#[test]
+fn an_editor_goes_back_only_to_places_for_the_cursor() {
+    for draft in [
+        "one\r\ntwo\r\n",
+        "a👩‍👩‍👧b 🇯🇵🇫🇷",
+        "e\u{301}x\n\n日本",
+        "**bold** and *more*, `code` &amp; [a link](https://example.com)\n",
+        "- [ ] item\n\n> # quote\n\n```\ncode\n```\n",
+        "",
+    ] {
+        for mode in MODES {
+            let mut page = Page::open(draft, mode, WINDOW);
+            let mut places = BTreeSet::from([0, draft.len()]);
+            for (start, is_forward) in [(0, true), (draft.len(), false)] {
+                page.select(start..start);
+                for _ in draft.chars() {
+                    page.update(|editor, cx| editor.move_beside(is_forward, false, cx));
+                    places.insert(page.selection().head.offset);
+                }
+            }
+            for offset in 0..=draft.len() + 1 {
+                let position = |offset| Position { section: 0, offset };
+                for (anchor, head) in [(offset, offset), (0, offset), (offset, 0)] {
+                    let place = EditorPlace {
+                        selection: Selection {
+                            anchor: position(anchor),
+                            head: position(head),
+                        },
+                        page: position(offset),
+                        page_top: px(0.),
+                    };
+                    let selection = page.update(|editor, cx| {
+                        editor.go_back_to(place, cx);
+                        editor.writer_place().selection
+                    });
+                    for (wanted, end) in [(anchor, selection.anchor), (head, selection.head)] {
+                        let case = format!("{draft:?} {mode:?} {wanted} {end:?}");
+                        assert!(places.contains(&end.offset), "{case}");
+                        assert!(!places.contains(&wanted) || end.offset == wanted, "{case}");
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1962,7 +2205,7 @@ fn right_to_left_text_stays_on_the_page() {
     for draft in [words.repeat(8), mixed.repeat(2)] {
         let draft = draft.trim_end().to_owned() + "\n\nAfter\n";
         let mut page = Page::open(&draft, ViewMode::Hidden, WINDOW);
-        let tokens = Tokens::light();
+        let tokens = tokens();
         let left = (WINDOW.width - tokens.column_width) / 2. - px(2.);
         let right = WINDOW.width - left;
         let letters = page.letters();
@@ -2060,7 +2303,7 @@ fn giving_up_brings_back_the_page_from_before() {
 fn passages_can_change_while_text_is_unfinished() {
     for mode in MODES {
         eprintln!("{mode:?}");
-        let tint = Tokens::light().passage_tint;
+        let tint = tokens().passage_tint;
         let mut page = Page::open("one two three four\n", mode, WINDOW);
         let passages = vec![Passage {
             section: 0,
@@ -2266,7 +2509,7 @@ fn an_edit_moves_only_the_passages_of_its_section() {
         let pictures = editor.pictures.clone();
         let document = Document::new(["One two\n", "Three four\n"]);
         let mode = ViewMode::Hidden;
-        *editor = Editor::new(document, mode, Tokens::light(), pictures, cx);
+        *editor = Editor::new(document, mode, tokens(), pictures, cx);
         editor.set_passages(vec![passage(0, 4..7), passage(1, 6..10)], cx);
         editor.run(&Command::Type("Now ".into()), cx);
     });
@@ -2292,7 +2535,7 @@ fn the_first_row_keeps_its_margin() {
         for draft in [sample::DRAFT.repeat(3), "One line\n\n".repeat(90)] {
             let window = size(px(760.), px(600.));
             let mut page = Page::open(&draft, mode, window);
-            let margin = Tokens::light().page_margin;
+            let margin = tokens().page_margin;
             let mut check = |keys: &str| {
                 page.press(keys);
                 let top = page.rows()[0].1.top();
@@ -2332,7 +2575,7 @@ fn a_new_width_lays_the_page_out_again() {
 
 #[test]
 fn lines_and_raised_numbers_are_drawn() {
-    let tokens = Tokens::light();
+    let tokens = tokens();
     let draft = "One ~~two~~ three[^1]\n\n***\n\n[^1]: Four\n";
     let mut page = Page::open(draft, ViewMode::Hidden, WINDOW);
 
@@ -2400,7 +2643,7 @@ const PIXEL_TOLERANCE: usize = 100;
 #[test]
 fn looks_the_same_as_its_screenshots() {
     for mode in MODES {
-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let text_system = text_system();
         let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
             gpui_platform::current_headless_renderer()
         });
@@ -2438,5 +2681,234 @@ fn looks_the_same_as_its_screenshots() {
         }
         different.retain(|_, count| *count > PIXEL_TOLERANCE);
         assert!(different.is_empty(), "{name} is different in {different:?}");
+    }
+}
+
+fn dark_mars() -> Tokens {
+    let theme = Theme {
+        planet: Planet::Mars,
+        ..Theme::default()
+    };
+    Tokens::new(theme.colors(Shade::Dark), Reading::default())
+}
+
+#[test]
+fn other_colors_move_nothing() {
+    for mode in MODES {
+        let mut page = Page::open(sample::DRAFT, mode, size(px(760.), px(500.)));
+        page.go_to("Rain moved");
+        page.press("x shift-right shift-right");
+        page.scroll(px(70.));
+        let text = page.text();
+        let before = (page.rows(), page.selection(), page.cursor());
+        assert_eq!(page.painted(tokens().selection).len(), 1);
+
+        page.update(|editor, cx| editor.set_tokens(dark_mars(), cx));
+        assert_eq!((page.rows(), page.selection(), page.cursor()), before);
+        assert_eq!(page.painted(tokens().selection), []);
+        assert_eq!(page.painted(dark_mars().selection).len(), 1);
+
+        page.press("cmd-z");
+        assert_eq!(page.text(), sample::DRAFT);
+        assert_eq!(page.painted(dark_mars().cursor).len(), 1);
+        page.press("cmd-shift-z");
+        assert_eq!(page.text(), text);
+    }
+}
+
+/// Every choice for the text, a step at a time, and back to the first.
+fn readings() -> Vec<Reading> {
+    let mut readings = vec![Reading::default()];
+    let mut add = |change: &dyn Fn(&mut Reading)| {
+        let mut reading = *readings.last().unwrap();
+        change(&mut reading);
+        readings.push(reading);
+    };
+    for _ in 0..8 {
+        add(&|reading| reading.size = reading.size.larger());
+    }
+    for face in [Face::Clear, Face::Typewriter] {
+        add(&|reading| reading.face = face);
+    }
+    for line_spacing in [LineSpacing::Tight, LineSpacing::Open] {
+        add(&|reading| reading.line_spacing = line_spacing);
+    }
+    for column in [Column::Narrow, Column::Wide] {
+        add(&|reading| reading.column = column);
+    }
+    add(&|reading| *reading = Reading::default());
+    readings
+}
+
+fn long_paragraphs() -> String {
+    let words: Vec<String> = (0..1500).map(|number| format!("word{number}")).collect();
+    let paragraphs = words.chunks(300).map(|words| words.join(" "));
+    paragraphs
+        .collect::<Vec<_>>()
+        .join("\n\n## A **bold** heading\n\n")
+}
+
+#[test]
+fn other_text_settings_keep_the_line_that_the_writer_looks_at() {
+    let window = size(px(900.), px(500.));
+    for mode in MODES {
+        for shows_cursor in [false, true] {
+            let mut page = Page::open(&long_paragraphs(), mode, window);
+            page.go_to("word700");
+            page.scroll(px(if shows_cursor { -47. } else { -900. }));
+            let looked_at = |page: &mut Page| {
+                if shows_cursor {
+                    return ("word700".to_owned(), page.cursor().center().y);
+                }
+                let rows = page.rows();
+                let row = rows.iter().find(|(_, row)| row.top() >= px(0.)).unwrap();
+                let word = row.0.split(' ').next().unwrap();
+                (word.to_owned(), row.1.top())
+            };
+            let before = page.rows();
+            let (word, top) = looked_at(&mut page);
+            for reading in readings() {
+                let new = Tokens::new(Theme::default().colors(Shade::Light), reading);
+                let line_height = new.text_size * new.line_height;
+                page.update(|editor, cx| editor.set_tokens(new, cx));
+                let rows = page.rows();
+                let row = rows.iter().find(|(text, _)| text.contains(&word)).unwrap();
+                let distance = if shows_cursor {
+                    page.cursor().center().y - top
+                } else {
+                    row.1.top() - top
+                };
+                assert!(distance.abs() < line_height / 2., "{reading:?}: {distance}");
+            }
+            let after = page.rows();
+            assert_eq!(after.len(), before.len());
+            for (before, after) in before.iter().zip(&after) {
+                assert_eq!(after.0, before.0);
+                assert!(close(after.1.top(), before.1.top()));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_page_can_still_scroll_after_the_text_gets_larger() {
+    let mut page = Page::open(&long_paragraphs(), ViewMode::Hidden, WINDOW);
+    let reading = Reading {
+        size: TextSize::LARGEST,
+        ..Reading::default()
+    };
+    let larger = Tokens::new(Theme::default().colors(Shade::Light), reading);
+    page.update(|editor, cx| editor.set_tokens(larger.clone(), cx));
+    let before = page.rows();
+    page.scroll(px(-100.));
+    assert_eq!(page.rows()[0].1.top(), before[0].1.top() - px(100.));
+
+    let first_seen = |page: &mut Page| {
+        let mut rows = page.rows().into_iter();
+        rows.find(|(_, row)| row.top() >= px(0.)).unwrap().1.top()
+    };
+    page.scroll(px(-800.));
+    let top = first_seen(&mut page);
+    page.update(|editor, cx| editor.set_tokens(tokens(), cx));
+    let words = page.rows();
+    assert!(words.iter().any(|(_, row)| close(row.top(), top)));
+}
+
+#[test]
+fn everything_in_the_draft_gets_larger_with_its_text() {
+    let reading = Reading {
+        size: TextSize::LARGEST,
+        ..Reading::default()
+    };
+    let larger = Tokens::new(Theme::default().colors(Shade::Light), reading);
+    let ratio = larger.text_size / tokens().text_size;
+    assert!(ratio > 1.3);
+    for (one, other) in [
+        (tokens().code_size, larger.code_size),
+        (tokens().reference_size, larger.reference_size),
+        (tokens().blank_line_height, larger.blank_line_height),
+        (tokens().indent, larger.indent),
+        (tokens().marker_gap, larger.marker_gap),
+        (tokens().cell_padding, larger.cell_padding),
+        (tokens().column_width, larger.column_width),
+    ] {
+        assert!(close(one * ratio, other), "{one} and {other}");
+    }
+    let mut page = Page::open(
+        "# One\n\n> two\n\n```\nthree\n```\n",
+        ViewMode::Hidden,
+        WINDOW,
+    );
+    let before = page.rows();
+    page.update(|editor, cx| editor.set_tokens(larger, cx));
+    for ((text, before), (_, after)) in before.into_iter().zip(page.rows()) {
+        assert!(after.size.height > before.size.height * 1.3, "{text}");
+    }
+}
+
+#[test]
+fn symbols_can_show_and_hide_in_the_middle_of_unfinished_text() {
+    for (before, after) in [
+        ("*a* one ⟦⟧two\n", "*a* one 日本two\n"),
+        ("*a* one ⟦two⟧\n", "*a* one 日本\n"),
+    ] {
+        let mut page = open_at(before, ViewMode::Hidden, WINDOW);
+        let text = page.text();
+        page.compose("にほ");
+        for (mode, shown) in [
+            (ViewMode::Faded, "*a* one にほ"),
+            (ViewMode::Hidden, "a one にほ"),
+        ] {
+            page.update(|editor, cx| editor.set_mode(mode, cx));
+            assert!(page.rows()[0].0.starts_with(shown), "{:?}", page.rows());
+            assert_eq!(page.text(), text);
+            page.update(|editor, _| assert_eq!(editor.viewpoint().mode(), mode));
+        }
+        page.with_input(|editor, window, cx| {
+            editor.replace_text_in_range(None, "日本", window, cx);
+        });
+        assert_eq!(page.text(), after);
+        page.press("cmd-z");
+        assert_eq!(marked(&mut page), before);
+    }
+}
+
+#[test]
+fn symbols_that_show_or_hide_leave_the_page_where_it_is() {
+    let mut page = Page::open(
+        &long_paragraphs(),
+        ViewMode::Hidden,
+        size(px(900.), px(500.)),
+    );
+    page.go_to("word700");
+    page.scroll(px(-900.));
+    let before = page.rows();
+    page.press("cmd-/");
+    page.press("cmd-/");
+    assert_eq!(page.rows(), before);
+}
+
+#[test]
+fn unfinished_text_goes_on_in_other_colors() {
+    for mode in MODES {
+        for (before, after) in [
+            ("one ⟦⟧two\n", "one 日本two\n"),
+            ("one ⟦two⟧\n", "one 日本\n"),
+        ] {
+            let mut page = open_at(before, mode, WINDOW);
+            let text = page.text();
+            page.compose("にほ");
+            let shown = page.rows();
+            page.update(|editor, cx| editor.set_tokens(dark_mars(), cx));
+            assert_eq!(page.rows(), shown);
+            assert_eq!(page.text(), text);
+            assert_eq!(page.lines(dark_mars().text).len(), 1, "it's underlined");
+            page.with_input(|editor, window, cx| {
+                editor.replace_text_in_range(None, "日本", window, cx);
+            });
+            assert_eq!(page.text(), after);
+            page.press("cmd-z");
+            assert_eq!(page.text(), text);
+        }
     }
 }

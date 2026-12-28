@@ -1,4 +1,4 @@
-use std::{error::Error, fmt, path::Path};
+use std::{error::Error, ffi::OsString, fmt, path::Path};
 
 /// How `pliny-core` reaches files. The app supplies it, because each system controls access in its
 /// own way.
@@ -28,6 +28,20 @@ pub trait FileAccess: Send + Sync {
     /// or nothing.
     fn create_draft(&self, draft: &Path, contents: &[u8]) -> Result<(), FileError>;
 
+    /// Whether two paths lead to the same draft, also through a link or in another spelling that the
+    /// disk takes for the same name. Neither has to be there, and then this says whether they would.
+    /// If it can't tell, because a folder is gone or can't be read, only the same path is the same.
+    ///
+    /// Two hard links are two drafts, because `replace_draft` changes only the one it gets.
+    fn is_same_draft(&self, one: &Path, other: &Path) -> bool;
+
+    /// What's in a folder of drafts, but not in the folders inside it. Leaves out links, because
+    /// they can lead anywhere, and what the system hides.
+    ///
+    /// The order is the one in which the system lists files by name. With more than `most`, it's any
+    /// `most` of them.
+    fn list_folder(&self, folder: &Path, most: usize) -> Result<Vec<FolderEntry>, FileError>;
+
     /// The names of the files in one folder of the app folder. There are none if it doesn't exist.
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError>;
 
@@ -39,6 +53,28 @@ pub trait FileAccess: Send + Sync {
 
     /// Does nothing if the file is already gone.
     fn remove_app_file(&self, path: &str) -> Result<(), FileError>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderEntry {
+    pub name: OsString,
+    pub kind: EntryKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    Folder,
+    /// Without a version, reading the file would download it first.
+    File(Option<FileVersion>),
+}
+
+/// Changes whenever the file does, so that nobody has to read it to find out. It says nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileVersion {
+    pub id: u64,
+    pub size: u64,
+    /// In nanoseconds since 1970.
+    pub changed: i128,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

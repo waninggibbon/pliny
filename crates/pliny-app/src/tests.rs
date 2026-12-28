@@ -5,6 +5,7 @@ use std::{
     env,
     fs::{self, TryLockError},
     io::{BufRead as _, BufReader},
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{self, Stdio},
     sync::{Arc, Mutex},
@@ -12,28 +13,66 @@ use std::{
     time::Duration,
 };
 
+use fastrand::Rng;
 use gpui::{
-    ClipboardItem, Context, EntityInputHandler as _, HeadlessAppContext, KeyUpEvent, Keystroke,
-    OperatingSystem, TestAppContext, TestDispatcher, VisualTestContext, Window, WindowHandle,
+    AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Entity, EntityInputHandler as _,
+    HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseUpEvent, OperatingSystem, OwnedMenuItem, ParentElement as _, Pixels,
+    Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
+    TestDispatcher, TextRun, VisualTestContext, Window, WindowAppearance, WindowHandle,
+    WindowTextSystem, WindowVisibility, div, font, point, px, size,
 };
-use pliny_core::{FileAccess, FileError};
+use image::RgbaImage;
+use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
 use pliny_doc::{Command, Position, Selection, ViewMode};
+use pliny_editor::{Tokens, register_font};
+use pliny_theme::{
+    Appearance, Column, Face, FontFile, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
+    planets::HORIZON_HEIGHT, tokens::fonts,
+};
 use tempfile::TempDir;
 
 use crate::{
     Folders, MacFiles,
-    draft_window::DraftWindow,
-    launch::{Lock, launch_with, lock_folder},
+    bars::{WindowTokens, WordCount},
+    draft_window::{DraftWindow, file_name, untitled},
+    launch::{
+        CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
+    },
+    open_draft::OpenDraft,
+    planets::{self, Horizon, Pictures},
+    settings::{
+        LargerText, SetAppearance, SetColumn, SetLineSpacing, SetPlanet, SetReadingFont, SetSide,
+        SmallerText, UsualTextSize,
+    },
+    sidebar::SidebarEvent,
+    tab_row::tab_names,
+    toolbar::{MenuKind, SELECTION_PAUSE, place_beside},
+    view_options::{Options, SetSymbols},
 };
 
 const POST: &str = "# Rye bread\n\nMix the flour and the water.\n";
 const THEIRS: &str = "# Rye bread\n\nMix the flour, the water and the salt.\n";
 const LONG_ENOUGH: Duration = Duration::from_secs(5);
+const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../pliny-theme/fonts");
+const RANDOM_SESSIONS: u64 = 10;
+
+/// The Mac's real fonts, and Pliny's own.
+fn text_system() -> Arc<gpui_platform_apple::AppleTextSystem> {
+    for file in &fonts::FILES {
+        register_font(&Path::new(FONTS).join(file.path)).unwrap();
+    }
+    Arc::new(gpui_platform_apple::AppleTextSystem::new())
+}
 
 /// The real files in a temporary folder, with problems on request.
 struct Files {
     files: MacFiles,
     problems: Mutex<Problems>,
+    /// The names of the drafts that were read, in order.
+    read: Mutex<Vec<String>>,
+    /// The drafts and the app files that were written, in order.
+    written: Mutex<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -41,6 +80,9 @@ struct Problems {
     reading: Option<FileError>,
     writing: Option<FileError>,
     app_folder: Option<FileError>,
+    fonts: Option<FileError>,
+    /// The name of the only file that can't be written.
+    unwritable: Option<&'static str>,
 }
 
 impl Files {
@@ -50,11 +92,22 @@ impl Files {
             None => Ok(()),
         }
     }
+
+    fn writes(&self, draft: &Path) -> Result<(), FileError> {
+        let name = draft.file_name().unwrap().to_str().unwrap();
+        self.written.lock().unwrap().push(name.into());
+        self.problem(|it| &it.writing)?;
+        if self.problems.lock().unwrap().unwritable == Some(name) {
+            return Err(FileError::ReadOnly);
+        }
+        Ok(())
+    }
 }
 
 impl FileAccess for Files {
     fn read_draft(&self, draft: &Path) -> Result<Vec<u8>, FileError> {
         self.problem(|it| &it.reading)?;
+        self.read.lock().unwrap().push(file_name(draft));
         self.files.read_draft(draft)
     }
 
@@ -64,13 +117,21 @@ impl FileAccess for Files {
         expected: &[u8],
         contents: &[u8],
     ) -> Result<(), FileError> {
-        self.problem(|it| &it.writing)?;
+        self.writes(draft)?;
         self.files.replace_draft(draft, expected, contents)
     }
 
     fn create_draft(&self, draft: &Path, contents: &[u8]) -> Result<(), FileError> {
-        self.problem(|it| &it.writing)?;
+        self.writes(draft)?;
         self.files.create_draft(draft, contents)
+    }
+
+    fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
+        self.files.is_same_draft(one, other)
+    }
+
+    fn list_folder(&self, folder: &Path, most: usize) -> Result<Vec<FolderEntry>, FileError> {
+        self.files.list_folder(folder, most)
     }
 
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
@@ -83,6 +144,7 @@ impl FileAccess for Files {
 
     fn create_app_file(&self, path: &str, contents: &[u8]) -> Result<(), FileError> {
         self.problem(|it| &it.app_folder)?;
+        self.written.lock().unwrap().push(path.into());
         self.files.create_app_file(path, contents)
     }
 
@@ -107,6 +169,8 @@ impl Mac {
         let files = Arc::new(Files {
             files: MacFiles::new(folder.path().join("app")),
             problems: Mutex::default(),
+            read: Mutex::default(),
+            written: Mutex::default(),
         });
         Self {
             folder,
@@ -139,15 +203,47 @@ impl Mac {
     }
 
     fn start(&self) -> TestAppContext {
-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
-        let app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
+        let app = self.start_seeded(0);
+        app.run_until_parked();
+        app
+    }
+
+    /// Nothing that takes time has started yet. The seed decides the order of what does.
+    fn start_seeded(&self, seed: u64) -> TestAppContext {
+        let text_system = text_system();
+        let dispatcher = TestDispatcher::new(seed);
+        let app = TestAppContext::build_with_text_system(dispatcher, None, text_system);
         let folders = Folders {
             app: self.folder.path().join("app"),
             documents: self.folder.path().join("blog"),
         };
-        app.update(|cx| launch_with(self.files.clone(), folders, cx));
-        app.run_until_parked();
+        let problem = self.files.problems.lock().unwrap().fonts.clone();
+        let load_fonts = || problem.map_or(Ok(()), |error| Err(error.into()));
+        app.update(|cx| launch_with(self.files.clone(), load_fonts, folders, cx));
         app
+    }
+
+    /// Stops as soon as the window is there, while the last tabs are still opening.
+    fn launch_seeded(&mut self, seed: u64) {
+        assert!(self.app.is_none(), "Pliny is open");
+        let app = self.start_seeded(seed);
+        while app.windows().is_empty() {
+            assert!(app.executor().tick(), "the window doesn't open");
+        }
+        self.app = Some(app);
+    }
+
+    /// Does this many of the things that wait to be done.
+    fn go_on(&self, steps: usize) {
+        for _ in 0..steps {
+            self.app().executor().tick();
+        }
+    }
+
+    /// Does something in the window, and leaves what follows from it for later.
+    fn act(&self, act: impl FnOnce(&mut DraftWindow, &mut Window, &mut Context<DraftWindow>)) {
+        let window = self.window();
+        self.app().update(|cx| window.update(cx, act)).unwrap();
     }
 
     fn app(&self) -> &TestAppContext {
@@ -168,15 +264,15 @@ impl Mac {
     }
 
     fn text(&self) -> String {
-        self.read(|window, cx| window.editor.read(cx).document().file_text(0).unwrap())
+        self.read(|window, cx| window.editor(cx).read(cx).document().file_text(0).unwrap())
     }
 
     fn state(&self) -> &'static str {
-        self.read(|window, _| window.saved_state())
+        self.read(|window, cx| window.draft.read(cx).saved_state())
     }
 
     fn problem(&self) -> String {
-        self.read(|window, _| window.problem().unwrap_or_default().to_string())
+        self.read(|window, cx| window.problem(cx).unwrap_or_default().to_string())
     }
 
     /// The window's title, with a dot if the close button shows one.
@@ -187,8 +283,17 @@ impl Mac {
         format!("{dot}{title}")
     }
 
+    fn word_count(&self) -> String {
+        self.app().run_until_parked();
+        self.read(|window, cx| window.draft.read(cx).word_count().unwrap().to_string())
+    }
+
+    fn window_bounds(&self) -> Bounds<Pixels> {
+        self.window_context().update(|window, _| window.bounds())
+    }
+
     fn has_conflict(&self) -> bool {
-        self.read(|window, _| window.draft.conflict().is_some())
+        self.read(|window, cx| window.draft.read(cx).conflict().is_some())
     }
 
     fn press(&self, keys: &'static str) {
@@ -215,7 +320,7 @@ impl Mac {
 
     /// Sets the unfinished text, as an input method does.
     fn compose(&self, text: &str) {
-        let editor = self.read(|window, _| window.editor.clone());
+        let editor = self.read(|window, cx| window.editor(cx));
         self.window_context().update(|window, cx| {
             editor.update(cx, |editor, cx| {
                 editor.replace_and_mark_text_in_range(None, text, None, window, cx);
@@ -233,13 +338,13 @@ impl Mac {
         let window = self.window();
         self.app().update(|cx| {
             window.update(cx, act).unwrap();
-            let editor = window.read(cx).unwrap().editor.clone();
+            let editor = window.read(cx).unwrap().editor(cx);
             editor.update(cx, |editor, cx| editor.run(&Command::Type(text.into()), cx));
         });
     }
 
     fn select(&self, start: usize, end: usize) {
-        let editor = self.read(|window, _| window.editor.clone());
+        let editor = self.read(|window, cx| window.editor(cx));
         let position = |offset| Position { section: 0, offset };
         let selection = Selection {
             anchor: position(start),
@@ -251,10 +356,12 @@ impl Mac {
     }
 
     fn wait(&self, time: Duration) {
-        let step = Duration::from_millis(50);
-        for _ in 0..time.as_millis() / step.as_millis() {
+        let mut left = time;
+        while !left.is_zero() {
+            let step = left.min(Duration::from_millis(50));
             self.app().executor().advance_clock(step);
             self.app().run_until_parked();
+            left -= step;
         }
     }
 
@@ -289,6 +396,46 @@ impl Mac {
         let path = self.path(name);
         self.app().simulate_new_path_selection(|_| Some(path));
         self.app().run_until_parked();
+    }
+
+    /// Runs a command as its menu item does.
+    fn run(&self, action: impl gpui::Action) {
+        self.app().update(|cx| cx.dispatch_action(&action));
+        self.app().run_until_parked();
+    }
+
+    /// The names of the menu items under View with a check mark.
+    fn checked(&self) -> Vec<String> {
+        fn collect(menu: gpui::OwnedMenu, names: &mut Vec<String>) {
+            for item in menu.items {
+                match item {
+                    OwnedMenuItem::Submenu(menu) => collect(menu, names),
+                    OwnedMenuItem::Action {
+                        name,
+                        checked: true,
+                        ..
+                    } => names.push(name),
+                    _ => {}
+                }
+            }
+        }
+        let menus = self.app().update(|cx| cx.get_menus().unwrap());
+        let mut names = Vec::new();
+        menus.into_iter().for_each(|it| collect(it, &mut names));
+        names
+    }
+
+    /// Checks the colors around the draft, and those painted in it.
+    fn check_theme(&self, theme: Theme, system: Shade) {
+        let tokens = self.read(|window, _| window.tokens.clone());
+        assert_eq!(tokens, WindowTokens::new(theme, system, Reading::default()));
+        let tokens = Tokens::new(theme.colors(system), Reading::default());
+        let is_painted = self.window_context().update(|window, _| {
+            let quads = window.painted_quads();
+            let is_page = quads.iter().any(|it| it.background == tokens.page.into());
+            is_page && quads.iter().any(|it| it.background == tokens.cursor.into())
+        });
+        assert!(is_painted, "the draft has other colors");
     }
 
     fn question(&self) -> Option<String> {
@@ -361,6 +508,22 @@ impl Mac {
         contents
     }
 
+    /// The full names of the drafts in the tabs, with the one that shows in brackets.
+    fn tabs(&self) -> String {
+        self.read(|window, cx| {
+            let names = window.tabs.iter().map(|tab| {
+                let path = tab.draft.read(cx).path();
+                let name = path.map_or(untitled(tab.number), file_name);
+                if tab.draft == window.draft {
+                    format!("[{name}]")
+                } else {
+                    name
+                }
+            });
+            names.collect::<Vec<_>>().join(" ")
+        })
+    }
+
     fn has_copy(&self, text: &str) -> bool {
         self.app_files("copies").iter().any(|copy| copy == text)
     }
@@ -389,7 +552,7 @@ fn pliny_starts_with_an_empty_draft_ready_to_type() {
     mac.wait(LONG_ENOUGH);
     assert_eq!(mac.title(), "Untitled");
 
-    mac.press("cmd-w");
+    mac.press("cmd-q");
     assert_eq!(mac.question(), None);
     mac.check_is_closed();
     assert_eq!(mac.app_files(""), [""], "there's only the lock");
@@ -418,7 +581,7 @@ fn an_open_draft_is_saved_after_a_pause() {
     mac.press("cmd-s");
     assert_eq!(mac.file("post.md").unwrap(), mac.text());
     mac.type_text(".");
-    mac.press("cmd-w");
+    mac.press("cmd-q");
     assert!(mac.file("post.md").unwrap().ends_with("Wait. Longer."));
     mac.check_is_closed();
 }
@@ -529,22 +692,50 @@ fn a_name_that_pliny_completed_can_be_taken() {
     assert!(mac.has_copy(THEIRS));
 }
 
-/// Every way to close the window. The menu runs the same actions as the keys.
-const WAYS_OUT: [fn(&Mac); 3] = [
-    |mac| mac.press("cmd-w"),
-    |mac| mac.press("cmd-q"),
-    |mac| {
-        assert!(
-            !mac.window_context().simulate_close(),
-            "Pliny closes it itself"
-        );
-        mac.app().run_until_parked();
-    },
+/// Every way to close the only draft, and what's left after it. The menu runs the same actions as
+/// the keys.
+const WAYS_OUT: [(Close, Left); 4] = [
+    (|mac| mac.press("cmd-w"), Left::EmptyDraft),
+    (|mac| mac.press("cmd-shift-w"), Left::Nothing),
+    (|mac| mac.press("cmd-q"), Left::Nothing),
+    (
+        |mac| {
+            assert!(
+                !mac.window_context().simulate_close(),
+                "Pliny closes it itself"
+            );
+            mac.app().run_until_parked();
+        },
+        Left::Nothing,
+    ),
 ];
+
+type Close = fn(&Mac);
+
+#[derive(Clone, Copy)]
+enum Left {
+    EmptyDraft,
+    Nothing,
+}
+
+impl Mac {
+    /// Checks that the only draft is closed, and quits.
+    fn check_left(&mut self, left: Left) {
+        if let Left::EmptyDraft = left {
+            assert_eq!(
+                (self.tabs().as_str(), self.question()),
+                ("[Untitled]", None)
+            );
+            assert_eq!((self.text().as_str(), self.state()), ("", "New draft"));
+            self.press("cmd-q");
+        }
+        self.check_is_closed();
+    }
+}
 
 #[test]
 fn every_way_out_saves_first() {
-    for close in WAYS_OUT {
+    for (close, left) in WAYS_OUT {
         let mut mac = Mac::with_post();
         mac.type_text("New: ");
         close(&mac);
@@ -553,7 +744,7 @@ fn every_way_out_saves_first() {
             mac.file("post.md").unwrap(),
             format!("# New: {}", &POST[2..])
         );
-        mac.check_is_closed();
+        mac.check_left(left);
 
         let mut mac = Mac::with_new_draft();
         mac.type_text("Bread");
@@ -571,14 +762,14 @@ fn every_way_out_saves_first() {
         mac.answer("save this draft?", "Save…");
         mac.choose("bread.md");
         assert_eq!(mac.file("bread.md").unwrap(), "Bread!");
-        mac.check_is_closed();
+        mac.check_left(left);
 
         let mut mac = Mac::with_new_draft();
         mac.type_text("Bread");
         close(&mac);
         mac.answer("save this draft?", "Don't Save");
         assert!(mac.has_copy("Bread"));
-        mac.check_is_closed();
+        mac.check_left(left);
         mac.launch();
         assert_eq!(mac.question(), None);
     }
@@ -593,7 +784,8 @@ fn a_command_behind_an_open_panel_says_what_comes_first() {
         |mac| mac.press("cmd-o"),
     ];
 
-    for command in WAYS_OUT.into_iter().chain(keys) {
+    let ways_out = WAYS_OUT.map(|(close, _)| close);
+    for command in ways_out.into_iter().chain(keys) {
         let mac = Mac::with_new_draft();
         mac.type_text("Bread");
         mac.press("cmd-s");
@@ -615,7 +807,7 @@ fn a_command_behind_an_open_panel_says_what_comes_first() {
     }
 
     // Only the first of the keys works behind the open panel.
-    for command in WAYS_OUT.into_iter().chain(keys.into_iter().skip(1)) {
+    for command in ways_out.into_iter().chain(keys.into_iter().skip(1)) {
         let mac = Mac::with_post();
         mac.press("cmd-o");
         command(&mac);
@@ -659,7 +851,7 @@ fn closing_without_a_place_for_the_text_asks() {
         }),
     ];
     for (words, problem) in problems {
-        for close in WAYS_OUT {
+        for (close, left) in WAYS_OUT {
             let refused = || {
                 let mac = Mac::with_post();
                 mac.type_text("New: ");
@@ -678,13 +870,13 @@ fn closing_without_a_place_for_the_text_asks() {
             mac.set_problems(|_| {});
             mac.answer(words, "Try Again");
             assert_eq!(mac.file("post.md").unwrap(), typed);
-            mac.check_is_closed();
+            mac.check_left(left);
 
             let mut mac = refused();
             mac.answer(words, "Close Without Saving");
             assert!(mac.has_copy(&typed));
             assert_eq!(mac.file("post.md").unwrap(), POST);
-            mac.check_is_closed();
+            mac.check_left(left);
 
             let mut mac = refused();
             mac.answer(words, "Save as Another File…");
@@ -693,7 +885,7 @@ fn closing_without_a_place_for_the_text_asks() {
             mac.set_problems(|_| {});
             mac.answer("can't be saved as “other.md”", "Try Again");
             assert_eq!(mac.file("other.md").unwrap(), typed);
-            mac.check_is_closed();
+            mac.check_left(left);
         }
     }
 }
@@ -901,7 +1093,7 @@ fn an_answer_to_a_conflict_that_fails_says_why() {
 
 #[test]
 fn closing_in_a_conflict_asks() {
-    for close in WAYS_OUT {
+    for (close, left) in WAYS_OUT {
         let (mac, mine) = conflicted();
         close(&mac);
         mac.answer("Another app changed “post.md” too", "Cancel");
@@ -912,7 +1104,7 @@ fn closing_in_a_conflict_asks() {
         mac.answer("Another app changed", "Close Without Saving");
         assert!(mac.has_copy(&mine));
         assert_eq!(mac.file("post.md").unwrap(), THEIRS);
-        mac.check_is_closed();
+        mac.check_left(left);
 
         let (mut mac, mine) = conflicted();
         close(&mac);
@@ -920,63 +1112,227 @@ fn closing_in_a_conflict_asks() {
         mac.choose("mine.md");
         assert_eq!(mac.file("mine.md").unwrap(), mine);
         assert_eq!(mac.file("post.md").unwrap(), THEIRS);
-        mac.check_is_closed();
+        mac.check_left(left);
     }
 }
 
 #[test]
-fn new_and_open_close_the_draft_first() {
-    type Replace = fn(&Mac);
-    let replace: [(&str, Replace); 2] = [
-        ("", |mac| mac.press("cmd-n")),
-        (THEIRS, |mac| mac.open("other.md")),
+fn new_and_open_leave_the_last_draft_as_it_is() {
+    type Leave = fn(&Mac);
+    let leave: [(&str, &str, Leave); 2] = [
+        ("", "[Untitled]", |mac| mac.press("cmd-n")),
+        (THEIRS, "[other.md]", |mac| mac.open("other.md")),
     ];
-    for (text, replace) in replace {
+    for (text, name, leave) in leave {
         let mac = Mac::with_post();
         mac.write("other.md", THEIRS);
         mac.type_text("Good ");
         let typed = mac.text();
-        replace(&mac);
+        leave(&mac);
         assert_eq!((mac.text().as_str(), mac.question()), (text, None));
-        assert_eq!(mac.file("post.md").unwrap(), typed);
+        assert_eq!(mac.tabs(), format!("post.md {name}"));
         mac.press("cmd-z");
         assert_eq!(mac.text(), text, "undo stays in this draft");
-
-        let new_draft = || {
-            let mac = Mac::with_new_draft();
-            mac.write("other.md", THEIRS);
-            mac.type_text("Bread");
-            replace(&mac);
-            mac
-        };
-        let mac = new_draft();
-        mac.answer("save this draft?", "Cancel");
-        assert_eq!(mac.text(), "Bread");
-        replace(&mac);
-        mac.answer("save this draft?", "Save…");
-        mac.choose("bread");
-        assert_eq!(
-            (mac.text().as_str(), mac.file("bread.md").unwrap().as_str()),
-            (text, "Bread")
-        );
-        let mac = new_draft();
-        mac.answer("save this draft?", "Don't Save");
-        assert_eq!(mac.text(), text);
-        assert!(mac.has_copy("Bread"));
-
-        let mac = Mac::with_post();
-        mac.write("other.md", THEIRS);
-        mac.type_text("Good ");
-        mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
-        replace(&mac);
-        mac.answer("“post.md” can't be saved", "Cancel");
-        assert_eq!(mac.text(), typed);
-        assert_eq!(mac.title(), "• post.md");
-        mac.type_text("old ");
-        mac.set_problems(|_| {});
+        assert_eq!(mac.file("post.md").unwrap(), POST);
         mac.wait(LONG_ENOUGH);
-        assert_eq!(mac.file("post.md").unwrap(), mac.text());
+        assert_eq!(mac.file("post.md").unwrap(), typed);
+        mac.press("cmd-1 cmd-z");
+        assert_eq!(mac.text(), POST);
     }
+
+    let mac = Mac::with_new_draft();
+    mac.write("other.md", THEIRS);
+    mac.open("other.md");
+    assert_eq!(mac.tabs(), "[other.md]", "a draft with nothing in it goes");
+}
+
+#[test]
+fn new_always_opens_another_tab() {
+    type Prepare = fn(&Mac);
+    let ways: [fn(&Mac); 3] = [
+        |mac| mac.press("cmd-n"),
+        |mac| mac.run(NewDraft),
+        |mac| mac.click("new draft"),
+    ];
+    let before: [(&str, &str, Prepare); 4] = [
+        ("", "Untitled", |_| {}),
+        ("Bread", "Untitled", |mac| mac.type_text("Bread")),
+        ("", "Untitled", |mac| {
+            mac.type_text("Bread");
+            mac.press("cmd-a backspace");
+        }),
+        (POST, "post.md", |mac| mac.open("post.md")),
+    ];
+    for has_folder in [false, true] {
+        for (text, name, prepare) in before {
+            for start_new in ways {
+                let mac = if has_folder {
+                    with_folder(&[("post.md", POST)])
+                } else {
+                    let mac = Mac::with_new_draft();
+                    mac.write("post.md", POST);
+                    mac
+                };
+                prepare(&mac);
+                mac.app().run_until_parked();
+                start_new(&mac);
+                let new = if name == "Untitled" {
+                    "Untitled 2"
+                } else {
+                    "Untitled"
+                };
+                assert_eq!(mac.tabs(), format!("{name} [{new}]"), "{text:?}");
+                assert!(mac.is_in_text());
+                mac.type_text("Salt");
+                assert_eq!(mac.text(), "Salt");
+                mac.press("cmd-1");
+                assert_eq!(mac.text(), text, "the first draft stays as it is");
+            }
+        }
+    }
+}
+
+#[test]
+fn blank_tabs_have_their_own_numbers_and_leave_nothing_behind() {
+    let mut mac = with_drafts(&THREE[..1]);
+    mac.press("cmd-n cmd-n cmd-n");
+    assert_eq!(mac.tabs(), "a.md Untitled Untitled 2 [Untitled 3]");
+    mac.press("cmd-3 cmd-w");
+    assert_eq!(mac.tabs(), "a.md Untitled [Untitled 3]");
+    mac.press("cmd-n");
+    assert_eq!(mac.tabs(), "a.md Untitled Untitled 3 [Untitled 2]");
+    mac.write("b.md", "two");
+    mac.open("b.md");
+    assert_eq!(mac.tabs(), "a.md Untitled Untitled 3 [b.md]");
+    mac.press("cmd-2");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
+    mac.press("cmd-q");
+    assert_eq!(mac.question(), None);
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!((mac.tabs().as_str(), mac.question()), ("[a.md] b.md", None));
+
+    mac.press("cmd-n cmd-n");
+    mac.type_text("Bread");
+    mac.press("cmd-n");
+    mac.wait(LONG_ENOUGH);
+    mac.crash();
+    mac.launch();
+    mac.answer("starts with “Bread”", "Recover");
+    assert_eq!(
+        (mac.tabs().as_str(), mac.question()),
+        ("a.md b.md [Untitled]", None)
+    );
+}
+
+#[test]
+fn closing_the_only_tab_leaves_an_empty_draft() {
+    let ways: [fn(&Mac); 3] = [
+        |mac| mac.press("cmd-w"),
+        |mac| mac.run(CloseTab),
+        |mac| mac.click("close tab 0"),
+    ];
+    for close in ways {
+        let is_empty = |mac: &Mac| {
+            assert_eq!((mac.tabs().as_str(), mac.question()), ("[Untitled]", None));
+            assert_eq!((mac.text().as_str(), mac.state()), ("", "New draft"));
+            assert!(mac.is_in_text());
+            mac.press("cmd-z");
+            assert_eq!(mac.text(), "", "nothing is left to undo");
+        };
+
+        let mut mac = Mac::with_post();
+        mac.type_text("New: ");
+        close(&mac);
+        let typed = format!("# New: {}", &POST[2..]);
+        assert_eq!(mac.file("post.md").unwrap(), typed);
+        is_empty(&mac);
+        mac.type_text("Salt");
+        assert_eq!(mac.text(), "Salt");
+        mac.press("cmd-a backspace cmd-q");
+        mac.check_is_closed();
+        mac.launch();
+        is_empty(&mac);
+
+        let mut mac = Mac::with_new_draft();
+        mac.type_text("Bread");
+        close(&mac);
+        mac.answer("save this draft?", "Cancel");
+        assert_eq!(
+            (mac.text().as_str(), mac.tabs().as_str()),
+            ("Bread", "[Untitled]")
+        );
+        close(&mac);
+        mac.answer("save this draft?", "Don't Save");
+        assert!(mac.has_copy("Bread"));
+        is_empty(&mac);
+        mac.wait(LONG_ENOUGH);
+        mac.crash();
+        mac.launch();
+        is_empty(&mac);
+        mac.type_text("Bread");
+        mac.press("cmd-a backspace");
+        close(&mac);
+        is_empty(&mac);
+
+        let draft = mac.read(|window, _| window.draft.entity_id());
+        close(&mac);
+        is_empty(&mac);
+        let same = mac.read(|window, _| window.draft.entity_id());
+        assert_eq!(same, draft, "an empty draft isn't replaced");
+    }
+}
+
+#[test]
+fn a_tab_closes_only_once_its_text_is_somewhere() {
+    let closing = |text: &str| {
+        let mac = Mac::with_new_draft();
+        mac.write("other.md", THEIRS);
+        mac.type_text(text);
+        mac.open("other.md");
+        mac.press("cmd-1 cmd-w");
+        mac
+    };
+    let mac = closing("Bread");
+    mac.answer("save this draft?", "Cancel");
+    assert_eq!(
+        (mac.text().as_str(), mac.tabs().as_str()),
+        ("Bread", "[Untitled] other.md")
+    );
+    mac.press("cmd-w");
+    mac.answer("save this draft?", "Save…");
+    mac.choose("bread");
+    assert_eq!(
+        (mac.file("bread.md").unwrap().as_str(), mac.tabs().as_str()),
+        ("Bread", "[other.md]")
+    );
+    let mac = closing("Bread");
+    mac.answer("save this draft?", "Don't Save");
+    assert!(mac.has_copy("Bread"));
+    assert_eq!(mac.tabs(), "[other.md]");
+
+    let mac = Mac::with_post();
+    mac.write("other.md", THEIRS);
+    mac.type_text("Good ");
+    let typed = mac.text();
+    mac.open("other.md");
+    mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
+    mac.press("cmd-1 cmd-w");
+    mac.answer("“post.md” can't be saved", "Cancel");
+    assert_eq!((mac.text(), mac.title().as_str()), (typed, "• post.md"));
+    mac.type_text("old ");
+    mac.set_problems(|_| {});
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("post.md").unwrap(), mac.text());
+    mac.type_text("x");
+    let typed = mac.text();
+    mac.press("cmd-w");
+    assert_eq!(mac.question(), None);
+    assert_eq!(
+        (mac.file("post.md").unwrap(), mac.tabs().as_str()),
+        (typed, "[other.md]")
+    );
 }
 
 #[test]
@@ -1017,7 +1373,7 @@ fn a_link_opens_the_file_it_leads_to() {
     }
     mac.press("cmd-n");
     mac.open("link.md");
-    assert_eq!(mac.title(), "post.md");
+    assert_eq!(mac.tabs(), "[post.md]");
     mac.type_text("Very ");
     mac.press("cmd-s");
     assert_eq!(mac.file("post.md").unwrap(), mac.text());
@@ -1096,16 +1452,37 @@ fn text_from_before_a_crash_is_recovered() {
 }
 
 #[test]
+fn recovered_text_is_offered_once_after_quitting_again() {
+    for is_new in [true, false] {
+        let (mut mac, text) = crashed(is_new);
+        mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
+        mac.launch();
+        mac.answer("Pliny closed before", "Recover");
+        assert_eq!(mac.text(), text);
+        mac.quit();
+        assert!(mac.has_recovery_copy(&text));
+        assert_eq!(mac.app_files("recovery").len(), 1);
+
+        mac.set_problems(|_| {});
+        mac.launch();
+        mac.answer("Pliny closed before", "Recover");
+        assert_eq!((mac.question(), mac.text()), (None, text));
+    }
+}
+
+#[test]
 fn text_from_before_a_crash_waits_for_an_answer() {
     for is_new in [false, true] {
         let (mut mac, text) = crashed(is_new);
+        let unrecovered = if is_new {
+            ("", "Untitled")
+        } else {
+            (POST, "post.md")
+        };
         for _ in 0..2 {
             mac.launch();
             mac.answer("Pliny closed before", "Decide Later");
-            assert_eq!(
-                (mac.text().as_str(), mac.title().as_str()),
-                ("", "Untitled")
-            );
+            assert_eq!((mac.text().as_str(), mac.title().as_str()), unrecovered);
             mac.press("cmd-q");
             mac.check_is_closed();
             assert!(mac.has_recovery_copy(&text));
@@ -1120,7 +1497,7 @@ fn text_from_before_a_crash_waits_for_an_answer() {
         mac.launch();
         mac.answer("Pliny closed before", "Don't Recover");
         assert!(mac.has_copy(&text));
-        assert_eq!((mac.text().as_str(), mac.question()), ("", None));
+        assert_eq!((mac.text().as_str(), mac.question()), (unrecovered.0, None));
         mac.press("cmd-q");
         mac.check_is_closed();
         mac.launch();
@@ -1156,11 +1533,18 @@ fn every_draft_from_before_a_crash_gets_its_question() {
     let (mut mac, text) = crashed(false);
     mac.launch();
     mac.answer("post.md", "Decide Later");
+    mac.press("cmd-w cmd-q");
+    mac.check_is_closed();
+    mac.launch();
+    mac.answer("post.md", "Decide Later");
+    assert_eq!(mac.tabs(), "[Untitled]", "it isn't one of the last tabs");
     mac.type_text("Third");
     mac.open("post.md");
-    mac.answer("save this draft?", "Don't Save");
     mac.answer("could save “post.md”", "Recover");
-    assert_eq!(mac.text(), text);
+    assert_eq!(
+        (mac.text(), mac.tabs().as_str()),
+        (text, "Untitled [post.md]")
+    );
 }
 
 #[test]
@@ -1196,6 +1580,7 @@ fn a_quit_that_pliny_cannot_refuse_keeps_the_text() {
     mac.launch();
     assert_eq!(mac.question(), None);
 
+    mac.press("cmd-n");
     mac.type_text("Good ");
     mac.compose("にほ");
     mac.quit();
@@ -1251,7 +1636,7 @@ fn a_recovery_copy_is_there_before_the_time_to_quit_starts() {
 #[test]
 fn text_typed_while_the_draft_closes_is_kept() {
     let text = format!("# Good {}", &POST[2..]);
-    for act in [DraftWindow::start_new, DraftWindow::close] {
+    for act in [DraftWindow::close_tab, DraftWindow::close] {
         let mac = Mac::with_post();
         mac.type_during("Good ", act);
         mac.app().run_until_parked();
@@ -1269,28 +1654,38 @@ fn text_typed_while_the_draft_closes_is_kept() {
     let other = mac.path("other.md");
     mac.type_during("Good ", |window, view, cx| window.open(other, view, cx));
     mac.app().run_until_parked();
+    assert_eq!(
+        (mac.text().as_str(), mac.tabs().as_str()),
+        (THEIRS, "post.md [other.md]")
+    );
+    mac.wait(LONG_ENOUGH);
     assert_eq!(mac.file("post.md").unwrap(), text);
-    assert_eq!(mac.text(), THEIRS);
 
     let (mut mac, recovered) = crashed(false);
     mac.launch();
     mac.app().simulate_prompt_answer("Recover");
     mac.type_during("Salt", |_, _, _| {});
     mac.app().run_until_parked();
-    mac.answer("save this draft?", "Don't Save");
-    assert!(mac.has_copy("Salt"));
+    let copies = mac.app_files("copies");
+    assert!(
+        copies.iter().any(|copy| copy.contains("Salt")),
+        "{copies:?}"
+    );
     assert_eq!(mac.text(), recovered);
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("post.md").unwrap(), recovered);
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
 }
 
 #[test]
-fn a_draft_that_changed_while_the_last_one_closed_is_read_again() {
-    let mac = Mac::with_new_draft();
+fn opening_an_open_draft_reads_it_again() {
+    let mac = Mac::with_post();
+    mac.press("cmd-n");
     mac.type_text("Bread");
-    mac.write("post.md", POST);
-    mac.open("post.md");
     mac.write("post.md", THEIRS);
-    mac.answer("save this draft?", "Don't Save");
+    mac.open("post.md");
     assert_eq!((mac.text().as_str(), mac.state()), (THEIRS, "Saved"));
+    assert_eq!(mac.tabs(), "[post.md] Untitled");
 }
 
 #[test]
@@ -1337,6 +1732,53 @@ fn a_second_pliny_says_that_one_is_open() {
 }
 
 #[test]
+fn pliny_opens_without_its_fonts_and_says_so() {
+    let mut mac = Mac::new();
+    mac.set_problems(|it| it.fonts = Some(FileError::DiskFull));
+    mac.launch();
+    assert!(
+        mac.problem().contains("fonts can't be used"),
+        "{}",
+        mac.problem()
+    );
+    mac.type_text("Bread");
+    assert_eq!(mac.text(), "Bread");
+}
+
+#[test]
+fn the_fonts_are_in_the_app_folder() {
+    // macOS uses the first file that has a font, and the ones in this test go away.
+    text_system();
+    let mac = Mac::new();
+    let app_folder = mac.folder.path().join("app");
+    let load = || load_fonts(&*mac.files, &app_folder);
+    let is_there = |file: &FontFile| {
+        let contents = fs::read(app_folder.join("fonts").join(file.path));
+        contents.is_ok_and(|contents| contents == file.contents)
+    };
+    load().unwrap();
+    assert!(fonts::FILES.iter().all(is_there));
+
+    let written = || mac.files.written.lock().unwrap().len();
+    let before = written();
+    load().unwrap();
+    assert_eq!(written(), before, "they're only written once");
+
+    let place_of = |file: &FontFile| app_folder.join("fonts").join(file.path);
+    let [first, .., last] = &fonts::FILES;
+    fs::write(place_of(first), "not a font").unwrap();
+    load().unwrap();
+    assert!(fonts::FILES.iter().all(is_there));
+
+    let folder = place_of(first).parent().unwrap().to_path_buf();
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(folder, "not a folder").unwrap();
+    fs::remove_file(place_of(last)).unwrap();
+    load().unwrap_err();
+    assert!(is_there(last), "one problem doesn't stop the others");
+}
+
+#[test]
 fn pliny_opens_without_its_folder_and_says_so() {
     let mut mac = Mac::new();
     fs::write(mac.folder.path().join("app"), "not a folder").unwrap();
@@ -1354,7 +1796,7 @@ fn pliny_opens_without_its_folder_and_says_so() {
 
 #[test]
 fn unfinished_text_is_never_lost() {
-    for close in WAYS_OUT {
+    for (close, left) in WAYS_OUT {
         let mut mac = Mac::with_post();
         mac.compose("にほ");
         assert_eq!(mac.title(), "post.md", "it isn't in the draft yet");
@@ -1363,7 +1805,7 @@ fn unfinished_text_is_never_lost() {
             mac.file("post.md").unwrap(),
             format!("# にほ{}", &POST[2..])
         );
-        mac.check_is_closed();
+        mac.check_left(left);
     }
     let mut mac = Mac::with_new_draft();
     mac.type_text("Good ");
@@ -1403,8 +1845,6 @@ fn a_command_that_cannot_run_says_so_until_the_next_move() {
     mac.press("cmd-alt-1 cmd-shift-8 enter");
     let table = "| a |\n| --- |\n| b |\n";
     mac.write("table.md", table);
-    mac.press("cmd-n");
-    mac.answer("save", "Don't Save");
     mac.open("table.md");
     mac.press("cmd-alt-1");
     assert_ne!(mac.problem(), "");
@@ -1493,18 +1933,20 @@ fn every_shortcut_works_in_the_window() {
         ("shift-end x", "⟦⟧one\n\ntwo", "x"),
     ];
     let mac = Mac::with_new_draft();
-    for (keys, before, after) in cases {
+    for (index, (keys, before, after)) in cases.into_iter().enumerate() {
         let start = before.find('⟦').unwrap();
         let end = before.find('⟧').unwrap() - '⟦'.len_utf8();
-        mac.write("case.md", before.replace(['⟦', '⟧'], ""));
-        mac.open("case.md");
+        let name = format!("{index}.md");
+        mac.write(&name, before.replace(['⟦', '⟧'], ""));
+        mac.open(&name);
         mac.select(start, end);
         mac.press(keys);
         assert_eq!(mac.text(), after, "{keys} in {before:?}");
-        mac.press("cmd-n");
     }
+    mac.press("cmd-n");
     let mode = || {
-        let mode = |window: &DraftWindow, cx: &gpui::App| window.editor.read(cx).viewpoint().mode();
+        let mode =
+            |window: &DraftWindow, cx: &gpui::App| window.editor(cx).read(cx).viewpoint().mode();
         mac.read(mode)
     };
     assert_eq!(mode(), ViewMode::Hidden);
@@ -1552,8 +1994,18 @@ fn the_menus_have_every_command_and_its_shortcut() {
     let menus = mac.app().update(|cx| cx.get_menus().unwrap());
     let mut items = Vec::new();
     for menu in menus {
-        for item in menu.items {
-            if let gpui::OwnedMenuItem::Action { name, action, .. } = item {
+        let mut inside: Vec<_> = menu.items.into_iter().map(|item| ("", item)).collect();
+        while !inside.is_empty() {
+            let (submenu, item) = inside.remove(0);
+            if let OwnedMenuItem::Submenu(menu) = item {
+                let name = match menu.name.as_ref() {
+                    "Appearance" => "Appearance, ",
+                    "Planet" => "Planet, ",
+                    name => panic!("{name}"),
+                };
+                let items = menu.items.into_iter().map(|item| (name, item));
+                inside.splice(0..0, items);
+            } else if let OwnedMenuItem::Action { name, action, .. } = item {
                 let keys = mac.window_context().update(|window, cx| {
                     assert!(window.is_action_available(&*action, cx), "{name}");
                     let focused = window.focused(cx).unwrap();
@@ -1562,7 +2014,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
                     first.map(|it| it.keystrokes()[0].unparse(OperatingSystem::Mac))
                 });
                 items.push(format!(
-                    "{}: {name} {}",
+                    "{}: {submenu}{name} {}",
                     menu.name,
                     keys.unwrap_or_default()
                 ));
@@ -1576,7 +2028,9 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Pliny: Quit Pliny cmd-q",
         "File: New cmd-n",
         "File: Open… cmd-o",
-        "File: Close cmd-w",
+        "File: Open Folder… cmd-shift-o",
+        "File: Close Tab cmd-w",
+        "File: Close Window cmd-shift-w",
         "File: Save cmd-s",
         "File: Save As… cmd-shift-s",
         "Edit: Undo cmd-z",
@@ -1600,18 +2054,182 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Format: Bulleted List cmd-shift-8",
         "Format: Quote cmd-shift-9",
         "View: Show or Hide Markdown Symbols cmd-/",
+        "View: Show or Hide Sidebar cmd-\\",
+        "View: Enter or Leave Focus Mode cmd-shift-f",
+        "View: Larger Text cmd-+",
+        "View: Smaller Text cmd--",
+        "View: Usual Text Size cmd-0",
+        "View: Show View Options ",
+        "View: Appearance, Light ",
+        "View: Appearance, Dark ",
+        "View: Appearance, Match System ",
+        "View: Planet, Terra ",
+        "View: Planet, Mars ",
+        "View: Planet, Jupiter ",
+        "View: Planet, Saturn ",
+        "View: Planet, Uranus ",
+        "View: Planet, Neptune ",
+        "View: Planet, Pluto ",
+        "View: Planet, Luna ",
+        "View: Planet, Sea ",
+        "View: Planet, Land ",
         "Window: Minimize cmd-m",
+        "Window: Show Next Tab ctrl-tab",
+        "Window: Show Previous Tab ctrl-shift-tab",
     ];
     assert_eq!(items, expected);
+}
+
+const DARK_LAND: Theme = Theme {
+    appearance: Appearance::Dark,
+    planet: Planet::Terra,
+    side: Side::Land,
+};
+
+fn choose_dark_land(mac: &Mac) {
+    mac.run(SetAppearance(Appearance::Dark));
+    mac.run(SetPlanet(Planet::Mars));
+    mac.run(SetSide(Side::Land));
+}
+
+#[test]
+fn the_theme_is_chosen_in_the_menus_and_comes_back() {
+    let mut mac = Mac::with_new_draft();
+    assert_eq!(mac.checked(), ["Match System", "Terra", "Sea"]);
+    mac.check_theme(Theme::default(), Shade::Light);
+
+    mac.run(SetAppearance(Appearance::Dark));
+    mac.run(SetPlanet(Planet::Mars));
+    assert_eq!(mac.checked(), ["Dark", "Mars"]);
+    let mars = Theme {
+        planet: Planet::Mars,
+        ..DARK_LAND
+    };
+    mac.check_theme(mars, Shade::Light);
+    mac.run(SetSide(Side::Land));
+    assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
+    mac.check_theme(DARK_LAND, Shade::Light);
+    assert_eq!(mac.problem(), "");
+
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
+    mac.check_theme(DARK_LAND, Shade::Light);
+    mac.write("post.md", POST);
+    mac.open("post.md");
+    mac.check_theme(DARK_LAND, Shade::Light);
+}
+
+#[test]
+fn a_theme_chosen_right_before_quitting_is_saved() {
+    let mut mac = Mac::with_new_draft();
+    mac.app().update(|cx| {
+        cx.dispatch_action(&SetPlanet(Planet::Luna));
+        cx.dispatch_action(&SetAppearance(Appearance::Dark));
+    });
+    mac.quit();
+    mac.launch();
+    assert_eq!(mac.checked(), ["Dark", "Luna"]);
+}
+
+#[test]
+fn only_match_system_follows_the_system() {
+    let mac = Mac::with_new_draft();
+    let system_changes = |appearance| {
+        let window = mac.window();
+        mac.app()
+            .update(|cx| {
+                window.update(cx, |window, _, cx| {
+                    window.appearance_changed(appearance, cx);
+                })
+            })
+            .unwrap();
+        mac.app().run_until_parked();
+    };
+    system_changes(WindowAppearance::Dark);
+    mac.check_theme(Theme::default(), Shade::Dark);
+    system_changes(WindowAppearance::Light);
+    mac.check_theme(Theme::default(), Shade::Light);
+
+    mac.run(SetAppearance(Appearance::Light));
+    system_changes(WindowAppearance::Dark);
+    mac.check_theme(Theme::default(), Shade::Light);
+    mac.run(SetAppearance(Appearance::MatchSystem));
+    mac.check_theme(Theme::default(), Shade::Dark);
+}
+
+#[test]
+fn damaged_settings_give_defaults_and_are_kept() {
+    let mut mac = Mac::new();
+    let folder = mac.folder.path().join("app/settings");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("4.settings"), "pliny sett").unwrap();
+    mac.write("post.md", POST);
+    mac.launch();
+    assert_eq!(mac.checked(), ["Match System", "Terra", "Sea"]);
+    let problem = mac.problem();
+    assert!(problem.contains("settings can't be used"), "{problem}");
+    mac.open("post.md");
+    mac.press("cmd-down");
+    mac.type_text("Wait.");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("post.md").unwrap(), mac.text());
+
+    choose_dark_land(&mac);
+    assert_eq!(mac.problem(), "");
+    let kept = fs::read_to_string(folder.join("4.settings"));
+    assert_eq!(kept.unwrap(), "pliny sett");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn settings_that_cannot_be_saved_say_so_until_they_are() {
+    let mut mac = Mac::with_new_draft();
+    mac.set_problems(|it| it.app_folder = Some(FileError::DiskFull));
+    choose_dark_land(&mac);
+    let problem = "Your settings can't be saved: the disk is full";
+    assert_eq!(mac.problem(), problem);
+    mac.check_theme(DARK_LAND, Shade::Light);
+    mac.press("right");
+    assert_eq!(mac.problem(), problem);
+
+    mac.set_problems(|_| {});
+    mac.run(SetSide(Side::Land));
+    assert_eq!(mac.problem(), "");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
+}
+
+#[test]
+fn the_draft_stays_as_it_is_when_the_theme_changes() {
+    let mac = Mac::with_post();
+    mac.select(2, 5);
+    choose_dark_land(&mac);
+    mac.press("cmd-b");
+    assert_eq!(mac.text(), POST.replace("Rye", "**Rye**"));
+    mac.press("cmd-z right");
+
+    mac.compose("にほ");
+    mac.run(SetPlanet(Planet::Pluto));
+    assert_eq!(mac.text(), POST, "the text is still unfinished");
+    mac.compose("にほん");
+    mac.press("right");
+    assert_eq!(mac.text(), POST.replace("Rye", "Ryeにほん"));
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), POST);
 }
 
 #[test]
 fn screen_readers_find_the_question_and_the_state() {
     let (mac, _) = conflicted();
-    let mut window = mac.window_context();
-    window.simulate_accessibility_activation();
-    window.update(|window, cx| window.draw(cx).clear(cx));
-    let tree = window.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let tree = mac.accessibility_tree();
     for label in [
         "Another app changed this file too",
         "Keep mine",
@@ -1619,12 +2237,264 @@ fn screen_readers_find_the_question_and_the_state() {
         "Save mine as another file",
         "Not saved",
         "Draft",
+        "post.md",
+        "10 words",
     ] {
         assert!(
             tree.contains(&format!("{label:?}")),
             "{label} isn't in {tree}"
         );
     }
+}
+
+#[test]
+fn the_word_count_follows_the_text_and_the_selection() {
+    let mac = Mac::with_new_draft();
+    assert_eq!(mac.word_count(), "0 words");
+    mac.type_text("Rye");
+    assert_eq!(mac.word_count(), "1 word");
+    mac.type_text(" bread");
+    assert_eq!(mac.word_count(), "2 words");
+
+    mac.write("post.md", POST);
+    mac.press("cmd-s");
+    mac.choose("mine.md");
+    mac.open("post.md");
+    assert_eq!(mac.word_count(), "8 words");
+    mac.press("shift-alt-right shift-alt-right");
+    assert_eq!(mac.word_count(), "2 of 8 words");
+    mac.press("cmd-b");
+    assert_eq!(mac.word_count(), "2 of 8 words");
+    mac.press("cmd-/");
+    assert_eq!(mac.word_count(), "2 of 8 words");
+    mac.press("backspace");
+    assert_eq!(mac.word_count(), "6 words");
+    mac.press("cmd-z");
+    assert_eq!(mac.word_count(), "2 of 8 words");
+    mac.press("right");
+    assert_eq!(mac.word_count(), "8 words");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), POST);
+
+    mac.press("right");
+    mac.write("post.md", THEIRS);
+    mac.become_active();
+    assert_eq!(mac.text(), THEIRS);
+    assert_eq!(mac.word_count(), "10 words");
+}
+
+#[test]
+fn typing_does_not_wait_for_the_word_count() {
+    let mac = Mac::with_post();
+    let window = mac.window();
+    let count = || mac.read(|window, cx| window.draft.read(cx).word_count());
+    mac.type_during("One two ", |_, _, _| {});
+    assert_eq!(count(), Some(all(8)), "the last count stays until then");
+    mac.app().update(|cx| {
+        let editor = window.read(cx).unwrap().editor(cx);
+        editor.update(cx, |editor, cx| {
+            editor.run(&Command::Type("three ".into()), cx);
+        });
+    });
+    mac.app().run_until_parked();
+    assert_eq!(count(), Some(all(11)));
+}
+
+fn all(all: usize) -> WordCount {
+    WordCount {
+        all,
+        selected: None,
+    }
+}
+
+#[test]
+fn long_word_counts_have_separators() {
+    for (count, expected) in [
+        (0, "0 words"),
+        (1, "1 word"),
+        (999, "999 words"),
+        (1000, "1,000 words"),
+        (12_345, "12,345 words"),
+        (1_234_567, "1,234,567 words"),
+    ] {
+        assert_eq!(all(count).to_string(), expected);
+    }
+    let count = WordCount {
+        all: 12_000,
+        selected: Some(1200),
+    };
+    assert_eq!(count.to_string(), "1,200 of 12,000 words");
+}
+
+#[test]
+fn a_long_problem_leaves_room_for_the_rest_of_the_row() {
+    let mac = Mac::with_new_draft();
+    let words = ClipboardItem::new_string("word ".repeat(1200));
+    mac.app().write_to_clipboard(words);
+    mac.press("cmd-v cmd-a");
+    assert_eq!(mac.word_count(), "1,200 of 1,200 words");
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let beside = size(tokens.problem_beside_width, tokens.smallest_window.height);
+    let names = [
+        "a.md".to_owned(),
+        "notes on rye bread and salt ".repeat(8),
+        "b".repeat(230),
+    ];
+    for window_size in [tokens.smallest_window, beside, tokens.window_size] {
+        let mut window = mac.window_context();
+        window.simulate_resize(window_size);
+        for name in &names {
+            mac.open(name);
+            let expected = format!("“{name}” can't be opened: the file or its folder is gone");
+            assert_eq!(mac.problem(), expected);
+            let mut bounds = |name| window.debug_bounds(name).unwrap();
+            let (count, state) = (bounds("word count"), bounds("saved state"));
+            let problem = bounds("problem");
+
+            let inside = Bounds::new(Point::default(), window_size);
+            for part in [count, state, problem] {
+                assert_eq!(part.intersect(&inside), part, "{window_size:?}");
+            }
+            for (part, other) in [(count, state), (count, problem), (state, problem)] {
+                assert!(!part.intersects(&other), "{part:?} {other:?}");
+            }
+            let row = tokens.small_text_size * 2.;
+            assert!(count.size.height < row && state.size.height < row);
+            let letters = expected.chars().count() as f32;
+            let room = problem.size.width * (problem.size.height / row * 2.);
+            assert!(room > tokens.small_text_size * 0.4 * letters, "{problem:?}");
+        }
+    }
+}
+
+const OTHER_DISPLAY: &str = "37D8832A-2D66-02CA-B9F7-8F30A301B230";
+
+fn place(left: i32, top: i32, width: u32, height: u32) -> WindowPlace {
+    WindowPlace {
+        left,
+        top,
+        width,
+        height,
+        display: OTHER_DISPLAY.into(),
+    }
+}
+
+#[test]
+fn a_place_is_moved_only_as_far_as_the_screen_needs() {
+    let area = |left, top, width, height| {
+        Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+    };
+    let smallest = size(px(480.), px(360.));
+    let screen = area(0., 25., 1440., 800.);
+    for (place, expected) in [
+        (place(100, 40, 900, 700), area(100., 40., 900., 700.)),
+        (place(540, 125, 900, 700), area(540., 125., 900., 700.)),
+        (place(2000, 1500, 900, 700), area(540., 125., 900., 700.)),
+        (place(-300, -20, 900, 700), area(0., 25., 900., 700.)),
+        (place(100, 40, 3000, 2000), screen),
+        (place(100, 40, 0, 0), area(100., 40., 480., 360.)),
+        (
+            place(i32::MIN, i32::MAX, u32::MAX, u32::MAX),
+            area(0., 25., 1440., 800.),
+        ),
+    ] {
+        assert_eq!(fit(&place, smallest, screen), expected, "{place:?}");
+    }
+    let tiny = area(0., 0., 300., 200.);
+    assert_eq!(fit(&place(5, 5, 900, 700), smallest, tiny), tiny);
+}
+
+#[test]
+fn the_window_comes_back_where_it_was() {
+    let mut mac = Mac::with_new_draft();
+    let size_of = |mac: &Mac| mac.window_bounds().size;
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    assert_eq!(size_of(&mac), tokens.window_size);
+    mac.run(SetPlanet(Planet::Mars));
+
+    let last = size(px(900.), px(700.));
+    for width in [1000., 950., 900.] {
+        mac.window_context()
+            .simulate_resize(size(px(width), px(700.)));
+        mac.wait(Duration::from_millis(300));
+        assert!(!mac.app_files("settings")[0].contains("window: "));
+    }
+    mac.wait(Duration::from_millis(300));
+    assert!(mac.app_files("settings")[0].contains(" 900 700 "));
+    mac.crash();
+    mac.launch();
+    assert_eq!(size_of(&mac), last);
+    assert_eq!(mac.checked(), ["Match System", "Mars"]);
+
+    let last = size(px(800.), px(600.));
+    mac.window_context().simulate_resize(last);
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(size_of(&mac), last, "it was closed right after a change");
+}
+
+#[test]
+fn a_window_from_a_display_that_is_gone_opens_on_this_one() {
+    let mut mac = Mac::new();
+    let settings = Settings {
+        window: Some(place(2500, 900, 1000, 700)),
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    mac.launch();
+    let expected = Bounds::new(point(px(920.), px(380.)), size(px(1000.), px(700.)));
+    assert_eq!(mac.window_bounds(), expected);
+}
+
+#[test]
+fn moving_the_window_does_not_hide_settings_that_cannot_be_read() {
+    let mut mac = Mac::new();
+    let folder = mac.folder.path().join("app/settings");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("4.settings"), "pliny settings 2\n").unwrap();
+    mac.launch();
+    mac.window_context()
+        .simulate_resize(size(px(900.), px(700.)));
+    mac.wait(LONG_ENOUGH);
+    assert!(mac.problem().contains("newer Pliny"), "{}", mac.problem());
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    assert_eq!(mac.app_files("settings"), ["pliny settings 2\n"]);
+
+    mac.launch();
+    mac.window_context()
+        .simulate_resize(size(px(800.), px(600.)));
+    mac.run(SetPlanet(Planet::Mars));
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.window_bounds().size, size(px(800.), px(600.)));
+}
+
+#[test]
+fn the_tabs_move_over_in_full_screen() {
+    let mac = Mac::with_post();
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let button = || mac.place_of("sidebar button").unwrap();
+    let tabs = || mac.place_of("tabs").unwrap();
+    let toggle = || {
+        mac.window_context()
+            .update(|window, _| window.toggle_fullscreen());
+        mac.app().run_until_parked();
+    };
+    let beside_sidebar = tokens.sidebar_width + tokens.side_padding;
+    assert_eq!(button().left(), tokens.system_buttons_width);
+    assert_eq!(tabs().left(), beside_sidebar);
+    toggle();
+    assert_eq!(button().left(), tokens.side_padding);
+    assert_eq!(tabs().left(), beside_sidebar);
+    mac.press("cmd-\\");
+    assert_eq!(button().left(), tokens.side_padding);
+    assert_eq!(tabs().left(), button().right() + tokens.sidebar_button_gap);
+    toggle();
+    assert_eq!(button().left(), tokens.system_buttons_width);
+    assert_eq!(tabs().left(), button().right() + tokens.sidebar_button_gap);
 }
 
 #[test]
@@ -1678,7 +2548,7 @@ fn a_post_is_written_from_an_empty_draft_to_the_end() {
     assert_eq!(mac.text(), text);
     mac.press("cmd-down");
     mac.type_text(" Then eat.");
-    mac.press("cmd-w");
+    mac.press("cmd-q");
     mac.check_is_closed();
     let expected = "# Rye bread for beginners\n\n\
         My first loaf was a **brick**. 最初は失敗した。 This is what I do now 👍🏽\n\n\
@@ -1689,6 +2559,455 @@ fn a_post_is_written_from_an_empty_draft_to_the_end() {
         Bake it for *an hour*. Let it cool first. Then eat.";
     assert_eq!(mac.file("rye.md").unwrap(), expected);
     assert_eq!(mac.app_files("recovery"), [""; 0]);
+}
+
+impl Mac {
+    /// Opens a draft that has the selection in `⟦⟧`.
+    fn with_draft(draft: &str) -> Self {
+        let mac = Self::with_new_draft();
+        let start = draft.find('⟦').unwrap();
+        let end = draft.find('⟧').unwrap() - '⟦'.len_utf8();
+        mac.write("post.md", draft.replace(['⟦', '⟧'], ""));
+        mac.open("post.md");
+        mac.select(start, end);
+        mac
+    }
+
+    /// The draft with its selection in `⟦⟧`.
+    fn marked(&self) -> String {
+        let selection = self.read(|window, cx| window.editor(cx).read(cx).viewpoint().selection());
+        let mut text = self.text();
+        text.insert(selection.end().offset, '⟧');
+        text.insert(selection.start().offset, '⟦');
+        text
+    }
+
+    /// Where something is in the window, if it shows.
+    fn place_of(&self, name: &'static str) -> Option<Bounds<Pixels>> {
+        let mut window = self.window_context();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.debug_bounds(name)
+    }
+
+    fn click(&self, name: &'static str) {
+        let place = self.place_of(name).unwrap_or_else(|| panic!("no {name}"));
+        self.click_at(place.center(), 1);
+    }
+
+    fn click_at(&self, position: Point<Pixels>, click_count: usize) {
+        let mut window = self.window_context();
+        window.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..MouseDownEvent::default()
+        });
+        window.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..MouseUpEvent::default()
+        });
+        self.app().run_until_parked();
+    }
+
+    fn is_in_text(&self) -> bool {
+        let window = self.window();
+        self.app().update(|cx| {
+            let view = window.update(cx, |view, window, cx| view.is_in_editor(window, cx));
+            view.unwrap()
+        })
+    }
+
+    fn accessibility_tree(&self) -> String {
+        let mut window = self.window_context();
+        window.simulate_accessibility_activation();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.update(|window, _| window.debug_a11y_tree_json().unwrap())
+    }
+
+    /// The style that the toolbar names, and which of its buttons are on, as a screen reader gets
+    /// them.
+    fn tools(&self) -> String {
+        let tree = self.accessibility_tree();
+        let style = described(&tree, "Paragraph style");
+        let style = style.split("\"value\": \"").nth(1).unwrap();
+        let mut tools = vec![style.split('"').next().unwrap()];
+        for (name, _) in TOGGLES {
+            if described(&tree, name).contains("\"toggled\": \"True\"") {
+                tools.push(name);
+            }
+        }
+        tools.join(", ")
+    }
+
+    fn is_dimmed(&self, name: &str) -> bool {
+        described(&self.accessibility_tree(), name).contains("Unavailable")
+    }
+}
+
+/// What a screen reader gets about the first element with a label.
+fn described<'a>(tree: &'a str, label: &str) -> &'a str {
+    let label = format!("\"label\": {label:?}");
+    let parts = tree.split("\"aria\": ").skip(1);
+    let mut parts = parts.map(|part| part.split("\n    }").next().unwrap());
+    let part = parts.find(|part| part.contains(&label));
+    part.unwrap_or_else(|| panic!("{label} isn't in {tree}"))
+}
+
+const TOGGLES: [(&str, &str); 5] = [
+    ("Bold", "toolbar Bold"),
+    ("Italic", "toolbar Italic"),
+    ("Strikethrough", "toolbar Strikethrough"),
+    ("Bulleted list", "toolbar Bulleted list"),
+    ("Numbered list", "toolbar Numbered list"),
+];
+
+#[test]
+fn the_toolbar_shows_what_the_text_has() {
+    for (draft, tools) in [
+        ("one ⟦⟧two", "Text"),
+        ("one **tw⟦⟧o**", "Text, Bold"),
+        ("***⟦one⟧***", "Text, Bold, Italic"),
+        ("**⟦one** two⟧", "Text"),
+        ("~~on⟦⟧e~~", "Text, Strikethrough"),
+        ("- on⟦⟧e", "Text, Bulleted list"),
+        ("1. on⟦⟧e", "Text, Numbered list"),
+        ("- ⟦one\n\ntwo⟧", "Text"),
+        ("## on⟦⟧e", "Heading 2"),
+        ("##### on⟦⟧e", "Heading 5"),
+        ("> on⟦⟧e", "Quote"),
+        ("> # on⟦⟧e", "Heading 1"),
+        ("> - on⟦⟧e", "Quote, Bulleted list"),
+        ("# ⟦one\n\ntwo⟧", "Mixed"),
+        ("```\non⟦⟧e\n```", "No style"),
+    ] {
+        assert_eq!(Mac::with_draft(draft).tools(), tools, "{draft}");
+    }
+
+    let mac = Mac::with_draft("one ⟦⟧two");
+    mac.press("cmd-b");
+    assert_eq!(mac.tools(), "Text, Bold");
+    mac.press("cmd-i cmd-b");
+    assert_eq!(mac.tools(), "Text, Italic");
+    mac.press("left");
+    assert_eq!(mac.tools(), "Text");
+    mac.open("post.md");
+    mac.write("post.md", "# one two");
+    mac.become_active();
+    assert_eq!(mac.tools(), "Heading 1", "another app changed the text");
+}
+
+#[test]
+fn a_click_on_a_tool_leaves_the_text_as_a_shortcut_does() {
+    let expected = [
+        ("**⟦one⟧** two", "Text, Bold"),
+        ("*⟦one⟧* two", "Text, Italic"),
+        ("~~⟦one⟧~~ two", "Text, Strikethrough"),
+        ("- ⟦one⟧ two", "Text, Bulleted list"),
+        ("1. ⟦one⟧ two", "Text, Numbered list"),
+    ];
+    for ((_, button), (draft, tools)) in TOGGLES.into_iter().zip(expected) {
+        let mac = Mac::with_draft("⟦one⟧ two");
+        mac.click(button);
+        assert_eq!(
+            (mac.marked().as_str(), mac.tools().as_str()),
+            (draft, tools)
+        );
+        assert!(mac.is_in_text());
+        mac.click(button);
+        assert_eq!(mac.marked(), "⟦one⟧ two");
+        assert_eq!(mac.tools(), "Text");
+    }
+
+    let mac = Mac::with_draft("one⟦⟧");
+    mac.click("toolbar Bold");
+    mac.type_text(" two");
+    assert_eq!(mac.marked(), "one **two⟦⟧**");
+
+    let mac = Mac::with_draft("```\non⟦⟧e\n```");
+    mac.click("toolbar Bold");
+    assert_eq!(mac.problem(), "Markdown can't format this selection");
+}
+
+#[test]
+fn undo_and_redo_are_dimmed_when_there_is_nothing_for_them() {
+    let mac = Mac::with_draft("one⟦⟧");
+    let dimmed = || (mac.is_dimmed("Undo"), mac.is_dimmed("Redo"));
+    assert_eq!(dimmed(), (true, true));
+    mac.click("toolbar Undo");
+    assert!(mac.is_in_text());
+    mac.type_text("x");
+    assert_eq!(dimmed(), (false, true));
+    mac.click("toolbar Undo");
+    assert_eq!((mac.text().as_str(), dimmed()), ("one", (true, false)));
+    mac.click("toolbar Redo");
+    assert_eq!((mac.text().as_str(), dimmed()), ("onex", (false, true)));
+}
+
+#[test]
+fn the_toolbar_leaves_unfinished_text_alone_until_a_command_runs() {
+    let mac = Mac::with_draft("one ⟦⟧");
+    let is_composing = || mac.read(|window, cx| window.editor(cx).read(cx).is_composing());
+    mac.compose("にほ");
+    mac.click("style");
+    mac.press("escape");
+    assert!(is_composing() && mac.is_in_text());
+    assert_eq!(mac.text(), "one ");
+    mac.click("toolbar Bulleted list");
+    assert!(!is_composing());
+    assert_eq!(mac.marked(), "- one にほ⟦⟧");
+}
+
+#[test]
+fn the_style_menu_works_with_the_mouse_and_the_keys() {
+    let mac = Mac::with_draft("on⟦⟧e\n\ntwo");
+    mac.click("style");
+    assert!(mac.is_in_text());
+    assert!(mac.place_of("menu Heading 4").is_none());
+    mac.click("menu Heading 2");
+    assert_eq!(mac.marked(), "## on⟦⟧e\n\ntwo");
+    assert!(mac.place_of("style menu").is_none() && mac.is_in_text());
+
+    mac.click("style");
+    mac.press("up up up enter");
+    assert_eq!(mac.marked(), "> on⟦⟧e\n\ntwo");
+    mac.press("cmd-z");
+    assert_eq!(mac.marked(), "## on⟦⟧e\n\ntwo", "it takes one undo");
+
+    mac.press("f6 enter");
+    assert!(!mac.is_in_text());
+    let focused = "\"active_descendant_focus\": null";
+    assert!(!mac.accessibility_tree().contains(focused));
+    mac.press("escape");
+    assert!(mac.place_of("style menu").is_none() && !mac.is_in_text());
+    mac.press("enter down enter");
+    assert_eq!(mac.marked(), "### on⟦⟧e\n\ntwo");
+    assert!(mac.is_in_text());
+
+    mac.click("style");
+    mac.click("menu Heading 3");
+    assert_eq!(mac.marked(), "### on⟦⟧e\n\ntwo", "it's this one already");
+
+    mac.click("style");
+    let far = mac.place_of("word count").unwrap().center();
+    mac.click_at(far, 1);
+    assert!(mac.place_of("style menu").is_none() && mac.is_in_text());
+    mac.click("style");
+    mac.type_text("x");
+    assert!(mac.place_of("style menu").is_none());
+    assert_eq!(mac.marked(), "### onx⟦⟧e\n\ntwo");
+}
+
+#[test]
+fn a_small_heading_is_in_the_style_menu_only_while_the_cursor_is_in_it() {
+    let mac = Mac::with_draft("##### on⟦⟧e");
+    mac.click("style");
+    assert!(mac.place_of("menu Heading 5").is_some());
+    assert!(mac.place_of("menu Heading 4").is_none());
+    mac.click("menu Text");
+    assert_eq!(mac.marked(), "on⟦⟧e");
+}
+
+#[test]
+fn f6_goes_around_the_bars_and_back_to_the_text() {
+    let mac = Mac::with_draft("⟦one⟧ two");
+    mac.press("f6 right right enter");
+    assert_eq!(mac.marked(), "*⟦one⟧* two");
+    assert!(mac.is_in_text());
+    mac.press("f6 left space");
+    assert_eq!(
+        mac.marked(),
+        "⟦one⟧ two",
+        "redo is dimmed, so undo is the last"
+    );
+    mac.press("f6 tab shift-tab shift-tab enter");
+    assert_eq!(mac.marked(), "*⟦one⟧* two");
+    mac.press("f6 f6");
+    assert!(!mac.is_in_text());
+    mac.press("f6");
+    assert!(!mac.is_in_text());
+    mac.press("escape");
+    assert!(mac.is_in_text());
+    mac.press("f6 f6 f6 f6");
+    assert!(mac.is_in_text());
+    mac.press("cmd-\\ f6 f6");
+    assert!(!mac.is_in_text(), "it's on the View button");
+    mac.press("f6");
+    assert!(mac.is_in_text(), "the sidebar is hidden");
+    mac.press("cmd-\\ f6 tab escape");
+    assert!(mac.is_in_text());
+
+    let (mac, mine) = conflicted();
+    mac.press("f6 f6 tab enter x");
+    let bold = format!("{}**x**{}", &mine[..11], &mine[11..]);
+    assert_eq!(mac.text(), bold);
+    assert!(mac.has_conflict());
+    mac.press("f6 f6 f6 f6");
+    assert!(!mac.is_in_text());
+    mac.press("f6");
+    assert!(mac.is_in_text());
+}
+
+#[test]
+fn the_toolbar_fits_the_smallest_window() {
+    let mac = Mac::with_draft("one⟦⟧");
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    mac.type_text("x");
+    for window_size in [tokens.smallest_window, tokens.window_size] {
+        mac.window_context().simulate_resize(window_size);
+        let mut end = px(0.);
+        let buttons = TOGGLES.map(|(_, button)| button);
+        let ends = ["toolbar Undo", "toolbar Redo"];
+        for name in ["style"].into_iter().chain(buttons).chain(ends) {
+            let place = mac.place_of(name).unwrap();
+            assert!(place.left() >= end, "{name} is over the one before it");
+            assert!(place.size.width >= tokens.tool_size);
+            end = place.right();
+        }
+        assert!(end <= window_size.width - tokens.side_padding);
+
+        mac.click("style");
+        let menu = mac.place_of("style menu").unwrap();
+        let window = Bounds::new(Point::default(), window_size);
+        assert_eq!(menu.intersect(&window), menu);
+        mac.press("escape");
+    }
+}
+
+#[test]
+fn a_tooltip_names_the_tool_and_its_shortcut() {
+    let mac = Mac::with_draft("one⟦⟧");
+    let place = mac.place_of("toolbar Bulleted list").unwrap();
+    let none = Modifiers::default();
+    mac.window_context()
+        .simulate_mouse_move(place.center(), None, none);
+    mac.wait(Duration::from_secs(1));
+    assert!(mac.place_of("tooltip").is_some());
+}
+
+/// Presses the mouse, moves it and lets go, all within a moment.
+fn drag(mac: &Mac, from: Point<Pixels>, to: Point<Pixels>, check: impl FnOnce()) {
+    let none = Modifiers::default();
+    let mut window = mac.window_context();
+    window.simulate_mouse_down(from, MouseButton::Left, none);
+    window.simulate_mouse_move(to, MouseButton::Left, none);
+    check();
+    window.simulate_mouse_up(to, MouseButton::Left, none);
+}
+
+#[test]
+fn selected_text_gets_a_bar_once_the_writer_is_done_selecting() {
+    let mac = Mac::with_draft(&format!("⟦⟧{}", "one two three\n\n".repeat(4)));
+    let bar = || mac.place_of("selection bar");
+    let boxes = || {
+        let editor = mac.read(|window, cx| window.editor(cx));
+        let mut window = mac.window_context();
+        window.update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()))
+    };
+    mac.press("shift-right");
+    assert!(bar().is_none(), "the writer can still be selecting");
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_some());
+    mac.press("shift-right");
+    assert!(bar().is_none());
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_some());
+    mac.press("escape");
+    assert!(bar().is_none());
+    mac.wait(LONG_ENOUGH);
+    assert!(bar().is_none());
+    assert!(mac.marked().starts_with("⟦on⟧e"));
+
+    mac.press("alt-shift-down alt-shift-down");
+    mac.wait(SELECTION_PAUSE);
+    let last = *boxes().last().unwrap();
+    let from = point(last.left() + px(2.), last.center().y);
+    let to = from + point(px(60.), px(0.));
+    drag(&mac, from, to, || {
+        mac.wait(LONG_ENOUGH);
+        assert!(bar().is_none(), "the button is still down");
+    });
+    let shown = bar().unwrap();
+    assert!(boxes().iter().all(|part| !part.intersects(&shown)));
+
+    mac.click("selection Bold");
+    assert!(mac.text().contains("**"));
+    assert!(bar().is_some() && mac.is_in_text());
+    mac.click("selection Bold");
+    assert!(!mac.text().contains("**"));
+
+    for clicks in 1..=3 {
+        mac.click_at(from, clicks);
+    }
+    let paragraph = mac.marked();
+    assert!(paragraph.contains("⟦one two three⟧"), "{paragraph}");
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_some());
+    mac.type_text("x");
+    assert!(bar().is_none());
+    mac.press("cmd-z");
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_none(), "undo isn't selecting");
+
+    mac.press("cmd-a");
+    mac.wait(SELECTION_PAUSE);
+    assert!(bar().is_some());
+    mac.compose("に");
+    assert!(bar().is_none());
+    mac.compose("");
+    mac.press("f6");
+    assert!(bar().is_none());
+}
+
+#[test]
+fn the_selection_bar_follows_the_page() {
+    let mac = Mac::with_draft(&format!("one\n\n⟦two⟧{}", "\n\nthree".repeat(60)));
+    mac.wait(SELECTION_PAUSE);
+    let before = mac.place_of("selection bar").unwrap();
+    let page = mac.place_of("word count").unwrap();
+    let scroll = |distance: f32| {
+        mac.window_context().simulate_event(ScrollEvent {
+            position: point(page.right(), before.bottom() + px(200.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
+            ..ScrollEvent::default()
+        });
+    };
+    scroll(-20.);
+    let after = mac.place_of("selection bar").unwrap();
+    assert_eq!(after.top(), before.top() - px(20.));
+    scroll(-2000.);
+    assert!(mac.place_of("selection bar").is_none());
+    scroll(2020.);
+    assert_eq!(mac.place_of("selection bar"), Some(before));
+}
+
+#[test]
+fn a_selection_bar_is_beside_the_text_and_inside_the_page() {
+    let area = |left, top, width, height| {
+        Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+    };
+    let page = area(0., 100., 500., 300.);
+    let place = |rows: &[Bounds<Pixels>]| {
+        let bar = size(px(80.), px(40.));
+        place_beside(rows, bar, page, px(8.), px(10.))
+    };
+    let at = |left, top| Some(point(px(left), px(top)));
+    for (rows, expected) in [
+        (vec![area(200., 200., 40., 30.)], at(180., 152.)),
+        (vec![area(200., 148., 40., 30.)], at(180., 100.)),
+        (vec![area(200., 147., 40., 30.)], at(180., 185.)),
+        (vec![area(0., 200., 10., 30.)], at(10., 152.)),
+        (vec![area(490., 200., 10., 30.)], at(410., 152.)),
+        (
+            vec![area(300., 110., 200., 30.), area(0., 140., 100., 30.)],
+            at(10., 178.),
+        ),
+        (vec![area(0., 90., 500., 263.)], None),
+        (vec![], None),
+    ] {
+        assert_eq!(place(&rows), expected, "{rows:?}");
+    }
 }
 
 const DRAFT: &str = "# Rye bread for beginners\n\nMy first loaf was a **brick**. The \
@@ -1703,13 +3022,68 @@ const COLOR_TOLERANCE: u8 = 24;
 /// letters differently.
 const PIXEL_TOLERANCE: usize = 100;
 
-/// The page in hidden mode, and in faded mode with a conflict and a problem.
+/// The page in hidden mode, in faded mode with a conflict and a problem, the same in dark, and the
+/// smallest window with all of that. Then the style menu, the bar on selected text, tabs, with a
+/// problem in one that doesn't show, the sidebar with a folder, a window that's too low for the
+/// planet below it, and what the View button and the planet open. Last, focus mode while the writer
+/// types, with the tools back, and with a draft that can't be saved.
 #[test]
 fn looks_the_same_as_its_screenshots() {
-    for mode in [ViewMode::Hidden, ViewMode::Faded] {
+    let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
+    let (usual, smallest) = (tokens.window_size, tokens.smallest_window);
+    let (hidden, faded) = (ViewMode::Hidden, ViewMode::Faded);
+    let (light, dark) = (Appearance::Light, Appearance::Dark);
+    for (name, mode, appearance, window_size, selected) in [
+        ("Hidden", hidden, light, usual, None),
+        ("Faded", faded, light, usual, None),
+        ("Dark", hidden, dark, usual, Some("takes a week")),
+        ("DarkFaded", faded, dark, usual, None),
+        ("Small", faded, light, smallest, None),
+        ("StyleMenu", hidden, light, usual, Some("What you need")),
+        ("DarkStyleMenu", hidden, dark, usual, Some("What you need")),
+        ("SelectionBar", hidden, light, usual, Some("brick")),
+        ("DarkSelectionBar", hidden, dark, usual, Some("brick")),
+        ("Tabs", hidden, light, usual, None),
+        ("DarkTabs", hidden, dark, usual, None),
+        ("ManyTabs", hidden, light, usual, None),
+        ("DarkManyTabs", hidden, dark, usual, None),
+        ("SmallManyTabs", hidden, light, smallest, None),
+        ("Sidebar", hidden, light, usual, Some("starter")),
+        ("DarkSidebar", hidden, dark, usual, Some("rye flour")),
+        ("SmallSidebar", hidden, light, smallest, Some("starter")),
+        ("LowSidebar", hidden, light, size(px(1100.), px(700.)), None),
+        ("ViewOptions", hidden, light, usual, None),
+        ("DarkViewOptions", hidden, dark, usual, None),
+        ("SmallViewOptions", hidden, light, smallest, None),
+        ("SidebarPlanets", hidden, light, usual, None),
+        ("DarkSidebarPlanets", hidden, dark, usual, None),
+        ("Focus", hidden, light, usual, None),
+        ("DarkFocus", hidden, dark, usual, None),
+        ("FocusTools", hidden, light, usual, None),
+        ("DarkFocusTools", hidden, dark, usual, None),
+        ("FocusProblem", hidden, light, usual, None),
+        ("SmallFocusTools", hidden, light, smallest, None),
+    ] {
         let mac = Mac::new();
-        mac.write("rye.md", DRAFT);
-        let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let has_folder = name.contains("Sidebar");
+        if has_folder {
+            write_folder(&mac);
+        }
+        let (width, height) = (window_size.width.as_f32(), window_size.height.as_f32());
+        let settings = Settings {
+            window: Some(place(0, 0, width as u32, height as u32)),
+            folder: has_folder.then(|| mac.path("")),
+            ..Settings::default()
+        };
+        settings.save(&*mac.files).unwrap();
+        let has_focus_mode = name.contains("Focus");
+        if has_focus_mode {
+            let draft = format!("{DRAFT}\n{PROSE}\n\n## The second loaf\n\n{PROSE}");
+            mac.write("rye.md", draft);
+        } else {
+            mac.write("rye.md", DRAFT);
+        }
+        let text_system = text_system();
         let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
             gpui_platform::current_headless_renderer()
         });
@@ -1717,18 +3091,139 @@ fn looks_the_same_as_its_screenshots() {
             app: mac.folder.path().join("app"),
             documents: mac.path(""),
         };
-        cx.update(|cx| launch_with(mac.files.clone(), folders, cx));
+        cx.update(|cx| launch_with(mac.files.clone(), || Ok(()), folders, cx));
         cx.run_until_parked();
         let window = cx.update(|cx| cx.windows()[0].downcast::<DraftWindow>().unwrap());
         let path = mac.path("rye.md");
         cx.update(|cx| window.update(cx, |window, view, cx| window.open(path, view, cx)))
             .unwrap();
+        cx.update(|cx| cx.dispatch_action(&SetAppearance(appearance)));
         cx.run_until_parked();
+        if let Some(selected) = selected {
+            let start = DRAFT.find(selected).unwrap();
+            let position = |offset| Position { section: 0, offset };
+            let end = if name == "Dark" {
+                DRAFT.find("rye flour").unwrap()
+            } else {
+                start + selected.len()
+            };
+            let selection = Selection {
+                anchor: position(start),
+                head: position(end),
+            };
+            cx.update(|cx| {
+                let editor = window.read(cx).unwrap().editor(cx);
+                editor.update(cx, |editor, cx| editor.select(selection, cx));
+            });
+            cx.run_until_parked();
+        }
+        if name.ends_with("Tabs") {
+            let others = if name.ends_with("ManyTabs") { 14 } else { 2 };
+            let titles = [
+                "Why my starter died",
+                "notes",
+                "Ten loaves in ten days, and what each of them taught me",
+            ];
+            for index in 0..others {
+                let title = titles[index % titles.len()];
+                let folder = mac.path(&format!("{index}"));
+                fs::create_dir(&folder).unwrap();
+                let path = folder.join(format!("{title}.md"));
+                fs::write(&path, DRAFT).unwrap();
+                cx.update(|cx| window.update(cx, |window, view, cx| window.open(path, view, cx)))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            mac.set_problems(|it| it.unwritable = Some("notes.md"));
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    let notes = view.drafts()[2].read(cx).editor().clone();
+                    notes.update(cx, |editor, cx| editor.run(&Command::Type("x".into()), cx));
+                    view.show_tab(others - 1, window, cx);
+                    if name.ends_with("ManyTabs") {
+                        view.open_menu(MenuKind::Tabs, &ClickEvent::default(), window, cx);
+                    }
+                })
+            })
+            .unwrap();
+            for _ in 0..3 {
+                cx.advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+        }
+        if name == "SmallSidebar" {
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| view.show_or_hide_sidebar(window, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        if name.ends_with("StyleMenu") {
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    view.open_menu(MenuKind::Style, &ClickEvent::default(), window, cx);
+                })
+            })
+            .unwrap();
+        }
+        if name.ends_with("Options") || name.ends_with("Planets") {
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    if name.ends_with("Options") {
+                        view.show_view_options(window, cx);
+                    } else {
+                        view.open_options(Options::Planet, &ClickEvent::default(), window, cx);
+                    }
+                })
+            })
+            .unwrap();
+        }
+        if name.ends_with("SelectionBar") {
+            cx.advance_clock(SELECTION_PAUSE);
+            cx.run_until_parked();
+        }
+        if has_focus_mode {
+            if name.ends_with("Problem") {
+                mac.set_problems(|it| it.writing = Some(FileError::DiskFull));
+            }
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    view.enter_or_leave_focus_mode(window, cx);
+                    let editor = view.editor(cx);
+                    editor.update(cx, |editor, cx| {
+                        let text = editor.document().file_text(0).unwrap();
+                        let end = Position {
+                            section: 0,
+                            offset: text.len(),
+                        };
+                        let selection = Selection {
+                            anchor: end,
+                            head: end,
+                        };
+                        editor.select(selection, cx);
+                        editor.run(&Command::Type(" We ate it warm".into()), cx);
+                    });
+                })
+            })
+            .unwrap();
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_secs(1));
+            }
+            if name.ends_with("Tools") {
+                cx.update(|cx| window.update(cx, |view, window, cx| view.show_tools(window, cx)))
+                    .unwrap();
+                cx.advance_clock(tokens.fade);
+                cx.update(|cx| window.update(cx, |_, _, cx| cx.notify()))
+                    .unwrap();
+            }
+            cx.run_until_parked();
+        }
         if mode == ViewMode::Faded {
             mac.write("rye.md", THEIRS);
             mac.set_problems(|it| it.app_folder = Some(FileError::DiskFull));
             cx.update(|cx| {
-                let editor = window.read(cx).unwrap().editor.clone();
+                let editor = window.read(cx).unwrap().editor(cx);
                 editor.update(cx, |editor, cx| {
                     editor.run(&Command::View(ViewMode::Faded), cx);
                     editor.run(&Command::Type("Good ".into()), cx);
@@ -1741,24 +3236,109 @@ fn looks_the_same_as_its_screenshots() {
         }
         let screenshot = cx.capture_screenshot(window.into()).unwrap();
 
-        let name = format!("{mode:?}.png");
-        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
-        if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
-            fs::create_dir_all(&folder).unwrap();
-            screenshot.save(folder.join(&name)).unwrap();
-        }
-        let expected = image::open(folder.join(&name)).unwrap().into_rgba8();
-        assert_eq!(screenshot.dimensions(), expected.dimensions(), "{name}");
-        let mut different = HashMap::new();
-        for (x, y, pixel) in screenshot.enumerate_pixels() {
-            let mut channels = pixel.0.iter().zip(expected.get_pixel(x, y).0);
-            if channels.any(|(channel, expected)| channel.abs_diff(expected) > COLOR_TOLERANCE) {
-                *different.entry((x / 32, y / 32)).or_insert(0) += 1;
-            }
-        }
-        different.retain(|_, count| *count > PIXEL_TOLERANCE);
-        assert!(different.is_empty(), "{name} is different in {different:?}");
+        check_screenshot(name, &screenshot);
     }
+}
+
+/// Compares a picture with the one in the repo, or saves it there when `UPDATE_SCREENSHOTS` is set.
+fn check_screenshot(name: &str, screenshot: &RgbaImage) {
+    let name = format!("{name}.png");
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
+    if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
+        fs::create_dir_all(&folder).unwrap();
+        screenshot.save(folder.join(&name)).unwrap();
+    }
+    let expected = image::open(folder.join(&name)).unwrap().into_rgba8();
+    assert_eq!(screenshot.dimensions(), expected.dimensions(), "{name}");
+    let mut different = HashMap::new();
+    for (x, y, pixel) in screenshot.enumerate_pixels() {
+        let mut channels = pixel.0.iter().zip(expected.get_pixel(x, y).0);
+        if channels.any(|(channel, expected)| channel.abs_diff(expected) > COLOR_TOLERANCE) {
+            *different.entry((x / 32, y / 32)).or_insert(0) += 1;
+        }
+    }
+    different.retain(|_, count| *count > PIXEL_TOLERANCE);
+    assert!(different.is_empty(), "{name} is different in {different:?}");
+}
+
+struct PlanetSheet {
+    horizons: Vec<(WindowTokens, Entity<Horizon>)>,
+}
+
+impl PlanetSheet {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let looks = [Shade::Light, Shade::Dark]
+            .into_iter()
+            .flat_map(|shade| Planet::ALL.map(|planet| (shade, planet)));
+        let horizons = looks.map(|(shade, planet)| {
+            let theme = Theme {
+                planet,
+                ..Theme::default()
+            };
+            let tokens = WindowTokens::new(theme, shade, Reading::default());
+            (tokens.clone(), cx.new(|_| Horizon::new(tokens)))
+        });
+        Self {
+            horizons: horizons.collect(),
+        }
+    }
+}
+
+impl Render for PlanetSheet {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let shades = self.horizons.chunks(Planet::ALL.len()).map(|horizons| {
+            let planets = horizons.iter().map(|(tokens, horizon)| {
+                div()
+                    .w(tokens.sidebar_width)
+                    .child(planets::icon(tokens.planet, tokens))
+                    .child(horizon.clone())
+            });
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .p_3()
+                .bg(horizons[0].0.surface)
+                .children(planets)
+        });
+        div().size_full().children(shades)
+    }
+}
+
+#[test]
+fn every_planet_looks_the_same_as_its_screenshot() {
+    let text_system = text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        gpui_platform::current_headless_renderer()
+    });
+    let window = cx
+        .open_window(size(px(1164.), px(776.)), |_, cx| cx.new(PlanetSheet::new))
+        .unwrap();
+    cx.run_until_parked();
+    check_screenshot("Planets", &cx.capture_screenshot(window.into()).unwrap());
+}
+
+/// Fills the folder of the drafts for the sidebar.
+fn write_folder(mac: &Mac) {
+    for folder in ["2025", "2025/talks", "Ideas"] {
+        fs::create_dir(mac.path(folder)).unwrap();
+    }
+    let words = |count: usize| "bread ".repeat(count);
+    for (name, count) in [
+        ("Why my starter died.md", 1204),
+        ("Loaf 10.md", 88),
+        ("Loaf 9.md", 640),
+        (
+            "2025/Ten loaves in ten days, and what each of them taught me.md",
+            2310,
+        ),
+        ("2025/An honest review of my oven.md", 951),
+        ("2025/talks/Bread for ten people.md", 1),
+        ("Ideas/Questions for the miller.md", 0),
+    ] {
+        mac.write(name, words(count));
+    }
+    mac.write("Ideas/Old notes.md", b"caf\xe9");
 }
 
 const APP_FOLDER: &str = "PLINY_TEST_APP_FOLDER";
@@ -1797,4 +3377,2863 @@ fn a_killed_pliny_does_not_keep_the_next_one_out() {
     process.kill().unwrap();
     process.wait().unwrap();
     lock_folder(folder.path()).unwrap();
+}
+
+/// Pliny is open with these texts in files with the same names, and the last one shows.
+fn with_drafts(drafts: &[(&str, &str)]) -> Mac {
+    let mac = Mac::with_new_draft();
+    for (name, text) in drafts {
+        mac.write(name, text);
+        mac.open(name);
+    }
+    mac
+}
+
+const THREE: [(&str, &str); 3] = [("a.md", "one"), ("b.md", "two"), ("c.md", "three")];
+
+#[test]
+fn drafts_are_edited_and_saved_in_turn() {
+    let mac = with_drafts(&THREE[..2]);
+    assert_eq!(mac.tabs(), "a.md [b.md]");
+    for (keys, typed) in [
+        ("cmd-1", "A"),
+        ("cmd-2", "B"),
+        ("ctrl-tab", "C"),
+        ("ctrl-shift-tab", "D"),
+    ] {
+        mac.press(keys);
+        mac.type_text(typed);
+        mac.wait(LONG_ENOUGH);
+    }
+    let files = [mac.file("a.md").unwrap(), mac.file("b.md").unwrap()];
+    assert_eq!(files, ["ACone", "BDtwo"]);
+    mac.press("cmd-z cmd-z cmd-1 cmd-z");
+    mac.wait(LONG_ENOUGH);
+    let files = [mac.file("a.md").unwrap(), mac.file("b.md").unwrap()];
+    assert_eq!(files, ["Aone", "two"], "each has its own undo steps");
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
+}
+
+#[test]
+fn a_tab_in_the_background_saves_and_keeps_a_recovery_copy() {
+    let mut mac = with_drafts(&THREE[..2]);
+    mac.type_text("Good ");
+    mac.press("cmd-1");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("b.md").unwrap(), "Good two");
+
+    mac.set_problems(|it| it.unwritable = Some("b.md"));
+    mac.press("cmd-2");
+    mac.type_text("old ");
+    mac.press("cmd-1");
+    mac.type_text("Very ");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("a.md").unwrap(), "Very one");
+    assert_eq!(mac.file("b.md").unwrap(), "Good two");
+    assert!(mac.has_recovery_copy("Good old two"));
+    mac.crash();
+    mac.set_problems(|_| {});
+    mac.launch();
+    mac.answer("could save “b.md”", "Recover");
+    assert_eq!(
+        (mac.text().as_str(), mac.tabs().as_str()),
+        ("Good old two", "a.md [b.md]")
+    );
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("b.md").unwrap(), "Good old two");
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
+}
+
+/// Pliny with one text in a file and two in none, and none of them saved.
+fn three_unsaved() -> Mac {
+    let mac = with_drafts(&THREE[..1]);
+    mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
+    mac.type_text("Good ");
+    mac.press("cmd-n");
+    mac.type_text("Bread");
+    mac.press("cmd-n");
+    mac.type_text("Salt");
+    mac
+}
+
+const UNSAVED: [&str; 3] = ["Good one", "Bread", "Salt"];
+
+#[test]
+fn a_crash_with_unsaved_drafts_gives_each_its_text_back() {
+    let mut mac = three_unsaved();
+    assert_eq!(mac.tabs(), "a.md Untitled [Untitled 2]");
+    mac.wait(LONG_ENOUGH);
+    mac.crash();
+    mac.set_problems(|_| {});
+    mac.launch();
+    for _ in UNSAVED {
+        mac.answer("Pliny closed before", "Recover");
+    }
+    assert_eq!(mac.question(), None);
+    let mut texts = Vec::new();
+    for number in ["cmd-1", "cmd-2", "cmd-3"] {
+        mac.press(number);
+        texts.push(mac.text());
+    }
+    texts.sort_unstable();
+    assert_eq!(texts, ["Bread", "Good one", "Salt"]);
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("a.md").unwrap(), "Good one");
+    for text in ["Bread", "Salt"] {
+        assert!(mac.has_recovery_copy(text), "{text} is in no file yet");
+    }
+    mac.crash();
+
+    mac.launch();
+    mac.answer("Pliny closed before", "Don't Recover");
+    mac.answer("Pliny closed before", "Decide Later");
+    assert_eq!((mac.tabs().as_str(), mac.question()), ("[a.md]", None));
+    let kept = ["Bread", "Salt"].map(|text| (mac.has_copy(text), mac.has_recovery_copy(text)));
+    assert!(
+        kept.contains(&(true, false)) && kept.contains(&(false, true)),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn a_system_quit_has_every_recovery_copy_before_it_saves() {
+    let mut mac = with_drafts(&THREE);
+    mac.type_text("C");
+    mac.press("cmd-1");
+    mac.type_text("A");
+    mac.press("cmd-2");
+    mac.type_text("B");
+    mac.press("cmd-n");
+    mac.compose("Salt");
+    mac.set_problems(|it| it.unwritable = Some("b.md"));
+    mac.files.written.lock().unwrap().clear();
+    mac.quit();
+
+    let written = mac.files.written.lock().unwrap().clone();
+    let first_save = written.iter().position(|it| it.ends_with(".md")).unwrap();
+    let copies = written.iter().take(first_save);
+    let copies = copies.filter(|it| it.starts_with("recovery/")).count();
+    assert_eq!(copies, 4, "{written:?}");
+    assert_eq!(mac.file("a.md").unwrap(), "Aone");
+    assert_eq!(mac.file("b.md").unwrap(), "two");
+    assert_eq!(mac.file("c.md").unwrap(), "Cthree");
+    assert!(mac.has_recovery_copy("Btwo") && mac.has_recovery_copy("Salt"));
+    assert_eq!(mac.app_files("recovery").len(), 2);
+
+    mac.set_problems(|_| {});
+    mac.launch();
+    for _ in 0..2 {
+        mac.answer("Pliny closed before", "Recover");
+    }
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("b.md").unwrap(), "Btwo");
+    assert!(mac.has_recovery_copy("Salt"));
+}
+
+#[test]
+fn recovery_copies_of_all_drafts_are_there_before_the_time_to_quit_starts() {
+    let mut mac = three_unsaved();
+    let window = mac.window();
+    mac.app().update(|cx| {
+        let saving = window.update(cx, |window, _, cx| window.save_what_it_can(cx));
+        drop(saving);
+    });
+    mac.crash();
+    for text in UNSAVED {
+        assert!(mac.has_recovery_copy(text), "{text}");
+    }
+}
+
+#[test]
+fn cancel_stops_closing_and_every_draft_goes_on() {
+    for (close, _) in WAYS_OUT.into_iter().skip(1) {
+        let mut mac = with_drafts(&THREE);
+        mac.type_text("C");
+        mac.press("cmd-1");
+        mac.type_text("A");
+        mac.press("cmd-n");
+        mac.type_text("Salt");
+        mac.set_problems(|it| it.unwritable = Some("a.md"));
+        mac.press("cmd-2");
+        close(&mac);
+        assert_eq!(mac.tabs(), "[a.md] b.md c.md Untitled");
+        mac.answer("“a.md” can't be saved", "Close Without Saving");
+        assert_eq!(
+            mac.tabs(),
+            "a.md b.md c.md [Untitled]",
+            "the question is about this one"
+        );
+        assert_eq!(mac.file("c.md").unwrap(), "Cthree");
+        mac.answer("save this draft?", "Cancel");
+        assert_eq!((mac.question(), mac.is_closed()), (None, false));
+        mac.wait(LONG_ENOUGH);
+        assert!(mac.has_recovery_copy("Aone"), "it isn't closed any more");
+        assert!(mac.has_recovery_copy("Salt"));
+        mac.press("cmd-1");
+        assert_eq!(mac.text(), "Aone");
+        mac.type_text("B");
+        mac.set_problems(|_| {});
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file("a.md").unwrap(), "ABone");
+
+        close(&mac);
+        mac.answer("save this draft?", "Save…");
+        mac.app().simulate_new_path_selection(|_| None);
+        mac.app().run_until_parked();
+        assert_eq!((mac.question(), mac.is_closed()), (None, false));
+        close(&mac);
+        mac.answer("save this draft?", "Save…");
+        mac.choose("salt");
+        assert_eq!(mac.file("salt.md").unwrap(), "Salt");
+        mac.check_is_closed();
+        mac.launch();
+        assert_eq!(
+            (mac.question(), mac.tabs().as_str()),
+            (None, "a.md b.md c.md [salt.md]")
+        );
+    }
+}
+
+#[test]
+fn text_typed_into_a_closed_draft_while_others_close_is_kept() {
+    let mut mac = with_drafts(&THREE[..2]);
+    mac.set_problems(|it| it.unwritable = Some("b.md"));
+    mac.type_text("B");
+    mac.press("cmd-q");
+    let (first, _) = mac.read(|window, _| (window.drafts()[0].clone(), ()));
+    mac.app().update(|cx| {
+        let editor = first.read(cx).editor().clone();
+        editor.update(cx, |editor, cx| editor.run(&Command::Type("A".into()), cx));
+    });
+    mac.answer("“b.md” can't be saved", "Close Without Saving");
+    assert_eq!(mac.file("a.md").unwrap(), "Aone");
+    assert!(mac.has_copy("Btwo"));
+    mac.check_is_closed();
+}
+
+#[test]
+fn a_close_goes_on_after_a_file_that_was_saved_is_gone() {
+    let changes: [fn(&Mac); 3] = [
+        |mac| fs::rename(mac.path("a.md"), mac.path("z.md")).unwrap(),
+        |mac| fs::remove_file(mac.path("a.md")).unwrap(),
+        |mac| mac.write("a.md", b"\xff\xfe"),
+    ];
+    for change in changes {
+        let start = || {
+            let mac = with_drafts(&THREE[..1]);
+            mac.press("cmd-n");
+            mac.type_text("Salt");
+            mac.press("cmd-q");
+            mac
+        };
+        for answer in ["Close Without Saving", "Save as Another File…", "Cancel"] {
+            let mut mac = start();
+            change(&mac);
+            mac.become_active();
+            mac.answer("save this draft?", "Don't Save");
+            assert_eq!(mac.tabs(), "[a.md] Untitled", "it's about this one");
+            mac.answer("“a.md”", answer);
+            match answer {
+                "Cancel" => {
+                    assert_eq!((mac.question(), mac.is_closed()), (None, false));
+                    mac.wait(LONG_ENOUGH);
+                    assert!(mac.has_recovery_copy("one") && mac.has_recovery_copy("Salt"));
+                    mac.press("cmd-n");
+                    assert_eq!(mac.tabs(), "a.md Untitled [Untitled 2]");
+                    continue;
+                }
+                "Save as Another File…" => {
+                    mac.choose("d.md");
+                    assert_eq!(mac.file("d.md").unwrap(), "one");
+                }
+                _ => assert!(mac.has_copy("one")),
+            }
+            assert!(mac.has_copy("Salt"));
+            mac.check_is_closed();
+        }
+
+        let mut mac = start();
+        mac.answer("save this draft?", "Save…");
+        change(&mac);
+        mac.become_active();
+        mac.choose("salt.md");
+        assert_eq!(mac.file("salt.md").unwrap(), "Salt");
+        mac.answer("“a.md”", "Close Without Saving");
+        assert!(mac.has_copy("one"));
+        mac.check_is_closed();
+    }
+}
+
+#[test]
+fn a_close_goes_on_while_a_file_opens() {
+    let closes: [fn(&mut DraftWindow, &mut Window, &mut Context<DraftWindow>); 2] =
+        [DraftWindow::close, DraftWindow::close_tab];
+    let closes = closes.into_iter().zip([true, false]);
+    for (steps, (close, closes_window)) in
+        (0..12).flat_map(|steps| closes.clone().map(move |close| (steps, close)))
+    {
+        for is_last_tab in [false, true] {
+            let mut mac = Mac::new();
+            mac.write("a.md", "one");
+            if is_last_tab {
+                mac.launch();
+                mac.open("a.md");
+                mac.press("cmd-q");
+                mac.check_is_closed();
+            }
+            mac.launch_seeded(steps as u64);
+            if !is_last_tab {
+                mac.app().run_until_parked();
+                let path = mac.path("a.md");
+                mac.act(|window, view, cx| window.open(path, view, cx));
+            }
+            mac.go_on(steps);
+            let is_open = mac.tabs() == "[a.md]";
+            mac.act(close);
+            mac.app().run_until_parked();
+            if closes_window {
+                assert!(mac.is_closed(), "{steps} {is_last_tab}");
+            } else {
+                let left = if is_open { "[Untitled]" } else { "[a.md]" };
+                assert_eq!(mac.tabs(), left, "{steps} {is_last_tab}");
+                mac.press("cmd-q");
+            }
+            mac.check_is_closed();
+            assert_eq!(mac.file("a.md").unwrap(), "one");
+        }
+    }
+}
+
+/// The recovered text belongs to the file that another draft is just being saved as.
+#[test]
+fn a_close_goes_on_while_a_draft_gets_a_file_and_recovered_text() {
+    for steps in 1..12 {
+        let (mut mac, recovered) = crashed(false);
+        fs::remove_file(mac.path("post.md")).unwrap();
+        mac.launch();
+        mac.app().simulate_prompt_answer("Recover");
+        mac.go_on(steps);
+        let path = mac.path("post.md");
+        mac.act(|window, view, cx| {
+            let draft = window.draft.clone();
+            if draft.read(cx).path().is_none() {
+                draft.update(cx, |draft, cx| draft.save_as(path, false, cx));
+            }
+            window.close(view, cx);
+        });
+        mac.app().run_until_parked();
+        if mac.question().is_some() {
+            mac.answer("post.md", "Close Without Saving");
+        }
+        mac.check_is_closed();
+        let is_kept = mac.has_copy(&recovered) || mac.has_recovery_copy(&recovered);
+        assert!(is_kept || mac.file("post.md") == Some(recovered), "{steps}");
+    }
+}
+
+#[test]
+fn a_conflict_in_a_background_tab_waits_there() {
+    let mac = with_drafts(&THREE[..2]);
+    mac.press("cmd-1");
+    mac.type_text("Mine ");
+    mac.write("a.md", "theirs");
+    mac.press("cmd-2");
+    mac.become_active();
+    mac.wait(LONG_ENOUGH);
+    assert!(!mac.has_conflict(), "it's in the other tab");
+    assert_eq!(mac.file("a.md").unwrap(), "theirs");
+    assert!(mac.has_recovery_copy("Mine one"));
+    assert!(mac.place_of("tab problem 0").is_some());
+    assert!(mac.place_of("tab problem 1").is_none());
+    let tree = mac.accessibility_tree();
+    let description = "\"description\": \"Another app changed";
+    assert!(
+        described(&tree, "a").contains(description),
+        "{}",
+        described(&tree, "a")
+    );
+
+    mac.press("cmd-w");
+    assert_eq!((mac.question(), mac.has_conflict()), (None, true));
+    mac.press("f6 enter");
+    assert_eq!(mac.file("a.md").unwrap(), "Mine one");
+    assert!(mac.has_copy("theirs"));
+    assert!(mac.place_of("tab problem 0").is_none());
+}
+
+#[test]
+fn other_apps_changes_reach_every_tab() {
+    let mac = with_drafts(&THREE);
+    for (name, _) in THREE {
+        mac.write(name, format!("new {name}"));
+    }
+    mac.become_active();
+    for (keys, (name, _)) in ["cmd-1", "cmd-2", "cmd-3"].into_iter().zip(THREE) {
+        mac.press(keys);
+        assert_eq!(mac.text(), format!("new {name}"));
+    }
+}
+
+#[test]
+fn a_file_is_open_in_only_one_tab() {
+    let mac = with_drafts(&THREE[..2]);
+    std::os::unix::fs::symlink(mac.path("a.md"), mac.path("link.md")).unwrap();
+    for name in ["a.md", "link.md", "../blog/a.md", "A.md"] {
+        mac.press("cmd-2");
+        mac.open(name);
+        assert_eq!(mac.tabs(), "[a.md] b.md", "{name}");
+    }
+    mac.press("cmd-w");
+    let paths = ["a.md", "link.md", "a.md"].map(|name| mac.path(name));
+    let window = mac.window();
+    mac.app()
+        .update(|cx| {
+            window.update(cx, |window, view, cx| {
+                paths
+                    .into_iter()
+                    .for_each(|path| window.open(path, view, cx));
+            })
+        })
+        .unwrap();
+    mac.app().run_until_parked();
+    assert_eq!(mac.tabs(), "b.md [a.md]", "at the same time");
+}
+
+/// Names that a Mac's disk takes for the same one.
+const SPELLINGS: [(&str, &str); 2] = [("post.md", "Post.md"), ("caf\u{e9}.md", "cafe\u{301}.md")];
+
+#[test]
+fn a_file_with_another_spelling_is_open_in_only_one_tab() {
+    for (before, after) in SPELLINGS {
+        let mac = with_drafts(&[(before, "one"), ("b.md", "two")]);
+        fs::rename(mac.path(before), mac.path(after)).unwrap();
+        mac.open(after);
+        assert_eq!(mac.tabs(), format!("[{before}] b.md"));
+        mac.type_text("Good ");
+        mac.press("cmd-2 cmd-shift-s");
+        mac.choose(after);
+        mac.answer("is open in another tab", "Cancel");
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file(after).unwrap(), "Good one");
+        assert_eq!(mac.file("b.md").unwrap(), "two");
+        let names = fs::read_dir(mac.path("")).unwrap();
+        let mut names = names.map(|entry| entry.unwrap().file_name());
+        assert!(names.any(|name| name == after), "a save keeps the new name");
+    }
+}
+
+#[test]
+fn a_draft_is_not_saved_as_a_gone_file_of_another_tab() {
+    for (before, after) in SPELLINGS {
+        let mac = with_drafts(&[(before, "one"), ("b.md", "two")]);
+        fs::remove_file(mac.path(before)).unwrap();
+        mac.become_active();
+        for name in [before, after] {
+            mac.press("cmd-shift-s");
+            mac.choose(name);
+            mac.answer("is open in another tab", "Cancel");
+            assert_eq!((mac.file(name), mac.is_closed()), (None, false));
+        }
+        mac.press("cmd-shift-s");
+        mac.choose("other.md");
+        assert_eq!(mac.file("other.md").unwrap(), "two");
+
+        mac.press("cmd-1 cmd-shift-s");
+        mac.choose(after);
+        assert_eq!(mac.question(), None, "it's this tab's own file");
+        assert_eq!(mac.file(after).unwrap(), "one");
+    }
+}
+
+#[test]
+fn two_hard_links_are_two_drafts() {
+    let mac = with_drafts(&THREE[..1]);
+    fs::hard_link(mac.path("a.md"), mac.path("link.md")).unwrap();
+    mac.open("link.md");
+    assert_eq!(mac.tabs(), "a.md [link.md]");
+    mac.type_text("Link ");
+    mac.press("cmd-1");
+    mac.type_text("Good ");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("a.md").unwrap(), "Good one");
+    assert_eq!(mac.file("link.md").unwrap(), "Link one");
+    mac.become_active();
+    assert_eq!((mac.text().as_str(), mac.state()), ("Good one", "Saved"));
+}
+
+#[test]
+fn a_draft_is_not_saved_as_the_file_of_another_tab() {
+    let mac = with_drafts(&THREE[..2]);
+    std::os::unix::fs::symlink(mac.path("a.md"), mac.path("link.md")).unwrap();
+    mac.press("cmd-1");
+    mac.type_text("Good ");
+    mac.press("cmd-2");
+    for name in ["a.md", "a", "link.md", "A.md"] {
+        mac.press("cmd-shift-s");
+        mac.choose(name);
+        mac.answer("“a.md” is open in another tab", "Cancel");
+        assert_eq!(mac.tabs(), "a.md [b.md]");
+    }
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("a.md").unwrap(), "Good one");
+    mac.press("cmd-shift-s");
+    mac.choose("a.md");
+    mac.answer("open in another tab", "Save as Another File…");
+    mac.choose("d.md");
+    assert_eq!(
+        (mac.file("d.md").unwrap().as_str(), mac.tabs().as_str()),
+        ("two", "a.md [d.md]")
+    );
+    mac.press("cmd-1 cmd-w cmd-shift-s");
+    mac.choose("a.md");
+    assert_eq!(mac.question(), None, "the panel has asked");
+    assert_eq!(mac.file("a.md").unwrap(), "two");
+    assert!(mac.has_copy("Good one"));
+}
+
+#[test]
+fn tabs_come_back_with_their_places() {
+    let long = "A line of text.\n\n".repeat(200);
+    let mut mac = with_drafts(&[("a.md", &long), ("b.md", "two words"), ("c.md", "three")]);
+    mac.press("cmd-1 cmd-down cmd-/ cmd-2");
+    mac.select(4, 1);
+    let places = |mac: &Mac| {
+        mac.read(|window, cx| {
+            let tabs = window.tabs.iter();
+            let place = |draft: &OpenDraft| (draft.place(cx), draft.mode(cx));
+            tabs.map(|tab| place(tab.draft.read(cx)))
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = places(&mac);
+    assert_eq!(
+        (before[0].1, before[0].0.head),
+        (ViewMode::Faded, long.len())
+    );
+    assert!(before[0].0.page > long.len() / 2);
+    for close in [
+        |mac: &mut Mac| mac.quit(),
+        |mac: &mut Mac| {
+            mac.press("cmd-q");
+            mac.check_is_closed();
+        },
+        |mac: &mut Mac| {
+            mac.wait(LONG_ENOUGH);
+            mac.crash();
+        },
+    ] {
+        close(&mut mac);
+        let remembered = mac.app_files("tabs").join("");
+        assert!(!remembered.contains("words"), "there's no text in it");
+        mac.launch();
+        assert_eq!(
+            (mac.tabs().as_str(), mac.question()),
+            ("a.md [b.md] c.md", None)
+        );
+        assert_eq!(places(&mac), before);
+    }
+    mac.press("cmd-1");
+    assert_eq!(places(&mac), before, "the page is where it was");
+
+    mac.press("cmd-w cmd-w cmd-w");
+    assert_eq!(mac.tabs(), "[Untitled]");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.tabs(), "[Untitled]", "closed tabs don't come back");
+}
+
+#[test]
+fn a_place_in_a_shorter_file_is_as_near_as_it_can_be() {
+    let mut mac = with_drafts(&[("a.md", "one two three")]);
+    mac.press("cmd-down");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    mac.write("a.md", "日本");
+    mac.launch();
+    assert_eq!(mac.marked(), "日本⟦⟧");
+    mac.type_text("語");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    assert_eq!(mac.file("a.md").unwrap(), "日本語");
+}
+
+#[test]
+fn a_place_is_never_inside_a_character_of_a_changed_file() {
+    for (theirs, saved) in [
+        ("ae\u{301}b", "aZe\u{301}b"),
+        ("a\r\nb", "aZ\r\nb"),
+        ("a👩‍👧b", "aZ👩‍👧b"),
+    ] {
+        let mut mac = with_drafts(&[("a.md", "one")]);
+        mac.select(2, 2);
+        mac.press("cmd-q");
+        mac.check_is_closed();
+        mac.write("a.md", theirs);
+        mac.launch();
+        mac.type_text("Z");
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file("a.md").unwrap(), saved);
+    }
+}
+
+#[test]
+fn tabs_are_not_saved_at_every_key() {
+    let mac = with_drafts(&THREE[..1]);
+    mac.wait(LONG_ENOUGH);
+    mac.files.written.lock().unwrap().clear();
+    for _ in 0..40 {
+        mac.type_text("a");
+        mac.wait(Duration::from_millis(100));
+    }
+    let written = mac.files.written.lock().unwrap();
+    let saves = written.iter().filter(|it| it.starts_with("tabs/")).count();
+    assert!((1..=2).contains(&saves), "{saves}");
+}
+
+#[test]
+fn tabs_that_cannot_be_opened_do_not_stop_the_others() {
+    let mut mac = with_drafts(&THREE);
+    mac.press("cmd-2 cmd-q");
+    mac.check_is_closed();
+    fs::remove_file(mac.path("b.md")).unwrap();
+    mac.write("a.md", b"\x89PNG\xff");
+    mac.launch();
+    assert_eq!(
+        (mac.tabs().as_str(), mac.text().as_str()),
+        ("[c.md]", "three")
+    );
+    let problem = mac.problem();
+    for name in ["“a.md” can't be opened", "“b.md” can't be opened"] {
+        assert!(problem.contains(name), "{problem:?}");
+    }
+    assert_eq!(mac.question(), None);
+}
+
+#[test]
+fn a_last_tab_and_its_recovered_text_are_one_tab() {
+    for (answer, is_gone) in [
+        ("Recover", false),
+        ("Recover", true),
+        ("Don't Recover", false),
+    ] {
+        let mut mac = with_drafts(&THREE[..2]);
+        mac.press("cmd-1");
+        mac.set_problems(|it| it.unwritable = Some("a.md"));
+        mac.type_text("Good ");
+        mac.press("cmd-2");
+        mac.wait(LONG_ENOUGH);
+        mac.crash();
+        mac.set_problems(|_| {});
+        if is_gone {
+            fs::remove_file(mac.path("a.md")).unwrap();
+        }
+        mac.launch();
+        mac.answer("could save “a.md”", answer);
+        assert_eq!(mac.question(), None, "it asks once");
+        let is_recovered = answer == "Recover";
+        assert_eq!(
+            mac.tabs(),
+            if is_gone {
+                "b.md [a.md]"
+            } else {
+                "[a.md] b.md"
+            }
+        );
+        assert_eq!(mac.text(), if is_recovered { "Good one" } else { "one" });
+        assert!(is_recovered || mac.has_copy("Good one"));
+        mac.wait(LONG_ENOUGH);
+        if is_recovered && !is_gone {
+            assert_eq!(mac.file("a.md").unwrap(), "Good one");
+        } else if is_gone {
+            assert!(mac.has_recovery_copy("Good one"));
+        } else {
+            assert_eq!(mac.file("a.md").unwrap(), "one");
+        }
+    }
+}
+
+#[test]
+fn damaged_last_tabs_are_reported_and_kept() {
+    let mut mac = Mac::new();
+    mac.files
+        .create_app_file("tabs/7.tabs", b"nonsense")
+        .unwrap();
+    mac.launch();
+    assert_eq!(
+        mac.problem(),
+        "The last open tabs can't be read: the file is damaged"
+    );
+    mac.write("a.md", "one");
+    mac.open("a.md");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    assert!(mac.app_files("tabs").contains(&"nonsense".to_owned()));
+    mac.launch();
+    assert_eq!(mac.tabs(), "[a.md]");
+}
+
+#[test]
+fn tabs_have_names_that_tell_them_apart() {
+    let names = |paths: &[&str]| {
+        let drafts: Vec<_> = paths
+            .iter()
+            .map(|path| ((!path.is_empty()).then_some(Path::new(path)), 1))
+            .collect();
+        let names = tab_names(&drafts).into_iter().map(|it| it.to_string());
+        names.collect::<Vec<_>>().join(" | ")
+    };
+    for (paths, expected) in [
+        (&["/x/a.md", "/x/b.txt", ""][..], "a | b.txt | Untitled"),
+        (&["/x/a.md", "/y/a.md"], "a — x | a — y"),
+        (
+            &["/p/x/a.md", "/q/x/a.md", "/b.md"],
+            "a — p/x | a — q/x | b",
+        ),
+        (&["/x/a", "/x/a.md"], "a | a.md"),
+        (&["/x/Untitled.md", ""], "Untitled — x | Untitled"),
+        (&["/a.md", "/x/a.md"], "a — / | a — x"),
+        (&["/x/.md"], ".md"),
+    ] {
+        assert_eq!(names(paths), expected, "{paths:?}");
+    }
+}
+
+#[test]
+fn the_mouse_chooses_closes_and_moves_tabs() {
+    let mac = with_drafts(&THREE);
+    mac.click("tab 0");
+    assert_eq!(mac.tabs(), "[a.md] b.md c.md");
+    assert!(mac.is_in_text());
+    mac.click("close tab 1");
+    assert_eq!(mac.tabs(), "[a.md] c.md");
+    mac.type_text("A");
+    mac.click("close tab 0");
+    assert_eq!(
+        (mac.tabs().as_str(), mac.file("a.md").unwrap().as_str()),
+        ("[c.md]", "Aone")
+    );
+
+    let mac = with_drafts(&THREE);
+    let center = |name| mac.place_of(name).unwrap().center();
+    let (first, last) = (center("tab 0"), center("tab 2"));
+    drag(&mac, first, last, || {});
+    assert_eq!(mac.tabs(), "b.md [c.md] a.md");
+    drag(&mac, last, first, || {});
+    assert_eq!(mac.tabs(), "a.md b.md [c.md]");
+    mac.run(CloseTab);
+    assert_eq!(mac.tabs(), "a.md [b.md]");
+}
+
+#[test]
+fn keys_go_around_the_tabs() {
+    let mac = with_drafts(&THREE);
+    for (keys, shown) in [
+        ("ctrl-tab", 1),
+        ("ctrl-shift-tab", 3),
+        ("cmd-shift-[", 2),
+        ("cmd-{", 1),
+        ("cmd-shift-]", 2),
+        ("cmd-}", 3),
+        ("cmd-9", 3),
+        ("cmd-1", 1),
+    ] {
+        mac.press(keys);
+        let index =
+            mac.read(|window, _| window.tabs.iter().position(|it| it.draft == window.draft));
+        assert_eq!(index, Some(shown - 1), "{keys}");
+        assert!(mac.is_in_text());
+    }
+}
+
+#[test]
+fn tabs_that_do_not_fit_are_in_a_menu() {
+    let mac = with_drafts(&THREE);
+    assert!(mac.place_of("all tabs").is_none());
+    for index in 0..20 {
+        let name = format!("draft {index}.md");
+        mac.write(&name, &name);
+        mac.open(&name);
+    }
+    let window = mac.window_bounds();
+    let is_in_window = |name| {
+        let place = mac.place_of(name).unwrap();
+        place.left() >= px(0.) && place.right() <= window.size.width
+    };
+    assert!(is_in_window("tab 22") && !is_in_window("tab 0"));
+    assert!(is_in_window("all tabs") && is_in_window("window handle"));
+    mac.press("cmd-1");
+    assert!(is_in_window("tab 0") && !is_in_window("tab 22"));
+
+    mac.click("all tabs");
+    mac.press("up enter");
+    assert_eq!(
+        (mac.text().as_str(), mac.is_in_text()),
+        ("draft 19.md", true)
+    );
+    mac.click("all tabs");
+    mac.click("tab row 18");
+    assert_eq!(mac.text(), "draft 15.md");
+    mac.click("all tabs");
+    mac.press("escape");
+    assert!(mac.place_of("tab menu").is_none());
+    assert_eq!(mac.text(), "draft 15.md");
+}
+
+#[test]
+fn screen_readers_find_the_tabs() {
+    let mac = with_drafts(&THREE);
+    // It has the same names.
+    mac.press("cmd-\\");
+    let tree = mac.accessibility_tree();
+    assert!(described(&tree, "Open drafts").contains("TabList"));
+    for (name, is_selected) in [("a", false), ("c", true)] {
+        let tab = described(&tree, name);
+        assert!(tab.contains("\"role\": \"Tab\""), "{tab}");
+        assert_eq!(tab.contains("\"selected\": true"), is_selected, "{tab}");
+    }
+    assert!(described(&tree, "Close b").contains("Button"));
+}
+
+/// The last two are one file on a Mac's disk.
+const NAMES: [&str; 4] = ["a.md", "b.md", "c.md", "C.md"];
+
+/// Words of each question's first line, and its answers. The last one lets a close go on, if there's
+/// one that does.
+const ANSWERS: [(&str, &[&str]); 8] = [
+    ("save this draft?", &["Save…", "Cancel", "Don't Save"]),
+    (
+        "already a file",
+        &["Save as Another File…", "Replace", "Cancel"],
+    ),
+    ("open in another tab", &["Save as Another File…", "Cancel"]),
+    (
+        "is gone\n",
+        &["Create It Again", "Save as Another File…", "Cancel"],
+    ),
+    (
+        "Another app changed",
+        &["Save as Another File…", "Cancel", "Close Without Saving"],
+    ),
+    (
+        "can't be saved as",
+        &["Try Again", "Save as Another File…", "Cancel"],
+    ),
+    (
+        "can't be saved\n",
+        &[
+            "Try Again",
+            "Save as Another File…",
+            "Cancel",
+            "Close Without Saving",
+        ],
+    ),
+    (
+        "Pliny closed before",
+        &["Recover", "Don't Recover", "Decide Later"],
+    ),
+];
+
+/// A writer, another app and a disk that do anything at any time.
+struct Session {
+    mac: Mac,
+    random: Rng,
+    seed: u64,
+    /// The drafts that were open at the last check or after the last typing, with their texts.
+    open: Vec<(gpui::EntityId, String)>,
+    /// Text that no open draft has. Only another app can take it away.
+    kept: Vec<String>,
+    words: usize,
+    /// Whether the window can close, because the writer closed it or quit at some point.
+    is_leaving: bool,
+    /// What happened, for a check that fails.
+    log: Vec<String>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            eprintln!("seed {}:\n{}", self.seed, self.log.join("\n"));
+        }
+    }
+}
+
+impl Session {
+    fn new(seed: u64) -> Self {
+        let mut session = Self {
+            mac: Mac::new(),
+            random: Rng::with_seed(seed),
+            seed,
+            open: Vec::new(),
+            kept: Vec::new(),
+            words: 0,
+            is_leaving: false,
+            log: Vec::new(),
+        };
+        for name in ["a.md", "b.md", "c.md"] {
+            session.write_as_other(name);
+        }
+        let settings = Settings {
+            folder: Some(session.mac.path("")),
+            ..Settings::default()
+        };
+        settings.save(&*session.mac.files).unwrap();
+        session.mac.launch_seeded(seed);
+        session
+    }
+
+    fn pick<T: Copy>(&mut self, choices: &[T]) -> T {
+        choices[self.random.usize(..choices.len())]
+    }
+
+    fn word(&mut self) -> String {
+        self.words += 1;
+        format!("w{} ", self.words)
+    }
+
+    fn drafts(&self) -> Vec<(gpui::EntityId, String)> {
+        if self.mac.is_closed() {
+            return Vec::new();
+        }
+        self.mac.read(|window, cx| {
+            let drafts = window.drafts().into_iter().map(|draft| {
+                let editor = draft.read(cx).editor().read(cx);
+                let text = editor.document().file_text(0).unwrap();
+                (draft.entity_id(), text)
+            });
+            drafts.collect()
+        })
+    }
+
+    fn is_on_disk(&self, text: &str) -> bool {
+        text.is_empty()
+            || NAMES
+                .iter()
+                .any(|it| self.mac.file(it).as_deref() == Some(text))
+            || self.mac.has_copy(text)
+            || self.mac.has_recovery_copy(text)
+    }
+
+    /// Forgets the text that was only in a file and that another app takes away.
+    fn change_as_other(&mut self, change: impl FnOnce(&Mac)) {
+        let open = self.open.iter().map(|(_, text)| text);
+        let texts = self.kept.iter().chain(open).cloned();
+        let on_disk: Vec<_> = texts.filter(|text| self.is_on_disk(text)).collect();
+        change(&self.mac);
+        let gone: Vec<_> = on_disk
+            .into_iter()
+            .filter(|text| !self.is_on_disk(text))
+            .collect();
+        self.kept.retain(|text| !gone.contains(text));
+        self.open.retain(|(_, text)| !gone.contains(text));
+    }
+
+    fn write_as_other(&mut self, name: &str) {
+        let text = format!("theirs {}", self.word());
+        self.change_as_other(|mac| mac.write(name, &text));
+        self.kept.push(text);
+    }
+
+    fn become_active(&self) {
+        // This can close the window.
+        self.mac.app().run_until_parked();
+        if !self.mac.is_closed() {
+            self.mac.become_active();
+        }
+    }
+
+    /// Lets some of what's due happen, or all of it, or lets time go by too.
+    fn go_on(&mut self) {
+        match self.random.u32(..3) {
+            0 => self.mac.go_on(self.random.usize(..12)),
+            1 => self.mac.app().run_until_parked(),
+            _ => self.settle(),
+        }
+    }
+
+    /// Lets so much time go by that everything is saved or has a recovery copy.
+    fn settle(&self) {
+        if !self.mac.is_closed() {
+            self.mac.wait(Duration::from_millis(2500));
+        }
+    }
+
+    fn step(&mut self) {
+        let name = self.pick(&NAMES);
+        let path = self.mac.path(name);
+        // While something is asked, only another app and the disk do anything.
+        let is_asked = self.mac.question().is_some();
+        let step = self.random.u32(if is_asked { 14..17 } else { 0..20 });
+        self.log.push(format!("{step} {name} {}", self.mac.tabs()));
+        let mac = &self.mac;
+        match step {
+            0..=3 => {
+                let word = self.word();
+                self.mac.type_text(&word);
+                self.open = self.drafts();
+            }
+            4 => {
+                let index = self.random.usize(..4);
+                mac.act(|window, view, cx| window.show_tab(index, view, cx));
+            }
+            5 => mac.act(|window, view, cx| window.open(path, view, cx)),
+            6 => mac.act(|window, _, cx| {
+                window
+                    .sidebar
+                    .update(cx, |_, cx| cx.emit(SidebarEvent::Open(path)));
+            }),
+            7 => mac.act(DraftWindow::start_new),
+            8 => mac.act(DraftWindow::close_tab),
+            9 | 10 => {
+                self.is_leaving = true;
+                mac.act(DraftWindow::close);
+            }
+            11 => mac.act(DraftWindow::save_as_another),
+            12 => mac.act(DraftWindow::save),
+            13 if self.random.bool() => mac.act(DraftWindow::keep_mine),
+            13 => mac.act(DraftWindow::keep_theirs),
+            14 => {
+                self.write_as_other(name);
+                self.become_active();
+            }
+            15 => {
+                let problem = self.random.bool().then_some(FileError::ReadOnly);
+                mac.set_problems(|it| it.writing = problem);
+            }
+            16 => {
+                if path.exists() {
+                    self.change_as_other(|_| fs::remove_file(path).unwrap());
+                }
+                self.become_active();
+            }
+            17 | 18 => self.settle(),
+            _ => self.leave(),
+        }
+    }
+
+    /// The writer or the system quits Pliny, or it crashes, and it's opened again.
+    fn leave(&mut self) {
+        self.settle();
+        let texts = self.drafts();
+        match self.random.u32(..4) {
+            0 => self.mac.crash(),
+            1 => self.mac.quit(),
+            _ => {
+                self.close();
+                self.mac.quit();
+            }
+        }
+        for (_, text) in texts {
+            assert!(self.is_on_disk(&text), "{text:?} is gone");
+        }
+        self.open.clear();
+        self.is_leaving = false;
+        self.mac.launch_seeded(self.seed);
+    }
+
+    /// Answers what's asked, up to a limit, because some answers lead to the same question.
+    fn answer(&mut self) {
+        for _ in 0..12 {
+            if self.mac.is_closed() {
+                return;
+            }
+            if self.mac.app().did_prompt_for_new_path() {
+                let name = self.pick(&NAMES);
+                let path = (self.random.u32(..4) > 0).then(|| self.mac.path(name));
+                self.log.push(format!("  the panel: {path:?}"));
+                self.mac.app().simulate_new_path_selection(|_| path);
+            } else if let Some(question) = self.mac.question() {
+                let answer = self.pick(answers(&question));
+                self.log.push(format!("  {question}: {answer}"));
+                self.mac.app().simulate_prompt_answer(answer);
+            } else {
+                return;
+            }
+            self.go_on();
+        }
+    }
+
+    fn check(&mut self) {
+        let drafts = self.drafts();
+        for (_, text) in &drafts {
+            assert!(self.is_on_disk(text), "{text:?} isn't safe");
+        }
+        for (id, text) in std::mem::take(&mut self.open) {
+            if !drafts.iter().any(|(open, _)| *open == id) {
+                assert!(self.is_on_disk(&text), "{text:?} went with its tab");
+                self.kept.push(text);
+            }
+        }
+        self.open = drafts;
+        for text in &self.kept {
+            assert!(self.is_on_disk(text), "{text:?} is gone");
+        }
+        if self.mac.is_closed() {
+            assert!(self.is_leaving, "the window closed by itself");
+        } else {
+            let mut paths = self.mac.read(|window, cx| {
+                let drafts = window.drafts().into_iter();
+                let paths = drafts.filter_map(|it| Some(it.read(cx).path()?.to_path_buf()));
+                let names = paths.map(|path| file_name(&path).to_lowercase());
+                names.collect::<Vec<_>>()
+            });
+            let count = paths.len();
+            paths.sort_unstable();
+            paths.dedup();
+            assert_eq!(paths.len(), count, "a file is open in two tabs");
+            self.check_tabs();
+        }
+    }
+
+    /// Once nothing is asked, New always opens a tab and closing it leaves the others.
+    fn check_tabs(&self) {
+        let is_draft_in_tab =
+            |window: &DraftWindow| window.tabs.iter().any(|it| it.draft == window.draft);
+        assert!(self.mac.read(|window, _| is_draft_in_tab(window)));
+        if self.mac.question().is_some() || self.mac.app().did_prompt_for_new_path() {
+            return;
+        }
+        let before = self.mac.tabs().replace(['[', ']'], "");
+        self.mac.act(DraftWindow::start_new);
+        assert_eq!(self.mac.text(), "");
+        assert!(self.mac.tabs().starts_with(&format!("{before} [Untitled")));
+        self.mac.act(DraftWindow::close_tab);
+        self.mac.app().run_until_parked();
+        assert_eq!(self.mac.tabs().replace(['[', ']'], ""), before);
+    }
+
+    fn close(&mut self) {
+        self.is_leaving = true;
+        self.log.push("quit".into());
+        for _ in 0..30 {
+            if self.mac.is_closed() {
+                return;
+            }
+            if self.mac.app().did_prompt_for_new_path() {
+                self.mac.app().simulate_new_path_selection(|_| None);
+            } else if let Some(question) = self.mac.question() {
+                let answer = answers(&question).last().unwrap();
+                self.mac.app().simulate_prompt_answer(answer);
+            } else {
+                self.mac.act(DraftWindow::close);
+            }
+            self.mac.app().run_until_parked();
+        }
+        panic!(
+            "Pliny can't close: {} {:?}",
+            self.mac.tabs(),
+            self.mac.question()
+        );
+    }
+}
+
+fn answers(question: &str) -> &'static [&'static str] {
+    let message = question.split_inclusive('\n').next().unwrap();
+    let known = ANSWERS.iter().find(|(words, _)| message.contains(words));
+    known.unwrap_or_else(|| panic!("{question:?} is new")).1
+}
+
+#[test]
+fn random_sessions_lose_nothing_and_can_always_close() {
+    for seed in 0..RANDOM_SESSIONS {
+        let mut session = Session::new(seed);
+        for _ in 0..25 {
+            for _ in 0..session.random.usize(1..4) {
+                if !session.mac.is_closed() {
+                    session.step();
+                    session.go_on();
+                }
+            }
+            if session.random.bool() {
+                session.answer();
+            }
+            session.settle();
+            session.check();
+            if session.mac.is_closed() {
+                session.mac.quit();
+                session.is_leaving = false;
+                session.mac.launch_seeded(seed);
+            }
+        }
+        session.close();
+        session.check();
+    }
+}
+
+/// Pliny is open with the folder of the drafts and these files in it.
+fn with_folder(drafts: &[(&str, &str)]) -> Mac {
+    let mut mac = Mac::new();
+    for (name, text) in drafts {
+        let path = mac.path(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let settings = Settings {
+        folder: Some(mac.path("")),
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    mac.launch();
+    mac
+}
+
+impl Mac {
+    fn sidebar(&self) -> Vec<String> {
+        self.read(|window, cx| window.sidebar.read(cx).described())
+    }
+
+    fn highlighted(&self) -> String {
+        self.read(|window, cx| window.sidebar.read(cx).highlighted_name().into())
+    }
+
+    /// What the sidebar says about its folder.
+    fn folder_state(&self) -> Option<String> {
+        self.place_of("folder state")?;
+        let tree = self.accessibility_tree();
+        let state = tree.split("\"role\": \"Status\",").find_map(|part| {
+            let label = part.trim_start().strip_prefix("\"label\": \"")?;
+            Some(label.split('"').next()?.to_string())
+        });
+        Some(state.unwrap())
+    }
+
+    /// Everything in the folder of the drafts.
+    fn listing(&self) -> Vec<PathBuf> {
+        let mut found = vec![self.path("")];
+        let mut index = 0;
+        while let Some(path) = found.get(index).cloned() {
+            if path.is_dir() {
+                found.extend(fs::read_dir(path).unwrap().map(|it| it.unwrap().path()));
+            }
+            index += 1;
+        }
+        found.sort();
+        found
+    }
+
+    fn resize(&self, width: Pixels, height: Pixels) {
+        self.window_context().simulate_resize(size(width, height));
+        self.app().run_until_parked();
+    }
+}
+
+const SECTIONS: &str =
+    "# Rye\n\none two\n\n## Flour\n\nthree\n\n### Old\n\n## Water\n\nfour five\n";
+
+#[test]
+fn without_a_folder_the_sidebar_has_only_the_draft_that_shows() {
+    let mac = with_drafts(&[("a.md", "one"), ("b.md", SECTIONS)]);
+    let b = [
+        "b 9 *",
+        "  Opening 3 |",
+        "  Flour 2",
+        "    Old 1",
+        "  Water 3",
+    ];
+    assert_eq!(mac.sidebar(), b);
+    assert!(mac.place_of("open folder").is_some());
+    assert_eq!(mac.folder_state(), None);
+    mac.press("cmd-1");
+    assert_eq!(mac.sidebar(), ["a 1 *"]);
+    mac.press("cmd-n");
+    assert_eq!(mac.sidebar(), ["Untitled 0 *"]);
+    mac.type_text("Salt");
+    mac.app().run_until_parked();
+    assert_eq!(mac.sidebar(), ["Untitled 1 *"]);
+}
+
+#[test]
+fn a_folder_opens_beside_the_tabs_and_comes_back() {
+    let mut mac = with_drafts(&[("post 10.md", "one"), ("post 9.md", "one two")]);
+    fs::create_dir(mac.path("old")).unwrap();
+    mac.write("old/x.md", "one two three");
+    mac.write("old/bad.md", b"caf\xe9");
+    let before = mac.listing();
+    mac.click("open folder");
+    let folder = mac.folder.path().join("blog");
+    mac.app().simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        Some(vec![folder])
+    });
+    mac.app().run_until_parked();
+    let rows = ["post 9 2 *", "post 10 1", "old", "  bad", "  x 3"];
+    assert_eq!(mac.sidebar(), rows);
+    assert!(mac.place_of("open folder").is_none());
+    assert_eq!(mac.tabs(), "post 10.md [post 9.md]");
+    assert_eq!(mac.listing(), before);
+
+    mac.quit();
+    mac.launch();
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.listing(), before);
+
+    fs::create_dir(mac.path("empty")).unwrap();
+    mac.press("cmd-shift-o");
+    mac.choose_to_open("empty");
+    assert_eq!(mac.sidebar(), ["post 9 2 *"]);
+    assert!(mac.folder_state().unwrap().contains("no drafts"));
+    mac.press("cmd-shift-o");
+    mac.app().simulate_path_prompt_response(|_| None);
+    mac.app().run_until_parked();
+    assert_eq!(mac.sidebar(), ["post 9 2 *"]);
+}
+
+#[test]
+fn the_sidebar_hides_and_stays_hidden() {
+    let mut mac = Mac::with_post();
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let sidebar = mac.place_of("sidebar").unwrap();
+    assert_eq!(
+        sidebar.size,
+        size(tokens.sidebar_width, tokens.window_size.height)
+    );
+    let button = mac.place_of("sidebar button");
+    mac.click("sidebar button");
+    assert!(mac.place_of("sidebar").is_none() && mac.is_in_text());
+    assert_eq!(mac.place_of("sidebar button"), button);
+    mac.quit();
+    mac.launch();
+    assert!(mac.place_of("sidebar").is_none());
+    mac.run(ShowOrHideSidebar);
+    assert_eq!(mac.place_of("sidebar"), Some(sidebar));
+    mac.press("f6 f6");
+    assert!(!mac.is_in_text());
+    mac.press("cmd-\\");
+    assert!(mac.place_of("sidebar").is_none());
+    assert!(mac.is_in_text(), "nothing that's hidden has the focus");
+
+    mac.press("cmd-shift-o");
+    mac.choose_to_open("");
+    assert!(mac.place_of("sidebar").is_some());
+}
+
+#[test]
+fn a_click_opens_a_draft_or_goes_to_its_tab() {
+    let mac = with_folder(&[("a.md", "one"), ("b.md", "two"), ("old/a.md", "three")]);
+    assert_eq!(
+        mac.sidebar(),
+        ["Untitled 0 *", "a 1", "b 1", "old", "  a 1"]
+    );
+    mac.click("row b");
+    assert_eq!(mac.tabs(), "[b.md]");
+    assert_eq!(mac.sidebar(), ["a 1", "b 1 *", "old", "  a 1"]);
+    assert!(mac.is_in_text());
+    let path = mac.path("a.md");
+    mac.act(|window, view, cx| {
+        window.open(path.clone(), view, cx);
+        window.open(path, view, cx);
+    });
+    mac.app().run_until_parked();
+    mac.click("row b");
+    assert_eq!(mac.tabs(), "[b.md] a.md");
+    mac.type_text("x ");
+    mac.app().run_until_parked();
+    mac.press("cmd-2");
+    assert_eq!(mac.sidebar(), ["a 1 *", "b 2", "old", "  a 1"]);
+    assert_eq!(mac.file("b.md").unwrap(), "two", "it isn't saved yet");
+
+    fs::remove_file(mac.path("old/a.md")).unwrap();
+    mac.press("cmd-w");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.sidebar(), ["a 1", "b 2 *"]);
+}
+
+#[test]
+fn a_draft_that_cannot_be_opened_from_the_sidebar_is_reported() {
+    let mac = with_folder(&[("a.md", "one"), ("b.md", "two")]);
+    mac.click("row a");
+    fs::remove_file(mac.path("b.md")).unwrap();
+    mac.click("row b");
+    assert!(
+        mac.problem().contains("“b.md” can't be opened"),
+        "{}",
+        mac.problem()
+    );
+    assert_eq!(mac.tabs(), "[a.md]");
+}
+
+#[test]
+fn long_names_take_two_lines_only_for_the_draft_that_shows() {
+    let long =
+        "Ten loaves in ten days, and what each of them taught me about rye flour and salt.md";
+    let mac = with_folder(&[(long, "one"), ("x.md", "two")]);
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let place = |name: &'static str| mac.place_of(name).unwrap();
+    let name =
+        "row Ten loaves in ten days, and what each of them taught me about rye flour and salt";
+    assert_eq!(place(name).size.height, tokens.sidebar_row_height);
+    mac.click(name);
+    let two_lines = tokens.sidebar_row_height + tokens.sidebar_line_height;
+    assert_eq!(place(name).size.height, two_lines);
+    assert_eq!(place("row x").size.height, tokens.sidebar_row_height);
+}
+
+#[test]
+fn sections_follow_the_text_and_the_cursor() {
+    let mac = Mac::with_draft(&format!("⟦⟧{SECTIONS}"));
+    let sections = |mac: &Mac| mac.sidebar().split_off(1);
+    mac.press("cmd-down");
+    mac.type_text("## Salt");
+    mac.app().run_until_parked();
+    let expected = [
+        "  Opening 3",
+        "  Flour 2",
+        "    Old 1",
+        "  Water 3",
+        "  Salt 1 |",
+    ];
+    assert_eq!(sections(&mac), expected);
+    mac.press("cmd-up");
+    assert_eq!(sections(&mac)[0], "  Opening 3 |");
+
+    mac.click("row Water");
+    let water = mac.text().find("Water").unwrap();
+    let mut text = mac.text();
+    text.insert_str(water, "⟦⟧");
+    assert_eq!(mac.marked(), text);
+    assert!(mac.is_in_text());
+    assert_eq!(sections(&mac)[3], "  Water 3 |");
+    mac.type_text("Warm ");
+    mac.app().run_until_parked();
+    assert_eq!(sections(&mac)[3], "  Warm Water 4 |");
+    mac.click("row Opening");
+    mac.type_text("x");
+    assert!(mac.text().contains("\nxone two"), "{}", mac.text());
+
+    mac.click("twist post");
+    assert_eq!(mac.sidebar(), ["> post 11 *"]);
+    mac.click("twist post");
+    assert_eq!(mac.sidebar().len(), 6);
+}
+
+#[test]
+fn a_section_goes_to_the_top_of_the_page() {
+    let lines = "Words in a line.\n\n".repeat(60);
+    let text = format!("# One\n\n{lines}## Two\n\n{lines}## Three\n\n{lines}");
+    let mac = Mac::with_draft(&format!("⟦⟧{text}"));
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    for (row, heading) in [
+        ("row Three", "Three"),
+        ("row Two", "Two"),
+        ("row Opening", "One"),
+    ] {
+        mac.click(row);
+        let start = text.find(heading).unwrap();
+        mac.select(start, start + heading.len());
+        mac.place_of(row);
+        let editor = mac.read(|window, cx| window.editor(cx));
+        let distance = mac.app().update(|cx| {
+            editor.update(cx, |editor, _| {
+                editor.selection_boxes()[0].top() - editor.bounds().top()
+            })
+        });
+        let is_near_top = (px(0.)..=tokens.page_margin).contains(&distance);
+        assert!(is_near_top, "{row}: {distance}");
+    }
+}
+
+#[test]
+fn a_section_that_is_chosen_right_after_typing_is_still_the_right_one() {
+    let go = |window: &mut DraftWindow, view: &mut Window, cx: &mut Context<DraftWindow>| {
+        let draft = window.draft.entity_id();
+        window.sidebar.update(cx, |_, cx| {
+            cx.emit(SidebarEvent::GoToPart { draft, part: 3 });
+        });
+        window.focus_editor(view, cx);
+    };
+    let typed = |mac: &Mac, text: &str| {
+        let editor = mac.read(|window, cx| window.editor(cx));
+        mac.app().update(|cx| {
+            editor.update(cx, |editor, cx| editor.run(&Command::Type(text.into()), cx));
+        });
+    };
+    let mac = Mac::with_draft(&format!("⟦⟧{SECTIONS}"));
+    mac.press("down down");
+    typed(&mac, "more ");
+    mac.act(go);
+    mac.app().run_until_parked();
+    let water = |mac: &Mac| mac.text().replace("## Water", "## ⟦⟧Water");
+    assert_eq!(mac.marked(), water(&mac));
+
+    mac.press("cmd-up");
+    mac.compose("か");
+    mac.act(go);
+    mac.app().run_until_parked();
+    assert_eq!(mac.marked(), water(&mac));
+    assert!(mac.text().starts_with("# かRye"), "{}", mac.text());
+
+    mac.press("cmd-up");
+    typed(&mac, "a");
+    mac.act(go);
+    typed(&mac, "b");
+    mac.app().run_until_parked();
+    assert!(mac.marked().starts_with("# ab⟦⟧"), "{}", mac.marked());
+}
+
+#[test]
+fn a_section_that_is_chosen_right_after_a_heading_comes_or_goes_is_still_the_right_one() {
+    let check = |text: &str, command: Command, expected: &str| {
+        let mac = Mac::with_draft(text);
+        let water = mac.sidebar().iter().position(|row| row.contains("Water"));
+        let part = water.unwrap() - 1;
+        let editor = mac.read(|window, cx| window.editor(cx));
+        mac.act(|window, view, cx| {
+            editor.update(cx, |editor, cx| editor.run(&command, cx));
+            let draft = window.draft.entity_id();
+            window.sidebar.update(cx, |_, cx| {
+                cx.emit(SidebarEvent::GoToPart { draft, part });
+            });
+            window.focus_editor(view, cx);
+        });
+        mac.app().run_until_parked();
+        assert_eq!(mac.marked(), expected);
+    };
+    check(
+        "one\n\n⟦⟧## Flour\n\ntwo\n\n## Water\n\nthree\n",
+        Command::Paste("## Salt\n\n".into()),
+        "one\n\n## Salt\n\n## Flour\n\ntwo\n\n## ⟦⟧Water\n\nthree\n",
+    );
+    check(
+        "one\n\n⟦## Flour\n\ntwo\n\n⟧## Water\n\nthree\n\n## Salt\n\nfour\n",
+        Command::Backspace,
+        "one\n\n## ⟦⟧Water\n\nthree\n\n## Salt\n\nfour\n",
+    );
+}
+
+#[test]
+fn groups_close_and_open_again_for_the_draft_that_shows() {
+    let mac = with_folder(&[("a.md", "one"), ("old/b.md", "two"), ("old/c.md", "three")]);
+    mac.click("row a");
+    mac.click("row old");
+    assert_eq!(mac.sidebar(), ["a 1 *", "> old"]);
+    mac.become_active();
+    assert_eq!(mac.sidebar(), ["a 1 *", "> old"]);
+    mac.open("old/b.md");
+    assert_eq!(mac.sidebar(), ["a 1", "old", "  b 1 *", "  c 1"]);
+}
+
+#[test]
+fn a_change_by_another_app_shows_once_the_window_is_active() {
+    let mac = with_folder(&[("a.md", "one"), ("b.md", "two"), ("old/c.md", "three")]);
+    mac.files.read.lock().unwrap().clear();
+    mac.become_active();
+    assert_eq!(*mac.files.read.lock().unwrap(), [""; 0]);
+    mac.write("b.md", "two and more");
+    mac.write("new.md", "four five");
+    fs::rename(mac.path("old"), mac.path("older")).unwrap();
+    let before = mac.sidebar();
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.sidebar(), before);
+    mac.become_active();
+    assert_eq!(
+        mac.sidebar(),
+        ["Untitled 0 *", "a 1", "b 3", "new 2", "older", "  c 1"]
+    );
+    assert_eq!(*mac.files.read.lock().unwrap(), ["b.md", "new.md", "c.md"]);
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_never_stops_writing() {
+    let mut mac = with_folder(&[("a.md", "one"), ("locked/b.md", "two")]);
+    mac.click("row a");
+    let lock = |mac: &Mac, name: &str, mode| {
+        fs::set_permissions(mac.path(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(&mac, "locked", 0o000);
+    mac.become_active();
+    let expected = ["a 1 *", "locked", "  Pliny can't read this folder."];
+    assert_eq!(mac.sidebar(), expected);
+    lock(&mac, "locked", 0o700);
+
+    let away = mac.folder.path().join("away");
+    fs::rename(mac.path(""), &away).unwrap();
+    mac.become_active();
+    assert_eq!(mac.sidebar(), ["a 1 *"]);
+    assert!(mac.folder_state().unwrap().contains("folder is gone"));
+    assert!(mac.place_of("open folder").is_some());
+    mac.type_text("still ");
+    assert_eq!(mac.text(), "still one");
+    mac.wait(LONG_ENOUGH);
+    mac.quit();
+    mac.launch();
+    assert!(mac.folder_state().unwrap().contains("folder is gone"));
+    mac.type_text("new");
+    assert_eq!(mac.text(), "new");
+
+    fs::rename(&away, mac.folder.path().join("blog")).unwrap();
+    mac.press("f6 f6 tab tab");
+    mac.become_active();
+    assert_eq!(mac.sidebar(), ["Untitled 1 *", "a 1", "locked", "  b 1"]);
+    assert!(mac.place_of("open folder").is_none());
+    mac.press("down");
+    assert_eq!(mac.highlighted(), "a", "the rows have the focus");
+}
+
+#[test]
+fn a_new_draft_starts_in_the_open_folder_without_a_file() {
+    let mac = with_folder(&[("old/a.md", "one")]);
+    mac.press("cmd-shift-o");
+    mac.choose_to_open("old");
+    mac.click("row a");
+    let before = mac.listing();
+    mac.click("new draft");
+    assert_eq!(mac.tabs(), "a.md [Untitled]");
+    assert_eq!(mac.sidebar(), ["Untitled 0 *", "a 1"]);
+    assert!(mac.is_in_text());
+    assert_eq!(mac.listing(), before);
+    mac.type_text("two three");
+    mac.press("cmd-s");
+    let old = mac.path("old");
+    mac.app().simulate_new_path_selection(|folder| {
+        assert_eq!(folder, old);
+        Some(old.join("b.md"))
+    });
+    mac.app().run_until_parked();
+    assert_eq!(mac.sidebar(), ["a 1", "b 2 *"]);
+}
+
+#[test]
+fn a_narrow_window_is_for_the_draft() {
+    let mac = with_folder(&[("a.md", SECTIONS), ("b.md", "two")]);
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    mac.click("row a");
+    let narrowest = tokens.sidebar_width + tokens.draft_least_width;
+    mac.resize(narrowest, px(600.));
+    let page = mac.place_of("tabs").unwrap();
+    assert!(mac.place_of("sidebar").is_some());
+    assert_eq!(page.left(), tokens.sidebar_width + tokens.side_padding);
+    mac.press("f6 f6");
+    mac.resize(narrowest - px(1.), px(600.));
+    assert!(mac.place_of("sidebar").is_none() && mac.is_in_text());
+
+    mac.resize(tokens.smallest_window.width, tokens.smallest_window.height);
+    let tabs = mac.place_of("tabs");
+    mac.click("sidebar button");
+    assert!(!mac.is_in_text());
+    assert_eq!(mac.place_of("tabs"), tabs, "the text stays where it is");
+    for leave in [
+        &(|mac: &Mac| mac.press("escape")) as &dyn Fn(&Mac),
+        &|mac| mac.press("f6"),
+        &|mac| mac.click("sidebar button"),
+        &|mac| mac.click("row Water"),
+        &|mac| mac.click("row b"),
+        &|mac| mac.click("new draft"),
+        &|mac| mac.click_at(point(px(400.), px(200.)), 1),
+    ] {
+        if mac.place_of("sidebar").is_none() {
+            mac.press("cmd-\\");
+        }
+        assert!(mac.place_of("sidebar").is_some());
+        leave(&mac);
+        assert!(mac.place_of("sidebar").is_none() && mac.is_in_text());
+    }
+    mac.press("cmd-\\");
+    mac.resize(narrowest, px(600.));
+    assert!(mac.place_of("sidebar").is_some());
+    mac.resize(narrowest - px(1.), px(600.));
+    assert!(
+        mac.place_of("sidebar").is_none(),
+        "it isn't open over the text any more"
+    );
+}
+
+#[test]
+fn the_sidebar_works_with_the_keyboard() {
+    let mac = with_folder(&[
+        ("a.md", SECTIONS),
+        ("old/b.md", "two"),
+        ("old/c.md", "three"),
+    ]);
+    mac.click("row a");
+    mac.press("f6 f6");
+    let press = |keys| {
+        mac.press(keys);
+        mac.highlighted()
+    };
+    assert_eq!(mac.highlighted(), "a");
+    assert_eq!(press("down down"), "Flour");
+    assert_eq!(press("down"), "Old");
+    assert_eq!(press("left"), "Flour");
+    assert_eq!(press("left"), "a");
+    assert_eq!(press("left"), "a");
+    assert_eq!(mac.sidebar(), ["> a 9 *", "old", "  b 1", "  c 1"]);
+    assert_eq!(press("right"), "a");
+    assert_eq!(press("right"), "Opening");
+    assert_eq!(press("right"), "Opening");
+    assert_eq!(press("end"), "c");
+    assert_eq!(press("down"), "c");
+    assert_eq!(press("left"), "old");
+    assert_eq!(press("enter"), "old");
+    assert!(mac.sidebar().contains(&"> old".into()));
+    assert_eq!(press("home up"), "a");
+    assert_eq!(press("end right down"), "b");
+    assert!(!mac.is_in_text());
+    mac.press("escape");
+    assert!(mac.is_in_text());
+    mac.press("f6 f6");
+    assert_eq!(mac.highlighted(), "b");
+    mac.press("enter");
+    assert_eq!(mac.tabs(), "a.md [b.md]");
+    assert!(mac.is_in_text());
+    mac.press("f6 f6 up up enter");
+    assert_eq!(mac.tabs(), "[a.md] b.md");
+    mac.press("f6 f6 down down down down enter x");
+    assert!(mac.text().contains("## xWater"));
+    mac.press("f6 f6 tab tab enter");
+    assert_eq!(mac.tabs(), "a.md b.md [Untitled]");
+    mac.press("f6 f6 down shift-tab space");
+    assert_eq!(mac.tabs(), "a.md b.md Untitled [Untitled 2]");
+    assert!(mac.is_in_text());
+}
+
+#[test]
+fn a_row_that_is_chosen_with_keys_is_on_screen() {
+    let names: Vec<String> = (0..200).map(|index| format!("{index}.md")).collect();
+    let drafts: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "one")).collect();
+    let mac = with_folder(&drafts);
+    let rows = mac.place_of("sidebar rows").unwrap();
+    let is_shown = |name| {
+        let place = mac.place_of(name);
+        place.is_some_and(|place| place.top() >= rows.top() && place.bottom() <= rows.bottom())
+    };
+    assert!(is_shown("row 0") && !is_shown("row 199"));
+    mac.press("f6 f6 end");
+    assert!(is_shown("row 199") && !is_shown("row 0"));
+    mac.press("up");
+    let place = mac.place_of("row 199");
+    assert!(is_shown("row 199"), "it doesn't scroll without a reason");
+    mac.become_active();
+    assert_eq!(mac.place_of("row 199"), place);
+    mac.press("home");
+    assert!(is_shown("row 0"));
+    mac.open("120.md");
+    assert!(is_shown("row 120"));
+}
+
+#[test]
+fn screen_readers_get_the_sidebar_as_a_tree() {
+    let mac = with_folder(&[("a.md", SECTIONS), ("old/b.md", "two")]);
+    mac.click("row a");
+    mac.press("f6 f6 down");
+    let tree = mac.accessibility_tree();
+    let has = |label: &str, expected: &[&str]| {
+        let described = described(&tree, label);
+        for expected in expected {
+            assert!(
+                described.contains(expected),
+                "{described} has no {expected}"
+            );
+        }
+    };
+    let item = "\"role\": \"TreeItem\"";
+    has("Drafts", &["\"role\": \"Tree\""]);
+    has(
+        "Hide sidebar",
+        &["\"expanded\": true", "\"keyboard_shortcut\": \"⌘\\\\\""],
+    );
+    has(
+        "Flour",
+        &[item, "\"description\": \"2 words\"", "\"level\": 2"],
+    );
+    has(
+        "Opening",
+        &["\"description\": \"3 words. The cursor is here\""],
+    );
+    has("Old", &["\"level\": 3"]);
+    has("old", &[item, "\"level\": 1", "\"expanded\": true"]);
+    has("b", &[item, "\"level\": 2", "\"selected\": false"]);
+    assert!(
+        !tree.contains("\"active_descendant_focus\": null"),
+        "{tree}"
+    );
+}
+
+#[test]
+fn names_show_before_their_word_counts() {
+    let mut mac = Mac::new();
+    for index in 0..120 {
+        mac.write(&format!("{index}.md"), "one two");
+    }
+    let settings = Settings {
+        folder: Some(mac.path("")),
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    mac.launch_seeded(0);
+    let mut seen = Vec::new();
+    while seen.last() != Some(&(121, 120)) {
+        assert!(mac.app().executor().tick(), "{seen:?}");
+        let rows = mac.sidebar();
+        let counted = rows.iter().filter(|row| row.ends_with(" 2")).count();
+        let state = (rows.len(), counted);
+        if seen.last() != Some(&state) {
+            seen.push(state);
+        }
+    }
+    assert_eq!(seen, [(1, 0), (121, 0), (121, 50), (121, 100), (121, 120)]);
+}
+
+#[test]
+fn what_is_found_in_one_folder_does_not_end_up_in_another() {
+    let mac = with_folder(&[("one/a.md", "one"), ("two/a.md", "one two")]);
+    for steps in 0..12 {
+        for (name, words) in [("one", 1), ("two", 2)] {
+            let path = mac.path(name);
+            mac.act(|window, _, cx| {
+                window
+                    .sidebar
+                    .update(cx, |sidebar, cx| sidebar.open_folder(path, cx));
+            });
+            mac.go_on(steps);
+            let rows = mac.sidebar();
+            let is_right = rows.len() == 1 || rows[1] == "a" || rows[1] == format!("a {words}");
+            assert!(is_right, "{name}: {rows:?}");
+        }
+    }
+    mac.app().run_until_parked();
+    assert_eq!(mac.sidebar(), ["Untitled 0 *", "a 2"]);
+}
+
+#[test]
+fn an_enormous_folder_says_that_it_is_cut() {
+    let mac = Mac::with_new_draft();
+    for index in 0..5001 {
+        mac.write(&format!("{index}.md"), "");
+    }
+    mac.press("cmd-shift-o");
+    mac.choose_to_open("");
+    assert_eq!(mac.sidebar().len(), 5001);
+    assert!(
+        mac.folder_state()
+            .unwrap()
+            .contains("too much in this folder")
+    );
+}
+
+impl Mac {
+    fn reading(&self) -> Reading {
+        self.read(|window, cx| window.settings.read(cx).get().reading)
+    }
+
+    fn mode(&self) -> ViewMode {
+        self.read(|window, cx| window.editor(cx).read(cx).viewpoint().mode())
+    }
+
+    fn has_options(&self) -> bool {
+        self.place_of("options").is_some()
+    }
+
+    fn theme(&self) -> Theme {
+        self.read(|window, cx| window.settings.read(cx).get().theme)
+    }
+}
+
+const TYPEWRITER: Reading = Reading {
+    face: Face::Typewriter,
+    size: TextSize::LARGEST,
+    line_spacing: LineSpacing::Open,
+    column: Column::Wide,
+};
+
+#[test]
+fn every_view_option_applies_at_once_and_comes_back() {
+    let mut mac = Mac::with_post();
+    let flour = POST.find("flour").unwrap();
+    mac.select(flour, flour + 5);
+    let selected = |mac: &Mac| {
+        let editor = mac.read(|window, cx| window.editor(cx));
+        mac.place_of("view");
+        let mut window = mac.window_context();
+        window.update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()))
+    };
+    mac.click("view");
+    assert!(mac.has_options() && mac.is_in_text());
+    for name in [
+        "Column Wide",
+        "Reading font Courier Prime",
+        "Line spacing Open",
+        "Markdown symbols Faded",
+        "Appearance Dark",
+        "Planet Mars",
+    ] {
+        let before = selected(&mac);
+        mac.click(name);
+        assert!(mac.has_options() && mac.is_in_text(), "{name}");
+        let is_moved = ["Column", "Reading", "Line"]
+            .iter()
+            .any(|it| name.starts_with(it));
+        assert_eq!(selected(&mac) != before, is_moved, "{name}");
+    }
+    let before = selected(&mac);
+    for _ in 0..20 {
+        mac.click("Larger text");
+    }
+    let after = selected(&mac);
+    assert!(after[0].size.height > before[0].size.height);
+    let mars = Theme {
+        planet: Planet::Mars,
+        ..DARK_LAND
+    };
+    let check = |mac: &Mac| {
+        assert_eq!(mac.reading(), TYPEWRITER);
+        assert_eq!(mac.mode(), ViewMode::Faded);
+        let expected = WindowTokens::new(mars, Shade::Dark, TYPEWRITER);
+        assert_eq!(mac.read(|window, _| window.tokens.clone()), expected);
+    };
+    check(&mac);
+    assert_eq!(mac.checked(), ["Dark", "Mars"]);
+    mac.press("escape");
+    assert!(!mac.has_options() && mac.is_in_text());
+    mac.press("cmd-n");
+    assert_eq!(mac.mode(), ViewMode::Faded, "new tabs start with it");
+    assert_eq!(mac.file("post.md").unwrap(), POST);
+
+    mac.press("cmd-shift-w");
+    mac.check_is_closed();
+    mac.launch();
+    check(&mac);
+    mac.press("cmd-n");
+    check(&mac);
+}
+
+#[test]
+fn the_text_size_has_shortcuts_and_an_end() {
+    let mac = Mac::with_post();
+    let size = || mac.reading().size.get();
+    mac.press("cmd-+ cmd-=");
+    assert_eq!(size(), 21);
+    mac.press("cmd--");
+    assert_eq!(size(), 20);
+    mac.press("cmd-0");
+    assert_eq!(size(), 19);
+    for _ in 0..30 {
+        mac.run(SmallerText);
+    }
+    assert_eq!(size(), TextSize::SMALLEST.get());
+    mac.click("view");
+    assert!(mac.is_dimmed("Smaller text") && !mac.is_dimmed("Larger text"));
+    mac.click("Smaller text");
+    for _ in 0..30 {
+        mac.run(LargerText);
+    }
+    assert_eq!(size(), TextSize::LARGEST.get());
+    assert!(!mac.is_dimmed("Smaller text") && mac.is_dimmed("Larger text"));
+    mac.run(UsualTextSize);
+    assert_eq!(size(), 19);
+    assert_eq!(mac.text(), POST);
+}
+
+#[test]
+fn symbols_change_in_the_tab_that_shows_and_in_new_ones() {
+    let mac = with_drafts(&[("a.md", "**one**"), ("b.md", "two")]);
+    mac.press("cmd-/");
+    assert_eq!(mac.mode(), ViewMode::Faded);
+    mac.press("cmd-1");
+    assert_eq!(mac.mode(), ViewMode::Hidden, "the other tab keeps its own");
+    mac.press("cmd-n");
+    assert_eq!(mac.mode(), ViewMode::Faded);
+    mac.click("view");
+    let is_chosen = |name| {
+        let tree = mac.accessibility_tree();
+        described(&tree, name).contains("\"toggled\": \"True\"")
+    };
+    assert!(is_chosen("Faded") && !is_chosen("Hidden"));
+    mac.click("Markdown symbols Hidden");
+    assert!(is_chosen("Hidden") && !is_chosen("Faded"));
+    mac.press("escape cmd-n");
+    assert_eq!(mac.mode(), ViewMode::Hidden);
+}
+
+#[test]
+fn the_draft_stays_as_it_is_when_the_view_options_change() {
+    let mac = Mac::with_post();
+    let change_all = || {
+        mac.run(SetReadingFont(Face::Clear));
+        mac.run(SetLineSpacing(LineSpacing::Tight));
+        mac.run(SetColumn(Column::Narrow));
+        mac.run(LargerText);
+        mac.run(SetSymbols(ViewMode::Faded));
+        mac.run(SetSymbols(ViewMode::Hidden));
+    };
+    mac.select(2, 5);
+    change_all();
+    mac.press("cmd-b");
+    assert_eq!(mac.text(), POST.replace("Rye", "**Rye**"));
+    change_all();
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), POST);
+    assert!(mac.marked().contains("⟦Rye⟧"));
+    mac.press("right");
+
+    mac.compose("にほ");
+    mac.click("view");
+    mac.click("Reading font Source Serif 4");
+    mac.click("Markdown symbols Faded");
+    mac.click("Larger text");
+    change_all();
+    assert!(mac.has_options());
+    assert_eq!(mac.text(), POST, "the text is still unfinished");
+    mac.compose("にほん");
+    mac.press("right");
+    assert_eq!(mac.text(), POST.replace("Rye", "Ryeにほん"));
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), POST);
+}
+
+#[test]
+fn the_view_options_work_with_the_keyboard() {
+    let mac = Mac::with_post();
+    mac.press("cmd-\\ f6 f6 enter");
+    assert!(mac.has_options() && !mac.is_in_text());
+    mac.press("right");
+    assert_eq!(mac.reading().face, Face::Clear);
+    mac.press("left left");
+    assert_eq!(mac.reading().face, Face::Typewriter);
+    mac.press("right");
+    assert_eq!(mac.reading().face, Face::Book);
+    mac.press("tab right right left up up down");
+    assert_eq!(mac.reading().size.get(), 21);
+    mac.press("tab left tab right tab right");
+    let reading = mac.reading();
+    assert_eq!(reading.line_spacing, LineSpacing::Tight);
+    assert_eq!(reading.column, Column::Wide);
+    assert_eq!(mac.mode(), ViewMode::Faded);
+    mac.press("tab left");
+    assert_eq!(mac.theme().appearance, Appearance::Dark);
+    mac.press("tab shift-tab tab tab right");
+    assert_eq!(mac.theme().side, Side::Land);
+    mac.press("shift-tab right right down");
+    assert_eq!(mac.theme().planet, Planet::Pluto);
+    mac.press("up left");
+    assert_eq!(mac.theme().planet, Planet::Mars);
+    mac.press("tab right");
+    assert_eq!(
+        mac.reading().face,
+        Face::Clear,
+        "Mars has only one main color"
+    );
+    mac.press("escape");
+    assert!(!mac.has_options() && mac.is_in_text());
+    assert_eq!(mac.text(), POST);
+
+    mac.click("view");
+    mac.press("tab right");
+    assert_eq!(mac.reading().face, Face::Typewriter);
+    mac.press("escape");
+    assert!(mac.is_in_text());
+    mac.click("view");
+    mac.press("escape");
+    assert!(!mac.has_options() && mac.is_in_text());
+    mac.click("view");
+    mac.type_text("x");
+    assert!(!mac.has_options() && mac.text().contains('x'));
+}
+
+#[test]
+fn screen_readers_get_every_view_option_and_its_state() {
+    let mac = Mac::with_post();
+    let button = mac.accessibility_tree();
+    assert!(described(&button, "View").contains("\"expanded\": false"));
+    mac.click("view");
+    let tree = mac.accessibility_tree();
+    for (label, state) in [
+        ("View", "\"expanded\": true"),
+        ("This changes how the text looks, not the file.", ""),
+        ("Reading font", "\"role\": \"RadioGroup\""),
+        ("Size", "\"role\": \"SpinButton\""),
+        ("Size", "\"numeric_value\": 19"),
+        ("Line spacing", "\"role\": \"RadioGroup\""),
+        ("Normal", "\"toggled\": \"True\""),
+        ("Tight", "\"toggled\": \"False\""),
+        ("Column", "\"role\": \"RadioGroup\""),
+        ("Medium", "\"toggled\": \"True\""),
+        ("Match System", "\"role\": \"RadioButton\""),
+        ("Terra", "\"toggled\": \"True\""),
+        ("Luna", "\"toggled\": \"False\""),
+        ("Main color", "\"role\": \"RadioGroup\""),
+        ("Sea", "\"toggled\": \"True\""),
+    ] {
+        let description = described(&tree, label);
+        assert!(description.contains(state), "{label}: {description}");
+    }
+}
+
+#[test]
+fn the_view_options_fit_and_scroll_in_the_smallest_window() {
+    let mac = Mac::with_post();
+    let smallest = mac.read(|window, _| window.tokens.smallest_window);
+    mac.resize(smallest.width, smallest.height);
+    let window = Bounds::new(Point::default(), smallest);
+    mac.press("f6 f6 enter");
+    for name in [
+        "option Reading font",
+        "option Size",
+        "option Line spacing",
+        "option Column",
+        "option Markdown symbols",
+        "option Appearance",
+        "option Planet",
+        "option Main color",
+        "option Reading font",
+    ] {
+        let options = mac.place_of("options").unwrap();
+        assert_eq!(options.intersect(&window), options);
+        let place = mac.place_of(name).unwrap();
+        assert_eq!(options.intersect(&place), place, "{name} isn't in view");
+        mac.press("tab");
+    }
+}
+
+#[test]
+fn the_planet_in_the_sidebar_opens_the_planets() {
+    let mac = with_folder(&[("a.md", "one")]);
+    mac.click("planet");
+    assert!(mac.has_options() && mac.is_in_text());
+    assert!(mac.place_of("option Size").is_none());
+    mac.click("Main color Land");
+    assert_eq!(mac.theme().side, Side::Land);
+    mac.click("Planet Saturn");
+    assert_eq!(mac.theme().planet, Planet::Saturn);
+    assert!(mac.has_options() && mac.place_of("option Main color").is_none());
+    mac.click_at(point(px(700.), px(500.)), 1);
+    assert!(!mac.has_options());
+    mac.press("f6 f6 tab enter");
+    assert!(mac.has_options() && !mac.is_in_text());
+    mac.press("right");
+    assert_eq!(mac.theme().planet, Planet::Uranus);
+    mac.press("escape");
+    assert!(!mac.has_options() && mac.is_in_text());
+
+    let mac = Mac::with_new_draft();
+    let least = mac.read(|window, _| window.tokens.smallest_window);
+    mac.resize(least.width, least.height);
+    mac.press("cmd-\\");
+    mac.click("planet");
+    mac.click("Planet Mars");
+    assert_eq!(mac.theme().planet, Planet::Mars);
+}
+
+#[test]
+fn the_planet_below_the_sidebar_needs_a_high_window() {
+    let mac = with_folder(&[("a.md", "one")]);
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let rows = || mac.place_of("sidebar rows").unwrap().bottom();
+    let least = tokens.horizon_least_window_height;
+    mac.resize(px(1100.), least);
+    assert_eq!(rows(), least);
+    mac.resize(px(1100.), least + px(1.));
+    assert_eq!(rows(), least + px(1.) - tokens.horizon_height);
+}
+
+#[test]
+fn a_planet_is_worked_out_once_and_not_while_typing() {
+    let mac = with_folder(&[("a.md", "one")]);
+    mac.click("row a");
+    mac.click("view");
+    let pictures = || {
+        mac.place_of("sidebar");
+        mac.app().read(|cx| {
+            let pictures = cx.global::<Pictures>();
+            let mut icons: Vec<_> = pictures
+                .icons
+                .values()
+                .map(|picture| picture.id.0)
+                .collect();
+            icons.sort();
+            let window = mac.window().read(cx).unwrap();
+            let horizon = window.horizon.read(cx).last_picture();
+            (icons, horizon.map(|picture| picture.id.0))
+        })
+    };
+    let before = pictures();
+    assert_eq!(before.0.len(), Planet::ALL.len());
+    mac.press("escape");
+    mac.type_text("two three");
+    mac.resize(px(1003.), px(801.));
+    mac.run(SetColumn(Column::Wide));
+    assert_eq!(pictures(), before);
+    mac.run(SetPlanet(Planet::Mars));
+    let after = pictures();
+    assert_eq!(after.0, before.0);
+    assert_ne!(after.1, before.1);
+}
+
+/// Pliny is the app in front, with its sidebar open.
+fn with_turning_planet() -> Mac {
+    let mac = with_folder(&[("a.md", "one")]);
+    mac.become_active();
+    mac
+}
+
+impl Mac {
+    fn turned(&self) -> Duration {
+        self.read(|window, cx| window.horizon.read(cx).turned())
+    }
+
+    fn horizon_picture(&self) -> Arc<RenderImage> {
+        let picture = self.read(|window, cx| window.horizon.read(cx).last_picture().cloned());
+        picture.unwrap()
+    }
+
+    /// Whether anything is going to happen without the writer.
+    fn has_timer(&self) -> bool {
+        self.app().dispatcher.advance_clock_to_next_timer()
+    }
+}
+
+#[test]
+fn the_planet_below_the_sidebar_turns() {
+    let mac = with_turning_planet();
+    let tokens = mac.tokens();
+    let start = mac.horizon_picture();
+    assert_eq!(mac.turned(), Duration::ZERO);
+    mac.wait(tokens.horizon_step * 3);
+    assert_eq!(mac.turned(), tokens.horizon_step * 3);
+    let picture = mac.horizon_picture();
+    assert_ne!(picture.as_bytes(0), start.as_bytes(0));
+
+    mac.run(SetPlanet(Planet::Mars));
+    assert_eq!(mac.turned(), tokens.horizon_step * 3);
+    assert_ne!(mac.horizon_picture().as_bytes(0), picture.as_bytes(0));
+    mac.run(SetPlanet(Planet::Terra));
+    assert_eq!(mac.horizon_picture().as_bytes(0), picture.as_bytes(0));
+
+    let rest = tokens.horizon_turn - tokens.horizon_step * 3;
+    mac.app().executor().advance_clock(rest);
+    mac.app().run_until_parked();
+    assert_eq!(mac.turned(), Duration::ZERO);
+    assert_eq!(mac.horizon_picture().as_bytes(0), start.as_bytes(0));
+}
+
+#[test]
+fn a_planet_that_nobody_sees_stands_still_and_then_goes_on() {
+    let mac = with_turning_planet();
+    let tokens = mac.tokens();
+    let (width, height) = (px(1100.), tokens.horizon_least_window_height);
+    type Act<'a> = &'a dyn Fn();
+    let changes: [(&str, Act, Act); 6] = [
+        (
+            "Reduce Motion",
+            &|| mac.app().update(|cx| cx.set_reduce_motion(true)),
+            &|| mac.app().update(|cx| cx.set_reduce_motion(false)),
+        ),
+        ("a closed sidebar", &|| mac.press("cmd-\\"), &|| {
+            mac.press("cmd-\\")
+        }),
+        ("focus mode", &|| mac.press("cmd-shift-f"), &|| {
+            mac.press("cmd-shift-f")
+        }),
+        ("a low window", &|| mac.resize(width, height), &|| {
+            mac.resize(width, height + px(1.))
+        }),
+        (
+            "another window in front",
+            &|| mac.window_context().deactivate_window(),
+            &|| mac.become_active(),
+        ),
+        (
+            "a window out of sight",
+            &|| {
+                let window = mac.window_context();
+                window.simulate_visibility_change(WindowVisibility::Hidden);
+            },
+            &|| {
+                let window = mac.window_context();
+                window.simulate_visibility_change(WindowVisibility::Visible);
+            },
+        ),
+    ];
+    for (name, stop, go_on) in changes {
+        mac.wait(tokens.horizon_step * 2);
+        assert!(mac.has_timer(), "before {name}");
+        let (turned, picture) = (mac.turned(), mac.horizon_picture());
+        stop();
+        mac.wait(LONG_ENOUGH * 2);
+        assert_eq!(mac.turned(), turned, "{name}");
+        assert!(!mac.has_timer(), "{name}");
+        go_on();
+        mac.app().run_until_parked();
+        assert_eq!(mac.turned(), turned, "after {name}");
+        assert_eq!(mac.horizon_picture().id, picture.id, "after {name}");
+        mac.wait(tokens.horizon_step);
+        assert_eq!(mac.turned(), turned + tokens.horizon_step, "after {name}");
+    }
+}
+
+#[test]
+fn old_pictures_of_a_planet_are_released() {
+    let mac = with_turning_planet();
+    let step = mac.tokens().horizon_step;
+    let is_in_atlas = |id| {
+        let mut window = mac.window_context();
+        window.update(|window, _| window.has_image_frame_atlas_entry(id, 0))
+    };
+    let mut old = Vec::new();
+    for _ in 0..20 {
+        let picture = mac.horizon_picture();
+        assert!(is_in_atlas(picture.id));
+        old.push((picture.id, Arc::downgrade(&picture)));
+        drop(picture);
+        mac.wait(step);
+    }
+    for (id, picture) in old {
+        assert!(picture.upgrade().is_none() && !is_in_atlas(id));
+    }
+}
+
+/// The planets in a window whose size and scale don't suit them.
+#[test]
+fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
+    let text_system = text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        gpui_platform::current_headless_renderer()
+    });
+    let mac = Mac::new();
+    let folders = Folders {
+        app: mac.folder.path().join("app"),
+        documents: mac.path(""),
+    };
+    let settings = Settings {
+        window: Some(place(0, 0, 1101, 777)),
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    cx.update(|cx| launch_with(mac.files.clone(), || Ok(()), folders, cx));
+    cx.run_until_parked();
+    let window = cx.update(|cx| cx.windows()[0]);
+    let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
+    for scale in [1, 2] {
+        cx.simulate_window_scale_factor_change(window, scale as f32);
+        cx.run_until_parked();
+        let screenshot = cx.capture_screenshot(window).unwrap();
+        let pixel = tokens.horizon_pixel.as_f32() as u32 * scale;
+        let drawing = pliny_theme::planets::horizon(Planet::Terra, Shade::Light, 91, 0.);
+        let bottom = screenshot.height();
+        let width = tokens.sidebar_width.as_f32() as u32 * scale - scale;
+        for (x, y) in
+            (0..width).flat_map(|x| (1..=HORIZON_HEIGHT as u32 * pixel).map(move |y| (x, y)))
+        {
+            let row = HORIZON_HEIGHT - 1 - ((y - 1) / pixel) as usize;
+            let Some(color) = drawing.at((x / pixel) as usize, row) else {
+                continue;
+            };
+            let [_, red, green, blue] = color.0.to_be_bytes();
+            let shown = screenshot.get_pixel(x, bottom - y).0;
+            assert_eq!(shown[..3], [red, green, blue], "{x}, {y} at {scale}x");
+        }
+    }
+}
+
+#[test]
+fn no_tab_is_cut_off_in_the_smallest_window() {
+    let mac = with_drafts(&THREE);
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    mac.resize(tokens.smallest_window.width, tokens.smallest_window.height);
+    for (keys, active) in [("cmd-1", 0), ("cmd-2", 1), ("cmd-3", 2)] {
+        mac.press(keys);
+        let menu = mac.place_of("all tabs").unwrap();
+        for (index, name) in ["tab 0", "tab 1", "tab 2"].into_iter().enumerate() {
+            let place = mac.place_of(name);
+            assert_eq!(place.is_some(), index == active, "{name}");
+            if let Some(place) = place {
+                let close = tokens.tab_close_size + tokens.tab_close_margin;
+                assert!(place.size.width + close >= tokens.active_tab_least_width);
+                assert!(place.right() + close <= menu.left());
+            }
+        }
+        let handle = mac.place_of("window handle").unwrap();
+        assert!(handle.size.width >= tokens.window_handle_width);
+        assert!(menu.right() <= handle.left());
+        let view = mac.place_of("view").unwrap();
+        assert!(handle.right() <= view.left());
+        assert!(view.right() <= tokens.smallest_window.width - tokens.side_padding);
+    }
+}
+
+const PROSE: &str = "The kitchen is cold in the morning, so the first thing I do is put the jar on the \
+    shelf over the radiator. By nine there are bubbles at the edge, and by noon the whole thing has \
+    doubled. I used to weigh the flour to the gram and write the numbers in a notebook. Now I go by \
+    how it feels, which took about two years to learn and is hard to explain to anybody else. When \
+    my neighbor asked for the recipe, I gave them a list of times, and their loaf came out flat. We \
+    baked the next one together. It turned out that their oven runs hot, their water is softer than \
+    mine, and they had been too polite to say that the list made no sense.";
+
+#[test]
+fn the_columns_hold_as_many_characters_in_every_font() {
+    let text_system = text_system();
+    let cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
+    let text_system = WindowTextSystem::new(cx.text_system().clone());
+    for face in Face::ALL {
+        let reading = Reading {
+            face,
+            ..Reading::default()
+        };
+        let size = px(f32::from(reading.size.get()));
+        let run = TextRun {
+            len: PROSE.len(),
+            font: font(face.font().family),
+            ..TextRun::default()
+        };
+        let line = text_system.layout_line(PROSE, size, &[run], None);
+        let average = line.width.as_f32() / PROSE.chars().count() as f32;
+        let columns = Column::ALL.map(|column| {
+            let reading = Reading { column, ..reading };
+            (reading.column_width() / average).round()
+        });
+        assert_eq!(columns, [55., 65., 75.], "{face:?}");
+    }
+}
+
+impl Mac {
+    fn move_mouse(&self, x: f32, y: f32) {
+        let mut window = self.window_context();
+        window.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::default());
+    }
+
+    /// Moves the mouse from one place over the text to another.
+    fn move_mouse_a_lot(&self) {
+        self.move_mouse(300., 300.);
+        self.move_mouse(340., 320.);
+    }
+
+    fn scroll(&self, distance: f32) {
+        self.place_of("view");
+        let size = self.window_bounds().size;
+        self.window_context().simulate_event(ScrollEvent {
+            position: point(size.width * 0.75, size.height / 2.),
+            delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
+            ..ScrollEvent::default()
+        });
+    }
+
+    fn hold(&self, modifiers: Modifiers) {
+        self.window_context().simulate_modifiers_change(modifiers);
+    }
+
+    fn tokens(&self) -> WindowTokens {
+        self.read(|window, _| window.tokens.clone())
+    }
+
+    /// How opaque the tools are. This also checks that they aren't in the window at all at 0.
+    fn opacity(&self) -> f32 {
+        let opacity = self.read(|window, cx| window.tools_opacity(cx));
+        for name in [
+            "style",
+            "toolbar Bold",
+            "tab 0",
+            "focus",
+            "view",
+            "sidebar button",
+        ] {
+            assert_eq!(self.place_of(name).is_some(), opacity > 0., "{name}");
+        }
+        opacity
+    }
+
+    fn is_focused(&self) -> bool {
+        self.read(|window, _| window.focus_mode.is_on())
+    }
+
+    /// Where the first row of the selected text is.
+    fn selected_row(&self) -> Bounds<Pixels> {
+        self.place_of("view");
+        let editor = self.read(|window, cx| window.editor(cx));
+        let mut window = self.window_context();
+        window.update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()[0]))
+    }
+}
+
+/// A draft in focus mode, with the tools hidden and the cursor at the end.
+fn in_focus_mode(draft: &str) -> Mac {
+    let mac = Mac::with_draft(draft);
+    mac.press("cmd-shift-f");
+    mac.wait(mac.tokens().tools_pause);
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0.);
+    mac
+}
+
+const COMMAND: Modifiers = Modifiers {
+    platform: true,
+    control: false,
+    alt: false,
+    shift: false,
+    function: false,
+};
+
+const SHIFT: Modifiers = Modifiers {
+    platform: false,
+    shift: true,
+    ..COMMAND
+};
+
+#[test]
+fn typing_hides_the_tools_and_the_mouse_brings_them_back() {
+    let mac = Mac::with_draft("one⟦⟧");
+    let tokens = mac.tokens();
+    mac.type_text(" two");
+    assert_eq!(mac.opacity(), 1., "nothing hides outside focus mode");
+
+    mac.click("focus");
+    assert!(mac.is_focused() && mac.is_in_text());
+    assert!(mac.place_of("sidebar").is_none());
+    assert_eq!(mac.opacity(), 1.);
+    mac.type_text("x");
+    assert_eq!(mac.opacity(), 1., "the fade starts now");
+    mac.wait(tokens.fade / 2);
+    let half = mac.opacity();
+    assert!((0.4..0.6).contains(&half), "{half}");
+    mac.wait(tokens.fade / 2);
+    assert_eq!(mac.opacity(), 0.);
+    assert!(mac.place_of("word count").is_none());
+
+    mac.move_mouse(300., 300.);
+    mac.move_mouse(302., 301.);
+    mac.move_mouse(299., 299.);
+    assert_eq!(mac.opacity(), 0.);
+    for x in 300..320 {
+        mac.move_mouse(x as f32, 300.);
+        mac.type_text("y");
+    }
+    assert_eq!(mac.opacity(), 0., "the desk shakes with every key");
+    mac.move_mouse_a_lot();
+    mac.wait(tokens.fade / 2);
+    let half = mac.opacity();
+    assert!((0.4..0.6).contains(&half), "{half}");
+    mac.type_text("z");
+    assert_eq!(mac.opacity(), half, "it turns around where it was");
+    mac.wait(tokens.fade);
+    assert_eq!(mac.opacity(), 0.);
+
+    mac.move_mouse_a_lot();
+    mac.wait(tokens.fade);
+    assert_eq!(mac.opacity(), 1.);
+    mac.wait(tokens.tools_pause - tokens.fade - Duration::from_millis(100));
+    mac.move_mouse_a_lot();
+    mac.wait(tokens.tools_pause - Duration::from_millis(100));
+    assert_eq!(mac.opacity(), 1., "the mouse moved again");
+    mac.wait(Duration::from_millis(100));
+    mac.wait(tokens.fade);
+    assert_eq!(mac.opacity(), 0.);
+}
+
+#[test]
+fn with_reduced_motion_the_tools_do_not_fade() {
+    let mac = in_focus_mode("one⟦⟧");
+    mac.app().update(|cx| cx.set_reduce_motion(true));
+    mac.move_mouse_a_lot();
+    assert_eq!(mac.opacity(), 1.);
+    mac.type_text("x");
+    assert_eq!(mac.opacity(), 0.);
+}
+
+#[test]
+fn a_modifier_key_brings_the_tools_back_if_it_is_held_alone() {
+    let mac = in_focus_mode("one ⟦two⟧");
+    let pause = mac.tokens().modifier_pause;
+    mac.hold(SHIFT);
+    mac.wait(pause * 3);
+    assert_eq!(mac.opacity(), 0., "Shift is for capitals");
+    mac.hold(COMMAND);
+    mac.wait(pause / 2);
+    mac.press("cmd-b");
+    mac.wait(pause * 3);
+    assert_eq!(mac.opacity(), 0.);
+    assert_eq!(mac.marked(), "one **⟦two⟧**");
+    mac.hold(COMMAND);
+    mac.wait(pause / 2);
+    mac.hold(Modifiers::default());
+    mac.wait(pause * 3);
+    assert_eq!(mac.opacity(), 0.);
+
+    for modifiers in [COMMAND, Modifiers::control(), Modifiers::alt()] {
+        mac.hold(modifiers);
+        mac.wait(pause);
+        mac.wait(mac.tokens().fade);
+        assert_eq!(mac.opacity(), 1.);
+        mac.hold(Modifiers::default());
+        mac.type_text("x");
+        mac.wait(mac.tokens().fade);
+        assert_eq!(mac.opacity(), 0.);
+    }
+}
+
+#[test]
+fn tab_indents_in_focus_mode_and_leaves_the_tools_hidden() {
+    for draft in ["- one\n- two⟦⟧\n", "⟦⟧one"] {
+        let normal = Mac::with_draft(draft);
+        normal.press("tab");
+        assert_ne!(normal.marked(), draft);
+        let mac = in_focus_mode(draft);
+        mac.press("tab");
+        assert_eq!(mac.marked(), normal.marked());
+        assert_eq!(mac.opacity(), 0.);
+        mac.press("shift-tab");
+        assert_eq!(mac.marked(), draft);
+        assert_eq!(mac.opacity(), 0.);
+    }
+}
+
+#[test]
+fn tools_that_are_in_use_stay() {
+    let mac = in_focus_mode("one ⟦two⟧");
+    let long = mac.tokens().tools_pause * 3;
+    let hides = |mac: &Mac| {
+        mac.wait(long);
+        mac.wait(mac.tokens().fade);
+        mac.opacity() == 0.
+    };
+    mac.move_mouse_a_lot();
+    mac.wait(mac.tokens().fade);
+    mac.click("style");
+    assert!(!hides(&mac) && mac.place_of("style menu").is_some());
+    mac.press("escape");
+    assert!(mac.is_focused(), "Esc only closed the menu");
+    assert!(hides(&mac));
+
+    mac.move_mouse_a_lot();
+    mac.wait(mac.tokens().fade);
+    mac.click("view");
+    assert!(!hides(&mac) && mac.has_options());
+    mac.press("escape");
+    assert!(mac.is_focused() && hides(&mac));
+
+    mac.press("f6");
+    assert!(!mac.is_in_text() && !hides(&mac));
+    mac.press("right enter");
+    assert_eq!(mac.marked(), "one **⟦two⟧**");
+    assert_eq!(mac.opacity(), 1., "a tool isn't typing");
+    assert!(hides(&mac));
+
+    mac.move_mouse(300., 300.);
+    mac.move_mouse(300., 60.);
+    assert!(!hides(&mac), "the mouse is on the toolbar");
+    mac.click("toolbar Bold");
+    assert_eq!(mac.marked(), "one ⟦two⟧");
+    assert!(!hides(&mac));
+    mac.type_text("x");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0., "the system hides the mouse too");
+    mac.move_mouse(300., 60.);
+    mac.move_mouse(330., 60.);
+    assert!(!hides(&mac));
+    mac.window_context().simulate_event(MouseExitEvent {
+        position: point(px(300.), px(-5.)),
+        ..MouseExitEvent::default()
+    });
+    assert!(hides(&mac), "the mouse left the window");
+
+    mac.accessibility_tree();
+    mac.move_mouse_a_lot();
+    assert!(!hides(&mac), "a screen reader can be on a tool");
+    mac.type_text("x");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0.);
+    let tree = mac.accessibility_tree();
+    assert!(!tree.contains("Paragraph style") && tree.contains("\"Draft\""));
+}
+
+#[test]
+fn escape_leaves_focus_mode_after_what_is_open() {
+    let mac = in_focus_mode("one ⟦two⟧");
+    mac.wait(SELECTION_PAUSE);
+    assert!(mac.place_of("selection bar").is_some());
+    mac.press("escape");
+    assert!(mac.place_of("selection bar").is_none() && mac.is_focused());
+    mac.press("escape");
+    assert!(!mac.is_focused() && mac.is_in_text());
+    assert_eq!(mac.opacity(), 1.);
+    assert!(mac.place_of("sidebar").is_some());
+    mac.press("escape cmd-shift-f cmd-shift-f");
+    assert!(!mac.is_focused());
+    mac.press("cmd-shift-f");
+    mac.click("focus");
+    assert!(!mac.is_focused());
+}
+
+#[test]
+fn the_buttons_fit_in_the_smallest_window() {
+    let mac = with_drafts(&THREE);
+    let tokens = mac.tokens();
+    let width = |name: &'static str| mac.place_of(name).unwrap().size.width;
+    assert_eq!(width("focus"), tokens.focus_button_width);
+    assert_eq!(width("view"), tokens.view_button_width);
+    mac.resize(tokens.smallest_window.width, tokens.smallest_window.height);
+    assert_eq!(width("focus"), tokens.tool_size);
+    assert_eq!(width("view"), tokens.tool_size);
+    let view = mac.place_of("view").unwrap();
+    assert!(mac.place_of("tabs").unwrap().right() < mac.place_of("focus").unwrap().left());
+    assert!(view.right() <= tokens.smallest_window.width - tokens.side_padding);
+}
+
+#[test]
+fn the_keyboard_reaches_the_button_for_focus_mode() {
+    let mac = Mac::with_draft("one⟦⟧");
+    mac.press("f6 f6 f6 left enter");
+    assert!(mac.is_focused() && mac.is_in_text());
+    mac.press("f6 f6 tab tab enter");
+    assert!(mac.has_options());
+}
+
+#[test]
+fn the_sidebar_and_tabs_work_in_focus_mode() {
+    let mac = in_focus_mode("one⟦⟧");
+    mac.press("cmd-n");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 1., "the tabs say which draft this is");
+    mac.type_text("two");
+    mac.press("cmd-1");
+    assert_eq!(mac.text(), "one");
+    assert!(mac.is_focused());
+    mac.press("cmd-\\");
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+
+    mac.press("cmd-\\ cmd-shift-f cmd-\\");
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+    mac.press("cmd-shift-f cmd-shift-o");
+    mac.choose_to_open("");
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+
+    let smallest = mac.tokens().smallest_window;
+    mac.resize(smallest.width, smallest.height);
+    mac.press("cmd-shift-f cmd-\\");
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+    mac.press("cmd-shift-f");
+    assert!(mac.is_focused() && mac.place_of("sidebar").is_none());
+}
+
+#[test]
+fn focus_mode_ends_with_the_window() {
+    let mut mac = in_focus_mode("one⟦⟧");
+    mac.press("cmd-shift-w");
+    mac.check_is_closed();
+    mac.launch();
+    assert!(!mac.is_focused());
+    assert!(mac.place_of("sidebar").is_some());
+}
+
+#[test]
+fn problems_and_conflicts_show_in_focus_mode_while_typing() {
+    let mac = in_focus_mode("one⟦⟧");
+    mac.set_problems(|it| it.writing = Some(FileError::DiskFull));
+    mac.type_text(" two");
+    mac.wait(LONG_ENOUGH);
+    mac.type_text(" three");
+    mac.wait(Duration::from_millis(500));
+    assert_eq!(mac.opacity(), 0.);
+    assert!(mac.problem().starts_with("Not saved"));
+    for name in ["problem", "saved state"] {
+        assert!(mac.place_of(name).is_some());
+    }
+    mac.set_problems(|it| it.writing = None);
+    mac.press("cmd-s");
+    mac.wait(LONG_ENOUGH);
+    assert!(mac.place_of("problem").is_none());
+    assert_eq!(mac.opacity(), 0.);
+
+    mac.write("other.md", "two");
+    mac.open("other.md");
+    mac.set_problems(|it| it.unwritable = Some("post.md"));
+    mac.press("cmd-1");
+    mac.type_text("x");
+    mac.wait(LONG_ENOUGH);
+    mac.press("cmd-2");
+    mac.type_text("y");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0.);
+    assert!(mac.problem().is_empty());
+    let shown = mac.read(|window, cx| window.shown_problem(cx)).unwrap();
+    assert!(shown.starts_with("“post.md”: Not saved"), "{shown}");
+    assert!(mac.place_of("problem").is_some());
+
+    let (mac, _) = conflicted();
+    mac.press("cmd-shift-f");
+    mac.type_text("x");
+    mac.wait(mac.tokens().fade);
+    assert_eq!(mac.opacity(), 0.);
+    assert!(mac.has_conflict());
+    let tree = mac.accessibility_tree();
+    for name in ["Keep mine", "Use theirs", "Save mine as another file"] {
+        described(&tree, name);
+    }
+    mac.press("f6");
+    assert!(!mac.is_in_text());
+    mac.press("enter");
+    assert!(!mac.has_conflict() && mac.is_in_text());
+}
+
+#[test]
+fn the_text_stays_where_it_is_in_focus_mode() {
+    let paragraph = format!("{PROSE}\n\n");
+    let mut draft = paragraph.repeat(12);
+    let middle = paragraph.len() * 6 + PROSE.find("neighbor").unwrap();
+    draft.insert(middle + "neighbor".len(), '⟧');
+    draft.insert(middle, '⟦');
+    let mac = Mac::with_draft(&draft);
+    let tokens = mac.tokens();
+    let wide = size(px(1100.), px(700.));
+    let narrower = size(tokens.sidebar_width + tokens.draft_least_width, px(500.));
+    for window_size in [wide, narrower, tokens.smallest_window] {
+        mac.resize(window_size.width, window_size.height);
+        for scrolled in [-60., 130.] {
+            mac.select(middle, middle + "neighbor".len());
+            mac.scroll(scrolled);
+            let before = mac.selected_row();
+            let check = |step: &str| {
+                let row = mac.selected_row();
+                let moved = (row.top() - before.top()).abs();
+                assert!(
+                    moved < px(0.01),
+                    "{step} in {window_size:?} moved it {moved}"
+                );
+                assert_eq!(row.size, before.size, "{step} in {window_size:?}");
+                row.left()
+            };
+            mac.press("cmd-shift-f");
+            let left = check("entering");
+            if window_size == wide {
+                assert_eq!(left, before.left() - tokens.sidebar_width / 2.);
+            }
+            mac.wait(tokens.tools_pause);
+            assert_eq!(check("starting to hide"), left);
+            mac.wait(tokens.fade / 3);
+            assert_eq!(check("hiding"), left);
+            mac.wait(tokens.fade);
+            assert_eq!(mac.opacity(), 0.);
+            assert_eq!(check("hidden"), left);
+            mac.move_mouse_a_lot();
+            assert_eq!(check("showing"), left);
+            mac.wait(tokens.fade);
+            assert_eq!(check("shown"), left);
+            mac.press("cmd-shift-f");
+            assert_eq!(check("leaving"), before.left());
+        }
+    }
+}
+
+#[test]
+fn text_takes_the_place_of_hidden_tools() {
+    let mac = in_focus_mode(&format!("⟦⟧{}", "one two\n\n".repeat(60)));
+    mac.scroll(-500.);
+    let tokens = mac.tokens();
+    let window = mac.window_bounds().size;
+    let start = |mac: &Mac| mac.marked().find('⟦').unwrap();
+    mac.place_of("view");
+    let middle = window.width / 2.;
+    mac.click_at(point(middle, tokens.top_row_height / 2.), 1);
+    let top = start(&mac);
+    assert!(top > 0 && mac.is_in_text());
+    assert_eq!(mac.opacity(), 0.);
+    mac.click_at(
+        point(middle, window.height - tokens.bottom_row_height / 2.),
+        1,
+    );
+    assert!(start(&mac) > top);
+
+    mac.move_mouse_a_lot();
+    mac.wait(tokens.fade);
+    let before = mac.marked();
+    let lists = mac.place_of("toolbar Numbered list").unwrap();
+    mac.click_at(lists.center() + point(lists.size.width * 2., px(0.)), 1);
+    assert_eq!(mac.marked(), before, "the toolbar is in front");
 }

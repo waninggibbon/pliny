@@ -211,8 +211,8 @@ pub(crate) struct Place {
     pub line: EmptyLine,
 }
 
-/// A document before a line break or a new paragraph is added.
-pub(crate) struct LineStart {
+/// A document before some changes that undo as one.
+pub(crate) struct StepsStart {
     sections: Vec<Section>,
     step_count: usize,
     redo: Vec<Step>,
@@ -356,38 +356,46 @@ impl Document {
         Ok(selection_after)
     }
 
-    pub(crate) fn line_start(&mut self) -> LineStart {
+    pub(crate) fn steps_start(&mut self) -> StepsStart {
         self.end_run();
-        LineStart {
+        StepsStart {
             sections: self.sections.clone(),
             step_count: self.undo.len(),
             redo: self.redo.clone(),
         }
     }
 
-    /// Makes one undo step of the changes since `start`, the last of which added a line break or a
-    /// new paragraph at `place`. Undoing it selects what was selected before.
-    pub(crate) fn finish_line(&mut self, start: LineStart, selection: Selection, place: Place) {
+    /// Makes one undo step of the changes since `start`. Undoing it selects what was selected
+    /// before. Returns whether the text is any different.
+    pub(crate) fn join_steps(&mut self, start: StepsStart, selection: Selection) -> bool {
+        self.end_run();
         let steps = self.undo.split_off(start.step_count.min(self.undo.len()));
         if self.sections == start.sections {
             self.redo = start.redo;
-        } else {
-            let (first, last) = (steps.first(), steps.last());
-            let restored_line = first.map_or(EmptyLine::Blank, |step| step.restored_line);
-            let left_line = last.map_or(EmptyLine::Blank, |step| step.left_line);
-            let changes = steps.into_iter().flat_map(|step| step.changes);
-            let mut changes: Vec<Change> = changes.collect();
-            if let Some(first) = changes.first_mut() {
-                first.selection_after = selection;
-            }
-            self.undo.push(Step {
-                changes,
-                restored_line,
-                left_line,
-            });
+            return false;
+        }
+        let (first, last) = (steps.first(), steps.last());
+        let restored_line = first.map_or(EmptyLine::Blank, |step| step.restored_line);
+        let left_line = last.map_or(EmptyLine::Blank, |step| step.left_line);
+        let changes = steps.into_iter().flat_map(|step| step.changes);
+        let mut changes: Vec<Change> = changes.collect();
+        if let Some(first) = changes.first_mut() {
+            first.selection_after = selection;
+        }
+        self.undo.push(Step {
+            changes,
+            restored_line,
+            left_line,
+        });
+        true
+    }
+
+    /// Does the same for changes of which the last added a line break or a new paragraph at
+    /// `place`.
+    pub(crate) fn finish_line(&mut self, start: StepsStart, selection: Selection, place: Place) {
+        if self.join_steps(start, selection) {
             self.line_place = Some(place);
         }
-        self.end_run();
     }
 
     /// Sets what redoing the last change selects. The place can depend on the text after the change.
@@ -413,6 +421,18 @@ impl Document {
     /// can't see a cursor that moves away and back.
     pub fn end_run(&mut self) {
         self.run = None;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub(crate) fn has_same_text(&self, other: &Self) -> bool {
+        self.sections == other.sections
     }
 
     /// Returns the changes it made, in order. There are none if there was nothing to undo.
@@ -512,7 +532,7 @@ impl Document {
 }
 
 /// How many bytes two texts have in common at their start, without cutting a character of either.
-fn common_start(one: &str, other: &str) -> usize {
+pub(crate) fn common_start(one: &str, other: &str) -> usize {
     let pairs = one.bytes().zip(other.bytes());
     let mut length = pairs.take_while(|(one, other)| one == other).count();
     while !(is_between_characters(one, length) && is_between_characters(other, length)) {
@@ -522,7 +542,7 @@ fn common_start(one: &str, other: &str) -> usize {
 }
 
 /// The same at their end, without going back into the first `start` bytes.
-fn common_end(one: &str, other: &str, start: usize) -> usize {
+pub(crate) fn common_end(one: &str, other: &str, start: usize) -> usize {
     let shorter = one.len().min(other.len());
     let pairs = one.bytes().rev().zip(other.bytes().rev());
     let pairs = pairs.take(shorter.saturating_sub(start));

@@ -31,6 +31,28 @@ impl Anchor {
     }
 }
 
+/// The row that the writer is looking at, which stays where it is when the text gets another look.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Held {
+    /// Where the row starts, unless it's the one with the cursor.
+    pub row_start: Option<RowStart>,
+    /// Where the cursor was, wherever the row is.
+    pub cursor: Position,
+    /// How far the row is below the top of the editor.
+    pub top: Pixels,
+    /// The anchor that put the row there, once it's there. If the page still has that one, the
+    /// writer hasn't scrolled, and the next look can start from the same row. Going by what shows
+    /// now would lose a few words with each step.
+    pub anchor: Option<Anchor>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowStart {
+    pub position: Position,
+    /// How many bytes of unfinished text are before it.
+    pub unfinished: usize,
+}
+
 /// Where everything was put the last time the editor was drawn, measured from the window's corner.
 #[derive(Debug, Default)]
 pub(crate) struct Frame {
@@ -280,6 +302,27 @@ impl Frame {
             row_box.bottom() - (line_height + height) / 2.,
         );
         Some(Bounds::new(corner, size(px(0.), height)))
+    }
+
+    /// The first row that starts in the editor, or else the one that covers its top.
+    pub fn first_row(&self, layout: &TextLayout, bounds: Bounds<Pixels>) -> Option<Place> {
+        let pieces = self.pieces.iter().enumerate();
+        let rows = pieces.flat_map(|(piece, placed)| {
+            let rows = placed.geometry(layout).map_or(&[][..], Geometry::rows);
+            rows.iter().enumerate().map(move |(index, row)| {
+                let place = Place {
+                    piece,
+                    row: index,
+                    offset: row.range.start,
+                };
+                (place, row.bounds + placed.origin)
+            })
+        });
+        let mut seen = rows.filter(|(_, row)| row.bottom() > bounds.top());
+        let covering = seen.clone().next();
+        let starting = seen.find(|(_, row)| row.top() >= bounds.top());
+        let starting = starting.filter(|(_, row)| row.top() < bounds.bottom());
+        starting.or(covering).map(|(place, _)| place)
     }
 
     pub fn row_bounds(&self, layout: &TextLayout, place: Place) -> Option<Bounds<Pixels>> {

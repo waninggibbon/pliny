@@ -25,6 +25,10 @@ const FORBIDDEN_DEPENDENCIES: &[(&str, &[&str])] = &[
         "pliny-doc",
         &["gpui", "uniffi", "tokio", "futures-core", "pliny-core"],
     ),
+    (
+        "pliny-theme",
+        &["gpui", "uniffi", "pliny-doc", "pliny-core"],
+    ),
     ("pliny-core", &["gpui", "uniffi"]),
     ("pliny-editor", &["pliny-core", "pliny-app"]),
     ("pliny-cli", &["gpui"]),

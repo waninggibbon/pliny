@@ -4,24 +4,25 @@ use gpui::{
     AccessibleAction, Action, App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
     ParentElement as _, Pixels, Render, Role, ScrollEvent, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div,
+    Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div, point, px,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, EditError, Format, Outcome, Position, ScreenPosition,
-    Selection, View, ViewMode, Viewpoint,
+    BlockFormat, Command, Document, EditError, Format, Outcome, ParagraphStyle, Position,
+    ScreenPosition, Selection, View, ViewMode, Viewpoint,
 };
 
 use crate::{
     accessibility::TextRuns,
     editor_element::EditorElement,
-    frame::{Anchor, Frame, Place},
+    frame::{Anchor, Frame, Held, Place, RowStart},
     layout::TextLayout,
     moving::{DeleteTo, Direction, Dragging, Move, ScrollTo},
     piece::{Pictures, Unfinished, piece_around},
     tokens::Tokens,
 };
 
-const KEY_CONTEXT: &str = "Editor";
+/// The key context of the text.
+pub const KEY_CONTEXT: &str = "Editor";
 
 /// Runs a command on the draft.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -49,6 +50,9 @@ pub enum EditorEvent {
     TextChanged,
     /// The cursor or selection moved without a change to the text.
     CursorMoved,
+    /// The symbols show or hide now, or the next letter gets other formatting. The text and the
+    /// selection are the same.
+    ViewpointChanged,
 }
 
 /// Something the writer needs to know.
@@ -90,6 +94,23 @@ pub enum PassageLook {
     Underline,
 }
 
+/// Where the writer is in a draft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditorPlace {
+    pub selection: Selection,
+    /// The start of the first paragraph, or other piece, that can be seen.
+    pub page: Position,
+    /// How far that is below the top of the editor.
+    pub page_top: Pixels,
+}
+
+/// How far text shows past the editor's own edges, where nothing else is in front of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reach {
+    pub above: Pixels,
+    pub below: Pixels,
+}
+
 /// Shows a document and lets the writer edit it.
 pub struct Editor {
     document: Document,
@@ -104,6 +125,7 @@ pub struct Editor {
     pub(crate) layout: TextLayout,
     pub(crate) focus: FocusHandle,
     pub(crate) anchor: Anchor,
+    pub(crate) held: Option<Held>,
     pub(crate) frame: Option<Frame>,
     /// Whether the text is still what the frame shows.
     pub(crate) is_frame_current: bool,
@@ -116,6 +138,7 @@ pub struct Editor {
     pub(crate) dragging: Option<Dragging>,
     /// Where the editor is in the window.
     pub(crate) bounds: Bounds<Pixels>,
+    reach: Reach,
     pub(crate) composition: Option<Composition>,
     pub(crate) text_runs: Rc<RefCell<TextRuns>>,
 }
@@ -277,6 +300,7 @@ impl Editor {
             pictures,
             focus: cx.focus_handle(),
             anchor,
+            held: None,
             frame: None,
             is_frame_current: false,
             should_show_cursor: false,
@@ -284,6 +308,7 @@ impl Editor {
             column_x: None,
             dragging: None,
             bounds: Bounds::default(),
+            reach: Reach::default(),
             composition: None,
             text_runs: Rc::default(),
         };
@@ -300,6 +325,109 @@ impl Editor {
     pub fn viewpoint(&self) -> &Viewpoint {
         self.replacing()
             .map_or(&self.viewpoint, |replacing| &replacing.viewpoint)
+    }
+
+    /// Whether there's unfinished text from an input method.
+    pub fn is_composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
+    /// Whether the writer is selecting with the mouse, and hasn't let go of the button yet.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
+    /// Where the editor is in the window.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// Lets text show past the editor's edges, and take clicks there. It moves nothing, because
+    /// the editor's own edges still decide where the text is. The caller draws the window again.
+    pub fn set_reach(&mut self, reach: Reach) {
+        self.reach = reach;
+    }
+
+    pub(crate) fn has_reach(&self) -> bool {
+        self.reach != Reach::default()
+    }
+
+    /// Where text shows, in a part of the window that the editor could have to itself.
+    pub(crate) fn reached(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let Reach { above, below } = self.reach;
+        Bounds::from_corners(
+            bounds.origin - point(px(0.), above),
+            bounds.bottom_right() + point(px(0.), below),
+        )
+    }
+
+    pub fn writer_place(&self) -> EditorPlace {
+        let (selection, anchor) = self
+            .replacing()
+            .map_or((self.chosen, self.anchor), |it| (it.chosen, it.anchor));
+        EditorPlace {
+            selection,
+            page: anchor.position,
+            page_top: anchor.top,
+        }
+    }
+
+    /// Goes back to a place from an earlier session. The text can be different since then, so this
+    /// goes to the nearest place that the cursor can go to. It doesn't count as a move of the
+    /// writer's, and emits no `EditorEvent`.
+    pub fn go_back_to(&mut self, place: EditorPlace, cx: &mut Context<Self>) {
+        let nearest = |editor: &mut Self| {
+            Ok((
+                Selection {
+                    anchor: editor.nearest_place(place.selection.anchor)?,
+                    head: editor.nearest_place(place.selection.head)?,
+                },
+                editor.nearest_place(place.page)?,
+            ))
+        };
+        let (chosen, page) = match nearest(self) {
+            Ok(places) => places,
+            Err(error) => {
+                cx.emit(Problem::CannotEdit(error));
+                return;
+            }
+        };
+        self.chosen = chosen;
+        self.anchor = Anchor {
+            position: page,
+            top: place.page_top,
+        };
+        self.viewpoint.select(&self.document, self.chosen);
+        self.is_frame_current = false;
+        self.should_show_cursor = false;
+        cx.notify();
+    }
+
+    /// The start of the character at a position, or a place beside what's hidden there.
+    fn nearest_place(&mut self, position: Position) -> Result<Position, EditError> {
+        let section = position.section.min(self.sections.len().saturating_sub(1));
+        let text = self.section_text(section);
+        let mut offset = position.offset.min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let mut place = Position { section, offset };
+        let start = self.document.previous_character(place)?;
+        if self.document.next_character(start)? > place {
+            place = start;
+        }
+        let before = self.document.previous_character(place)?;
+        let after = self.document.next_character(place)?;
+        let screen = self.screen_position(place);
+        let is_beside_shown = [before, after]
+            .into_iter()
+            .any(|beside| beside == place || self.screen_position(beside) != screen);
+        if is_beside_shown {
+            return Ok(place);
+        }
+        let view = self.view(section);
+        let shown = view.and_then(|view| view.source_offset(screen?));
+        Ok(shown.map_or(place, |offset| Position { section, offset }))
     }
 
     pub fn passages(&self) -> &[Passage] {
@@ -328,6 +456,81 @@ impl Editor {
         self.composition.as_ref()?.replacing.as_ref()
     }
 
+    /// Changes how the draft looks. The cursor, undo and unfinished text from an input method stay
+    /// as they are. The row with the cursor stays in its place, or the first one if that can't be
+    /// seen.
+    pub fn set_tokens(&mut self, tokens: Tokens, cx: &mut Context<Self>) {
+        self.hold_row();
+        self.tokens = Rc::new(tokens);
+        self.layout.set_tokens(self.tokens.clone());
+        self.is_frame_current = false;
+        cx.notify();
+    }
+
+    /// Hides the markdown symbols or fades them. What `set_tokens` keeps stays here too.
+    pub fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if mode == self.viewpoint.mode() {
+            return;
+        }
+        self.hold_row();
+        let command = Command::View(mode);
+        self.act(cx, |editor, cx| {
+            let composition = editor.composition.as_mut();
+            if let Some(replacing) = composition.and_then(|it| it.replacing.as_mut()) {
+                let changed = command.run(&mut replacing.document, &mut replacing.viewpoint);
+                if let Err(error) = changed {
+                    cx.emit(Problem::CannotEdit(error));
+                }
+                replacing.chosen = replacing.viewpoint.selection();
+            }
+            editor.run_quietly(&command, cx)
+        });
+        self.should_show_cursor = self.held.is_none();
+    }
+
+    /// Keeps the row that the writer is looking at where it is, although the text is about to wrap
+    /// at other words. The caller draws the window again.
+    pub fn hold_row(&mut self) {
+        let cursor = self.viewpoint.selection().head;
+        let is_still_there = |held: &Held| {
+            held.cursor == cursor && held.anchor.is_none_or(|anchor| anchor == self.anchor)
+        };
+        if let Some(held) = self.held.as_mut().filter(|held| is_still_there(held)) {
+            held.anchor = None;
+            return;
+        }
+        self.held = None;
+        if !self.is_frame_current {
+            return;
+        }
+        self.held = self.with_last_frame(|editor, frame| editor.row_to_hold(frame, cursor));
+    }
+
+    fn row_to_hold(&mut self, frame: &Frame, cursor: Position) -> Option<Held> {
+        let bounds = self.bounds;
+        let held = |row: Bounds<Pixels>, row_start| Held {
+            row_start,
+            cursor,
+            top: row.top() - bounds.top(),
+            anchor: None,
+        };
+        let with_cursor = self.cursor_place(cursor, frame);
+        let with_cursor = with_cursor.and_then(|place| frame.row_bounds(&self.layout, place));
+        let seen = self.reached(bounds);
+        if let Some(row) = with_cursor.filter(|row| row.intersects(&seen)) {
+            return Some(held(row, None));
+        }
+        let place = frame.first_row(&self.layout, bounds)?;
+        let row = frame.row_bounds(&self.layout, place)?;
+        let (section, screen, unfinished) = frame.screen_position(place, &self.layout)?;
+        let offset = self.view(section)?.source_offset(screen)?;
+        let row_start = RowStart {
+            position: Position { section, offset },
+            unfinished,
+        };
+        Some(held(row, Some(row_start)))
+    }
+
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.finish_composition(cx);
         self.move_selection(selection, false, cx);
@@ -342,12 +545,36 @@ impl Editor {
 
     /// Returns whether the text changed.
     pub(crate) fn run_now(&mut self, command: &Command, cx: &mut Context<Self>) -> bool {
-        let before = self.viewpoint.selection();
-        let has_changed = self.run_quietly(command, cx);
+        self.act(cx, |editor, cx| editor.run_quietly(command, cx))
+    }
+
+    /// Gives the paragraphs with the cursor or in the selection a style, or says on screen that it
+    /// can't.
+    pub fn choose_style(&mut self, style: ParagraphStyle, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
+        self.act(cx, |editor, cx| {
+            editor.change(
+                |document, viewpoint| pliny_doc::choose_style(document, viewpoint, style),
+                false,
+                cx,
+            )
+        });
+    }
+
+    /// Does something that returns whether the text changed, and says what it did.
+    fn act(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Context<Self>) -> bool,
+    ) -> bool {
+        let before = self.viewpoint.clone();
+        let has_changed = act(self, cx);
         if has_changed {
             cx.emit(EditorEvent::TextChanged);
-        } else if self.viewpoint.selection() != before {
+        } else if self.viewpoint.selection() != before.selection() {
             cx.emit(EditorEvent::CursorMoved);
+        } else if self.viewpoint != before {
+            cx.emit(EditorEvent::ViewpointChanged);
         }
         has_changed
     }
@@ -355,32 +582,44 @@ impl Editor {
     /// Runs a command without saying what it did, unless it can't. Returns whether the text
     /// changed.
     fn run_quietly(&mut self, command: &Command, cx: &mut Context<Self>) -> bool {
+        if let Command::View(_) = command {
+            for section in &mut self.sections {
+                section.forget_view(cx);
+            }
+        }
+        let is_anywhere = matches!(command, Command::Undo | Command::Redo);
+        self.change(
+            |document, viewpoint| command.run(document, viewpoint),
+            is_anywhere,
+            cx,
+        )
+    }
+
+    /// Changes the draft without saying what that did, unless it can't be done. `is_anywhere` is
+    /// for changes that can be away from the selection. Returns whether the text changed.
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Document, &mut Viewpoint) -> Result<Outcome, EditError>,
+        is_anywhere: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let before = self.viewpoint.selection();
-        match command.run(&mut self.document, &mut self.viewpoint) {
+        match change(&mut self.document, &mut self.viewpoint) {
             Ok(Outcome::Done) => {}
             Ok(Outcome::CannotFormat) => cx.emit(Problem::CannotFormat),
             Ok(Outcome::CannotDelete) => cx.emit(Problem::CannotDelete),
             Ok(Outcome::CannotPaste) => cx.emit(Problem::CannotPaste),
             Err(error) => cx.emit(Problem::CannotEdit(error)),
         }
-        let has_changed = match command {
-            Command::View(_) => {
-                for section in &mut self.sections {
-                    section.forget_view(cx);
-                }
-                false
-            }
-            _ => {
-                let after = self.viewpoint.selection();
-                let start = before.start().min(after.start());
-                let end = before.end().max(after.end());
-                let sections = match command {
-                    Command::Undo | Command::Redo => 0..self.sections.len(),
-                    _ => start.section..end.section + 1,
-                };
-                self.read_changes(sections, start, cx)
-            }
+        let after = self.viewpoint.selection();
+        let start = before.start().min(after.start());
+        let end = before.end().max(after.end());
+        let sections = if is_anywhere {
+            0..self.sections.len()
+        } else {
+            start.section..end.section + 1
         };
+        let has_changed = self.read_changes(sections, start, cx);
         self.chosen = self.viewpoint.selection();
         self.is_at_row_end = false;
         self.column_x = None;
@@ -475,7 +714,7 @@ impl Editor {
             ViewMode::Hidden => ViewMode::Faded,
             ViewMode::Faded => ViewMode::Hidden,
         };
-        self.run(&Command::View(mode), cx);
+        self.set_mode(mode, cx);
     }
 
     fn read_sections(&mut self, cx: &mut Context<Self>) {
@@ -514,6 +753,7 @@ impl Editor {
                 continue;
             }
             has_changed = true;
+            self.held = None;
             section.text = text;
             section.forget_view(cx);
             if self.anchor.position.section == index {
@@ -984,13 +1224,19 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let runs = self.text_runs.clone();
-        div()
+        let editor = div()
             .id("editor")
             .role(Role::MultilineTextInput)
             .aria_label("Draft")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
-            .size_full()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(-self.reach.above)
+            .bottom(-self.reach.below)
+            .pt(self.reach.above)
+            .pb(self.reach.below)
             .bg(self.tokens.page)
             .cursor(CursorStyle::IBeam)
             .a11y_synthetic_children(move |builder| runs.borrow_mut().describe(builder))
@@ -1013,6 +1259,7 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
-            .child(EditorElement(cx.entity()))
+            .child(EditorElement(cx.entity()));
+        div().relative().size_full().child(editor)
     }
 }

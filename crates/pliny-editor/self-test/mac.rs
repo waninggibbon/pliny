@@ -11,6 +11,7 @@ use gpui::{
 };
 use pliny_doc::{Command, Document, Outcome, Position, Selection, View, ViewMode, Viewpoint};
 use pliny_editor::{Editor, Tokens};
+use pliny_theme::{Reading, Shade, Theme};
 
 use crate::{native, sample};
 
@@ -87,6 +88,7 @@ pub fn run() -> anyhow::Result<()> {
     );
     let drafts = choose(DRAFTS.map(|draft| (draft.name, draft)), &arguments);
     set_trace_enabled(true);
+    sample::register_fonts()?;
 
     gpui_platform::application().run(move |cx| {
         let activity = native::stay_awake();
@@ -230,7 +232,8 @@ impl TestWindow {
             };
             anyhow::Ok(cx.open_window(options, move |window, cx| {
                 let editor = cx.new(|cx| {
-                    let tokens = Tokens::light();
+                    let tokens =
+                        Tokens::new(Theme::default().colors(Shade::Light), Reading::default());
                     let mut editor = Editor::new(document, mode, tokens, pictures, cx);
                     editor.select(selection, cx);
                     editor

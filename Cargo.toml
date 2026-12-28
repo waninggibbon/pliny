@@ -13,6 +13,7 @@ publish = false
 pliny-core = { path = "crates/pliny-core" }
 pliny-doc = { path = "crates/pliny-doc" }
 pliny-editor = { path = "crates/pliny-editor" }
+pliny-theme = { path = "crates/pliny-theme" }
 
 anyhow = "1"
 block2 = "0.6"

@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use crate::{
-    BlockFormat, Container, ContainerKind, ViewMode,
+    BlockFormat, Container, ContainerKind, ParagraphStyle, ViewMode,
     blocks::{Piece, Plan, can_join, has_marker, table_in},
     document::EmptyLine,
     formatting::{Edits, Replacement, Section, Typed, smallest_edit},
@@ -988,6 +988,15 @@ impl Section {
                 BlockFormat::Quote => containers.any(is_quote),
                 BlockFormat::Paragraph => false,
             }
+        })
+    }
+
+    pub fn style(&self, index: usize) -> Option<ParagraphStyle> {
+        let block = self.blocks.get(index)?;
+        Some(match block.kind {
+            BlockKind::Heading(level) => ParagraphStyle::Heading(level),
+            _ if block.containers.iter().any(is_quote) => ParagraphStyle::Quote,
+            _ => ParagraphStyle::Text,
         })
     }
 

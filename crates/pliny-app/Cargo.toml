@@ -19,21 +19,23 @@ gpui.workspace = true
 gpui_platform.workspace = true
 pliny-core.workspace = true
 pliny-editor.workspace = true
+pliny-theme.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures-util.workspace = true
+image.workspace = true
 libc.workspace = true
 objc2.workspace = true
-objc2-foundation = { workspace = true, features = ["NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"] }
 pliny-doc.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+fastrand.workspace = true
 gpui_platform = { workspace = true, features = ["test-support"] }
 gpui_platform_apple.workspace = true
-image.workspace = true
 tempfile.workspace = true
 
 [lints]
