@@ -19,7 +19,8 @@ use crate::{
 pub const SAVE_PAUSE: Duration = Duration::from_secs(1);
 
 /// The longest that a change waits before a recovery copy of it is started. A crash loses this much
-/// and the time that writing the copy takes, which has to stay under two seconds together.
+/// and the time that writing the copy takes, which has to stay under two seconds together. It can
+/// lose more only if another app replaced what was just saved and Pliny hasn't looked yet.
 pub const RECOVERY_INTERVAL: Duration = Duration::from_millis(1500);
 
 /// What one open draft has saved, what it hasn't, and what's due when.
@@ -169,6 +170,8 @@ pub enum Problem {
     Copy(FileError),
     /// Another app changed the file too, and the writer has to choose. See `Draft::conflict`.
     Conflict,
+    /// There's nothing to choose, because the file or the text changed again.
+    NoConflict,
     /// The draft is new and has no file yet.
     NoFile,
 }
@@ -179,6 +182,7 @@ impl fmt::Display for Problem {
             Self::File(error) => write!(formatter, "The draft's file can't be used: {error}"),
             Self::Copy(error) => write!(formatter, "Pliny can't keep a copy: {error}"),
             Self::Conflict => formatter.write_str("Another app changed the draft too"),
+            Self::NoConflict => formatter.write_str("There's no conflict any more"),
             Self::NoFile => formatter.write_str("The draft has no file yet"),
         }
     }
@@ -192,9 +196,9 @@ enum Request {
     SaveAs {
         path: PathBuf,
         can_replace: bool,
-        asked: Asked,
     },
     Check,
+    KeepMine,
     /// Set once there's a copy of the other app's text.
     KeepTheirs {
         is_copied: bool,
@@ -343,11 +347,8 @@ impl Draft {
     /// If there's a file already, it's refused with `AlreadyExists` unless the writer agreed to
     /// replace that. Then a copy of the old one is kept. The answer is `SavedAs` or `Refused`.
     pub fn save_as(&mut self, path: PathBuf, can_replace: bool) {
-        self.requests.push_back(Request::SaveAs {
-            path,
-            can_replace,
-            asked: Asked::SaveAs,
-        });
+        self.requests
+            .push_back(Request::SaveAs { path, can_replace });
     }
 
     /// Looks whether another app changed the file. Call it when the window becomes active and when
@@ -359,25 +360,16 @@ impl Draft {
     }
 
     /// Ends a conflict by saving the text of the document. A copy of the file is kept first. The
-    /// answer is `SavedAs` or `Refused`.
+    /// answer is `SavedAs` or `Refused`, with `NoConflict` if the conflict is already over.
     pub fn keep_mine(&mut self) {
-        if let (Some(_), Some(path)) = (self.conflict(), self.path()) {
-            let request = Request::SaveAs {
-                path: path.into(),
-                can_replace: true,
-                asked: Asked::KeepMine,
-            };
-            self.requests.push_back(request);
-        }
+        self.requests.push_back(Request::KeepMine);
     }
 
     /// Ends a conflict with what's in the file. Copies of both texts are kept first. The answer is
-    /// `Reload` or `Refused`.
+    /// `Reload` or `Refused`, with `NoConflict` if the conflict is already over.
     pub fn keep_theirs(&mut self) {
-        if self.conflict().is_some() {
-            let request = Request::KeepTheirs { is_copied: false };
-            self.requests.push_back(request);
-        }
+        let request = Request::KeepTheirs { is_copied: false };
+        self.requests.push_back(request);
     }
 
     /// Goes on with text that `open` found, which then counts as unsaved. Copies of both texts are
@@ -460,15 +452,20 @@ impl Draft {
                 Some(FileState::Conflict { .. }) => Task::Check,
                 _ => self.save_task(),
             },
-            Some(Request::SaveAs {
-                path, can_replace, ..
-            }) => Task::SaveAs {
+            Some(Request::SaveAs { path, can_replace }) => Task::SaveAs {
                 path: path.clone(),
                 can_replace: *can_replace,
             },
             Some(Request::Check) => Task::Check,
+            Some(Request::KeepMine) => match (self.conflict(), self.path()) {
+                (Some(_), Some(path)) => Task::SaveAs {
+                    path: path.into(),
+                    can_replace: true,
+                },
+                _ => Task::Refuse(Problem::NoConflict),
+            },
             Some(Request::KeepTheirs { is_copied }) => match self.conflict() {
-                None => Task::Record,
+                None => Task::Refuse(Problem::NoConflict),
                 Some(Theirs::NotText) => Task::Refuse(Problem::File(FileError::NotText)),
                 Some(Theirs::Text(theirs)) => Task::KeepCopies {
                     outgoing: Some(Reason::NotKept),
@@ -595,13 +592,13 @@ impl Draft {
         now: Instant,
     ) -> Option<Event> {
         let conflict = self.conflict().map(|_| Problem::Conflict);
-        let asked = match request {
-            None | Some(Request::Save | Request::Check) => {
-                if let Some(problem) = problem {
-                    self.file_failed(problem, now);
-                }
-                return event;
+        let Some(asked) = request.as_ref().and_then(Request::asked) else {
+            if let Some(problem) = problem {
+                self.file_failed(problem, now);
             }
+            return event;
+        };
+        let problem = match request {
             Some(Request::Close) => {
                 if let Some(problem) = &problem {
                     self.file_failed(problem.clone(), now);
@@ -610,14 +607,13 @@ impl Draft {
                     return Some(Event::Closed);
                 }
                 let no_file = self.file.is_none().then_some(Problem::NoFile);
-                let Some(problem) = problem.or(conflict).or(no_file) else {
+                let refusal = problem.or(conflict).or(no_file);
+                if refusal.is_none() {
                     self.requests.push_front(Request::Close);
-                    return None;
-                };
-                let asked = Asked::Close;
-                return Some(Event::Refused { asked, problem });
+                }
+                refusal
             }
-            Some(Request::SaveAs { path, asked, .. }) => {
+            Some(Request::SaveAs { path, .. }) => {
                 let Some(problem) = problem.or(conflict) else {
                     return Some(Event::SavedAs);
                 };
@@ -634,11 +630,10 @@ impl Draft {
                     // The newest recovery copy can name the file that the draft didn't get.
                     self.first_unrecorded.get_or_insert(now);
                 }
-                return Some(Event::Refused { asked, problem });
+                Some(problem)
             }
-            Some(Request::KeepTheirs { .. }) => Asked::KeepTheirs,
-            Some(Request::Recover { .. }) => Asked::Recover,
-            Some(Request::CloseWithoutSaving) => Asked::CloseWithoutSaving,
+            Some(Request::KeepMine) if problem.is_none() => return Some(Event::SavedAs),
+            _ => problem,
         };
         problem.map(|problem| Event::Refused { asked, problem })
     }
@@ -765,6 +760,19 @@ impl Draft {
 }
 
 impl Request {
+    /// Nothing for the ones that get no answer.
+    fn asked(&self) -> Option<Asked> {
+        Some(match self {
+            Self::Save | Self::Check => return None,
+            Self::SaveAs { .. } => Asked::SaveAs,
+            Self::KeepMine => Asked::KeepMine,
+            Self::KeepTheirs { .. } => Asked::KeepTheirs,
+            Self::Recover { .. } => Asked::Recover,
+            Self::Close => Asked::Close,
+            Self::CloseWithoutSaving => Asked::CloseWithoutSaving,
+        })
+    }
+
     fn with_incoming_copied(mut self) -> Self {
         if let Self::KeepTheirs { is_copied } | Self::Recover { is_copied, .. } = &mut self {
             *is_copied = true;
@@ -824,6 +832,13 @@ pub struct Finished {
     tried_cleanup: bool,
     request: Option<Request>,
     result: Result<Outcome, Problem>,
+}
+
+#[cfg(test)]
+impl Finished {
+    pub fn asked(&self) -> Option<Asked> {
+        self.request.as_ref()?.asked()
+    }
 }
 
 #[derive(Debug)]

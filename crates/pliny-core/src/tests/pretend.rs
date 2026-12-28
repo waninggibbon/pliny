@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
@@ -10,7 +10,7 @@ use fastrand::Rng;
 use pliny_doc::{Change, Document, Edit, Origin, Position, Selection};
 
 use crate::{
-    Draft, Event, FileAccess, FileError, FileSince, Finished, Recovered, find_recoverable,
+    Asked, Draft, Event, FileAccess, FileError, FileSince, Finished, Recovered, find_recoverable,
     recovery::{Copy, parse_name},
 };
 
@@ -306,6 +306,8 @@ pub const ANSWERS: [Answer; 3] = [Answer::Recover, Answer::Decline, Answer::Late
 #[derive(Debug)]
 pub struct Crashed;
 
+pub type Ask = fn(&mut Draft);
+
 struct Version {
     text: String,
     /// When the writer typed it. It's nothing for text that was already safe somewhere.
@@ -332,6 +334,8 @@ pub struct App {
     /// Text that was offered and has no answer yet.
     unanswered: Vec<String>,
     pub events: Vec<Event>,
+    /// What still needs an answer, the first one first.
+    asked: VecDeque<Asked>,
     drops_event: bool,
     pub answer: Answer,
     next_id: u64,
@@ -376,6 +380,7 @@ impl App {
             unprotected_since: None,
             unanswered: Vec::new(),
             events: Vec::new(),
+            asked: VecDeque::new(),
             drops_event: false,
             answer: Answer::Recover,
             next_id: 1,
@@ -408,6 +413,7 @@ impl App {
     pub fn launch(&mut self) -> Result<(), Crashed> {
         self.working = None;
         self.drops_event = false;
+        self.asked.clear();
         let files = self.files.clone();
         // The check of what's offered needs the file as it was read.
         files.disk().other_app = None;
@@ -467,7 +473,7 @@ impl App {
             self.unanswered.retain(|text| **text != *recovered.text);
             match self.answer {
                 Answer::Recover => {
-                    self.draft.recover(&recovered);
+                    self.ask(Asked::Recover, |draft| draft.recover(&recovered));
                     self.unanswered.push(recovered.text.to_string());
                 }
                 Answer::Decline => self.decline(&recovered)?,
@@ -526,7 +532,9 @@ impl App {
             Step::Save => self.draft.save(),
             Step::SaveAs(path, can_replace) => {
                 self.chosen_path = Some(path.into());
-                self.draft.save_as(path.into(), *can_replace);
+                self.ask(Asked::SaveAs, |draft| {
+                    draft.save_as(path.into(), *can_replace);
+                });
             }
             Step::Other(text) => self.files.disk().write_as_other(*text),
             Step::OtherDuring(count, text) => {
@@ -534,8 +542,8 @@ impl App {
             }
             Step::Check => self.draft.check_file(),
             Step::DropEvent => self.drops_event = true,
-            Step::KeepMine => self.draft.keep_mine(),
-            Step::KeepTheirs => self.draft.keep_theirs(),
+            Step::KeepMine => self.ask(Asked::KeepMine, Draft::keep_mine),
+            Step::KeepTheirs => self.ask(Asked::KeepTheirs, Draft::keep_theirs),
             Step::Reopen => {
                 if self.close()? {
                     self.launch()?;
@@ -549,20 +557,30 @@ impl App {
 
     /// Returns whether the draft could be closed, if need be without saving.
     fn close(&mut self) -> Result<bool, Crashed> {
-        for close in [Draft::close, Draft::close_without_saving] {
+        let ways: [(Asked, Ask); 2] = [
+            (Asked::Close, Draft::close),
+            (Asked::CloseWithoutSaving, Draft::close_without_saving),
+        ];
+        for (closing, close) in ways {
             self.events.clear();
-            close(&mut self.draft);
+            self.ask(closing, close);
             for _ in 0..100 {
                 self.pass(Duration::from_millis(100))?;
                 match self.events.last() {
                     Some(Event::Closed) => return Ok(true),
-                    Some(Event::Refused { .. }) => break,
+                    Some(Event::Refused { asked, .. }) if *asked == closing => break,
                     _ => {}
                 }
             }
             assert!(!self.events.is_empty(), "no answer: {:?}", self.draft);
         }
         Ok(false)
+    }
+
+    /// Asks the draft for something that it promises an answer to.
+    pub fn ask(&mut self, asked: Asked, call: impl FnOnce(&mut Draft)) {
+        call(&mut self.draft);
+        self.asked.push_back(asked);
     }
 
     pub fn type_key(&mut self) {
@@ -602,7 +620,10 @@ impl App {
             self.start_work();
             let next = match &self.working {
                 Some((_, end)) => Some(*end),
-                None => self.draft.next_due(),
+                None => {
+                    assert!(self.asked.is_empty(), "no answer to {:?}", self.asked);
+                    self.draft.next_due()
+                }
             };
             let Some(next) = next.filter(|next| *next <= end) else {
                 self.now = end;
@@ -653,7 +674,18 @@ impl App {
 
     fn finish(&mut self, finished: Finished) {
         self.log.push(format!("{finished:?}"));
+        let asked = finished.asked();
         let event = self.draft.finish(finished, self.now, &self.document);
+        match (&event, asked) {
+            (None, _) => {}
+            (Some(event), None) => assert!(matches!(event, Event::Reload(_)), "{event:?}"),
+            (Some(event), Some(asked)) => {
+                assert_eq!(self.asked.pop_front(), Some(asked), "{event:?}");
+                if let Event::Refused { asked: named, .. } = event {
+                    assert_eq!(*named, asked);
+                }
+            }
+        }
         self.files.disk().app_has_failed = false;
         if self.draft.recovery_problem().is_none() {
             self.unprotected_since = None;

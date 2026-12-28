@@ -9,7 +9,7 @@ use crate::{
     Asked, Draft, Event, FileAccess as _, FileError, FileSince, Problem, Recovered, SAVE_PAUSE,
     Theirs, find_recoverable, recovery,
 };
-use pretend::{ANSWERS, Answer, App, Crashed, Files, MOMENTS, Moment, POST, Step};
+use pretend::{ANSWERS, Answer, App, Ask, Crashed, Files, MOMENTS, Moment, POST, Step};
 
 const OLD: &str = "\u{feff}# Post\r\n\r\nOne 👍🏽\r\n";
 const THEIRS: &str = "# Post\n\nOne and two\n";
@@ -563,9 +563,9 @@ fn both_problems_together_keep_the_text_in_the_document() {
     app.files.disk().app_problem = Some(FileError::DiskFull);
     app.files.disk().draft_problem = Some(FileError::DiskFull);
     app.run(&[Step::Type(5), Step::Wait(3000)]).unwrap();
-    app.draft.close();
+    app.ask(Asked::Close, Draft::close);
     app.step(&Step::Wait(1000)).unwrap();
-    app.draft.close_without_saving();
+    app.ask(Asked::CloseWithoutSaving, Draft::close_without_saving);
     app.step(&Step::Wait(1000)).unwrap();
     let full = FileError::DiskFull;
     let events = [
@@ -648,7 +648,7 @@ fn a_conflict_waits_for_an_answer() {
     assert_eq!(app.file().unwrap(), THEIRS);
     assert_eq!(app.files.disk().recovery_copies(), [app.text()]);
 
-    app.draft.close();
+    app.ask(Asked::Close, Draft::close);
     app.step(&Step::Wait(1000)).unwrap();
     assert_eq!(app.events, [refused(Asked::Close, Problem::Conflict)]);
 }
@@ -684,6 +684,32 @@ fn a_conflict_without_a_copy_stays_one() {
         assert_eq!(app.events, [refused(asked, problem)], "{step:?}");
         assert_eq!((app.text(), app.file().unwrap()), (mine, THEIRS.into()));
         assert!(app.draft.conflict().is_some());
+    }
+}
+
+#[test]
+fn a_choice_after_the_conflict_is_over_gets_an_answer() {
+    for step in [Step::KeepMine, Step::KeepTheirs] {
+        for theirs in [None, OLD_BYTES] {
+            // The conflict ends before the choice is made, or while it waits.
+            for wait in [1000, 0] {
+                let mut app = conflicted();
+                app.run(&[Step::Other(theirs), Step::Check, Step::Wait(wait)])
+                    .unwrap();
+                app.run(&[step.clone(), Step::Wait(3000)]).unwrap();
+                assert!(
+                    matches!(
+                        app.events[..],
+                        [Event::Refused {
+                            problem: Problem::NoConflict,
+                            ..
+                        }]
+                    ),
+                    "{step:?}, {theirs:?}, {wait}: {:?}",
+                    app.events
+                );
+            }
+        }
     }
 }
 
@@ -782,7 +808,6 @@ fn the_copy_of_the_opened_draft_is_tried_again_at_every_save() {
 
 #[test]
 fn a_refused_request_leaves_the_save_due() {
-    type Ask = fn(&mut Draft);
     let asking: [(Asked, Ask); 3] = [
         (Asked::SaveAs, |draft| {
             draft.save_as("/blog/other.md".into(), false);
@@ -806,7 +831,7 @@ fn a_refused_request_leaves_the_save_due() {
         app.type_key();
         app.files.disk().app_problem = Some(FileError::DiskFull);
         app.now += SAVE_PAUSE;
-        ask(&mut app.draft);
+        app.ask(asked, ask);
         app.step(&Step::Wait(1500)).unwrap();
 
         assert!(
@@ -829,7 +854,7 @@ fn a_file_that_stops_being_text_can_be_replaced_but_not_taken() {
         assert!(!app.draft.is_saved());
         let mine = app.text();
 
-        app.draft.close();
+        app.ask(Asked::Close, Draft::close);
         app.run(&[Step::Wait(1000), Step::KeepTheirs, Step::Wait(1000)])
             .unwrap();
         let not_text = Problem::File(FileError::NotText);
@@ -881,7 +906,7 @@ fn a_crash_right_after_save_as_has_nothing_to_recover() {
         let mut app = App::new_draft();
         app.launch().unwrap();
         app.run(&[Step::Type(5)]).unwrap();
-        app.draft.save_as(POST.into(), false);
+        app.ask(Asked::SaveAs, |draft| draft.save_as(POST.into(), false));
         let next = app.files.disk().operations;
         app.files.disk().crashes = vec![(next + crash, Moment::After)];
         if app.step(&Step::Wait(3000)).is_err() && app.file().is_some() {
@@ -940,7 +965,7 @@ fn text_typed_while_the_file_is_read_is_a_conflict() {
 fn closing_saves_first() {
     let mut app = opened(OLD);
     app.step(&Step::Type(2)).unwrap();
-    app.draft.close();
+    app.ask(Asked::Close, Draft::close);
     app.step(&Step::Wait(1000)).unwrap();
     assert_eq!(app.events, [Event::Closed]);
     app.check_is_saved();
@@ -948,10 +973,10 @@ fn closing_saves_first() {
     let mut app = App::new_draft();
     app.launch().unwrap();
     app.step(&Step::Type(2)).unwrap();
-    app.draft.close();
+    app.ask(Asked::Close, Draft::close);
     app.step(&Step::Wait(1000)).unwrap();
     assert_eq!(app.events, [refused(Asked::Close, Problem::NoFile)]);
-    app.draft.close_without_saving();
+    app.ask(Asked::CloseWithoutSaving, Draft::close_without_saving);
     app.step(&Step::Wait(1000)).unwrap();
     assert_eq!(app.events.last(), Some(&Event::Closed));
     let disk = app.files.disk();
@@ -965,7 +990,7 @@ fn an_untouched_new_draft_leaves_nothing() {
     app.launch().unwrap();
     app.run(&[Step::Type(2), Step::Undo(2), Step::Wait(3000)])
         .unwrap();
-    app.draft.close();
+    app.ask(Asked::Close, Draft::close);
     app.step(&Step::Wait(1000)).unwrap();
     assert_eq!(app.events, [Event::Closed]);
     assert!(app.files.disk().app.is_empty());
