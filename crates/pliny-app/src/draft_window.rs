@@ -8,19 +8,19 @@ use std::{
 
 use futures_util::{FutureExt as _, future::Shared};
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, PromptButton, PromptLevel, Render,
-    SharedString, Styled as _, Subscription, Task, TaskExt as _, Window, div,
+    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, PromptButton, PromptLevel, Render, SharedString,
+    Styled as _, Subscription, Task, TaskExt as _, Window, div,
 };
 use pliny_core::{
     Asked, Draft, Event, FileAccess, FileError, FileSince, Finished, Opened, Problem, Recoverable,
-    Recovered, SAVE_PAUSE, Theirs,
+    Recovered, SAVE_PAUSE,
 };
 use pliny_doc::{Document, ViewMode};
 use pliny_editor::{Editor, EditorEvent, Tokens};
 
 use crate::{
-    bars::{self, WindowTokens},
+    bars::{self, ConflictButtons, WindowTokens},
     mac_files::real_path,
 };
 
@@ -43,7 +43,7 @@ pub(crate) struct DraftWindow {
     pub editor: Entity<Editor>,
     editor_events: [Subscription; 2],
     _window_events: [Subscription; 2],
-    first_button: FocusHandle,
+    conflict_buttons: ConflictButtons,
 
     working: Option<Working>,
     /// Calls `go_on` when something is due.
@@ -58,6 +58,7 @@ pub(crate) struct DraftWindow {
     leaving: Option<Leaving>,
     /// Whether a question or a file panel is open.
     is_asking: bool,
+    panel: Option<Panel>,
     /// Text from before a crash that the writer hasn't answered about, with the one in question
     /// first.
     offers: VecDeque<Recovered>,
@@ -79,6 +80,13 @@ enum Pending {
     SaveAs(PathBuf),
     KeepMine,
     KeepTheirs,
+}
+
+/// An open file panel. The writer can go back to the text without answering it.
+struct Panel {
+    name: &'static str,
+    /// Whether a command was refused because of it.
+    is_in_the_way: bool,
 }
 
 enum Leaving {
@@ -150,7 +158,7 @@ impl DraftWindow {
             editor,
             editor_events,
             _window_events: window_events,
-            first_button: cx.focus_handle().tab_stop(true),
+            conflict_buttons: ConflictButtons::new(cx),
             working: None,
             next_due: None,
             pause: None,
@@ -158,6 +166,7 @@ impl DraftWindow {
             pending: None,
             leaving: None,
             is_asking: false,
+            panel: None,
             offers: found.drafts.into(),
             passing_problem: None,
             conflict_problem: None,
@@ -236,11 +245,13 @@ impl DraftWindow {
             window.set_window_edited(title.1);
             self.shown_title = Some(title);
         }
-        if self.draft.conflict().is_none() {
+        let conflict = self.draft.conflict();
+        let is_focus_gone = self.conflict_buttons.have_lost_focus(conflict, window);
+        if conflict.is_none() {
             self.conflict_problem = None;
-            if self.first_button.contains_focused(window, cx) {
-                self.focus_editor(window, cx);
-            }
+        }
+        if is_focus_gone {
+            self.focus_editor(window, cx);
         }
         cx.notify();
     }
@@ -262,6 +273,22 @@ impl DraftWindow {
     }
 
     pub fn problem(&self) -> Option<SharedString> {
+        let panel = self.panel.as_ref().filter(|panel| panel.is_in_the_way);
+        let Some(panel) = panel else {
+            return self.own_problem();
+        };
+        let mut message = format!(
+            "The {} panel is still open. Choose a file there first, or cancel it.",
+            panel.name
+        );
+        if let Some(problem) = self.own_problem() {
+            message.push(' ');
+            message.push_str(&problem);
+        }
+        Some(message.into())
+    }
+
+    fn own_problem(&self) -> Option<SharedString> {
         if let Some(problem) = &self.passing_problem {
             return Some(problem.clone());
         }
@@ -336,24 +363,48 @@ impl DraftWindow {
     pub fn focus_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_in_editor = self.editor.focus_handle(cx).is_focused(window);
         if is_in_editor && self.draft.conflict().is_some() {
-            window.focus(&self.first_button, cx);
+            window.focus(&self.conflict_buttons.keep_mine, cx);
         } else {
             self.focus_editor(window, cx);
         }
     }
 
-    /// Whether the writer has to answer something first, or Pliny has to finish something.
-    fn is_busy(&self) -> bool {
+    /// Whether the writer has to answer something first, or Pliny has to finish something. A
+    /// question covers the window, but a panel can be behind it, so the bottom line names that.
+    fn is_busy(&mut self, cx: &mut Context<Self>) -> bool {
+        self.point_to_panel(cx);
         self.is_asking || self.leaving.is_some() || self.pending.is_some() || self.opening.is_some()
     }
 
+    fn point_to_panel(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.panel {
+            panel.is_in_the_way = true;
+            cx.notify();
+        }
+    }
+
+    fn panel_opens(&mut self, name: &'static str) {
+        self.is_asking = true;
+        self.panel = Some(Panel {
+            name,
+            is_in_the_way: false,
+        });
+    }
+
+    fn panel_closed(&mut self, cx: &mut Context<Self>) {
+        self.is_asking = false;
+        self.panel = None;
+        cx.notify();
+    }
+
     pub fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_busy() {
+        if !self.is_busy(cx) {
             self.close_for(Leaving::New, window, cx);
         }
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.point_to_panel(cx);
         self.close_for(Leaving::Close, window, cx);
     }
 
@@ -424,7 +475,7 @@ impl DraftWindow {
         match self.draft.path().map(Path::to_path_buf) {
             None => self.save_as_another(window, cx),
             Some(path) if is_gone => {
-                if !self.is_busy() {
+                if !self.is_busy(cx) {
                     let question = Question {
                         message: format!("“{}” is gone", file_name(&path)),
                         detail: "It was moved, renamed or deleted, or its disk isn't there. The \
@@ -453,13 +504,13 @@ impl DraftWindow {
     }
 
     pub fn save_as_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_busy() {
+        if !self.is_busy(cx) {
             self.choose_file(window, cx);
         }
     }
 
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.is_asking = true;
+        self.panel_opens("save");
         let own_folder = self.draft.path().and_then(Path::parent);
         let folder = own_folder
             .or(self.last_folder.as_deref())
@@ -483,7 +534,7 @@ impl DraftWindow {
                 Ok(Ok(None)) | Err(_) => Ok(None),
             };
             this.update_in(cx, |this, window, cx| {
-                this.is_asking = false;
+                this.panel_closed(cx);
                 match chosen {
                     Ok(Some((path, can_replace))) => {
                         this.save_as(path, can_replace, window, cx);
@@ -496,7 +547,6 @@ impl DraftWindow {
                     }
                 }
                 this.leaving = None;
-                cx.notify();
             })
         })
         .detach_and_log_err(cx);
@@ -515,7 +565,7 @@ impl DraftWindow {
     }
 
     pub fn keep_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_busy() {
+        if !self.is_busy(cx) {
             self.pending = Some(Pending::KeepMine);
             self.conflict_problem = None;
             self.draft.keep_mine();
@@ -524,7 +574,7 @@ impl DraftWindow {
     }
 
     pub fn keep_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_busy() {
+        if !self.is_busy(cx) {
             self.pending = Some(Pending::KeepTheirs);
             self.conflict_problem = None;
             self.draft.keep_theirs();
@@ -533,10 +583,10 @@ impl DraftWindow {
     }
 
     pub fn choose_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy() {
+        if self.is_busy(cx) {
             return;
         }
-        self.is_asking = true;
+        self.panel_opens("open");
         let choosing = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -546,7 +596,7 @@ impl DraftWindow {
         cx.spawn_in(window, async move |this, cx| {
             let chosen = choosing.await;
             this.update_in(cx, |this, window, cx| {
-                this.is_asking = false;
+                this.panel_closed(cx);
                 match chosen {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
@@ -556,7 +606,6 @@ impl DraftWindow {
                     Ok(Err(error)) => {
                         let message = format!("The open panel can't open: {error:#}");
                         this.passing_problem = Some(message.into());
-                        cx.notify();
                     }
                     Ok(Ok(None)) | Err(_) => {}
                 }
@@ -996,13 +1045,8 @@ fn beginning(text: &str) -> String {
 
 impl Render for DraftWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let conflict = self
-            .draft
-            .conflict()
-            .map(|theirs| *theirs != Theirs::NotText);
-        let conflict_bar = conflict.map(|can_use_theirs| {
-            bars::conflict_bar(can_use_theirs, &self.first_button, &self.tokens, cx)
-                .into_any_element()
+        let conflict_bar = self.draft.conflict().map(|theirs| {
+            bars::conflict_bar(theirs, &self.conflict_buttons, &self.tokens, cx).into_any_element()
         });
         div()
             .id("window")

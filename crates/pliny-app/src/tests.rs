@@ -585,6 +585,69 @@ fn every_way_out_saves_first() {
 }
 
 #[test]
+fn a_command_behind_an_open_panel_says_what_comes_first() {
+    let keys: [fn(&Mac); 4] = [
+        |mac| mac.press("cmd-s"),
+        |mac| mac.press("cmd-shift-s"),
+        |mac| mac.press("cmd-n"),
+        |mac| mac.press("cmd-o"),
+    ];
+
+    for command in WAYS_OUT.into_iter().chain(keys) {
+        let mac = Mac::with_new_draft();
+        mac.type_text("Bread");
+        mac.press("cmd-s");
+        assert_eq!(mac.problem(), "");
+        command(&mac);
+        let problem = mac.problem();
+        assert!(problem.contains("save panel is still open"), "{problem:?}");
+        mac.type_text(" and salt");
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.problem(), problem, "typing doesn't answer the panel");
+        assert!(mac.has_recovery_copy("Bread and salt"));
+        assert_eq!((mac.question(), mac.is_closed()), (None, false));
+        mac.choose("bread.md");
+        assert_eq!(
+            (mac.problem().as_str(), mac.title().as_str()),
+            ("", "bread.md")
+        );
+        assert_eq!(mac.file("bread.md").unwrap(), "Bread and salt");
+    }
+
+    // Only the first of the keys works behind the open panel.
+    for command in WAYS_OUT.into_iter().chain(keys.into_iter().skip(1)) {
+        let mac = Mac::with_post();
+        mac.press("cmd-o");
+        command(&mac);
+        let problem = mac.problem();
+        assert!(problem.contains("open panel is still open"), "{problem:?}");
+        mac.type_text("Good ");
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file("post.md").unwrap(), mac.text());
+        mac.app().simulate_path_prompt_response(|_| None);
+        mac.app().run_until_parked();
+        assert_eq!((mac.problem().as_str(), mac.is_closed()), ("", false));
+    }
+
+    let mac = Mac::with_post();
+    mac.press("cmd-o");
+    mac.press("cmd-w");
+    mac.set_problems(|it| it.writing = Some(FileError::DiskFull));
+    mac.type_text("Good ");
+    mac.wait(LONG_ENOUGH);
+    let problem = mac.problem();
+    for words in ["open panel is still open", "Not saved: the disk is full"] {
+        assert!(problem.contains(words), "{problem:?}");
+    }
+
+    let (mac, _) = conflicted();
+    mac.press("cmd-o f6 enter");
+    assert!(mac.has_conflict());
+    let problem = mac.problem();
+    assert!(problem.contains("open panel is still open"), "{problem:?}");
+}
+
+#[test]
 fn closing_without_a_place_for_the_text_asks() {
     type Set = fn(&mut Problems);
     let problems: [(&str, Set); 3] = [
@@ -775,6 +838,32 @@ fn a_conflict_ends_with_the_text_the_writer_picks() {
     mac.press("cmd-a backspace cmd-z");
     assert!(mac.has_conflict());
     assert_eq!(mac.text(), mine);
+}
+
+#[test]
+fn the_text_has_the_focus_when_a_button_goes_away() {
+    let check_typing = |mac: &Mac| {
+        mac.window_context()
+            .update(|window, cx| window.draw(cx).clear(cx));
+        let text = mac.text();
+        mac.press("x");
+        assert_ne!(mac.text(), text, "typing goes nowhere");
+    };
+    for keys in ["f6", "f6 tab", "f6 tab tab"] {
+        let (mac, mine) = conflicted();
+        mac.press(keys);
+        mac.write("post.md", mine);
+        mac.become_active();
+        assert!(!mac.has_conflict());
+        check_typing(&mac);
+    }
+
+    let (mac, _) = conflicted();
+    mac.press("f6 tab");
+    mac.write("post.md", b"caf\xe9\n");
+    mac.become_active();
+    assert!(mac.has_conflict());
+    check_typing(&mac);
 }
 
 #[test]
@@ -1102,6 +1191,8 @@ fn a_quit_that_pliny_cannot_refuse_keeps_the_text() {
     let text = mac.text();
     mac.quit();
     assert_eq!(mac.file("post.md").unwrap(), text);
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
+    mac.write("post.md", THEIRS);
     mac.launch();
     assert_eq!(mac.question(), None);
 
@@ -1138,6 +1229,7 @@ fn a_quit_while_a_save_is_running_keeps_the_newest_text() {
     mac.quit();
     let text = format!("# Good old {}", &POST[2..]);
     assert_eq!(mac.file("post.md").unwrap(), text);
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
     mac.launch();
     assert_eq!(mac.question(), None);
 }
@@ -1220,8 +1312,6 @@ fn a_second_pliny_says_that_one_is_open() {
     second.simulate_prompt_answer("Quit");
     second.run_until_parked();
     second.quit();
-    assert_eq!(mac.app_files("recovery"), [""; 0]);
-    mac.write("post.md", THEIRS);
     drop(second);
     assert!(mac.has_recovery_copy("Bread"));
     let third = mac.start();
@@ -1258,7 +1348,6 @@ fn pliny_opens_without_its_folder_and_says_so() {
     );
     mac.type_text("Bread");
     mac.press("cmd-s");
-    assert_eq!(mac.app_files("recovery"), [""; 0]);
     mac.choose("bread");
     assert_eq!(mac.file("bread.md").unwrap(), "Bread");
 }
@@ -1481,6 +1570,9 @@ fn the_menus_have_every_command_and_its_shortcut() {
         }
     }
     let expected = [
+        "Pliny: Hide Pliny cmd-h",
+        "Pliny: Hide Others alt-cmd-h",
+        "Pliny: Show All ",
         "Pliny: Quit Pliny cmd-q",
         "File: New cmd-n",
         "File: Open… cmd-o",
@@ -1508,6 +1600,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Format: Bulleted List cmd-shift-8",
         "Format: Quote cmd-shift-9",
         "View: Show or Hide Markdown Symbols cmd-/",
+        "Window: Minimize cmd-m",
     ];
     assert_eq!(items, expected);
 }
@@ -1570,9 +1663,6 @@ fn a_post_is_written_from_an_empty_draft_to_the_end() {
     mac.press("cmd-/");
     mac.wait(LONG_ENOUGH);
     let saved = mac.text();
-        "Pliny: Hide Pliny cmd-h",
-        "Pliny: Hide Others alt-cmd-h",
-        "Pliny: Show All ",
     assert_eq!(mac.file("rye.md").unwrap(), saved);
 
     mac.type_text(" Let it cool");
@@ -1600,7 +1690,6 @@ fn a_post_is_written_from_an_empty_draft_to_the_end() {
     assert_eq!(mac.file("rye.md").unwrap(), expected);
     assert_eq!(mac.app_files("recovery"), [""; 0]);
 }
-        "Window: Minimize cmd-m",
 
 const DRAFT: &str = "# Rye bread for beginners\n\nMy first loaf was a **brick**. The \
     [starter](https://example.com/starter) takes a week, and nothing about it is *hard*.\n\n\

@@ -3,6 +3,7 @@ use gpui::{
     ParentElement as _, Pixels, Role, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, Window, actions, div, px, rgb, size,
 };
+use pliny_core::Theirs;
 
 use crate::draft_window::DraftWindow;
 
@@ -111,34 +112,75 @@ pub(crate) fn status_line(
 
 type OnClick = fn(&mut DraftWindow, &mut Window, &mut Context<DraftWindow>);
 
-/// Asks which text to keep. The first button has the given focus.
+/// The focus of each answer to a conflict.
+pub(crate) struct ConflictButtons {
+    pub keep_mine: FocusHandle,
+    keep_theirs: FocusHandle,
+    save_as_another: FocusHandle,
+}
+
+impl ConflictButtons {
+    pub fn new(cx: &App) -> Self {
+        let button = || cx.focus_handle().tab_stop(true);
+        Self {
+            keep_mine: button(),
+            keep_theirs: button(),
+            save_as_another: button(),
+        }
+    }
+
+    /// Whether the focus is on a button that isn't there with this conflict, or without one.
+    pub fn have_lost_focus(&self, conflict: Option<&Theirs>, window: &Window) -> bool {
+        let is_theirs_focused = self.keep_theirs.is_focused(window);
+        match conflict {
+            None => {
+                is_theirs_focused
+                    || self.keep_mine.is_focused(window)
+                    || self.save_as_another.is_focused(window)
+            }
+            Some(theirs) => is_theirs_focused && !can_use(theirs),
+        }
+    }
+}
+
+fn can_use(theirs: &Theirs) -> bool {
+    *theirs != Theirs::NotText
+}
+
+/// Asks which text to keep.
 pub(crate) fn conflict_bar(
-    can_use_theirs: bool,
-    first: &FocusHandle,
+    theirs: &Theirs,
+    focus: &ConflictButtons,
     tokens: &WindowTokens,
     cx: &mut Context<DraftWindow>,
 ) -> impl IntoElement {
     let message = "Another app changed this file too";
-    let buttons: [(&'static str, OnClick, bool); 3] = [
-        ("Keep mine", DraftWindow::keep_mine, true),
-        ("Use theirs", DraftWindow::keep_theirs, can_use_theirs),
+    let buttons: [(&'static str, OnClick, &FocusHandle, bool); 3] = [
+        ("Keep mine", DraftWindow::keep_mine, &focus.keep_mine, true),
+        (
+            "Use theirs",
+            DraftWindow::keep_theirs,
+            &focus.keep_theirs,
+            can_use(theirs),
+        ),
         (
             "Save mine as another file",
             DraftWindow::save_as_another,
+            &focus.save_as_another,
             true,
         ),
     ];
     let buttons = buttons
         .into_iter()
-        .filter(|(_, _, is_shown)| *is_shown)
-        .enumerate()
-        .map(|(index, (label, on_click, _))| {
+        .filter(|(_, _, _, is_shown)| *is_shown)
+        .map(|(label, on_click, focus, _)| {
             let on_click = cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.focus_editor(window, cx);
                 on_click(this, window, cx);
             });
-            let button = div()
+            div()
                 .id(label)
+                .track_focus(focus)
                 .role(Role::Button)
                 .aria_label(label)
                 .flex()
@@ -152,12 +194,7 @@ pub(crate) fn conflict_bar(
                 .border_color(tokens.control_line)
                 .focus(|style| style.border_color(tokens.focus_line))
                 .on_click(on_click)
-                .child(label);
-            if index == 0 {
-                button.track_focus(first)
-            } else {
-                button.tab_index(0)
-            }
+                .child(label)
         })
         .collect::<Vec<_>>();
     div()

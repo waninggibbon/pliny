@@ -297,7 +297,9 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 - **Before it replaces the file, Pliny compares it with what it last saw there,** by its contents and not its date.
 - **If a save fails, Pliny says why.** The text stays unsaved, and it tries again after the next pause and on Cmd-S. If the file is gone, only you can have it created again.
 - **Closing saves first,** and so do quitting and opening another draft in its place. If that can't be done, Pliny asks. Closing anyway keeps the text as a copy.
-- **Pliny can't refuse when the system quits it,** at a logout or from the Dock. It writes a recovery copy before anything else, and then has 200 ms to save.
+- **Pliny can't refuse when the system quits it,** at a logout or from the Dock. It writes a recovery copy before anything else, and then has 200 ms to save. The copy goes again if the save works.
+- **A new file gets `.md`** unless its name already ends like a text file, with `.md`, `.markdown`, `.mdown`, `.mkd`, `.mdx`, `.txt` or `.text`. Any other ending can be part of the title, such as "Why I left Next.js". If there's already a file with the longer name, Pliny asks.
+- **You can keep typing while a file panel is open,** and saving to the draft's own file goes on. If a command has to wait for the panel, the bottom line says so.
 
 **Recovery.** A crash loses at most two seconds of writing. It can lose more only if another app replaces what Pliny just saved, and Pliny crashes before it has looked at the file again. While there's unsaved text, Pliny starts a recovery copy 1.5 seconds after the first change that the last one doesn't have. That leaves half a second for writing it. There's also one before every save. They go away once the text is in the file.
 
