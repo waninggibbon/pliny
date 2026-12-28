@@ -162,6 +162,10 @@ pub(crate) struct WindowTokens {
     pub horizon_height: Pixels,
     /// A window that isn't higher than this has no planet at the foot of its sidebar.
     pub horizon_least_window_height: Pixels,
+    /// How long that planet takes to turn around once.
+    pub horizon_turn: Duration,
+    /// Between one picture of it and the next. A turn is a whole number of these.
+    pub horizon_step: Duration,
 
     pub selection_bar_padding: Pixels,
     pub selection_bar_distance: Pixels,
@@ -309,6 +313,8 @@ impl WindowTokens {
             horizon_pixel: px(window::HORIZON_PIXEL),
             horizon_height: px(window::HORIZON_PIXEL) * HORIZON_HEIGHT as f32,
             horizon_least_window_height: px(window::HORIZON_LEAST_WINDOW_HEIGHT),
+            horizon_turn: window::HORIZON_TURN,
+            horizon_step: window::HORIZON_STEP,
             selection_bar_padding: px(window::SELECTION_BAR_PADDING),
             selection_bar_distance: px(window::SELECTION_BAR_DISTANCE),
             tooltip_padding: area(window::TOOLTIP_PADDING),

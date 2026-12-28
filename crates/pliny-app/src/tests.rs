@@ -15,12 +15,12 @@ use std::{
 
 use fastrand::Rng;
 use gpui::{
-    AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, EntityInputHandler as _,
+    AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Entity, EntityInputHandler as _,
     HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseUpEvent, OperatingSystem, OwnedMenuItem, ParentElement as _, Pixels,
-    Point, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TestDispatcher, TextRun,
-    VisualTestContext, Window, WindowAppearance, WindowHandle, WindowTextSystem, div, font, point,
-    px, size,
+    Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
+    TestDispatcher, TextRun, VisualTestContext, Window, WindowAppearance, WindowHandle,
+    WindowTextSystem, WindowVisibility, div, font, point, px, size,
 };
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
@@ -40,7 +40,7 @@ use crate::{
         CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
     },
     open_draft::OpenDraft,
-    planets::{self, Pictures},
+    planets::{self, Horizon, Pictures},
     settings::{
         LargerText, SetAppearance, SetColumn, SetLineSpacing, SetPlanet, SetReadingFont, SetSide,
         SmallerText, UsualTextSize,
@@ -3261,29 +3261,44 @@ fn check_screenshot(name: &str, screenshot: &RgbaImage) {
     assert!(different.is_empty(), "{name} is different in {different:?}");
 }
 
-struct PlanetSheet;
+struct PlanetSheet {
+    horizons: Vec<(WindowTokens, Entity<Horizon>)>,
+}
+
+impl PlanetSheet {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let looks = [Shade::Light, Shade::Dark]
+            .into_iter()
+            .flat_map(|shade| Planet::ALL.map(|planet| (shade, planet)));
+        let horizons = looks.map(|(shade, planet)| {
+            let theme = Theme {
+                planet,
+                ..Theme::default()
+            };
+            let tokens = WindowTokens::new(theme, shade, Reading::default());
+            (tokens.clone(), cx.new(|_| Horizon::new(tokens)))
+        });
+        Self {
+            horizons: horizons.collect(),
+        }
+    }
+}
 
 impl Render for PlanetSheet {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let shades = [Shade::Light, Shade::Dark].map(|shade| {
-            let planets = Planet::ALL.map(|planet| {
-                let theme = Theme {
-                    planet,
-                    ..Theme::default()
-                };
-                let tokens = WindowTokens::new(theme, shade, Reading::default());
+        let shades = self.horizons.chunks(Planet::ALL.len()).map(|horizons| {
+            let planets = horizons.iter().map(|(tokens, horizon)| {
                 div()
                     .w(tokens.sidebar_width)
-                    .child(planets::icon(planet, &tokens))
-                    .child(planets::horizon(&tokens))
+                    .child(planets::icon(tokens.planet, tokens))
+                    .child(horizon.clone())
             });
-            let tokens = WindowTokens::new(Theme::default(), shade, Reading::default());
             div()
                 .flex()
                 .flex_wrap()
                 .gap_3()
                 .p_3()
-                .bg(tokens.surface)
+                .bg(horizons[0].0.surface)
                 .children(planets)
         });
         div().size_full().children(shades)
@@ -3297,7 +3312,7 @@ fn every_planet_looks_the_same_as_its_screenshot() {
         gpui_platform::current_headless_renderer()
     });
     let window = cx
-        .open_window(size(px(1164.), px(776.)), |_, cx| cx.new(|_| PlanetSheet))
+        .open_window(size(px(1164.), px(776.)), |_, cx| cx.new(PlanetSheet::new))
         .unwrap();
     cx.run_until_parked();
     check_screenshot("Planets", &cx.capture_screenshot(window.into()).unwrap());
@@ -5525,10 +5540,9 @@ fn a_planet_is_worked_out_once_and_not_while_typing() {
                 .map(|picture| picture.id.0)
                 .collect();
             icons.sort();
-            (
-                icons,
-                pictures.horizon.as_ref().map(|(_, picture)| picture.id.0),
-            )
+            let window = mac.window().read(cx).unwrap();
+            let horizon = window.horizon.read(cx).last_picture();
+            (icons, horizon.map(|picture| picture.id.0))
         })
     };
     let before = pictures();
@@ -5542,6 +5556,129 @@ fn a_planet_is_worked_out_once_and_not_while_typing() {
     let after = pictures();
     assert_eq!(after.0, before.0);
     assert_ne!(after.1, before.1);
+}
+
+/// Pliny is the app in front, with its sidebar open.
+fn with_turning_planet() -> Mac {
+    let mac = with_folder(&[("a.md", "one")]);
+    mac.become_active();
+    mac
+}
+
+impl Mac {
+    fn turned(&self) -> Duration {
+        self.read(|window, cx| window.horizon.read(cx).turned())
+    }
+
+    fn horizon_picture(&self) -> Arc<RenderImage> {
+        let picture = self.read(|window, cx| window.horizon.read(cx).last_picture().cloned());
+        picture.unwrap()
+    }
+
+    /// Whether anything is going to happen without the writer.
+    fn has_timer(&self) -> bool {
+        self.app().dispatcher.advance_clock_to_next_timer()
+    }
+}
+
+#[test]
+fn the_planet_below_the_sidebar_turns() {
+    let mac = with_turning_planet();
+    let tokens = mac.tokens();
+    let start = mac.horizon_picture();
+    assert_eq!(mac.turned(), Duration::ZERO);
+    mac.wait(tokens.horizon_step * 3);
+    assert_eq!(mac.turned(), tokens.horizon_step * 3);
+    let picture = mac.horizon_picture();
+    assert_ne!(picture.as_bytes(0), start.as_bytes(0));
+
+    mac.run(SetPlanet(Planet::Mars));
+    assert_eq!(mac.turned(), tokens.horizon_step * 3);
+    assert_ne!(mac.horizon_picture().as_bytes(0), picture.as_bytes(0));
+    mac.run(SetPlanet(Planet::Terra));
+    assert_eq!(mac.horizon_picture().as_bytes(0), picture.as_bytes(0));
+
+    let rest = tokens.horizon_turn - tokens.horizon_step * 3;
+    mac.app().executor().advance_clock(rest);
+    mac.app().run_until_parked();
+    assert_eq!(mac.turned(), Duration::ZERO);
+    assert_eq!(mac.horizon_picture().as_bytes(0), start.as_bytes(0));
+}
+
+#[test]
+fn a_planet_that_nobody_sees_stands_still_and_then_goes_on() {
+    let mac = with_turning_planet();
+    let tokens = mac.tokens();
+    let (width, height) = (px(1100.), tokens.horizon_least_window_height);
+    type Act<'a> = &'a dyn Fn();
+    let changes: [(&str, Act, Act); 6] = [
+        (
+            "Reduce Motion",
+            &|| mac.app().update(|cx| cx.set_reduce_motion(true)),
+            &|| mac.app().update(|cx| cx.set_reduce_motion(false)),
+        ),
+        ("a closed sidebar", &|| mac.press("cmd-\\"), &|| {
+            mac.press("cmd-\\")
+        }),
+        ("focus mode", &|| mac.press("cmd-shift-f"), &|| {
+            mac.press("cmd-shift-f")
+        }),
+        ("a low window", &|| mac.resize(width, height), &|| {
+            mac.resize(width, height + px(1.))
+        }),
+        (
+            "another window in front",
+            &|| mac.window_context().deactivate_window(),
+            &|| mac.become_active(),
+        ),
+        (
+            "a window out of sight",
+            &|| {
+                let window = mac.window_context();
+                window.simulate_visibility_change(WindowVisibility::Hidden);
+            },
+            &|| {
+                let window = mac.window_context();
+                window.simulate_visibility_change(WindowVisibility::Visible);
+            },
+        ),
+    ];
+    for (name, stop, go_on) in changes {
+        mac.wait(tokens.horizon_step * 2);
+        assert!(mac.has_timer(), "before {name}");
+        let (turned, picture) = (mac.turned(), mac.horizon_picture());
+        stop();
+        mac.wait(LONG_ENOUGH * 2);
+        assert_eq!(mac.turned(), turned, "{name}");
+        assert!(!mac.has_timer(), "{name}");
+        go_on();
+        mac.app().run_until_parked();
+        assert_eq!(mac.turned(), turned, "after {name}");
+        assert_eq!(mac.horizon_picture().id, picture.id, "after {name}");
+        mac.wait(tokens.horizon_step);
+        assert_eq!(mac.turned(), turned + tokens.horizon_step, "after {name}");
+    }
+}
+
+#[test]
+fn old_pictures_of_a_planet_are_released() {
+    let mac = with_turning_planet();
+    let step = mac.tokens().horizon_step;
+    let is_in_atlas = |id| {
+        let mut window = mac.window_context();
+        window.update(|window, _| window.has_image_frame_atlas_entry(id, 0))
+    };
+    let mut old = Vec::new();
+    for _ in 0..20 {
+        let picture = mac.horizon_picture();
+        assert!(is_in_atlas(picture.id));
+        old.push((picture.id, Arc::downgrade(&picture)));
+        drop(picture);
+        mac.wait(step);
+    }
+    for (id, picture) in old {
+        assert!(picture.upgrade().is_none() && !is_in_atlas(id));
+    }
 }
 
 /// The planets in a window whose size and scale don't suit them.
@@ -5570,7 +5707,7 @@ fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
         cx.run_until_parked();
         let screenshot = cx.capture_screenshot(window).unwrap();
         let pixel = tokens.horizon_pixel.as_f32() as u32 * scale;
-        let drawing = pliny_theme::planets::horizon(Planet::Terra, Shade::Light, 91);
+        let drawing = pliny_theme::planets::horizon(Planet::Terra, Shade::Light, 91, 0.);
         let bottom = screenshot.height();
         let width = tokens.sidebar_width.as_f32() as u32 * scale - scale;
         for (x, y) in

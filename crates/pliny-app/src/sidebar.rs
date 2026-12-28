@@ -1073,7 +1073,6 @@ impl Render for Sidebar {
         self.reveal_highlighted(window);
         let tokens = &self.tokens;
         let is_focused = self.rows_focus.is_focused(window);
-        let has_horizon = window.viewport_size().height > tokens.horizon_least_window_height;
         let rows = list(
             self.list.clone(),
             cx.processor(move |this, index, _, cx| this.row(index, is_focused, cx)),
@@ -1095,7 +1094,6 @@ impl Render for Sidebar {
             );
         div()
             .id("sidebar")
-            .debug_selector(|| "sidebar".into())
             .role(Role::Navigation)
             .aria_label("Sidebar")
             .key_context(KEY_CONTEXT)
@@ -1129,8 +1127,5 @@ impl Render for Sidebar {
             .child(self.head(window, cx))
             .children(self.folder_state(cx))
             .child(rows)
-            .when(has_horizon, |sidebar| {
-                sidebar.child(planets::horizon(tokens))
-            })
     }
 }

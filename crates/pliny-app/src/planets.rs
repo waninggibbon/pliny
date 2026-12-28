@@ -1,8 +1,9 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use gpui::{
-    App, Bounds, Canvas, ContentMask, Corners, Global, Pixels, RenderImage, Styled as _, Window,
-    canvas, point, px, size,
+    App, AppContext as _, Bounds, Canvas, ContentMask, Context, Corners, Global,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    RenderImage, Styled as _, Task, Window, canvas, div, point, px, size,
 };
 use image::{Frame, RgbaImage};
 use pliny_theme::{
@@ -10,14 +11,12 @@ use pliny_theme::{
     planets::{self, Drawing, HORIZON_HEIGHT, ICON_SIZE},
 };
 
-use crate::bars::WindowTokens;
+use crate::{bars::WindowTokens, controls::keep_focus, open_draft::log};
 
-/// The pictures that were drawn before, so that each is worked out only once.
+/// The icons that were drawn before, so that each is worked out only once.
 #[derive(Default)]
 pub(crate) struct Pictures {
     pub icons: HashMap<Look, Arc<RenderImage>>,
-    /// Only the last one, because it's large and only one shows at a time.
-    pub horizon: Option<(Look, Arc<RenderImage>)>,
 }
 
 impl Global for Pictures {}
@@ -67,47 +66,164 @@ fn icon_picture(look: Look, cx: &mut App) -> Option<Arc<RenderImage>> {
     Some(picture)
 }
 
-/// The top of the planet, as wide as what it's in. It ends at the bottom of its space.
-pub(crate) fn horizon(tokens: &WindowTokens) -> Canvas<()> {
-    let (planet, shade, pixel) = (tokens.planet, tokens.shade, tokens.horizon_pixel);
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| {
-            let look = Look {
-                planet,
-                shade,
-                width: (bounds.size.width / pixel).ceil() as usize,
-                scale: scale_for(pixel, window),
-            };
-            if let Some(picture) = horizon_picture(look, cx) {
-                let size = size(
-                    length(look.width, look, window),
-                    length(HORIZON_HEIGHT, look, window),
-                );
-                let corner = window.pixel_snap_point(bounds.bottom_left());
-                let place = Bounds::new(point(corner.x, corner.y - size.height), size);
-                window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    paint(picture, place, window);
-                });
-            }
-        },
-    )
-    .flex_none()
-    .w_full()
-    .h(tokens.horizon_height)
+/// The top of the chosen planet, at the foot of the sidebar. It's a view of its own, so that the rows
+/// above it aren't drawn again when it turns.
+pub(crate) struct Horizon {
+    tokens: WindowTokens,
+    /// How much of a turn it has made.
+    turned: Duration,
+    /// What it looks like now. There's none until it's drawn for the first time.
+    picture: Option<(Look, Arc<RenderImage>)>,
+    /// Nothing while it stands still, so that no timer wakes Pliny.
+    turning: Option<Task<()>>,
 }
 
-fn horizon_picture(look: Look, cx: &mut App) -> Option<Arc<RenderImage>> {
-    let drawn = cx.try_global::<Pictures>();
-    if let Some((last, picture)) = drawn.and_then(|pictures| pictures.horizon.as_ref())
-        && *last == look
-    {
-        return Some(picture.clone());
+impl Horizon {
+    pub fn new(tokens: WindowTokens) -> Self {
+        Self {
+            tokens,
+            turned: Duration::ZERO,
+            picture: None,
+            turning: None,
+        }
     }
-    let drawing = planets::horizon(look.planet, look.shade, look.width);
-    let picture = render(&drawing, look.scale)?;
-    cx.default_global::<Pictures>().horizon = Some((look, picture.clone()));
-    Some(picture)
+
+    pub fn set_tokens(&mut self, tokens: WindowTokens, cx: &mut Context<Self>) {
+        self.tokens = tokens;
+        cx.notify();
+    }
+
+    /// Goes on from where it stopped.
+    pub fn set_turning(&mut self, is_turning: bool, cx: &mut Context<Self>) {
+        if !is_turning {
+            self.turning = None;
+            return;
+        }
+        if self.turning.is_some() {
+            return;
+        }
+        let step = self.tokens.horizon_step;
+        self.turning = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(step).await;
+                let drawing = match this.update(cx, |this, cx| this.draw_next(cx)) {
+                    Ok(drawing) => drawing,
+                    Err(error) => return log(Err(error)),
+                };
+                let Some(drawing) = drawing else {
+                    continue;
+                };
+                let next = drawing.await;
+                let shown = this.update(cx, |this, cx| this.show_next(next, cx));
+                if shown.is_err() {
+                    return log(shown);
+                }
+            }
+        }));
+    }
+
+    /// Works out the next picture away from the thread that draws the window.
+    fn draw_next(&self, cx: &App) -> Option<Task<Next>> {
+        let (look, last) = self.picture.clone()?;
+        let turn = self.tokens.horizon_turn;
+        let turned = self.turned + self.tokens.horizon_step;
+        let turned = turned.checked_sub(turn).unwrap_or(turned);
+        Some(cx.background_spawn(async move {
+            let picture = horizon_picture(look, turned, turn);
+            Next {
+                look,
+                turned,
+                picture: picture.filter(|picture| picture.as_bytes(0) != last.as_bytes(0)),
+            }
+        }))
+    }
+
+    fn show_next(&mut self, next: Next, cx: &mut Context<Self>) {
+        let Some((_, picture)) = self.picture.as_mut().filter(|(look, _)| *look == next.look)
+        else {
+            return;
+        };
+        self.turned = next.turned;
+        if let Some(next) = next.picture {
+            *picture = next;
+            cx.notify();
+        }
+    }
+
+    fn picture(&mut self, look: Look) -> Option<Arc<RenderImage>> {
+        if let Some((last, picture)) = &self.picture
+            && *last == look
+        {
+            return Some(picture.clone());
+        }
+        let picture = horizon_picture(look, self.turned, self.tokens.horizon_turn)?;
+        self.picture = Some((look, picture.clone()));
+        Some(picture)
+    }
+
+    #[cfg(test)]
+    pub fn turned(&self) -> Duration {
+        self.turned
+    }
+
+    #[cfg(test)]
+    pub fn last_picture(&self) -> Option<&Arc<RenderImage>> {
+        self.picture.as_ref().map(|(_, picture)| picture)
+    }
+}
+
+/// What the horizon looks like one step further.
+struct Next {
+    look: Look,
+    turned: Duration,
+    /// Nothing if no pixel changes.
+    picture: Option<Arc<RenderImage>>,
+}
+
+impl Render for Horizon {
+    /// The picture is as wide as the sidebar and ends at the bottom of its space.
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = &self.tokens;
+        let (planet, shade, pixel) = (tokens.planet, tokens.shade, tokens.horizon_pixel);
+        let this = cx.entity();
+        let picture = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                let look = Look {
+                    planet,
+                    shade,
+                    width: (bounds.size.width / pixel).ceil() as usize,
+                    scale: scale_for(pixel, window),
+                };
+                if let Some(picture) = this.update(cx, |this, _| this.picture(look)) {
+                    let size = size(
+                        length(look.width, look, window),
+                        length(HORIZON_HEIGHT, look, window),
+                    );
+                    let corner = window.pixel_snap_point(bounds.bottom_left());
+                    let place = Bounds::new(point(corner.x, corner.y - size.height), size);
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        paint(picture, place, window);
+                    });
+                }
+            },
+        );
+        div()
+            .flex_none()
+            .w_full()
+            .h(tokens.horizon_height)
+            .bg(tokens.surface)
+            .border_r(tokens.line_width)
+            .border_color(tokens.line)
+            .on_mouse_down(MouseButton::Left, keep_focus)
+            .child(picture.size_full())
+    }
+}
+
+fn horizon_picture(look: Look, turned: Duration, turn: Duration) -> Option<Arc<RenderImage>> {
+    let degrees = turned.div_duration_f64(turn) * 360.;
+    let drawing = planets::horizon(look.planet, look.shade, look.width, degrees);
+    render(&drawing, look.scale)
 }
 
 fn scale_for(pixel: Pixels, window: &Window) -> usize {

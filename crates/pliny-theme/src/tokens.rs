@@ -443,6 +443,10 @@ pub mod window {
     pub const HORIZON_PIXEL: f32 = 3.;
     /// A window that isn't higher than this has no planet at the foot of its sidebar.
     pub const HORIZON_LEAST_WINDOW_HEIGHT: f32 = 720.;
+    /// How long the planet at the foot of the sidebar takes to turn around once.
+    pub const HORIZON_TURN: Duration = Duration::from_secs(360);
+    /// Between one picture of it and the next. A turn is a whole number of these.
+    pub const HORIZON_STEP: Duration = Duration::from_millis(500);
 
     pub const SELECTION_BAR_PADDING: f32 = 2.;
     /// Between the selected text and its bar.

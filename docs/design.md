@@ -129,7 +129,7 @@ In dark mode the writing area is the darkest part of the window, and tools get l
 | --- | --- |
 | Beside the project name | Shows the chosen planet. Clicking it opens the planet picker. Without a folder it stays in the same place. |
 | Planet picker | One icon for each planet, with its name |
-| Foot of the sidebar | The top of the planet, brightest at its edge and darker below. It's hidden when the window is 720 px high or less, so it never crowds the list of drafts. |
+| Foot of the sidebar | The top of the planet, brightest at its edge and darker below. It's hidden when the window is 720 px high or less, so it never crowds the list of drafts. It turns slowly, once in six minutes, while Pliny's window is in front. With the Mac's Reduce Motion setting on it stands still. |
 | Beside the word count | Fills from a crescent to a full planet as the draft nears its word target. The count is always written next to it. |
 | Progress and Practice | The whole planet, large, on the banner |
 

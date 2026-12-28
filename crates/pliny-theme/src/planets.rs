@@ -319,7 +319,9 @@ const RIM_BRIGHTNESS: f64 = 0.74;
 type Ramp = [u32; 5];
 
 /// The top of a planet, brightest at its edge and darker below. It's `width` drawn pixels wide.
-pub fn horizon(planet: Planet, shade: Shade, width: usize) -> Drawing {
+/// `turn` is how far the planet has turned around its axis, in degrees. The surface moves from left
+/// to right, and the light and the edge stay where they are.
+pub fn horizon(planet: Planet, shade: Shade, width: usize, turn: f64) -> Drawing {
     let center_x = (width as f64 * TOP_PLACE).round();
     let center_y = SKY + RADIUS;
     let tilt = match planet {
@@ -343,7 +345,7 @@ pub fn horizon(planet: Planet, shade: Shade, width: usize) -> Drawing {
         let across = x * tilt.cos() + y * tilt.sin();
         let up = y * tilt.cos() - x * tilt.sin();
         let place = Place {
-            longitude: across.atan2(toward).to_degrees(),
+            longitude: around(across.atan2(toward).to_degrees() - turn),
             latitude: up.clamp(-1., 1.).asin().to_degrees(),
         };
         let ramp = surface(planet, place);
@@ -376,7 +378,13 @@ fn threshold(column: usize, row: usize) -> f64 {
     (f64::from(place.copied().unwrap_or_default()) + 0.5) / 16.
 }
 
-/// In degrees, with the middle of the side that shows at zero.
+/// The same longitude, from -180 up to 180.
+fn around(longitude: f64) -> f64 {
+    (longitude + 180.).rem_euclid(360.) - 180.
+}
+
+/// In degrees. Longitude is from -180 up to 180, with the middle of the side that shows at zero until
+/// the planet turns.
 #[derive(Clone, Copy)]
 struct Place {
     longitude: f64,
@@ -385,7 +393,7 @@ struct Place {
 
 impl Place {
     fn distance_to(self, longitude: f64, latitude: f64) -> f64 {
-        let across = (self.longitude - longitude + 180.).rem_euclid(360.) - 180.;
+        let across = around(self.longitude - longitude);
         (across * self.latitude.to_radians().cos()).hypot(self.latitude - latitude)
     }
 }
@@ -438,10 +446,10 @@ fn surface(planet: Planet, place: Place) -> Ramp {
         }
         Planet::Neptune => {
             let stretched = Place {
-                longitude: longitude * 0.7,
-                latitude: latitude * 6.,
+                longitude: longitude + 90.,
+                latitude: latitude * 9. + 45.,
             };
-            if clouds(stretched, 12, 21) > 0.7 && latitude < 60. {
+            if clouds(stretched, 8, 21) > 0.7 && latitude < 60. {
                 WISP
             } else if (25. ..35.).contains(&latitude) {
                 INK
@@ -450,7 +458,7 @@ fn surface(planet: Planet, place: Place) -> Ramp {
             }
         }
         Planet::Pluto => {
-            let (x, y) = ((longitude - 8.) / 34., (latitude - 2.) / 34.);
+            let (x, y) = (around(longitude - 8.) / 34., (latitude - 2.) / 34.);
             let round = x * x + y * y - 0.62;
             if round * round * round - x * x * y * y * y < 0. {
                 HEART
@@ -468,7 +476,7 @@ fn terra(place: Place) -> Ramp {
     /// Turns an ocean and two coasts to the side that shows.
     const TURN: f64 = -32.;
     let place = Place {
-        longitude: place.longitude + TURN,
+        longitude: around(place.longitude + TURN),
         ..place
     };
     let Place {
@@ -485,7 +493,8 @@ fn terra(place: Place) -> Ramp {
     if land(place) + (clouds(place, 40, 7) - 0.5) * 0.55 <= 0.5 {
         return SEA;
     }
-    let is_desert = (13. ..33.).contains(&latitude) && (-20. ..60.).contains(&longitude);
+    let north = 33. - (longitude - 58.).max(0.);
+    let is_desert = (13. ..north).contains(&latitude) && longitude >= -20.;
     if is_desert { SAND } else { GRASS }
 }
 
@@ -527,11 +536,16 @@ fn land(place: Place) -> f64 {
 
 fn luna(place: Place) -> Ramp {
     /// Longitude, latitude and radius.
-    const CRATERS: [(f64, f64, f64); 4] = [
+    const CRATERS: [(f64, f64, f64); 9] = [
         (-28., 38., 9.),
         (22., 30., 6.),
         (30., 55., 6.),
         (-38., 60., 4.),
+        (122., 58., 5.),
+        (152., 35., 6.),
+        (178., 46., 8.),
+        (-158., 61., 5.),
+        (-142., 38., 7.),
     ];
     let distances = CRATERS.map(|(x, y, radius)| place.distance_to(x, y) - radius);
     if distances.iter().any(|distance| *distance < -2.) {
@@ -608,3 +622,70 @@ const WINE: Ramp = [0xd98a92, 0xad5268, 0x85354f, 0x5f223b, 0x3a1427];
 const HEART: Ramp = [0xffffff, 0xfff1e6, 0xf7d6c8, 0xcf9a98, 0x7c4e62];
 const BONE: Ramp = [0xf2f2f2, 0xd9d9d9, 0xb5b5b5, 0x828282, 0x4a4a4a];
 const MARE: Ramp = [0xbdbdbd, 0x9c9c9c, 0x7a7a7a, 0x585858, 0x333333];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDTH: usize = 91;
+
+    /// Longitudes go around at whole degrees. Real edges never cross one at these latitudes.
+    #[test]
+    fn no_planet_has_a_seam() {
+        for planet in Planet::ALL {
+            for latitude in (0..90).map(|degree| f64::from(degree) + 0.05) {
+                for longitude in (-180..180).map(f64::from) {
+                    let at = |longitude| {
+                        let longitude = around(longitude);
+                        surface(
+                            planet,
+                            Place {
+                                longitude,
+                                latitude,
+                            },
+                        )
+                    };
+                    assert_eq!(
+                        at(longitude - 1e-7),
+                        at(longitude + 1e-7),
+                        "{planet:?} at {longitude}, {latitude}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_turn_ends_where_it_began_without_a_jump() {
+        /// More than any planet changes in a degree.
+        const MOST: usize = 200;
+        for planet in Planet::ALL {
+            let at = |turn| horizon(planet, Shade::Light, WIDTH, turn);
+            let start = at(0.);
+            assert_eq!(at(360.), start, "{planet:?}");
+            let mut last = start.clone();
+            let mut has_moved = false;
+            for step in 1..=360 {
+                let next = at(f64::from(step));
+                let pixels = last.pixels.iter().zip(&next.pixels);
+                let changed = pixels.filter(|(last, next)| last != next).count();
+                assert!(changed <= MOST, "{planet:?}: {changed} at step {step}");
+                has_moved |= next != start;
+                last = next;
+            }
+            assert!(has_moved, "{planet:?}");
+        }
+    }
+
+    #[test]
+    fn a_planet_keeps_its_outline_while_it_turns() {
+        for planet in Planet::ALL {
+            let outline = |turn| {
+                let drawing = horizon(planet, Shade::Dark, WIDTH, turn);
+                let pixels = drawing.pixels.iter();
+                pixels.map(Option::is_some).collect::<Vec<_>>()
+            };
+            assert_eq!(outline(0.), outline(137.), "{planet:?}");
+        }
+    }
+}

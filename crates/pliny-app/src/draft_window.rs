@@ -29,6 +29,7 @@ use crate::{
     launch::ShowOrHideSidebar,
     mac_files::real_path,
     open_draft::{CloseState, DraftEvent, OpenDraft, Pending, log},
+    planets::Horizon,
     settings::{OpenSettings, SavingTabs, TabMemory},
     sidebar::{CurrentDraft, OpenDrafts, Sidebar, SidebarEvent},
     tab_row::{TabRow, draft_title},
@@ -68,10 +69,12 @@ pub(crate) struct DraftWindow {
     pub draft: Entity<OpenDraft>,
     pub tab_row: TabRow,
     pub sidebar: Entity<Sidebar>,
+    /// Below the sidebar.
+    pub horizon: Entity<Horizon>,
     /// Whether the sidebar lies over the text in a window that's too narrow for both. It goes away
     /// once the text has the focus.
     is_sidebar_over: bool,
-    _window_events: [Subscription; 7],
+    _window_events: [Subscription; 8],
     _sidebar_events: [Subscription; 2],
     conflict_buttons: ConflictButtons,
     pub tools: Tools,
@@ -207,11 +210,18 @@ impl DraftWindow {
                 move |_, _, cx| log(this.update(cx, |this, _| this.focus_mode.key_pressed()))
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.turn_or_rest(window, cx);
                 if window.is_window_active() {
                     for draft in this.drafts() {
                         draft.update(cx, OpenDraft::check_file);
                     }
                     this.sidebar.update(cx, Sidebar::look);
+                }
+            }),
+            window.observe_window_visibility({
+                let this = this.clone();
+                move |_, window, cx| {
+                    log(this.update(cx, |this, cx| this.turn_or_rest(window, cx)));
                 }
             }),
             cx.on_app_quit(|this, cx| this.save_what_it_can(cx)),
@@ -238,6 +248,7 @@ impl DraftWindow {
         };
         let folder = settings.read(cx).get().folder.clone();
         let sidebar = cx.new(|cx| Sidebar::new(files.clone(), folder, open, tokens.clone(), cx));
+        let horizon = cx.new(|_| Horizon::new(tokens.clone()));
         let sidebar_events = [
             cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
             cx.observe_in(&sidebar, window, |_, sidebar, window, cx| {
@@ -266,6 +277,7 @@ impl DraftWindow {
             draft,
             tab_row: TabRow::default(),
             sidebar,
+            horizon,
             is_sidebar_over: false,
             _window_events: window_events,
             _sidebar_events: sidebar_events,
@@ -307,6 +319,9 @@ impl DraftWindow {
             self.tokens = tokens;
             self.sidebar.update(cx, |sidebar, cx| {
                 sidebar.set_tokens(self.tokens.clone(), cx)
+            });
+            self.horizon.update(cx, |horizon, cx| {
+                horizon.set_tokens(self.tokens.clone(), cx)
             });
         }
         if self.editor_tokens != editor_tokens {
@@ -1872,10 +1887,32 @@ impl DraftWindow {
             sidebar.cached(style).into_any_element()
         };
         div()
+            .debug_selector(|| "sidebar".into())
             .flex_none()
+            .flex()
+            .flex_col()
             .w(self.tokens.sidebar_width)
             .h_full()
-            .child(sidebar)
+            .child(div().flex_1().min_h_0().child(sidebar))
+            .children(self.has_horizon(window).then(|| self.horizon.clone()))
+    }
+
+    /// Whether the window has space for a planet below the sidebar.
+    fn has_horizon(&self, window: &Window) -> bool {
+        window.viewport_size().height > self.tokens.horizon_least_window_height
+    }
+
+    /// The planet below the sidebar turns only while the writer can see it. The system doesn't ask
+    /// for a frame when the window goes out of sight, so this has to follow that too.
+    fn turn_or_rest(&self, window: &Window, cx: &mut Context<Self>) {
+        let is_seen = self.has_horizon(window)
+            && self.sidebar_place(window, cx) != SidebarPlace::Hidden
+            && window.is_window_active()
+            && window.is_visible();
+        let is_turning = is_seen && !cx.reduce_motion();
+        self.horizon.update(cx, |horizon, cx| {
+            horizon.set_turning(is_turning, cx);
+        });
     }
 
     /// It's in the same place whether the sidebar shows or not.
@@ -1923,6 +1960,7 @@ impl Render for DraftWindow {
         let sidebar_place = self.sidebar_place(window, cx);
         let opacity = self.tools_opacity(cx);
         self.make_room_for_text(opacity, window, cx);
+        self.turn_or_rest(window, cx);
         let has_focus_mode = self.focus_mode.is_on();
         let problem = self.shown_problem(cx);
         let height = self.tokens.bottom_row_height;
