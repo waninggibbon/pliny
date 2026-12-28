@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use fastrand::Rng;
 use gpui::{
     Bounds, ClickEvent, ClipboardItem, Context, EntityInputHandler as _, HeadlessAppContext,
     KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem,
@@ -38,6 +39,7 @@ use crate::{
 const POST: &str = "# Rye bread\n\nMix the flour and the water.\n";
 const THEIRS: &str = "# Rye bread\n\nMix the flour, the water and the salt.\n";
 const LONG_ENOUGH: Duration = Duration::from_secs(5);
+const RANDOM_SESSIONS: u64 = 10;
 
 /// The real files in a temporary folder, with problems on request.
 struct Files {
@@ -3736,4 +3738,330 @@ fn screen_readers_find_the_tabs() {
         assert_eq!(tab.contains("\"selected\": true"), is_selected, "{tab}");
     }
     assert!(described(&tree, "Close b").contains("Button"));
+}
+
+/// The last two are one file on a Mac's disk.
+const NAMES: [&str; 4] = ["a.md", "b.md", "c.md", "C.md"];
+
+/// Words of each question's first line, and its answers. The last one lets a close go on, if there's
+/// one that does.
+const ANSWERS: [(&str, &[&str]); 8] = [
+    ("save this draft?", &["Save…", "Cancel", "Don't Save"]),
+    (
+        "already a file",
+        &["Save as Another File…", "Replace", "Cancel"],
+    ),
+    ("open in another tab", &["Save as Another File…", "Cancel"]),
+    (
+        "is gone\n",
+        &["Create It Again", "Save as Another File…", "Cancel"],
+    ),
+    (
+        "Another app changed",
+        &["Save as Another File…", "Cancel", "Close Without Saving"],
+    ),
+    (
+        "can't be saved as",
+        &["Try Again", "Save as Another File…", "Cancel"],
+    ),
+    (
+        "can't be saved\n",
+        &[
+            "Try Again",
+            "Save as Another File…",
+            "Cancel",
+            "Close Without Saving",
+        ],
+    ),
+    (
+        "Pliny closed before",
+        &["Recover", "Don't Recover", "Decide Later"],
+    ),
+];
+
+/// A writer, another app and a disk that do anything at any time.
+struct Session {
+    mac: Mac,
+    random: Rng,
+    seed: u64,
+    /// The drafts that were open at the last check or after the last typing, with their texts.
+    open: Vec<(gpui::EntityId, String)>,
+    /// Text that no open draft has. Only another app can take it away.
+    kept: Vec<String>,
+    words: usize,
+    /// What happened, for a check that fails.
+    log: Vec<String>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            eprintln!("seed {}:\n{}", self.seed, self.log.join("\n"));
+        }
+    }
+}
+
+impl Session {
+    fn new(seed: u64) -> Self {
+        let mut session = Self {
+            mac: Mac::new(),
+            random: Rng::with_seed(seed),
+            seed,
+            open: Vec::new(),
+            kept: Vec::new(),
+            words: 0,
+            log: Vec::new(),
+        };
+        for name in ["a.md", "b.md", "c.md"] {
+            session.write_as_other(name);
+        }
+        session.mac.launch_seeded(seed);
+        session
+    }
+
+    fn pick<T: Copy>(&mut self, choices: &[T]) -> T {
+        choices[self.random.usize(..choices.len())]
+    }
+
+    fn word(&mut self) -> String {
+        self.words += 1;
+        format!("w{} ", self.words)
+    }
+
+    fn drafts(&self) -> Vec<(gpui::EntityId, String)> {
+        if self.mac.is_closed() {
+            return Vec::new();
+        }
+        self.mac.read(|window, cx| {
+            let drafts = window.drafts().into_iter().map(|draft| {
+                let editor = draft.read(cx).editor().read(cx);
+                let text = editor.document().file_text(0).unwrap();
+                (draft.entity_id(), text)
+            });
+            drafts.collect()
+        })
+    }
+
+    fn is_on_disk(&self, text: &str) -> bool {
+        text.is_empty()
+            || NAMES
+                .iter()
+                .any(|it| self.mac.file(it).as_deref() == Some(text))
+            || self.mac.has_copy(text)
+            || self.mac.has_recovery_copy(text)
+    }
+
+    /// Forgets the text that was only in a file and that another app takes away.
+    fn change_as_other(&mut self, change: impl FnOnce(&Mac)) {
+        let open = self.open.iter().map(|(_, text)| text);
+        let texts = self.kept.iter().chain(open).cloned();
+        let on_disk: Vec<_> = texts.filter(|text| self.is_on_disk(text)).collect();
+        change(&self.mac);
+        let gone: Vec<_> = on_disk
+            .into_iter()
+            .filter(|text| !self.is_on_disk(text))
+            .collect();
+        self.kept.retain(|text| !gone.contains(text));
+        self.open.retain(|(_, text)| !gone.contains(text));
+    }
+
+    fn write_as_other(&mut self, name: &str) {
+        let text = format!("theirs {}", self.word());
+        self.change_as_other(|mac| mac.write(name, &text));
+        self.kept.push(text);
+    }
+
+    fn become_active(&self) {
+        // This can close the window.
+        self.mac.app().run_until_parked();
+        if !self.mac.is_closed() {
+            self.mac.become_active();
+        }
+    }
+
+    /// Lets some of what's due happen, or all of it, or lets time go by too.
+    fn go_on(&mut self) {
+        match self.random.u32(..3) {
+            0 => self.mac.go_on(self.random.usize(..12)),
+            1 => self.mac.app().run_until_parked(),
+            _ => self.settle(),
+        }
+    }
+
+    /// Lets so much time go by that everything is saved or has a recovery copy.
+    fn settle(&self) {
+        if !self.mac.is_closed() {
+            self.mac.wait(Duration::from_millis(2500));
+        }
+    }
+
+    fn step(&mut self) {
+        let name = self.pick(&NAMES);
+        let path = self.mac.path(name);
+        // While something is asked, only another app and the disk do anything.
+        let is_asked = self.mac.question().is_some();
+        let step = self.random.u32(if is_asked { 14..17 } else { 0..20 });
+        self.log.push(format!("{step} {name} {}", self.mac.tabs()));
+        let mac = &self.mac;
+        match step {
+            0..=3 => {
+                let word = self.word();
+                self.mac.type_text(&word);
+                self.open = self.drafts();
+            }
+            4 => {
+                let index = self.random.usize(..4);
+                mac.act(|window, view, cx| window.show_tab(index, view, cx));
+            }
+            5 | 6 => mac.act(|window, view, cx| window.open(path, view, cx)),
+            7 => mac.act(DraftWindow::start_new),
+            8 => mac.act(DraftWindow::close_tab),
+            9 | 10 => mac.act(DraftWindow::close),
+            11 => mac.act(DraftWindow::save_as_another),
+            12 => mac.act(DraftWindow::save),
+            13 if self.random.bool() => mac.act(DraftWindow::keep_mine),
+            13 => mac.act(DraftWindow::keep_theirs),
+            14 => {
+                self.write_as_other(name);
+                self.become_active();
+            }
+            15 => {
+                let problem = self.random.bool().then_some(FileError::ReadOnly);
+                mac.set_problems(|it| it.writing = problem);
+            }
+            16 => {
+                if path.exists() {
+                    self.change_as_other(|_| fs::remove_file(path).unwrap());
+                }
+                self.become_active();
+            }
+            17 | 18 => self.settle(),
+            _ => self.leave(),
+        }
+    }
+
+    /// The writer or the system quits Pliny, or it crashes, and it's opened again.
+    fn leave(&mut self) {
+        self.settle();
+        let texts = self.drafts();
+        match self.random.u32(..4) {
+            0 => self.mac.crash(),
+            1 => self.mac.quit(),
+            _ => {
+                self.close();
+                self.mac.quit();
+            }
+        }
+        for (_, text) in texts {
+            assert!(self.is_on_disk(&text), "{text:?} is gone");
+        }
+        self.open.clear();
+        self.mac.launch_seeded(self.seed);
+    }
+
+    /// Answers what's asked, up to a limit, because some answers lead to the same question.
+    fn answer(&mut self) {
+        for _ in 0..12 {
+            if self.mac.is_closed() {
+                return;
+            }
+            if self.mac.app().did_prompt_for_new_path() {
+                let name = self.pick(&NAMES);
+                let path = (self.random.u32(..4) > 0).then(|| self.mac.path(name));
+                self.log.push(format!("  the panel: {path:?}"));
+                self.mac.app().simulate_new_path_selection(|_| path);
+            } else if let Some(question) = self.mac.question() {
+                let answer = self.pick(answers(&question));
+                self.log.push(format!("  {question}: {answer}"));
+                self.mac.app().simulate_prompt_answer(answer);
+            } else {
+                return;
+            }
+            self.go_on();
+        }
+    }
+
+    fn check(&mut self) {
+        let drafts = self.drafts();
+        for (_, text) in &drafts {
+            assert!(self.is_on_disk(text), "{text:?} isn't safe");
+        }
+        for (id, text) in std::mem::take(&mut self.open) {
+            if !drafts.iter().any(|(open, _)| *open == id) {
+                assert!(self.is_on_disk(&text), "{text:?} went with its tab");
+                self.kept.push(text);
+            }
+        }
+        self.open = drafts;
+        for text in &self.kept {
+            assert!(self.is_on_disk(text), "{text:?} is gone");
+        }
+        if !self.mac.is_closed() {
+            let mut paths = self.mac.read(|window, cx| {
+                let drafts = window.drafts().into_iter();
+                let paths = drafts.filter_map(|it| Some(it.read(cx).path()?.to_path_buf()));
+                let names = paths.map(|path| file_name(&path).to_lowercase());
+                names.collect::<Vec<_>>()
+            });
+            let count = paths.len();
+            paths.sort_unstable();
+            paths.dedup();
+            assert_eq!(paths.len(), count, "a file is open in two tabs");
+        }
+    }
+
+    fn close(&mut self) {
+        self.log.push("quit".into());
+        for _ in 0..30 {
+            if self.mac.is_closed() {
+                return;
+            }
+            if self.mac.app().did_prompt_for_new_path() {
+                self.mac.app().simulate_new_path_selection(|_| None);
+            } else if let Some(question) = self.mac.question() {
+                let answer = answers(&question).last().unwrap();
+                self.mac.app().simulate_prompt_answer(answer);
+            } else {
+                self.mac.act(DraftWindow::close);
+            }
+            self.mac.app().run_until_parked();
+        }
+        panic!(
+            "Pliny can't close: {} {:?}",
+            self.mac.tabs(),
+            self.mac.question()
+        );
+    }
+}
+
+fn answers(question: &str) -> &'static [&'static str] {
+    let message = question.split_inclusive('\n').next().unwrap();
+    let known = ANSWERS.iter().find(|(words, _)| message.contains(words));
+    known.unwrap_or_else(|| panic!("{question:?} is new")).1
+}
+
+#[test]
+fn random_sessions_lose_nothing_and_can_always_close() {
+    for seed in 0..RANDOM_SESSIONS {
+        let mut session = Session::new(seed);
+        for _ in 0..25 {
+            for _ in 0..session.random.usize(1..4) {
+                if !session.mac.is_closed() {
+                    session.step();
+                    session.go_on();
+                }
+            }
+            if session.random.bool() {
+                session.answer();
+            }
+            session.settle();
+            session.check();
+            if session.mac.is_closed() {
+                session.mac.quit();
+                session.mac.launch_seeded(seed);
+            }
+        }
+        session.close();
+        session.check();
+    }
 }

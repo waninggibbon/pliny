@@ -32,6 +32,7 @@ pliny-doc.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+fastrand.workspace = true
 gpui_platform = { workspace = true, features = ["test-support"] }
 gpui_platform_apple.workspace = true
 image.workspace = true
