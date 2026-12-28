@@ -27,10 +27,12 @@ use tempfile::TempDir;
 use crate::{
     Folders, MacFiles,
     bars::{WindowTokens, WordCount},
-    draft_window::DraftWindow,
-    launch::{Lock, fit, launch_with, lock_folder},
+    draft_window::{DraftWindow, file_name, untitled},
+    launch::{CloseTab, Lock, fit, launch_with, lock_folder},
+    open_draft::OpenDraft,
     settings::{SetAppearance, SetPlanet, SetSide},
-    toolbar::{SELECTION_PAUSE, place_beside},
+    tab_row::tab_names,
+    toolbar::{MenuKind, SELECTION_PAUSE, place_beside},
 };
 
 const POST: &str = "# Rye bread\n\nMix the flour and the water.\n";
@@ -41,6 +43,8 @@ const LONG_ENOUGH: Duration = Duration::from_secs(5);
 struct Files {
     files: MacFiles,
     problems: Mutex<Problems>,
+    /// The drafts and the app files that were written, in order.
+    written: Mutex<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -48,6 +52,8 @@ struct Problems {
     reading: Option<FileError>,
     writing: Option<FileError>,
     app_folder: Option<FileError>,
+    /// The name of the only file that can't be written.
+    unwritable: Option<&'static str>,
 }
 
 impl Files {
@@ -56,6 +62,16 @@ impl Files {
             Some(problem) => Err(problem.clone()),
             None => Ok(()),
         }
+    }
+
+    fn writes(&self, draft: &Path) -> Result<(), FileError> {
+        let name = draft.file_name().unwrap().to_str().unwrap();
+        self.written.lock().unwrap().push(name.into());
+        self.problem(|it| &it.writing)?;
+        if self.problems.lock().unwrap().unwritable == Some(name) {
+            return Err(FileError::ReadOnly);
+        }
+        Ok(())
     }
 }
 
@@ -71,12 +87,12 @@ impl FileAccess for Files {
         expected: &[u8],
         contents: &[u8],
     ) -> Result<(), FileError> {
-        self.problem(|it| &it.writing)?;
+        self.writes(draft)?;
         self.files.replace_draft(draft, expected, contents)
     }
 
     fn create_draft(&self, draft: &Path, contents: &[u8]) -> Result<(), FileError> {
-        self.problem(|it| &it.writing)?;
+        self.writes(draft)?;
         self.files.create_draft(draft, contents)
     }
 
@@ -90,6 +106,7 @@ impl FileAccess for Files {
 
     fn create_app_file(&self, path: &str, contents: &[u8]) -> Result<(), FileError> {
         self.problem(|it| &it.app_folder)?;
+        self.written.lock().unwrap().push(path.into());
         self.files.create_app_file(path, contents)
     }
 
@@ -114,6 +131,7 @@ impl Mac {
         let files = Arc::new(Files {
             files: MacFiles::new(folder.path().join("app")),
             problems: Mutex::default(),
+            written: Mutex::default(),
         });
         Self {
             folder,
@@ -417,6 +435,22 @@ impl Mac {
         contents
     }
 
+    /// The full names of the drafts in the tabs, with the one that shows in brackets.
+    fn tabs(&self) -> String {
+        self.read(|window, cx| {
+            let names = window.tabs.iter().map(|tab| {
+                let path = tab.draft.read(cx).path();
+                let name = path.map_or(untitled(tab.number), file_name);
+                if tab.draft == window.draft {
+                    format!("[{name}]")
+                } else {
+                    name
+                }
+            });
+            names.collect::<Vec<_>>().join(" ")
+        })
+    }
+
     fn has_copy(&self, text: &str) -> bool {
         self.app_files("copies").iter().any(|copy| copy == text)
     }
@@ -586,8 +620,9 @@ fn a_name_that_pliny_completed_can_be_taken() {
 }
 
 /// Every way to close the window. The menu runs the same actions as the keys.
-const WAYS_OUT: [fn(&Mac); 3] = [
+const WAYS_OUT: [fn(&Mac); 4] = [
     |mac| mac.press("cmd-w"),
+    |mac| mac.press("cmd-shift-w"),
     |mac| mac.press("cmd-q"),
     |mac| {
         assert!(
@@ -981,58 +1016,84 @@ fn closing_in_a_conflict_asks() {
 }
 
 #[test]
-fn new_and_open_close_the_draft_first() {
-    type Replace = fn(&Mac);
-    let replace: [(&str, Replace); 2] = [
-        ("", |mac| mac.press("cmd-n")),
-        (THEIRS, |mac| mac.open("other.md")),
+fn new_and_open_leave_the_last_draft_as_it_is() {
+    type Leave = fn(&Mac);
+    let leave: [(&str, &str, Leave); 2] = [
+        ("", "[Untitled]", |mac| mac.press("cmd-n")),
+        (THEIRS, "[other.md]", |mac| mac.open("other.md")),
     ];
-    for (text, replace) in replace {
+    for (text, name, leave) in leave {
         let mac = Mac::with_post();
         mac.write("other.md", THEIRS);
         mac.type_text("Good ");
         let typed = mac.text();
-        replace(&mac);
+        leave(&mac);
         assert_eq!((mac.text().as_str(), mac.question()), (text, None));
-        assert_eq!(mac.file("post.md").unwrap(), typed);
+        assert_eq!(mac.tabs(), format!("post.md {name}"));
         mac.press("cmd-z");
         assert_eq!(mac.text(), text, "undo stays in this draft");
-
-        let new_draft = || {
-            let mac = Mac::with_new_draft();
-            mac.write("other.md", THEIRS);
-            mac.type_text("Bread");
-            replace(&mac);
-            mac
-        };
-        let mac = new_draft();
-        mac.answer("save this draft?", "Cancel");
-        assert_eq!(mac.text(), "Bread");
-        replace(&mac);
-        mac.answer("save this draft?", "Save…");
-        mac.choose("bread");
-        assert_eq!(
-            (mac.text().as_str(), mac.file("bread.md").unwrap().as_str()),
-            (text, "Bread")
-        );
-        let mac = new_draft();
-        mac.answer("save this draft?", "Don't Save");
-        assert_eq!(mac.text(), text);
-        assert!(mac.has_copy("Bread"));
-
-        let mac = Mac::with_post();
-        mac.write("other.md", THEIRS);
-        mac.type_text("Good ");
-        mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
-        replace(&mac);
-        mac.answer("“post.md” can't be saved", "Cancel");
-        assert_eq!(mac.text(), typed);
-        assert_eq!(mac.title(), "• post.md");
-        mac.type_text("old ");
-        mac.set_problems(|_| {});
+        assert_eq!(mac.file("post.md").unwrap(), POST);
         mac.wait(LONG_ENOUGH);
-        assert_eq!(mac.file("post.md").unwrap(), mac.text());
+        assert_eq!(mac.file("post.md").unwrap(), typed);
+        mac.press("cmd-1 cmd-z");
+        assert_eq!(mac.text(), POST);
+
+        let mac = Mac::with_new_draft();
+        mac.write("other.md", THEIRS);
+        leave(&mac);
+        assert_eq!(mac.tabs(), name, "a draft with nothing in it goes");
     }
+}
+
+#[test]
+fn a_tab_closes_only_once_its_text_is_somewhere() {
+    let closing = |text: &str| {
+        let mac = Mac::with_new_draft();
+        mac.write("other.md", THEIRS);
+        mac.type_text(text);
+        mac.open("other.md");
+        mac.press("cmd-1 cmd-w");
+        mac
+    };
+    let mac = closing("Bread");
+    mac.answer("save this draft?", "Cancel");
+    assert_eq!(
+        (mac.text().as_str(), mac.tabs().as_str()),
+        ("Bread", "[Untitled] other.md")
+    );
+    mac.press("cmd-w");
+    mac.answer("save this draft?", "Save…");
+    mac.choose("bread");
+    assert_eq!(
+        (mac.file("bread.md").unwrap().as_str(), mac.tabs().as_str()),
+        ("Bread", "[other.md]")
+    );
+    let mac = closing("Bread");
+    mac.answer("save this draft?", "Don't Save");
+    assert!(mac.has_copy("Bread"));
+    assert_eq!(mac.tabs(), "[other.md]");
+
+    let mac = Mac::with_post();
+    mac.write("other.md", THEIRS);
+    mac.type_text("Good ");
+    let typed = mac.text();
+    mac.open("other.md");
+    mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
+    mac.press("cmd-1 cmd-w");
+    mac.answer("“post.md” can't be saved", "Cancel");
+    assert_eq!((mac.text(), mac.title().as_str()), (typed, "• post.md"));
+    mac.type_text("old ");
+    mac.set_problems(|_| {});
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("post.md").unwrap(), mac.text());
+    mac.type_text("x");
+    let typed = mac.text();
+    mac.press("cmd-w");
+    assert_eq!(mac.question(), None);
+    assert_eq!(
+        (mac.file("post.md").unwrap(), mac.tabs().as_str()),
+        (typed, "[other.md]")
+    );
 }
 
 #[test]
@@ -1073,7 +1134,7 @@ fn a_link_opens_the_file_it_leads_to() {
     }
     mac.press("cmd-n");
     mac.open("link.md");
-    assert_eq!(mac.title(), "post.md");
+    assert_eq!(mac.tabs(), "[post.md]");
     mac.type_text("Very ");
     mac.press("cmd-s");
     assert_eq!(mac.file("post.md").unwrap(), mac.text());
@@ -1155,13 +1216,15 @@ fn text_from_before_a_crash_is_recovered() {
 fn text_from_before_a_crash_waits_for_an_answer() {
     for is_new in [false, true] {
         let (mut mac, text) = crashed(is_new);
+        let unrecovered = if is_new {
+            ("", "Untitled")
+        } else {
+            (POST, "post.md")
+        };
         for _ in 0..2 {
             mac.launch();
             mac.answer("Pliny closed before", "Decide Later");
-            assert_eq!(
-                (mac.text().as_str(), mac.title().as_str()),
-                ("", "Untitled")
-            );
+            assert_eq!((mac.text().as_str(), mac.title().as_str()), unrecovered);
             mac.press("cmd-q");
             mac.check_is_closed();
             assert!(mac.has_recovery_copy(&text));
@@ -1176,7 +1239,7 @@ fn text_from_before_a_crash_waits_for_an_answer() {
         mac.launch();
         mac.answer("Pliny closed before", "Don't Recover");
         assert!(mac.has_copy(&text));
-        assert_eq!((mac.text().as_str(), mac.question()), ("", None));
+        assert_eq!((mac.text().as_str(), mac.question()), (unrecovered.0, None));
         mac.press("cmd-q");
         mac.check_is_closed();
         mac.launch();
@@ -1212,11 +1275,18 @@ fn every_draft_from_before_a_crash_gets_its_question() {
     let (mut mac, text) = crashed(false);
     mac.launch();
     mac.answer("post.md", "Decide Later");
+    mac.press("cmd-w");
+    mac.check_is_closed();
+    mac.launch();
+    mac.answer("post.md", "Decide Later");
+    assert_eq!(mac.tabs(), "[Untitled]", "it isn't one of the last tabs");
     mac.type_text("Third");
     mac.open("post.md");
-    mac.answer("save this draft?", "Don't Save");
     mac.answer("could save “post.md”", "Recover");
-    assert_eq!(mac.text(), text);
+    assert_eq!(
+        (mac.text(), mac.tabs().as_str()),
+        (text, "Untitled [post.md]")
+    );
 }
 
 #[test]
@@ -1252,6 +1322,7 @@ fn a_quit_that_pliny_cannot_refuse_keeps_the_text() {
     mac.launch();
     assert_eq!(mac.question(), None);
 
+    mac.press("cmd-n");
     mac.type_text("Good ");
     mac.compose("にほ");
     mac.quit();
@@ -1307,7 +1378,7 @@ fn a_recovery_copy_is_there_before_the_time_to_quit_starts() {
 #[test]
 fn text_typed_while_the_draft_closes_is_kept() {
     let text = format!("# Good {}", &POST[2..]);
-    for act in [DraftWindow::start_new, DraftWindow::close] {
+    for act in [DraftWindow::close_tab, DraftWindow::close] {
         let mac = Mac::with_post();
         mac.type_during("Good ", act);
         mac.app().run_until_parked();
@@ -1325,28 +1396,38 @@ fn text_typed_while_the_draft_closes_is_kept() {
     let other = mac.path("other.md");
     mac.type_during("Good ", |window, view, cx| window.open(other, view, cx));
     mac.app().run_until_parked();
+    assert_eq!(
+        (mac.text().as_str(), mac.tabs().as_str()),
+        (THEIRS, "post.md [other.md]")
+    );
+    mac.wait(LONG_ENOUGH);
     assert_eq!(mac.file("post.md").unwrap(), text);
-    assert_eq!(mac.text(), THEIRS);
 
     let (mut mac, recovered) = crashed(false);
     mac.launch();
     mac.app().simulate_prompt_answer("Recover");
     mac.type_during("Salt", |_, _, _| {});
     mac.app().run_until_parked();
-    mac.answer("save this draft?", "Don't Save");
-    assert!(mac.has_copy("Salt"));
+    let copies = mac.app_files("copies");
+    assert!(
+        copies.iter().any(|copy| copy.contains("Salt")),
+        "{copies:?}"
+    );
     assert_eq!(mac.text(), recovered);
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("post.md").unwrap(), recovered);
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
 }
 
 #[test]
-fn a_draft_that_changed_while_the_last_one_closed_is_read_again() {
-    let mac = Mac::with_new_draft();
+fn opening_an_open_draft_reads_it_again() {
+    let mac = Mac::with_post();
+    mac.press("cmd-n");
     mac.type_text("Bread");
-    mac.write("post.md", POST);
-    mac.open("post.md");
     mac.write("post.md", THEIRS);
-    mac.answer("save this draft?", "Don't Save");
+    mac.open("post.md");
     assert_eq!((mac.text().as_str(), mac.state()), (THEIRS, "Saved"));
+    assert_eq!(mac.tabs(), "[post.md] Untitled");
 }
 
 #[test]
@@ -1459,8 +1540,6 @@ fn a_command_that_cannot_run_says_so_until_the_next_move() {
     mac.press("cmd-alt-1 cmd-shift-8 enter");
     let table = "| a |\n| --- |\n| b |\n";
     mac.write("table.md", table);
-    mac.press("cmd-n");
-    mac.answer("save", "Don't Save");
     mac.open("table.md");
     mac.press("cmd-alt-1");
     assert_ne!(mac.problem(), "");
@@ -1549,16 +1628,17 @@ fn every_shortcut_works_in_the_window() {
         ("shift-end x", "⟦⟧one\n\ntwo", "x"),
     ];
     let mac = Mac::with_new_draft();
-    for (keys, before, after) in cases {
+    for (index, (keys, before, after)) in cases.into_iter().enumerate() {
         let start = before.find('⟦').unwrap();
         let end = before.find('⟧').unwrap() - '⟦'.len_utf8();
-        mac.write("case.md", before.replace(['⟦', '⟧'], ""));
-        mac.open("case.md");
+        let name = format!("{index}.md");
+        mac.write(&name, before.replace(['⟦', '⟧'], ""));
+        mac.open(&name);
         mac.select(start, end);
         mac.press(keys);
         assert_eq!(mac.text(), after, "{keys} in {before:?}");
-        mac.press("cmd-n");
     }
+    mac.press("cmd-n");
     let mode = || {
         let mode =
             |window: &DraftWindow, cx: &gpui::App| window.editor(cx).read(cx).viewpoint().mode();
@@ -1643,7 +1723,8 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Pliny: Quit Pliny cmd-q",
         "File: New cmd-n",
         "File: Open… cmd-o",
-        "File: Close cmd-w",
+        "File: Close Tab cmd-w",
+        "File: Close Window cmd-shift-w",
         "File: Save cmd-s",
         "File: Save As… cmd-shift-s",
         "Edit: Undo cmd-z",
@@ -1681,6 +1762,8 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "View: Planet, Sea ",
         "View: Planet, Land ",
         "Window: Minimize cmd-m",
+        "Window: Show Next Tab ctrl-tab",
+        "Window: Show Previous Tab ctrl-shift-tab",
     ];
     assert_eq!(items, expected);
 }
@@ -2078,12 +2161,12 @@ fn moving_the_window_does_not_hide_settings_that_cannot_be_read() {
 }
 
 #[test]
-fn the_title_moves_over_in_full_screen() {
+fn the_tabs_move_over_in_full_screen() {
     let mac = Mac::with_post();
     let mut window = mac.window_context();
     let tokens = mac.read(|window, _| window.tokens.clone());
-    let mut title = || window.debug_bounds("title").unwrap();
-    let before = title();
+    let mut tabs = || window.debug_bounds("tabs").unwrap();
+    let before = tabs();
     assert_eq!(before.left(), tokens.system_buttons_width);
     let toggle = || {
         mac.window_context()
@@ -2091,9 +2174,9 @@ fn the_title_moves_over_in_full_screen() {
         mac.app().run_until_parked();
     };
     toggle();
-    assert_eq!(title().left(), tokens.side_padding);
+    assert_eq!(tabs().left(), tokens.side_padding);
     toggle();
-    assert_eq!(title(), before);
+    assert_eq!(tabs(), before);
 }
 
 #[test]
@@ -2610,7 +2693,8 @@ const COLOR_TOLERANCE: u8 = 24;
 const PIXEL_TOLERANCE: usize = 100;
 
 /// The page in hidden mode, in faded mode with a conflict and a problem, the same in dark, and the
-/// smallest window with all of that. Then the style menu and the bar on selected text.
+/// smallest window with all of that. Then the style menu, the bar on selected text, and tabs, with a
+/// problem in one that doesn't show.
 #[test]
 fn looks_the_same_as_its_screenshots() {
     let tokens = WindowTokens::new(Theme::default().colors(Shade::Light));
@@ -2627,6 +2711,11 @@ fn looks_the_same_as_its_screenshots() {
         ("DarkStyleMenu", hidden, dark, usual, Some("What you need")),
         ("SelectionBar", hidden, light, usual, Some("brick")),
         ("DarkSelectionBar", hidden, dark, usual, Some("brick")),
+        ("Tabs", hidden, light, usual, None),
+        ("DarkTabs", hidden, dark, usual, None),
+        ("ManyTabs", hidden, light, usual, None),
+        ("DarkManyTabs", hidden, dark, usual, None),
+        ("SmallManyTabs", hidden, light, smallest, None),
     ] {
         let mac = Mac::new();
         let (width, height) = (window_size.width.as_f32(), window_size.height.as_f32());
@@ -2670,10 +2759,44 @@ fn looks_the_same_as_its_screenshots() {
             });
             cx.run_until_parked();
         }
+        if name.ends_with("Tabs") {
+            let others = if name.ends_with("ManyTabs") { 14 } else { 2 };
+            let titles = [
+                "Why my starter died",
+                "notes",
+                "Ten loaves in ten days, and what each of them taught me",
+            ];
+            for index in 0..others {
+                let title = titles[index % titles.len()];
+                let folder = mac.path(&format!("{index}"));
+                fs::create_dir(&folder).unwrap();
+                let path = folder.join(format!("{title}.md"));
+                fs::write(&path, DRAFT).unwrap();
+                cx.update(|cx| window.update(cx, |window, view, cx| window.open(path, view, cx)))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            mac.set_problems(|it| it.unwritable = Some("notes.md"));
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    let notes = view.drafts()[2].read(cx).editor().clone();
+                    notes.update(cx, |editor, cx| editor.run(&Command::Type("x".into()), cx));
+                    view.show_tab(others - 1, window, cx);
+                    if name.ends_with("ManyTabs") {
+                        view.open_menu(MenuKind::Tabs, &ClickEvent::default(), window, cx);
+                    }
+                })
+            })
+            .unwrap();
+            for _ in 0..3 {
+                cx.advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+        }
         if name.ends_with("StyleMenu") {
             cx.update(|cx| {
                 window.update(cx, |view, window, cx| {
-                    view.open_menu(&ClickEvent::default(), window, cx);
+                    view.open_menu(MenuKind::Style, &ClickEvent::default(), window, cx);
                 })
             })
             .unwrap();
@@ -2755,4 +2878,615 @@ fn a_killed_pliny_does_not_keep_the_next_one_out() {
     process.kill().unwrap();
     process.wait().unwrap();
     lock_folder(folder.path()).unwrap();
+}
+
+/// Pliny is open with these texts in files with the same names, and the last one shows.
+fn with_drafts(drafts: &[(&str, &str)]) -> Mac {
+    let mac = Mac::with_new_draft();
+    for (name, text) in drafts {
+        mac.write(name, text);
+        mac.open(name);
+    }
+    mac
+}
+
+const THREE: [(&str, &str); 3] = [("a.md", "one"), ("b.md", "two"), ("c.md", "three")];
+
+#[test]
+fn drafts_are_edited_and_saved_in_turn() {
+    let mac = with_drafts(&THREE[..2]);
+    assert_eq!(mac.tabs(), "a.md [b.md]");
+    for (keys, typed) in [
+        ("cmd-1", "A"),
+        ("cmd-2", "B"),
+        ("ctrl-tab", "C"),
+        ("ctrl-shift-tab", "D"),
+    ] {
+        mac.press(keys);
+        mac.type_text(typed);
+        mac.wait(LONG_ENOUGH);
+    }
+    let files = [mac.file("a.md").unwrap(), mac.file("b.md").unwrap()];
+    assert_eq!(files, ["ACone", "BDtwo"]);
+    mac.press("cmd-z cmd-z cmd-1 cmd-z");
+    mac.wait(LONG_ENOUGH);
+    let files = [mac.file("a.md").unwrap(), mac.file("b.md").unwrap()];
+    assert_eq!(files, ["Aone", "two"], "each has its own undo steps");
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
+}
+
+#[test]
+fn a_tab_in_the_background_saves_and_keeps_a_recovery_copy() {
+    let mut mac = with_drafts(&THREE[..2]);
+    mac.type_text("Good ");
+    mac.press("cmd-1");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("b.md").unwrap(), "Good two");
+
+    mac.set_problems(|it| it.unwritable = Some("b.md"));
+    mac.press("cmd-2");
+    mac.type_text("old ");
+    mac.press("cmd-1");
+    mac.type_text("Very ");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("a.md").unwrap(), "Very one");
+    assert_eq!(mac.file("b.md").unwrap(), "Good two");
+    assert!(mac.has_recovery_copy("Good old two"));
+    mac.crash();
+    mac.set_problems(|_| {});
+    mac.launch();
+    mac.answer("could save “b.md”", "Recover");
+    assert_eq!(
+        (mac.text().as_str(), mac.tabs().as_str()),
+        ("Good old two", "a.md [b.md]")
+    );
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("b.md").unwrap(), "Good old two");
+    assert_eq!(mac.app_files("recovery"), [""; 0]);
+}
+
+/// Pliny with one text in a file and two in none, and none of them saved.
+fn three_unsaved() -> Mac {
+    let mac = with_drafts(&THREE[..1]);
+    mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
+    mac.type_text("Good ");
+    mac.press("cmd-n");
+    mac.type_text("Bread");
+    mac.press("cmd-n");
+    mac.type_text("Salt");
+    mac
+}
+
+const UNSAVED: [&str; 3] = ["Good one", "Bread", "Salt"];
+
+#[test]
+fn a_crash_with_unsaved_drafts_gives_each_its_text_back() {
+    let mut mac = three_unsaved();
+    assert_eq!(mac.tabs(), "a.md Untitled [Untitled 2]");
+    mac.wait(LONG_ENOUGH);
+    mac.crash();
+    mac.set_problems(|_| {});
+    mac.launch();
+    for _ in UNSAVED {
+        mac.answer("Pliny closed before", "Recover");
+    }
+    assert_eq!(mac.question(), None);
+    let mut texts = Vec::new();
+    for number in ["cmd-1", "cmd-2", "cmd-3"] {
+        mac.press(number);
+        texts.push(mac.text());
+    }
+    texts.sort_unstable();
+    assert_eq!(texts, ["Bread", "Good one", "Salt"]);
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("a.md").unwrap(), "Good one");
+    for text in ["Bread", "Salt"] {
+        assert!(mac.has_recovery_copy(text), "{text} is in no file yet");
+    }
+    mac.crash();
+
+    mac.launch();
+    mac.answer("Pliny closed before", "Don't Recover");
+    mac.answer("Pliny closed before", "Decide Later");
+    assert_eq!((mac.tabs().as_str(), mac.question()), ("[a.md]", None));
+    let kept = ["Bread", "Salt"].map(|text| (mac.has_copy(text), mac.has_recovery_copy(text)));
+    assert!(
+        kept.contains(&(true, false)) && kept.contains(&(false, true)),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn a_system_quit_has_every_recovery_copy_before_it_saves() {
+    let mut mac = with_drafts(&THREE);
+    mac.type_text("C");
+    mac.press("cmd-1");
+    mac.type_text("A");
+    mac.press("cmd-2");
+    mac.type_text("B");
+    mac.press("cmd-n");
+    mac.compose("Salt");
+    mac.set_problems(|it| it.unwritable = Some("b.md"));
+    mac.files.written.lock().unwrap().clear();
+    mac.quit();
+
+    let written = mac.files.written.lock().unwrap().clone();
+    let first_save = written.iter().position(|it| it.ends_with(".md")).unwrap();
+    let copies = written.iter().take(first_save);
+    let copies = copies.filter(|it| it.starts_with("recovery/")).count();
+    assert_eq!(copies, 4, "{written:?}");
+    assert_eq!(mac.file("a.md").unwrap(), "Aone");
+    assert_eq!(mac.file("b.md").unwrap(), "two");
+    assert_eq!(mac.file("c.md").unwrap(), "Cthree");
+    assert!(mac.has_recovery_copy("Btwo") && mac.has_recovery_copy("Salt"));
+    assert_eq!(mac.app_files("recovery").len(), 2);
+
+    mac.set_problems(|_| {});
+    mac.launch();
+    for _ in 0..2 {
+        mac.answer("Pliny closed before", "Recover");
+    }
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("b.md").unwrap(), "Btwo");
+    assert!(mac.has_recovery_copy("Salt"));
+}
+
+#[test]
+fn recovery_copies_of_all_drafts_are_there_before_the_time_to_quit_starts() {
+    let mut mac = three_unsaved();
+    let window = mac.window();
+    mac.app().update(|cx| {
+        let saving = window.update(cx, |window, _, cx| window.save_what_it_can(cx));
+        drop(saving);
+    });
+    mac.crash();
+    for text in UNSAVED {
+        assert!(mac.has_recovery_copy(text), "{text}");
+    }
+}
+
+#[test]
+fn cancel_stops_closing_and_every_draft_goes_on() {
+    for close in WAYS_OUT.into_iter().skip(1) {
+        let mut mac = with_drafts(&THREE);
+        mac.type_text("C");
+        mac.press("cmd-1");
+        mac.type_text("A");
+        mac.press("cmd-n");
+        mac.type_text("Salt");
+        mac.set_problems(|it| it.unwritable = Some("a.md"));
+        mac.press("cmd-2");
+        close(&mac);
+        assert_eq!(mac.tabs(), "[a.md] b.md c.md Untitled");
+        mac.answer("“a.md” can't be saved", "Close Without Saving");
+        assert_eq!(
+            mac.tabs(),
+            "a.md b.md c.md [Untitled]",
+            "the question is about this one"
+        );
+        assert_eq!(mac.file("c.md").unwrap(), "Cthree");
+        mac.answer("save this draft?", "Cancel");
+        assert_eq!((mac.question(), mac.is_closed()), (None, false));
+        mac.wait(LONG_ENOUGH);
+        assert!(mac.has_recovery_copy("Aone"), "it isn't closed any more");
+        assert!(mac.has_recovery_copy("Salt"));
+        mac.press("cmd-1");
+        assert_eq!(mac.text(), "Aone");
+        mac.type_text("B");
+        mac.set_problems(|_| {});
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file("a.md").unwrap(), "ABone");
+
+        close(&mac);
+        mac.answer("save this draft?", "Save…");
+        mac.app().simulate_new_path_selection(|_| None);
+        mac.app().run_until_parked();
+        assert_eq!((mac.question(), mac.is_closed()), (None, false));
+        close(&mac);
+        mac.answer("save this draft?", "Save…");
+        mac.choose("salt");
+        assert_eq!(mac.file("salt.md").unwrap(), "Salt");
+        mac.check_is_closed();
+        mac.launch();
+        assert_eq!(
+            (mac.question(), mac.tabs().as_str()),
+            (None, "a.md b.md c.md [salt.md]")
+        );
+    }
+}
+
+#[test]
+fn text_typed_into_a_closed_draft_while_others_close_is_kept() {
+    let mut mac = with_drafts(&THREE[..2]);
+    mac.set_problems(|it| it.unwritable = Some("b.md"));
+    mac.type_text("B");
+    mac.press("cmd-q");
+    let (first, _) = mac.read(|window, _| (window.drafts()[0].clone(), ()));
+    mac.app().update(|cx| {
+        let editor = first.read(cx).editor().clone();
+        editor.update(cx, |editor, cx| editor.run(&Command::Type("A".into()), cx));
+    });
+    mac.answer("“b.md” can't be saved", "Close Without Saving");
+    assert_eq!(mac.file("a.md").unwrap(), "Aone");
+    assert!(mac.has_copy("Btwo"));
+    mac.check_is_closed();
+}
+
+#[test]
+fn a_conflict_in_a_background_tab_waits_there() {
+    let mac = with_drafts(&THREE[..2]);
+    mac.press("cmd-1");
+    mac.type_text("Mine ");
+    mac.write("a.md", "theirs");
+    mac.press("cmd-2");
+    mac.become_active();
+    mac.wait(LONG_ENOUGH);
+    assert!(!mac.has_conflict(), "it's in the other tab");
+    assert_eq!(mac.file("a.md").unwrap(), "theirs");
+    assert!(mac.has_recovery_copy("Mine one"));
+    assert!(mac.place_of("tab problem 0").is_some());
+    assert!(mac.place_of("tab problem 1").is_none());
+    let tree = mac.accessibility_tree();
+    let description = "\"description\": \"Another app changed";
+    assert!(
+        described(&tree, "a").contains(description),
+        "{}",
+        described(&tree, "a")
+    );
+
+    mac.press("cmd-w");
+    assert_eq!((mac.question(), mac.has_conflict()), (None, true));
+    mac.press("f6 enter");
+    assert_eq!(mac.file("a.md").unwrap(), "Mine one");
+    assert!(mac.has_copy("theirs"));
+    assert!(mac.place_of("tab problem 0").is_none());
+}
+
+#[test]
+fn other_apps_changes_reach_every_tab() {
+    let mac = with_drafts(&THREE);
+    for (name, _) in THREE {
+        mac.write(name, format!("new {name}"));
+    }
+    mac.become_active();
+    for (keys, (name, _)) in ["cmd-1", "cmd-2", "cmd-3"].into_iter().zip(THREE) {
+        mac.press(keys);
+        assert_eq!(mac.text(), format!("new {name}"));
+    }
+}
+
+#[test]
+fn a_file_is_open_in_only_one_tab() {
+    let mac = with_drafts(&THREE[..2]);
+    std::os::unix::fs::symlink(mac.path("a.md"), mac.path("link.md")).unwrap();
+    for name in ["a.md", "link.md", "../blog/a.md", "A.md"] {
+        mac.press("cmd-2");
+        mac.open(name);
+        assert_eq!(mac.tabs(), "[a.md] b.md", "{name}");
+    }
+    mac.press("cmd-w");
+    let paths = ["a.md", "link.md", "a.md"].map(|name| mac.path(name));
+    let window = mac.window();
+    mac.app()
+        .update(|cx| {
+            window.update(cx, |window, view, cx| {
+                paths
+                    .into_iter()
+                    .for_each(|path| window.open(path, view, cx));
+            })
+        })
+        .unwrap();
+    mac.app().run_until_parked();
+    assert_eq!(mac.tabs(), "b.md [a.md]", "at the same time");
+}
+
+#[test]
+fn a_draft_is_not_saved_as_the_file_of_another_tab() {
+    let mac = with_drafts(&THREE[..2]);
+    std::os::unix::fs::symlink(mac.path("a.md"), mac.path("link.md")).unwrap();
+    mac.press("cmd-1");
+    mac.type_text("Good ");
+    mac.press("cmd-2");
+    for name in ["a.md", "a", "link.md", "A.md"] {
+        mac.press("cmd-shift-s");
+        mac.choose(name);
+        mac.answer("“a.md” is open in another tab", "Cancel");
+        assert_eq!(mac.tabs(), "a.md [b.md]");
+    }
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("a.md").unwrap(), "Good one");
+    mac.press("cmd-shift-s");
+    mac.choose("a.md");
+    mac.answer("open in another tab", "Save as Another File…");
+    mac.choose("d.md");
+    assert_eq!(
+        (mac.file("d.md").unwrap().as_str(), mac.tabs().as_str()),
+        ("two", "a.md [d.md]")
+    );
+    mac.press("cmd-1 cmd-w cmd-shift-s");
+    mac.choose("a.md");
+    assert_eq!(mac.question(), None, "the panel has asked");
+    assert_eq!(mac.file("a.md").unwrap(), "two");
+    assert!(mac.has_copy("Good one"));
+}
+
+#[test]
+fn tabs_come_back_with_their_places() {
+    let long = "A line of text.\n\n".repeat(200);
+    let mut mac = with_drafts(&[("a.md", &long), ("b.md", "two words"), ("c.md", "three")]);
+    mac.press("cmd-1 cmd-down cmd-/ cmd-2");
+    mac.select(4, 1);
+    let places = |mac: &Mac| {
+        mac.read(|window, cx| {
+            let tabs = window.tabs.iter();
+            let place = |draft: &OpenDraft| (draft.place(cx), draft.mode(cx));
+            tabs.map(|tab| place(tab.draft.read(cx)))
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = places(&mac);
+    assert_eq!(
+        (before[0].1, before[0].0.head),
+        (ViewMode::Faded, long.len())
+    );
+    assert!(before[0].0.page > long.len() / 2);
+    for close in [
+        |mac: &mut Mac| mac.quit(),
+        |mac: &mut Mac| {
+            mac.press("cmd-q");
+            mac.check_is_closed();
+        },
+        |mac: &mut Mac| {
+            mac.wait(LONG_ENOUGH);
+            mac.crash();
+        },
+    ] {
+        close(&mut mac);
+        let remembered = mac.app_files("tabs").join("");
+        assert!(!remembered.contains("words"), "there's no text in it");
+        mac.launch();
+        assert_eq!(
+            (mac.tabs().as_str(), mac.question()),
+            ("a.md [b.md] c.md", None)
+        );
+        assert_eq!(places(&mac), before);
+    }
+    mac.press("cmd-1");
+    assert_eq!(places(&mac), before, "the page is where it was");
+
+    mac.press("cmd-w cmd-w cmd-w");
+    mac.check_is_closed();
+    mac.launch();
+    assert_eq!(mac.tabs(), "[Untitled]", "closed tabs don't come back");
+}
+
+#[test]
+fn a_place_in_a_shorter_file_is_as_near_as_it_can_be() {
+    let mut mac = with_drafts(&[("a.md", "one two three")]);
+    mac.press("cmd-down");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    mac.write("a.md", "日本");
+    mac.launch();
+    assert_eq!(mac.marked(), "日本⟦⟧");
+    mac.type_text("語");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    assert_eq!(mac.file("a.md").unwrap(), "日本語");
+}
+
+#[test]
+fn tabs_are_not_saved_at_every_key() {
+    let mac = with_drafts(&THREE[..1]);
+    mac.wait(LONG_ENOUGH);
+    mac.files.written.lock().unwrap().clear();
+    for _ in 0..40 {
+        mac.type_text("a");
+        mac.wait(Duration::from_millis(100));
+    }
+    let written = mac.files.written.lock().unwrap();
+    let saves = written.iter().filter(|it| it.starts_with("tabs/")).count();
+    assert!((1..=2).contains(&saves), "{saves}");
+}
+
+#[test]
+fn tabs_that_cannot_be_opened_do_not_stop_the_others() {
+    let mut mac = with_drafts(&THREE);
+    mac.press("cmd-2 cmd-q");
+    mac.check_is_closed();
+    fs::remove_file(mac.path("b.md")).unwrap();
+    mac.write("a.md", b"\x89PNG\xff");
+    mac.launch();
+    assert_eq!(
+        (mac.tabs().as_str(), mac.text().as_str()),
+        ("[c.md]", "three")
+    );
+    let problem = mac.problem();
+    for name in ["“a.md” can't be opened", "“b.md” can't be opened"] {
+        assert!(problem.contains(name), "{problem:?}");
+    }
+    assert_eq!(mac.question(), None);
+}
+
+#[test]
+fn a_last_tab_and_its_recovered_text_are_one_tab() {
+    for (answer, is_gone) in [
+        ("Recover", false),
+        ("Recover", true),
+        ("Don't Recover", false),
+    ] {
+        let mut mac = with_drafts(&THREE[..2]);
+        mac.press("cmd-1");
+        mac.set_problems(|it| it.unwritable = Some("a.md"));
+        mac.type_text("Good ");
+        mac.press("cmd-2");
+        mac.wait(LONG_ENOUGH);
+        mac.crash();
+        mac.set_problems(|_| {});
+        if is_gone {
+            fs::remove_file(mac.path("a.md")).unwrap();
+        }
+        mac.launch();
+        mac.answer("could save “a.md”", answer);
+        assert_eq!(mac.question(), None, "it asks once");
+        let is_recovered = answer == "Recover";
+        assert_eq!(
+            mac.tabs(),
+            if is_gone {
+                "b.md [a.md]"
+            } else {
+                "[a.md] b.md"
+            }
+        );
+        assert_eq!(mac.text(), if is_recovered { "Good one" } else { "one" });
+        assert!(is_recovered || mac.has_copy("Good one"));
+        mac.wait(LONG_ENOUGH);
+        if is_recovered && !is_gone {
+            assert_eq!(mac.file("a.md").unwrap(), "Good one");
+        } else if is_gone {
+            assert!(mac.has_recovery_copy("Good one"));
+        } else {
+            assert_eq!(mac.file("a.md").unwrap(), "one");
+        }
+    }
+}
+
+#[test]
+fn damaged_last_tabs_are_reported_and_kept() {
+    let mut mac = Mac::new();
+    mac.files
+        .create_app_file("tabs/7.tabs", b"nonsense")
+        .unwrap();
+    mac.launch();
+    assert_eq!(
+        mac.problem(),
+        "The last open tabs can't be read: the file is damaged"
+    );
+    mac.write("a.md", "one");
+    mac.open("a.md");
+    mac.press("cmd-q");
+    mac.check_is_closed();
+    assert!(mac.app_files("tabs").contains(&"nonsense".to_owned()));
+    mac.launch();
+    assert_eq!(mac.tabs(), "[a.md]");
+}
+
+#[test]
+fn tabs_have_names_that_tell_them_apart() {
+    let names = |paths: &[&str]| {
+        let drafts: Vec<_> = paths
+            .iter()
+            .map(|path| ((!path.is_empty()).then_some(Path::new(path)), 1))
+            .collect();
+        let names = tab_names(&drafts).into_iter().map(|it| it.to_string());
+        names.collect::<Vec<_>>().join(" | ")
+    };
+    for (paths, expected) in [
+        (&["/x/a.md", "/x/b.txt", ""][..], "a | b.txt | Untitled"),
+        (&["/x/a.md", "/y/a.md"], "a — x | a — y"),
+        (
+            &["/p/x/a.md", "/q/x/a.md", "/b.md"],
+            "a — p/x | a — q/x | b",
+        ),
+        (&["/x/a", "/x/a.md"], "a | a.md"),
+        (&["/x/Untitled.md", ""], "Untitled — x | Untitled"),
+        (&["/a.md", "/x/a.md"], "a — / | a — x"),
+        (&["/x/.md"], ".md"),
+    ] {
+        assert_eq!(names(paths), expected, "{paths:?}");
+    }
+}
+
+#[test]
+fn the_mouse_chooses_closes_and_moves_tabs() {
+    let mac = with_drafts(&THREE);
+    mac.click("tab 0");
+    assert_eq!(mac.tabs(), "[a.md] b.md c.md");
+    assert!(mac.is_in_text());
+    mac.click("close tab 1");
+    assert_eq!(mac.tabs(), "[a.md] c.md");
+    mac.type_text("A");
+    mac.click("close tab 0");
+    assert_eq!(
+        (mac.tabs().as_str(), mac.file("a.md").unwrap().as_str()),
+        ("[c.md]", "Aone")
+    );
+
+    let mac = with_drafts(&THREE);
+    let center = |name| mac.place_of(name).unwrap().center();
+    let (first, last) = (center("tab 0"), center("tab 2"));
+    drag(&mac, first, last, || {});
+    assert_eq!(mac.tabs(), "b.md [c.md] a.md");
+    drag(&mac, last, first, || {});
+    assert_eq!(mac.tabs(), "a.md b.md [c.md]");
+    mac.run(CloseTab);
+    assert_eq!(mac.tabs(), "a.md [b.md]");
+}
+
+#[test]
+fn keys_go_around_the_tabs() {
+    let mac = with_drafts(&THREE);
+    for (keys, shown) in [
+        ("ctrl-tab", 1),
+        ("ctrl-shift-tab", 3),
+        ("cmd-shift-[", 2),
+        ("cmd-{", 1),
+        ("cmd-shift-]", 2),
+        ("cmd-}", 3),
+        ("cmd-9", 3),
+        ("cmd-1", 1),
+    ] {
+        mac.press(keys);
+        let index =
+            mac.read(|window, _| window.tabs.iter().position(|it| it.draft == window.draft));
+        assert_eq!(index, Some(shown - 1), "{keys}");
+        assert!(mac.is_in_text());
+    }
+}
+
+#[test]
+fn tabs_that_do_not_fit_are_in_a_menu() {
+    let mac = with_drafts(&THREE);
+    assert!(mac.place_of("all tabs").is_none());
+    for index in 0..20 {
+        let name = format!("draft {index}.md");
+        mac.write(&name, &name);
+        mac.open(&name);
+    }
+    let window = mac.window_bounds();
+    let is_in_window = |name| {
+        let place = mac.place_of(name).unwrap();
+        place.left() >= px(0.) && place.right() <= window.size.width
+    };
+    assert!(is_in_window("tab 22") && !is_in_window("tab 0"));
+    assert!(is_in_window("all tabs") && is_in_window("window handle"));
+    mac.press("cmd-1");
+    assert!(is_in_window("tab 0") && !is_in_window("tab 22"));
+
+    mac.click("all tabs");
+    mac.press("up enter");
+    assert_eq!(
+        (mac.text().as_str(), mac.is_in_text()),
+        ("draft 19.md", true)
+    );
+    mac.click("all tabs");
+    mac.click("tab row 18");
+    assert_eq!(mac.text(), "draft 15.md");
+    mac.click("all tabs");
+    mac.press("escape");
+    assert!(mac.place_of("tab menu").is_none());
+    assert_eq!(mac.text(), "draft 15.md");
+}
+
+#[test]
+fn screen_readers_find_the_tabs() {
+    let mac = with_drafts(&THREE);
+    let tree = mac.accessibility_tree();
+    assert!(described(&tree, "Open drafts").contains("TabList"));
+    for (name, is_selected) in [("a", false), ("c", true)] {
+        let tab = described(&tree, name);
+        assert!(tab.contains("\"role\": \"Tab\""), "{tab}");
+        assert_eq!(tab.contains("\"selected\": true"), is_selected, "{tab}");
+    }
+    assert!(described(&tree, "Close b").contains("Button"));
 }

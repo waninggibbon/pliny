@@ -45,9 +45,9 @@ actions!(
         NextTool,
         PreviousTool,
         LeaveToolbar,
-        NextStyle,
-        PreviousStyle,
-        ChooseStyle,
+        NextRow,
+        PreviousRow,
+        ChooseRow,
         CloseMenu,
         HideSelectionBar,
     ]
@@ -63,11 +63,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", LeaveToolbar, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", HideSelectionBar, Some("SelectionBar > Editor")),
     ]);
-    for context in ["StyleMenu > Editor", "StyleMenu > Toolbar"] {
+    for context in ["Menu > Editor", "Menu > Toolbar", "Menu > TabRow"] {
         cx.bind_keys([
-            KeyBinding::new("down", NextStyle, Some(context)),
-            KeyBinding::new("up", PreviousStyle, Some(context)),
-            KeyBinding::new("enter", ChooseStyle, Some(context)),
+            KeyBinding::new("down", NextRow, Some(context)),
+            KeyBinding::new("up", PreviousRow, Some(context)),
+            KeyBinding::new("enter", ChooseRow, Some(context)),
             KeyBinding::new("escape", CloseMenu, Some(context)),
             KeyBinding::new("tab", CloseMenu, Some(context)),
         ]);
@@ -133,13 +133,24 @@ impl Tool {
     }
 }
 
-/// The toolbar and the bar on selected text, apart from the text they work on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuKind {
+    Style,
+    Tabs,
+}
+
+struct OpenMenu {
+    kind: MenuKind,
+    /// The row that Enter chooses.
+    highlighted: usize,
+}
+
+/// The menus, the toolbar and the bar on selected text, apart from the text they work on.
 pub(crate) struct Tools {
     style_focus: FocusHandle,
     tool_focuses: [FocusHandle; TOOLS.len()],
     menu_focus: FocusHandle,
-    /// The row that Enter chooses, while the style menu is open.
-    highlighted: Option<usize>,
+    open_menu: Option<OpenMenu>,
     selection_bar: SelectionBarState,
 }
 
@@ -157,18 +168,28 @@ impl Tools {
             style_focus: cx.focus_handle(),
             tool_focuses: [(); TOOLS.len()].map(|()| cx.focus_handle()),
             menu_focus: cx.focus_handle(),
-            highlighted: None,
+            open_menu: None,
             selection_bar: SelectionBarState::Hidden,
         }
     }
 
     /// The key context of everything in the window, for the keys that something open takes.
     pub fn key_context(&self, shows_selection_bar: bool) -> Option<&'static str> {
-        if self.highlighted.is_some() {
-            Some("StyleMenu")
+        if self.open_menu.is_some() {
+            Some("Menu")
         } else {
             shows_selection_bar.then_some("SelectionBar")
         }
+    }
+
+    pub fn menu_focus(&self) -> &FocusHandle {
+        &self.menu_focus
+    }
+
+    /// The row that Enter chooses, if this menu is the one that's open.
+    pub fn highlighted(&self, kind: MenuKind) -> Option<usize> {
+        let menu = self.open_menu.as_ref().filter(|menu| menu.kind == kind)?;
+        Some(menu.highlighted)
     }
 
     /// The buttons that aren't dimmed, in order.
@@ -251,7 +272,7 @@ impl DraftWindow {
     pub fn shows_selection_bar(&self, window: &Window, cx: &App) -> bool {
         let editor = self.editor(cx).read(cx);
         matches!(self.tools.selection_bar, SelectionBarState::Settled)
-            && self.tools.highlighted.is_none()
+            && self.tools.open_menu.is_none()
             && !editor.viewpoint().selection().is_cursor()
             && !editor.is_dragging()
             && !editor.is_composing()
@@ -283,12 +304,24 @@ impl DraftWindow {
     }
 
     /// With the keyboard, the menu takes the focus, so that a screen reader reads its rows.
-    pub fn open_menu(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let styles = styles(self.formats(cx));
-        let chosen = styles
-            .iter()
-            .position(|style| self.formats(cx).style == SelectedStyle::Shared(*style));
-        self.tools.highlighted = Some(chosen.unwrap_or(0));
+    pub fn open_menu(
+        &mut self,
+        kind: MenuKind,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen = match kind {
+            MenuKind::Style => styles(self.formats(cx))
+                .iter()
+                .position(|style| self.formats(cx).style == SelectedStyle::Shared(*style)),
+            MenuKind::Tabs => self.tabs.iter().position(|tab| tab.draft == self.draft),
+        };
+        let highlighted = chosen.unwrap_or(0);
+        self.tools.open_menu = Some(OpenMenu { kind, highlighted });
+        if kind == MenuKind::Tabs {
+            self.tab_row.scroll_menu_to(highlighted);
+        }
         if matches!(event, ClickEvent::Keyboard(_)) {
             window.focus(&self.tools.menu_focus, cx);
         }
@@ -296,28 +329,54 @@ impl DraftWindow {
     }
 
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tools.highlighted.take().is_none() {
+        let Some(menu) = self.tools.open_menu.take() else {
             return;
-        }
+        };
         if self.tools.menu_focus.is_focused(window) {
-            self.focus_toolbar(window, cx);
+            match menu.kind {
+                MenuKind::Style => self.focus_toolbar(window, cx),
+                MenuKind::Tabs => self.focus_editor(window, cx),
+            }
         }
         cx.notify();
     }
 
-    fn step_style(&mut self, is_next: bool, cx: &mut Context<Self>) {
-        let count = styles(self.formats(cx)).len();
-        if let Some(highlighted) = &mut self.tools.highlighted {
-            *highlighted = step(*highlighted, count, is_next);
+    fn step_row(&mut self, is_next: bool, cx: &mut Context<Self>) {
+        let Some(menu) = &self.tools.open_menu else {
+            return;
+        };
+        let count = match menu.kind {
+            MenuKind::Style => styles(self.formats(cx)).len(),
+            MenuKind::Tabs => self.tabs.len(),
+        };
+        let next = step(menu.highlighted, count, is_next);
+        self.tab_row.scroll_menu_to(next);
+        self.highlight(next, cx);
+    }
+
+    pub fn highlight(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.tools.open_menu
+            && menu.highlighted != index
+        {
+            menu.highlighted = index;
             cx.notify();
         }
     }
 
-    fn choose_style(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let style = styles(self.formats(cx)).get(index).copied();
-        self.tools.highlighted = None;
+    pub fn choose_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.tools.open_menu.take() else {
+            return;
+        };
         self.focus_editor(window, cx);
         cx.notify();
+        match menu.kind {
+            MenuKind::Style => self.choose_style(index, cx),
+            MenuKind::Tabs => self.show_tab(index, window, cx),
+        }
+    }
+
+    fn choose_style(&mut self, index: usize, cx: &mut Context<Self>) {
+        let style = styles(self.formats(cx)).get(index).copied();
         if let Some(style) = style {
             self.editor(cx)
                 .update(cx, |editor, cx| editor.choose_style(style, cx));
@@ -326,7 +385,7 @@ impl DraftWindow {
 }
 
 /// The index after or before another one, going around at the ends.
-fn step(index: usize, count: usize, is_next: bool) -> usize {
+pub(crate) fn step(index: usize, count: usize, is_next: bool) -> usize {
     let count = count.max(1);
     let distance = if is_next { 1 } else { count - 1 };
     (index + distance) % count
@@ -427,7 +486,8 @@ impl DraftWindow {
     fn style_control(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let tokens = &self.tokens;
         let name = style_name(self.formats(cx));
-        let is_open = self.tools.highlighted.is_some();
+        let highlighted = self.tools.highlighted(MenuKind::Style);
+        let is_open = highlighted.is_some();
         let button = control("style", tokens)
             .debug_selector(|| "style".into())
             .role(Role::ComboBox)
@@ -439,8 +499,10 @@ impl DraftWindow {
             .pl(tokens.style_button_padding - tokens.line_width)
             .pr(tokens.tool_gap)
             .when(is_open, |button| button.bg(tokens.on))
-            .tooltip(tooltip(STYLE_BUTTON, None, tokens))
-            .on_click(cx.listener(Self::open_menu))
+            .tooltip(tooltip(STYLE_BUTTON.into(), None, tokens))
+            .on_click(cx.listener(|this, event, window, cx| {
+                this.open_menu(MenuKind::Style, event, window, cx);
+            }))
             .child(div().flex_1().truncate().child(name))
             .child(Icon::ChevronDown.draw(tokens));
         let button = with_focus(
@@ -453,7 +515,7 @@ impl DraftWindow {
             .flex_none()
             .ml(-tokens.style_button_padding)
             .child(button)
-            .children(self.tools.highlighted.map(|highlighted| {
+            .children(highlighted.map(|highlighted| {
                 controls::below(self.style_menu(highlighted, window, cx), tokens)
             }))
     }
@@ -473,13 +535,10 @@ impl DraftWindow {
             row.draw(label, tokens)
                 .debug_selector(|| format!("menu {label}"))
                 .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                    if this.tools.highlighted.is_some_and(|it| it != index) {
-                        this.tools.highlighted = Some(index);
-                        cx.notify();
-                    }
+                    this.highlight(index, cx);
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.choose_style(index, window, cx);
+                    this.choose_row(index, window, cx);
                 }))
         });
         floating("style menu", tokens)
@@ -495,7 +554,7 @@ impl DraftWindow {
 
     /// What a menu puts over the rest of the window.
     pub fn menu_backdrop(&self, cx: &Context<Self>) -> Option<Deferred> {
-        self.tools.highlighted?;
+        self.tools.open_menu.as_ref()?;
         Some(controls::backdrop(cx.listener(|this, _, window, cx| {
             this.close_menu(window, cx);
         })))
@@ -513,11 +572,11 @@ impl DraftWindow {
                 self.tools.key_context(shows_selection_bar),
                 |window, context| window.key_context(context),
             )
-            .on_action(cx.listener(|this, _: &NextStyle, _, cx| this.step_style(true, cx)))
-            .on_action(cx.listener(|this, _: &PreviousStyle, _, cx| this.step_style(false, cx)))
-            .on_action(cx.listener(|this, _: &ChooseStyle, window, cx| {
-                if let Some(highlighted) = this.tools.highlighted {
-                    this.choose_style(highlighted, window, cx);
+            .on_action(cx.listener(|this, _: &NextRow, _, cx| this.step_row(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousRow, _, cx| this.step_row(false, cx)))
+            .on_action(cx.listener(|this, _: &ChooseRow, window, cx| {
+                if let Some(menu) = &this.tools.open_menu {
+                    this.choose_row(menu.highlighted, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseMenu, window, cx| this.close_menu(window, cx)))

@@ -298,8 +298,9 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 - **A save replaces the whole file in one step,** so a crash leaves the old draft or the new one. The new text is written in a temporary folder on the same disk, and nothing else appears beside the draft. Permissions, the group, tags and other extended attributes, access control lists and the creation date stay. If your account can't give a file to its old group, the file gets a new one, and nobody can do more with it than before. A link stays a link, and the file it leads to is saved. If the file has a second name through a hard link, that name keeps the old text.
 - **Before it replaces the file, Pliny compares it with what it last saw there,** by its contents and not its date.
 - **If a save fails, Pliny says why.** The text stays unsaved, and it tries again after the next pause and on Cmd-S. If the file is gone, only you can have it created again.
-- **Closing saves first,** and so do quitting and opening another draft in its place. If that can't be done, Pliny asks. Closing anyway keeps the text as a copy.
-- **Pliny can't refuse when the system quits it,** at a logout or from the Dock. It writes a recovery copy before anything else, and then has 200 ms to save. The copy goes again if the save works.
+- **Closing a tab saves first,** and closing the window or quitting does that for every tab. If a draft can't be saved, Pliny goes to its tab and asks. Closing anyway keeps the text as a copy. No tab goes before all of them are ready, so Cancel at any question leaves every draft open.
+- **Pliny can't refuse when the system quits it,** at a logout or from the Dock. It writes recovery copies of all open drafts before anything else, and then the saves share 200 ms. A copy goes again if its save works.
+- **A file is open in one tab at most,** also through a link. Opening it again goes to that tab, and another draft can't be saved as that file. Pliny doesn't notice two names of one file that are hard links.
 - **A new file gets `.md`** unless its name already ends like a text file, with `.md`, `.markdown`, `.mdown`, `.mkd`, `.mdx`, `.txt` or `.text`. Any other ending can be part of the title, such as "Why I left Next.js". If there's already a file with the longer name, Pliny asks.
 - **You can keep typing while a file panel is open,** and saving to the draft's own file goes on. If a command has to wait for the panel, the bottom line says so.
 
@@ -308,9 +309,10 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 - Each recovery copy is a new file with a checksum, and the one before goes only when the new one is complete. After a crash, the newest good one counts.
 - It holds the draft's path, the text, and a hash of what the file had when Pliny last saw it. That tells whether the file changed since.
 - After a crash, Pliny offers the text if the file doesn't have it already. That includes new drafts and ones whose file is gone. If you don't want it, it becomes a copy.
+- With text of several drafts, Pliny asks about one after another. Recovered text goes in the tab that has its file, if there is one.
 - If a recovery copy can't be written or read, Pliny says so.
 
-**Changes by other apps.** Pliny looks at the file when its window becomes active and before each save. With nothing unsaved, it first copies the text you had and the new one, and then takes in the new one as an edit that undo can take back. If it can't write those copies, it keeps your text and says why.
+**Changes by other apps.** Pliny looks at the files of all open drafts when its window becomes active, and at a file before each save. With nothing unsaved, it first copies the text you had and the new one, and then takes in the new one as an edit that undo can take back. If it can't write those copies, it keeps your text and says why.
 
 If both changed, it asks, and saves nothing until you answer. The recovery copies go on. The version you don't keep becomes a copy. If the other app replaces or deletes its own text before you answer, Pliny has no copy of the earlier one. Pliny also asks if the file was gone and comes back with other text, or if it isn't UTF-8 any more. You can't take in a file that isn't UTF-8, but if you keep your own text, the file's exact bytes become a copy.
 
@@ -332,11 +334,13 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   copies/<folder>, <draft> <hash of its path>/
     <draft> <number> (<why>).md    such as "post 3 (when opened).md"
   settings/<number>.settings       the highest number is the newest
+  tabs/<number>.tabs               the open tabs, saved the same way
   index.sqlite                     search and the rest of the window's state, safe to delete
 ```
 
 - **Only one Pliny can be open.** A second one would take the first one's recovery copies for text from a crash, so it says that Pliny is open and quits. The system ends the lock when Pliny quits or is killed.
 - **Settings are written as a new file each time,** with a checksum, and older ones go after that. If the newest is damaged or from a newer Pliny, the last good one counts, or else the defaults. Pliny says so and keeps the file it couldn't read. The window's size and position are saved with them, half a second after it stops moving.
+- **Open tabs have files of their own beside the settings,** because they change all the time, and an older Pliny that can't read them should still have its settings. They hold the path of each draft, its view mode, and where the selection and the page were. They never hold text, and a new draft without a file comes back only through its recovery copy. Pliny writes them at most every two seconds and when it closes. If a file can't be opened again, Pliny says so, opens the others and forgets that tab.
 - **Only your own account can read what's in the app folder.** A new draft's copies are in `copies/Untitled <hash of its id>/`.
 - **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
 - **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until blog publishing adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
@@ -356,7 +360,9 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 
 **Text layout is our own, behind one interface.** It takes blocks and a width, and returns where to draw each letter, cursor and selection. We compared it with GPUI Kit's `editor_host`, which typed as fast and saved about 240 lines, but left us working out where its rows are and unable to fix what it draws. The interface never assumes that later text is further right, so Arabic and Hebrew can come after v1. The long column lays out only what's on screen or near it.
 
-**Tabs from the start.** A window has one or two panes side by side, and each pane has tabs. A tab is a view of something: a draft now, a PDF preview or a session comparison later. Two tabs on the same draft share one document, so an edit shows in both. Each tab keeps its own cursor, scroll position and view mode. Open tabs come back after a restart.
+**Tabs from the start.** A window has one or two panes side by side, and each pane has tabs. A tab is a view of something: a draft now, a PDF preview or a session comparison later. Two tabs on the same draft share one document, so an edit shows in both. Each tab keeps its own cursor, scroll position and view mode. Open tabs come back after a restart. In one pane, a draft has one tab.
+
+**An open draft works without its tab.** It has the text, the editor, the undo history and everything about saving, so it goes on by itself while another tab shows. The window has the tabs, asks the questions, and draws what's around the text.
 
 **Themes later, tokens now.** Every color, font, size and spacing comes from a named token in one file, `crates/pliny-theme/src/tokens.rs`. It's a list of Rust constants, so a value that's missing or misspelled stops the build and nothing can fail when Pliny opens. Tests compare the colors with [design.md](design.md#planet-colors) and check their contrast. No view contains a literal color. 0.5 ships a light and a dark theme with accent colors from a planet the user picks, plus settings for font, size, line spacing and column width. Each planet is a fixed set of colors in that file, listed in [design.md](design.md#planet-colors). Custom themes can follow without touching the views.
 

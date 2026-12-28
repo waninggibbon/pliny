@@ -21,6 +21,8 @@ mod mac_files;
 mod open_draft;
 #[cfg(target_os = "macos")]
 mod settings;
+#[cfg(target_os = "macos")]
+mod tab_row;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "macos")]

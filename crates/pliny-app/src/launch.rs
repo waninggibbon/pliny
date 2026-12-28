@@ -15,7 +15,8 @@ use gpui::{
     Window, WindowBounds, WindowOptions, actions, point, px, size,
 };
 use pliny_core::{
-    FileAccess, FoundSettings, Recoverable, WindowPlace, find_recoverable, find_settings,
+    FileAccess, FoundSettings, LastTabs, Recoverable, SavedFileProblem, WindowPlace,
+    find_last_tabs, find_recoverable, find_settings,
 };
 use pliny_doc::{BlockFormat, Command, Format};
 use pliny_editor::{Copy, Cut, Paste, RunCommand, SelectAll, SwitchView};
@@ -24,22 +25,24 @@ use pliny_theme::{Appearance, Planet, Shade, Side, Theme};
 use crate::{
     MacFiles,
     bars::{self, WindowTokens},
-    draft_window::{DraftWindow, display_name},
-    settings::{OpenSettings, SetAppearance, SetPlanet, SetSide},
+    draft_window::{DraftWindow, Start, display_name},
+    settings::{OpenSettings, SetAppearance, SetPlanet, SetSide, TabMemory},
     toolbar,
 };
 
 actions!(
     pliny,
     [
-        /// Closes the draft and starts an empty one.
         NewDraft,
-        /// Closes the draft and opens another.
         OpenDraft,
         SaveDraft,
         SaveDraftAs,
+        /// Closes the tab that shows, and the window with the last one.
+        CloseTab,
         CloseWindow,
         MinimizeWindow,
+        ShowNextTab,
+        ShowPreviousTab,
         HidePliny,
         HideOthers,
         ShowAll,
@@ -49,6 +52,11 @@ actions!(
         FocusBar,
     ]
 );
+
+/// Shows the tab with this number, from 1 on.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = pliny, no_json)]
+pub(crate) struct ShowTab(pub usize);
 
 /// A Pliny that's quitting can still have the app folder for a moment.
 const LOCK_TRIES: usize = 10;
@@ -97,12 +105,19 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
                         lock = lock_folder(&folders.app);
                     }
                 }
-                (!is_open(&lock)).then(|| (lock, find_recoverable(&*files), find_settings(&*files)))
+                (!is_open(&lock)).then(|| {
+                    let found = Found {
+                        recoverable: find_recoverable(&*files),
+                        settings: find_settings(&*files),
+                        last_tabs: find_last_tabs(&*files),
+                    };
+                    (lock, found)
+                })
             }
         });
         let opening = match looking.await {
-            Some((lock, found, settings)) => {
-                cx.update(|cx| open_window(files, folders.documents, lock, found, settings, cx))
+            Some((lock, found)) => {
+                cx.update(|cx| open_window(files, folders.documents, lock, found, cx))
             }
             None => cx.update(say_already_open),
         };
@@ -115,6 +130,12 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
         }
     })
     .detach();
+}
+
+struct Found {
+    recoverable: Recoverable,
+    settings: FoundSettings,
+    last_tabs: (LastTabs, Option<SavedFileProblem>),
 }
 
 /// Pliny has the app folder to itself for as long as this is open. The system closes it even if
@@ -142,21 +163,42 @@ fn open_window(
     files: Arc<dyn FileAccess>,
     documents: PathBuf,
     lock: Result<File, TryLockError>,
-    found: Recoverable,
-    settings: FoundSettings,
+    found: Found,
     cx: &mut App,
 ) -> Task<anyhow::Result<()>> {
     // Without its folder Pliny has no recovery copies that a second one could take, so it can open.
-    let problem = match lock {
+    let folder_problem = match lock {
         Ok(file) => {
             cx.set_global(Lock { _file: file });
             None
         }
-        Err(error) => Some(io::Error::from(error).to_string()),
+        Err(error) => {
+            let error = io::Error::from(error);
+            Some(format!(
+                "Pliny can't use its folder, so a crash could lose text: {error}"
+            ))
+        }
     };
+    let (last_tabs, tabs_problem) = found.last_tabs;
+    let recoverable = found.recoverable;
+    let problem = folder_problem.or_else(|| {
+        let text = recoverable
+            .problem
+            .map(|error| format!("Text from before a crash can't be read: {error}"));
+        let tabs = tabs_problem.map(|it| format!("The last open tabs can't be read: {it}"));
+        let problems: Vec<String> = text.into_iter().chain(tabs).collect();
+        (!problems.is_empty()).then(|| problems.join(". "))
+    });
+    let settings = found.settings;
     let tokens = default_tokens();
     let (display_id, bounds) = place_to_open(settings.settings.window.as_ref(), &tokens, cx);
     let settings = OpenSettings::start(files.clone(), settings, cx);
+    let tab_memory = TabMemory::start(files.clone(), last_tabs.clone(), cx);
+    let start = Start {
+        recovered: recoverable.drafts,
+        last_tabs,
+        problem,
+    };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(tokens.smallest_window),
@@ -170,7 +212,7 @@ fn open_window(
         ..WindowOptions::default()
     };
     let opening = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| DraftWindow::new(files, documents, found, problem, settings, window, cx))
+        cx.new(|cx| DraftWindow::new(files, documents, start, settings, tab_memory, window, cx))
     });
     cx.foreground_executor()
         .spawn(async move { opening.await.map(|_| ()) })
@@ -278,7 +320,16 @@ fn add_actions(cx: &mut App) {
     add::<OpenDraft>(DraftWindow::choose_draft, cx);
     add::<SaveDraft>(DraftWindow::save, cx);
     add::<SaveDraftAs>(DraftWindow::save_as_another, cx);
+    add::<CloseTab>(DraftWindow::close_tab, cx);
     add::<CloseWindow>(DraftWindow::close, cx);
+    add::<ShowNextTab>(DraftWindow::show_next_tab, cx);
+    add::<ShowPreviousTab>(DraftWindow::show_previous_tab, cx);
+    cx.on_action(|ShowTab(number): &ShowTab, cx| {
+        let index = number.saturating_sub(1);
+        cx.defer(move |cx| {
+            in_window(|this, window, cx| this.show_tab(index, window, cx), cx);
+        });
+    });
     add::<FocusBar>(DraftWindow::focus_bar, cx);
     add::<MinimizeWindow>(|_, window, _| window.minimize_window(), cx);
     cx.on_action(|_: &HidePliny, cx| cx.hide());
@@ -294,7 +345,10 @@ fn add_actions(cx: &mut App) {
 }
 
 /// Returns whether there's a window.
-fn in_window(act: InWindow, cx: &mut App) -> bool {
+fn in_window(
+    act: impl FnOnce(&mut DraftWindow, &mut Window, &mut Context<DraftWindow>),
+    cx: &mut App,
+) -> bool {
     let mut windows = cx.windows().into_iter();
     let Some(window) = windows.find_map(|window| window.downcast::<DraftWindow>()) else {
         return false;
@@ -312,13 +366,28 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenDraft, None),
         KeyBinding::new("cmd-s", SaveDraft, None),
         KeyBinding::new("cmd-shift-s", SaveDraftAs, None),
-        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-w", CloseWindow, None),
+        KeyBinding::new("ctrl-tab", ShowNextTab, None),
+        KeyBinding::new("ctrl-shift-tab", ShowPreviousTab, None),
         KeyBinding::new("cmd-m", MinimizeWindow, None),
         KeyBinding::new("cmd-h", HidePliny, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("f6", FocusBar, None),
     ]);
+    // A Mac can report these keys as the characters that Shift makes of them.
+    for keys in ["cmd-shift-]", "cmd-}"] {
+        cx.bind_keys([KeyBinding::new(keys, ShowNextTab, None)]);
+    }
+    for keys in ["cmd-shift-[", "cmd-{"] {
+        cx.bind_keys([KeyBinding::new(keys, ShowPreviousTab, None)]);
+    }
+    let numbered = [
+        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+    ];
+    let numbered = numbered.into_iter().zip(1..);
+    cx.bind_keys(numbered.map(|(keys, number)| KeyBinding::new(keys, ShowTab(number), None)));
 }
 
 pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
@@ -358,7 +427,8 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
                 MenuItem::action("New", NewDraft),
                 MenuItem::action("Open…", OpenDraft),
                 MenuItem::separator(),
-                MenuItem::action("Close", CloseWindow),
+                MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action("Close Window", CloseWindow),
                 MenuItem::action("Save", SaveDraft),
                 MenuItem::action("Save As…", SaveDraftAs),
             ],
@@ -406,6 +476,14 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
             ],
         ),
         // GPUI gives the menu with this name to the system, which lists the window in it.
-        menu("Window", vec![MenuItem::action("Minimize", MinimizeWindow)]),
+        menu(
+            "Window",
+            vec![
+                MenuItem::action("Minimize", MinimizeWindow),
+                MenuItem::separator(),
+                MenuItem::action("Show Next Tab", ShowNextTab),
+                MenuItem::action("Show Previous Tab", ShowPreviousTab),
+            ],
+        ),
     ]
 }

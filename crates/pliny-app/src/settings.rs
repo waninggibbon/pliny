@@ -5,7 +5,7 @@ use gpui::{
     Action, App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task,
     TaskExt as _, WindowAppearance,
 };
-use pliny_core::{FileAccess, FileError, FoundSettings, Settings, WindowPlace};
+use pliny_core::{FileAccess, FileError, FoundSettings, LastTabs, Settings, WindowPlace};
 use pliny_theme::{Appearance, Planet, Shade, Side};
 
 use crate::launch::menus;
@@ -191,6 +191,87 @@ impl OpenSettings {
                 eprintln!("Pliny couldn't save its settings before it quit: {error}");
             }
         })
+    }
+}
+
+pub(crate) struct TabMemory {
+    files: Arc<dyn FileAccess>,
+    /// What's saved or being saved, unless the last save failed.
+    last: Option<LastTabs>,
+    /// The last save. It waits for the one before.
+    saving: Option<SavingTabs>,
+    problem: Option<SharedString>,
+    _quitting: Subscription,
+}
+
+pub(crate) type SavingTabs = Shared<Task<Option<FileError>>>;
+
+/// Keeps the memory until Pliny quits, which is after its window is gone.
+struct TabMemoryKeeper(#[expect(dead_code, reason = "it's only kept")] Entity<TabMemory>);
+
+impl Global for TabMemoryKeeper {}
+
+impl TabMemory {
+    pub fn start(files: Arc<dyn FileAccess>, found: LastTabs, cx: &mut App) -> Entity<Self> {
+        let memory = cx.new(|cx| Self {
+            files,
+            last: Some(found),
+            saving: None,
+            problem: None,
+            _quitting: cx.on_app_quit(|this: &mut Self, _| {
+                let saving = this.saving.clone();
+                async move {
+                    if let Some(saving) = saving {
+                        saving.await;
+                    }
+                }
+            }),
+        });
+        cx.set_global(TabMemoryKeeper(memory.clone()));
+        memory
+    }
+
+    /// Why the tabs couldn't be saved.
+    pub fn problem(&self) -> Option<&SharedString> {
+        self.problem.as_ref()
+    }
+
+    /// Saves the tabs if they're different from the last ones. Returns the save that has them.
+    pub fn keep(&mut self, tabs: LastTabs, cx: &mut Context<Self>) -> Option<SavingTabs> {
+        if self.last.as_ref() == Some(&tabs) {
+            return self.saving.clone();
+        }
+        self.last = Some(tabs.clone());
+        let before = self.saving.take();
+        let files = self.files.clone();
+        let saving = cx
+            .background_spawn(async move {
+                if let Some(before) = before {
+                    before.await;
+                }
+                let error = tabs.save(&*files).err()?;
+                eprintln!("Pliny couldn't remember its open tabs: {error}");
+                Some(error)
+            })
+            .shared();
+        self.saving = Some(saving.clone());
+        cx.spawn({
+            let saving = saving.clone();
+            async move |this, cx| {
+                let error = saving.await;
+                this.update(cx, |this, cx| {
+                    if error.is_some() {
+                        this.last = None;
+                    }
+                    this.problem = error.map(|error| {
+                        format!("Pliny can't remember which tabs are open: {error}").into()
+                    });
+                    cx.notify();
+                })
+            }
+        })
+        .detach_and_log_err(cx);
+        Some(saving)
     }
 }
 

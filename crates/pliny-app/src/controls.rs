@@ -24,6 +24,8 @@ pub(crate) enum Icon {
     Redo,
     ChevronDown,
     Check,
+    Close,
+    Warning,
 }
 
 impl Icon {
@@ -38,6 +40,8 @@ impl Icon {
             Self::Redo => include_bytes!("../icons/redo.svg"),
             Self::ChevronDown => include_bytes!("../icons/chevron_down.svg"),
             Self::Check => include_bytes!("../icons/check.svg"),
+            Self::Close => include_bytes!("../icons/close.svg"),
+            Self::Warning => include_bytes!("../icons/warning.svg"),
         }
     }
 
@@ -108,7 +112,7 @@ impl IconButton {
                     with_pointer(button, tokens)
                 }
             })
-            .tooltip(tooltip(self.name, self.shortcut, tokens))
+            .tooltip(tooltip(self.name.into(), self.shortcut, tokens))
             .child(self.icon.draw(tokens).text_color(color))
     }
 }
@@ -240,7 +244,7 @@ impl MenuRow {
                         place.child(Icon::Check.draw(tokens).text_color(tokens.accent_text))
                     }),
             )
-            .child(div().flex_1().child(self.content))
+            .child(div().flex_1().min_w_0().child(self.content))
             .children(self.shortcut.map(|shortcut| {
                 div()
                     .text_size(tokens.small_text_size)
@@ -257,15 +261,15 @@ struct Tooltip {
 }
 
 pub(crate) fn tooltip(
-    name: &'static str,
+    name: SharedString,
     shortcut: Option<SharedString>,
     tokens: &WindowTokens,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
     let tokens = tokens.clone();
     move |_, cx| {
-        let (shortcut, tokens) = (shortcut.clone(), tokens.clone());
+        let (name, shortcut, tokens) = (name.clone(), shortcut.clone(), tokens.clone());
         cx.new(|_| Tooltip {
-            name: name.into(),
+            name,
             shortcut,
             tokens,
         })

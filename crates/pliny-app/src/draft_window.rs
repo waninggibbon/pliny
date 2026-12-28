@@ -1,10 +1,11 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use futures_util::future::join_all;
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Pixels, PlatformDisplay, PromptButton, PromptLevel,
@@ -12,7 +13,7 @@ use gpui::{
     div,
 };
 use pliny_core::{
-    Asked, Draft, FileAccess, FileError, FileSince, Opened, Problem, Recoverable, Recovered,
+    Asked, Draft, FileAccess, FileError, FileSince, LastTab, LastTabs, Opened, Problem, Recovered,
     WindowPlace,
 };
 use pliny_doc::ViewMode;
@@ -23,11 +24,12 @@ use crate::{
     bars::{self, ConflictButtons, WindowTokens},
     mac_files::real_path,
     open_draft::{DraftEvent, OpenDraft, Pending, log},
-    settings::OpenSettings,
-    toolbar::Tools,
+    settings::{OpenSettings, SavingTabs, TabMemory},
+    tab_row::TabRow,
+    toolbar::{Tools, step},
 };
 
-const UNTITLED: &str = "Untitled";
+pub(crate) const UNTITLED: &str = "Untitled";
 
 /// Any other ending can be part of a title, such as "Why I left Next.js".
 const TEXT_EXTENSIONS: [&str; 7] = ["md", "markdown", "mdown", "mkd", "mdx", "txt", "text"];
@@ -35,7 +37,12 @@ const TEXT_EXTENSIONS: [&str; 7] = ["md", "markdown", "mdown", "mkd", "mdx", "tx
 /// How much of a new draft tells the writer which one it was.
 const QUOTED_CHARACTERS: usize = 60;
 
-/// The window with one draft.
+/// How long a change to the tabs, or to a place in a draft, can wait before it's saved for the next
+/// time.
+const REMEMBER_PAUSE: Duration = Duration::from_secs(2);
+
+/// The window with its open drafts. Each draft looks after its own text and file. The window has
+/// the tabs, asks the writer what a draft can't decide, and draws what's around the text.
 pub(crate) struct DraftWindow {
     files: Arc<dyn FileAccess>,
     documents: PathBuf,
@@ -46,22 +53,32 @@ pub(crate) struct DraftWindow {
     /// system.
     shade: Shade,
     pub tokens: WindowTokens,
+    /// From left to right. There's always at least one, until the window closes.
+    pub tabs: Vec<Tab>,
+    /// The draft that shows. It's in one of the tabs.
     pub draft: Entity<OpenDraft>,
-    draft_events: [Subscription; 2],
-    _window_events: [Subscription; 5],
+    pub tab_row: TabRow,
+    _window_events: [Subscription; 6],
     conflict_buttons: ConflictButtons,
     pub tools: Tools,
 
-    opening: Option<Task<()>>,
+    openings: Vec<Opening>,
+    /// The number of the last tab that showed when Pliny closed, until some tab shows again.
+    last_shown: Option<usize>,
+    tab_memory: Entity<TabMemory>,
+    remembering: Option<Task<()>>,
 
-    /// What happens once the draft is closed.
-    leaving: Option<Leaving>,
+    closing: Option<Closing>,
     /// Whether a question or a file panel is open.
     is_asking: bool,
     panel: Option<Panel>,
-    /// Text from before a crash that the writer hasn't answered about, with the one in question
-    /// first.
+    /// The ones that wait until nothing else is asked.
+    questions: VecDeque<Question>,
+    /// Text from before a crash that the writer still has to be asked about.
     offers: VecDeque<Recovered>,
+    /// The ids of recovered text that the writer was asked about. The files of the text can still
+    /// be there when a draft opens.
+    offered: HashSet<u64>,
 
     /// Goes away with the next edit or move.
     passing_problem: Option<SharedString>,
@@ -77,16 +94,44 @@ struct Panel {
     is_in_the_way: bool,
 }
 
-enum Leaving {
+pub(crate) struct Tab {
+    pub draft: Entity<OpenDraft>,
+    /// Tells new drafts apart, from 1 on.
+    pub number: usize,
+    /// Where it was among the last tabs, if it's from there.
+    last: Option<usize>,
+    _events: [Subscription; 3],
+}
+
+/// A file that's being read on another thread, to open it in a tab.
+struct Opening {
+    id: u64,
+    path: PathBuf,
+    /// Where it was among the last tabs, if it's from there.
+    last: Option<(usize, LastTab)>,
+    /// Text from before a crash that goes in the draft.
+    recovered: Option<Recovered>,
+    /// Whether its tab shows once it's open.
+    shows: bool,
+    _reading: Task<()>,
+}
+
+enum Found {
+    Opened(Box<Opened>),
+    InTab(PathBuf),
+}
+
+/// What closes once every draft in it is closed.
+#[derive(Clone)]
+enum Closing {
+    Tab(Entity<OpenDraft>),
     /// Pliny quits once its window is gone.
-    Close,
-    New,
-    Open(Box<Opened>),
-    /// The same, and then puts text from before a crash in it.
-    Recover(Box<Opened>, Option<Recovered>),
+    Window,
 }
 
 struct Question {
+    /// The draft it's about, whose tab shows with it.
+    draft: Option<Entity<OpenDraft>>,
     message: String,
     detail: String,
     answers: Vec<(PromptButton, Answer)>,
@@ -98,19 +143,25 @@ enum Answer {
     SaveAs { path: PathBuf, can_replace: bool },
     Close,
     CloseWithoutSaving,
-    Recover,
-    Decline,
-    DecideLater,
+    Recover(Box<Recovered>),
+    Decline(Box<Recovered>),
+    DecideLater(u64),
     Cancel,
+}
+
+pub(crate) struct Start {
+    pub recovered: Vec<Recovered>,
+    pub last_tabs: LastTabs,
+    pub problem: Option<String>,
 }
 
 impl DraftWindow {
     pub fn new(
         files: Arc<dyn FileAccess>,
         documents: PathBuf,
-        found: Recoverable,
-        folder_problem: Option<String>,
+        start: Start,
         settings: Entity<OpenSettings>,
+        tab_memory: Entity<TabMemory>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -120,12 +171,14 @@ impl DraftWindow {
         let draft = Draft::new(id);
         let draft =
             cx.new(|cx| OpenDraft::new(files.clone(), draft, "", ViewMode::Hidden, colors, cx));
-        let draft_events = follow(&draft, window, cx);
+        let events = follow(&draft, window, cx);
         window.focus(&draft.focus_handle(cx), cx);
         let window_events = [
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.draft.update(cx, OpenDraft::check_file);
+                    for draft in this.drafts() {
+                        draft.update(cx, OpenDraft::check_file);
+                    }
                 }
             }),
             cx.on_app_quit(|this, cx| this.save_what_it_can(cx)),
@@ -133,18 +186,19 @@ impl DraftWindow {
                 this.appearance_changed(window.appearance(), cx);
             }),
             cx.observe(&settings, |this, _, cx| this.show_theme(cx)),
-            cx.observe_window_bounds(window, |this, window, cx| this.remember_place(window, cx)),
+            cx.observe(&tab_memory, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.remember_place(window, cx);
+                this.close_menu(window, cx);
+                if let Some(index) = this.index_of(&this.draft) {
+                    this.tab_row.scroll_to(index);
+                }
+            }),
         ];
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.close(window, cx)).is_err()
         });
-        let folder_problem = folder_problem.map(|error| {
-            format!("Pliny can't use its folder, so a crash could lose text: {error}").into()
-        });
-        let found_problem = found
-            .problem
-            .map(|error| format!("Text from before a crash can't be read: {error}").into());
         let mut this = Self {
             files,
             documents,
@@ -153,22 +207,37 @@ impl DraftWindow {
             settings,
             shade,
             tokens: WindowTokens::new(colors),
+            tabs: vec![Tab {
+                draft: draft.clone(),
+                number: 1,
+                last: None,
+                _events: events,
+            }],
             draft,
-            draft_events,
+            tab_row: TabRow::default(),
             _window_events: window_events,
             conflict_buttons: ConflictButtons::new(cx),
             tools: Tools::new(cx),
-            opening: None,
-            leaving: None,
+            openings: Vec::new(),
+            last_shown: Some(start.last_tabs.active),
+            tab_memory,
+            remembering: None,
+            closing: None,
             is_asking: false,
             panel: None,
-            offers: found.drafts.into(),
+            questions: VecDeque::new(),
+            offers: start.recovered.into(),
+            offered: HashSet::new(),
             passing_problem: None,
-            launch_problem: folder_problem.or(found_problem),
+            launch_problem: start.problem.map(Into::into),
             shown_title: None,
         };
+        for (index, tab) in start.last_tabs.tabs.into_iter().enumerate() {
+            let path = tab.path.clone();
+            this.start_opening(path, Some((index, tab)), None, window, cx);
+        }
         this.show_state(window, cx);
-        this.offer_next(window, cx);
+        this.ask_next(window, cx);
         this
     }
 
@@ -184,9 +253,10 @@ impl DraftWindow {
     fn show_theme(&mut self, cx: &mut Context<Self>) {
         let colors = self.colors(cx);
         self.tokens = WindowTokens::new(colors);
-        let tokens = Tokens::new(colors);
-        self.editor(cx)
-            .update(cx, |editor, cx| editor.set_tokens(tokens, cx));
+        for draft in self.drafts() {
+            let editor = draft.read(cx).editor().clone();
+            editor.update(cx, |editor, cx| editor.set_tokens(Tokens::new(colors), cx));
+        }
         cx.notify();
     }
 
@@ -197,28 +267,56 @@ impl DraftWindow {
     }
 
     fn show_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.draft.read(cx);
-        let title = (self.name(cx).into(), !draft.is_saved());
+        let has_unsaved = self.tabs.iter().any(|tab| !tab.draft.read(cx).is_saved());
+        let title = (self.name(&self.draft, cx).into(), has_unsaved);
         if self.shown_title.as_ref() != Some(&title) {
             window.set_window_title(&title.0);
             window.set_window_edited(title.1);
             self.shown_title = Some(title);
         }
-        let conflict = draft.conflict();
+        let conflict = self.draft.read(cx).conflict();
         let is_focus_gone = self.conflict_buttons.have_lost_focus(conflict, window);
         if is_focus_gone {
             self.focus_editor(window, cx);
         }
+        if !self.offers.is_empty() {
+            self.ask_next(window, cx);
+        }
         cx.notify();
+    }
+
+    /// The open drafts, in the order of their tabs.
+    pub fn drafts(&self) -> Vec<Entity<OpenDraft>> {
+        self.tabs.iter().map(|tab| tab.draft.clone()).collect()
     }
 
     pub fn editor(&self, cx: &App) -> Entity<Editor> {
         self.draft.read(cx).editor().clone()
     }
 
-    fn name(&self, cx: &App) -> String {
-        let path = self.draft.read(cx).path();
-        path.map_or_else(|| UNTITLED.into(), file_name)
+    fn index_of(&self, draft: &Entity<OpenDraft>) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.draft == *draft)
+    }
+
+    fn name(&self, draft: &Entity<OpenDraft>, cx: &App) -> String {
+        if let Some(path) = draft.read(cx).path() {
+            return file_name(path);
+        }
+        let index = self.index_of(draft).and_then(|index| self.tabs.get(index));
+        untitled(index.map_or(1, |tab| tab.number))
+    }
+
+    /// The draft that has a file, or is being saved as that file.
+    fn draft_with(&self, path: &Path, cx: &App) -> Option<Entity<OpenDraft>> {
+        let has_it = |draft: &OpenDraft| {
+            let next = match draft.pending() {
+                Some(Pending::SaveAs(path)) => Some(path.as_path()),
+                _ => None,
+            };
+            draft.path() == Some(path) || next == Some(path)
+        };
+        let mut drafts = self.tabs.iter().map(|tab| &tab.draft);
+        drafts.find(|draft| has_it(draft.read(cx))).cloned()
     }
 
     pub fn problem(&self, cx: &App) -> Option<SharedString> {
@@ -245,6 +343,7 @@ impl DraftWindow {
             return Some(problem);
         }
         let settings_problem = self.settings.read(cx).problem();
+        let settings_problem = settings_problem.or(self.tab_memory.read(cx).problem());
         match (&self.launch_problem, settings_problem) {
             (Some(launch), Some(settings)) => Some(format!("{launch}. {settings}").into()),
             (launch, settings) => launch.as_ref().or(settings).cloned(),
@@ -253,13 +352,16 @@ impl DraftWindow {
 
     fn on_draft_event(
         &mut self,
-        _: &Entity<OpenDraft>,
+        draft: &Entity<OpenDraft>,
         event: &DraftEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             DraftEvent::Edited(event) => {
+                if *draft != self.draft {
+                    return;
+                }
                 self.passing_problem = None;
                 match event {
                     EditorEvent::CursorMoved => self.selection_moved(window, cx),
@@ -270,16 +372,14 @@ impl DraftWindow {
             }
             DraftEvent::SavedAs(path) => {
                 self.last_folder = path.parent().map(Into::into);
-                if self.leaving.is_some() {
-                    self.draft.update(cx, OpenDraft::close);
-                }
+                self.remember_soon(cx);
             }
-            DraftEvent::Closed => self.leave(window, cx),
+            DraftEvent::Closed => self.go_on_closing(window, cx),
             DraftEvent::Refused {
                 asked,
                 problem,
                 pending,
-            } => self.refused(*asked, problem, pending.as_ref(), window, cx),
+            } => self.refused(draft, *asked, problem, pending.as_ref(), window, cx),
         }
     }
 
@@ -307,10 +407,12 @@ impl DraftWindow {
     /// question covers the window, but a panel can be behind it, so the bottom line names that.
     fn is_busy(&mut self, cx: &mut Context<Self>) -> bool {
         self.point_to_panel(cx);
-        self.is_asking
-            || self.leaving.is_some()
-            || self.draft.read(cx).pending().is_some()
-            || self.opening.is_some()
+        self.is_asking || self.closing.is_some()
+    }
+
+    /// The same for something that only the draft that shows has to be ready for.
+    fn is_draft_busy(&mut self, cx: &mut Context<Self>) -> bool {
+        self.is_busy(cx) || self.draft.read(cx).pending().is_some()
     }
 
     fn point_to_panel(&mut self, cx: &mut Context<Self>) {
@@ -334,77 +436,289 @@ impl DraftWindow {
         cx.notify();
     }
 
-    pub fn start_new(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn start_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        self.last_shown = None;
+        if self.draft.read(cx).is_untouched(cx) {
+            self.focus_editor(window, cx);
+            return;
+        }
+        let draft = Draft::new(self.next_id());
+        let draft = self.add(draft, "", None, window, cx);
+        self.show(&draft, window, cx);
+    }
+
+    /// Closes the window. The tabs come back the next time.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_closing(Closing::Window, window, cx);
+    }
+
+    /// Closes the tab that shows, and the window with the last one.
+    pub fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.draft.clone();
+        self.close_draft(draft, window, cx);
+    }
+
+    pub fn close_draft(
+        &mut self,
+        draft: Entity<OpenDraft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_closing(Closing::Tab(draft), window, cx);
+    }
+
+    fn start_closing(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_busy(cx) {
-            self.close_for(Leaving::New, cx);
+            self.closing = Some(closing);
+            self.go_on_closing(window, cx);
         }
     }
 
-    pub fn close(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.point_to_panel(cx);
-        self.close_for(Leaving::Close, cx);
-    }
-
-    fn close_for(&mut self, leaving: Leaving, cx: &mut Context<Self>) {
-        if self.is_asking || self.leaving.is_some() {
+    /// Asks each draft to close that wasn't asked yet, or that changed after its answer. They all
+    /// stay until the last one is closed, so that Cancel can go back to every one of them.
+    fn go_on_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(closing) = self.closing.clone() else {
             return;
-        }
-        self.opening = None;
-        self.leaving = Some(leaving);
-        self.draft.update(cx, |draft, cx| {
-            // A draft that's being saved as another file closes after that.
-            if matches!(draft.pending(), Some(Pending::SaveAs(_))) {
+        };
+        let drafts = match &closing {
+            Closing::Tab(draft) => vec![draft.clone()],
+            Closing::Window => self.drafts(),
+        };
+        let mut are_closed = true;
+        for draft in &drafts {
+            draft.update(cx, |draft, cx| {
                 draft.finish_composition(cx);
-            } else {
-                draft.close(cx);
-            }
-        });
-    }
-
-    /// The draft is closed, so it can go.
-    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draft.update(cx, OpenDraft::finish_composition) {
-            self.draft.update(cx, OpenDraft::close);
+                if !draft.is_closing() {
+                    draft.close(cx);
+                }
+                are_closed &= draft.is_closed();
+            });
+        }
+        if !are_closed {
             return;
         }
-        match self.leaving.take() {
-            None => {}
-            Some(Leaving::Close) => window.remove_window(),
-            Some(Leaving::New) => {
-                let draft = Draft::new(self.next_id());
-                self.show(draft, "", window, cx);
+        self.closing = None;
+        match closing {
+            Closing::Tab(draft) if self.tabs.len() > 1 => self.remove(&draft, window, cx),
+            Closing::Tab(draft) => {
+                self.tabs.retain(|tab| tab.draft != draft);
+                self.remember(cx);
+                window.remove_window();
             }
-            Some(Leaving::Open(opened)) => {
-                self.offers = opened.recovered.into();
-                self.show(opened.draft, &opened.text, window, cx);
-                self.offer_next(window, cx);
-            }
-            Some(Leaving::Recover(opened, recovered)) => {
-                self.show(opened.draft, &opened.text, window, cx);
-                if let Some(recovered) = recovered {
-                    self.draft
-                        .update(cx, |draft, cx| draft.recover(&recovered, cx));
-                    self.offers = [recovered].into();
-                }
+            Closing::Window => {
+                self.remember(cx);
+                window.remove_window();
             }
         }
     }
 
-    /// Shows another draft in place of the one that's closed.
-    fn show(&mut self, draft: Draft, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = self.editor(cx).read(cx).viewpoint().mode();
-        if let Some(path) = draft.path() {
-            self.last_folder = path.parent().map(Into::into);
+    fn cancel_closing(&mut self, cx: &mut Context<Self>) {
+        if self.closing.take().is_none() {
+            return;
         }
+        for draft in self.drafts() {
+            draft.update(cx, OpenDraft::stay_open);
+        }
+        self.questions
+            .retain(|question| !question.answers.iter().any(|(_, it)| it.is_for_closing()));
+    }
+
+    /// Takes a closed draft out of the window, which has others.
+    fn remove(&mut self, draft: &Entity<OpenDraft>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(draft) else {
+            return;
+        };
+        self.tabs.remove(index);
+        let beside = self.tabs.get(index).or(self.tabs.last());
+        if *draft == self.draft
+            && let Some(beside) = beside.map(|tab| tab.draft.clone())
+        {
+            self.show(&beside, window, cx);
+        }
+        self.show_state(window, cx);
+        self.remember_soon(cx);
+    }
+
+    /// Adds a tab, which doesn't show yet. One of the last tabs goes where it was, and any other
+    /// one to the end.
+    fn add(
+        &mut self,
+        draft: Draft,
+        text: &str,
+        last: Option<(usize, LastTab)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<OpenDraft> {
+        let index = match &last {
+            Some((last, _)) => self.place_among_last(*last),
+            None => self.tabs.len(),
+        };
+        let mode = last.as_ref().map(|(_, tab)| tab.mode);
+        let mode = mode.unwrap_or_else(|| self.draft.read(cx).mode(cx));
+        let place = last.as_ref().map(|(_, tab)| tab.place);
         let (files, colors) = (self.files.clone(), self.colors(cx));
-        self.draft = cx.new(|cx| OpenDraft::new(files, draft, text, mode, colors, cx));
-        self.draft_events = follow(&self.draft, window, cx);
+        let draft = cx.new(|cx| {
+            let mut draft = OpenDraft::new(files, draft, text, mode, colors, cx);
+            if let Some(place) = place {
+                draft.go_back_to(place, cx);
+            }
+            // Another app can have changed the file since it was read.
+            draft.check_file(cx);
+            draft
+        });
+        let is_free = |number: &usize| {
+            let mut new = self
+                .tabs
+                .iter()
+                .filter(|tab| tab.draft.read(cx).path().is_none());
+            new.all(|tab| tab.number != *number)
+        };
+        let number = (1..).find(is_free).unwrap_or(1);
+        let tab = Tab {
+            _events: follow(&draft, window, cx),
+            draft: draft.clone(),
+            number,
+            last: last.map(|(last, _)| last),
+        };
+        self.tabs.insert(index, tab);
+        self.remember_soon(cx);
+        draft
+    }
+
+    /// Where a tab goes that was at some place among the last ones.
+    fn place_among_last(&self, last: usize) -> usize {
+        let is_before = |tab: &Tab| tab.last.is_some_and(|it| it < last);
+        let before = self.tabs.iter().rposition(is_before);
+        before.map_or(0, |index| index + 1)
+    }
+
+    pub fn show(&mut self, draft: &Entity<OpenDraft>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(draft) else {
+            return;
+        };
+        self.last_shown = None;
+        if *draft != self.draft {
+            self.draft.update(cx, OpenDraft::finish_composition);
+            self.draft = draft.clone();
+            self.close_menu(window, cx);
+            self.selection_moved(window, cx);
+            self.remember_soon(cx);
+        }
+        self.tab_row.scroll_to(index);
         self.focus_editor(window, cx);
-        // Another app can have changed the file while the last draft was closing.
-        self.draft.update(cx, OpenDraft::check_file);
-        self.passing_problem = None;
-        self.close_menu(window, cx);
-        self.selection_moved(window, cx);
+        self.show_state(window, cx);
+    }
+
+    /// Shows a draft without leaving behind a new one that nobody has done anything in. A tab that
+    /// was just added at the end goes where that one was.
+    fn show_opened(
+        &mut self,
+        draft: &Entity<OpenDraft>,
+        is_added: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.draft.clone();
+        let is_untouched = before != *draft && before.read(cx).is_untouched(cx);
+        if is_untouched && let Some(to) = self.index_of(&before) {
+            let replaced = self.tabs.remove(to);
+            if is_added && let Some(from) = self.index_of(draft) {
+                let mut tab = self.tabs.remove(from);
+                tab.number = replaced.number;
+                self.tabs.insert(to, tab);
+            }
+        }
+        self.show(draft, window, cx);
+    }
+
+    fn step_tab(&mut self, is_next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.index_of(&self.draft).unwrap_or(0);
+        self.show_tab(step(index, self.tabs.len(), is_next), window, cx);
+    }
+
+    pub fn show_next_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tab(true, window, cx);
+    }
+
+    pub fn show_previous_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tab(false, window, cx);
+    }
+
+    /// Does nothing if there's no such tab, or if a question about the one that shows is open.
+    pub fn show_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let is_question_open = self.is_asking && self.panel.is_none();
+        let draft = self.tabs.get(index).map(|tab| tab.draft.clone());
+        if let Some(draft) = draft.filter(|_| !is_question_open) {
+            self.show(&draft, window, cx);
+        }
+    }
+
+    /// Moves a tab to where another one is, which makes room for it.
+    pub fn move_tab(&mut self, draft: &Entity<OpenDraft>, index: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.index_of(draft) else {
+            return;
+        };
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(index.min(self.tabs.len()), tab);
+        // The tabs that are still opening go by these numbers, which the writer just overruled.
+        if self.openings.iter().all(|opening| opening.last.is_none()) {
+            self.tabs.iter_mut().for_each(|tab| tab.last = None);
+        }
+        self.remember_soon(cx);
+        cx.notify();
+    }
+
+    fn remember_soon(&mut self, cx: &mut Context<Self>) {
+        if self.remembering.is_some() {
+            return;
+        }
+        self.remembering = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REMEMBER_PAUSE).await;
+            log(this.update(cx, |this, cx| {
+                this.remember(cx);
+            }));
+        }));
+    }
+
+    fn remember(&mut self, cx: &mut Context<Self>) -> Option<SavingTabs> {
+        self.remembering = None;
+        let tabs = self.last_tabs(cx);
+        self.tab_memory
+            .update(cx, |memory, cx| memory.keep(tabs, cx))
+    }
+
+    /// The tabs that have a file, and the ones that are still opening again.
+    fn last_tabs(&self, cx: &App) -> LastTabs {
+        let mut tabs = Vec::new();
+        for tab in &self.tabs {
+            let draft = tab.draft.read(cx);
+            let path = draft.path().map(Path::to_path_buf);
+            let now = path.map(|path| LastTab {
+                path,
+                mode: draft.mode(cx),
+                place: draft.place(cx),
+            });
+            tabs.push((tab.last, tab.draft == self.draft, now));
+        }
+        for (last, tab) in self.openings.iter().filter_map(|it| it.last.as_ref()) {
+            let before = tabs
+                .iter()
+                .rposition(|(it, ..)| it.is_some_and(|it| it < *last));
+            let index = before.map_or(0, |index| index + 1);
+            let shows = self.last_shown == Some(*last);
+            tabs.insert(index, (Some(*last), shows, Some(tab.clone())));
+        }
+        let tabs = tabs
+            .into_iter()
+            .filter_map(|(_, shows, tab)| Some((shows, tab?)));
+        let (shows, tabs): (Vec<_>, Vec<_>) = tabs.unzip();
+        LastTabs {
+            tabs,
+            active: shows.into_iter().position(|shows| shows).unwrap_or(0),
+        }
     }
 
     fn next_id(&mut self) -> u64 {
@@ -418,8 +732,9 @@ impl DraftWindow {
         match draft.path().map(Path::to_path_buf) {
             None => self.save_as_another(window, cx),
             Some(path) if is_gone => {
-                if !self.is_busy(cx) {
+                if !self.is_draft_busy(cx) {
                     let question = Question {
+                        draft: Some(self.draft.clone()),
                         message: format!("“{}” is gone", file_name(&path)),
                         detail: "It was moved, renamed or deleted, or its disk isn't there. The \
                                  text is still here."
@@ -444,19 +759,25 @@ impl DraftWindow {
     }
 
     pub fn save_as_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_busy(cx) {
-            self.choose_file(window, cx);
+        if !self.is_draft_busy(cx) {
+            self.choose_file(self.draft.clone(), window, cx);
         }
     }
 
-    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_file(
+        &mut self,
+        draft: Entity<OpenDraft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.panel_opens("save");
-        let own_path = self.draft.read(cx).path();
+        let own_path = draft.read(cx).path();
         let own_folder = own_path.and_then(Path::parent);
         let folder = own_folder
             .or(self.last_folder.as_deref())
             .unwrap_or(&self.documents);
-        let name = own_path.map_or_else(|| format!("{UNTITLED}.md"), file_name);
+        let name = self.name(&draft, cx);
+        let name = own_path.map_or_else(|| format!("{name}.md"), |_| name.clone());
         let choosing = cx.prompt_for_new_path(folder, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let chosen = match choosing.await {
@@ -471,11 +792,12 @@ impl DraftWindow {
                 Ok(Err(error)) => Err(error),
                 Ok(Ok(None)) | Err(_) => Ok(None),
             };
-            this.update_in(cx, |this, _, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.panel_closed(cx);
                 match chosen {
                     Ok(Some((path, can_replace))) => {
-                        this.save_as(path, can_replace, cx);
+                        this.save_as(draft, path, can_replace, window, cx);
+                        this.ask_next(window, cx);
                         return;
                     }
                     Ok(None) => {}
@@ -484,25 +806,44 @@ impl DraftWindow {
                         this.passing_problem = Some(message.into());
                     }
                 }
-                this.leaving = None;
+                this.cancel_closing(cx);
+                this.ask_next(window, cx);
             })
         })
         .detach_and_log_err(cx);
     }
 
-    fn save_as(&mut self, path: PathBuf, can_replace: bool, cx: &mut Context<Self>) {
-        self.draft
-            .update(cx, |draft, cx| draft.save_as(path, can_replace, cx));
+    fn save_as(
+        &mut self,
+        draft: Entity<OpenDraft>,
+        path: PathBuf,
+        can_replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft_with(&path, cx).is_some_and(|it| it != draft) {
+            let question = Question {
+                draft: Some(draft),
+                message: format!("“{}” is open in another tab", file_name(&path)),
+                detail: "Two tabs can't have the same file. Close that tab first if you want to \
+                         replace the file."
+                    .into(),
+                answers: vec![another_file(), cancel()],
+            };
+            self.ask(question, window, cx);
+            return;
+        }
+        draft.update(cx, |draft, cx| draft.save_as(path, can_replace, cx));
     }
 
     pub fn keep_mine(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_busy(cx) {
+        if !self.is_draft_busy(cx) {
             self.draft.update(cx, OpenDraft::keep_mine);
         }
     }
 
     pub fn keep_theirs(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_busy(cx) {
+        if !self.is_draft_busy(cx) {
             self.draft.update(cx, OpenDraft::keep_theirs);
         }
     }
@@ -534,68 +875,202 @@ impl DraftWindow {
                     }
                     Ok(Ok(None)) | Err(_) => {}
                 }
+                this.ask_next(window, cx);
             })
         })
         .detach_and_log_err(cx);
     }
 
+    /// Opens a file in a tab, or goes to the tab that has it.
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_shown = None;
+        if let Some(opening) = self.openings.iter_mut().find(|it| it.path == path) {
+            opening.shows = true;
+        } else {
+            self.start_opening(path, None, None, window, cx);
+        }
+    }
+
+    /// Reads a file on another thread. A slow disk doesn't hold up any other file.
+    fn start_opening(
+        &mut self,
+        path: PathBuf,
+        last: Option<(usize, LastTab)>,
+        recovered: Option<Recovered>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id();
         let files = self.files.clone();
-        let own_path = self.draft.read(cx).path().map(Path::to_path_buf);
-        let name = file_name(&path);
-        let reading = cx.background_spawn(async move {
-            let path = real_path(&path)?;
-            if Some(&path) == own_path.as_ref() {
-                return Ok(None);
-            }
-            Draft::open(id, path, &*files).map(Some)
-        });
-        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
-            let opened = reading.await;
-            log(this.update_in(cx, |this, _, cx| {
-                this.opening = None;
-                match opened {
-                    Ok(Some(opened)) => {
-                        this.close_for(Leaving::Open(Box::new(opened)), cx);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        let message = format!("“{name}” can't be opened: {error}");
-                        this.passing_problem = Some(message.into());
-                        cx.notify();
-                    }
+        let open_paths: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.draft.read(cx).path().map(Into::into))
+            .collect();
+        let reading = cx.background_spawn({
+            let path = path.clone();
+            async move {
+                let path = real_path(&path)?;
+                if open_paths.contains(&path) {
+                    return Ok(Found::InTab(path));
                 }
-            }));
-        }));
+                let opened = Draft::open(id, path, &*files)?;
+                Ok(Found::Opened(Box::new(opened)))
+            }
+        });
+        let shows = last.is_none();
+        let reading = cx.spawn_in(window, async move |this, cx| {
+            let found = reading.await;
+            log(this.update_in(cx, |this, window, cx| this.opened(id, found, window, cx)));
+        });
+        self.openings.push(Opening {
+            id,
+            path,
+            last,
+            recovered,
+            shows,
+            _reading: reading,
+        });
+    }
+
+    fn opened(
+        &mut self,
+        id: u64,
+        found: Result<Found, FileError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.openings.iter().position(|opening| opening.id == id) else {
+            return;
+        };
+        let opening = self.openings.remove(index);
+        let path = match &found {
+            Ok(Found::Opened(opened)) => opened.draft.path(),
+            Ok(Found::InTab(path)) => Some(path.as_path()),
+            Err(_) => Some(opening.path.as_path()),
+        };
+        // Another tab can have got the file while this one was read.
+        let in_tab = path.and_then(|path| self.draft_with(path, cx));
+        let is_added = in_tab.is_none() && opening.last.is_none();
+        let (draft, recovered) = match (in_tab, found, opening.recovered) {
+            (Some(draft), _, recovered) => {
+                draft.update(cx, OpenDraft::check_file);
+                (draft, recovered)
+            }
+            (None, Ok(Found::Opened(opened)), recovered) => {
+                let Opened {
+                    draft,
+                    text,
+                    recovered: offers,
+                } = *opened;
+                self.add_offers(offers, cx);
+                (self.add(draft, &text, opening.last, window, cx), recovered)
+            }
+            // The tab is closed by now.
+            (None, Ok(Found::InTab(path)), recovered) => {
+                self.start_opening(path, opening.last, recovered, window, cx);
+                if let Some(again) = self.openings.last_mut() {
+                    again.shows |= opening.shows;
+                }
+                return;
+            }
+            (None, Err(_), Some(recovered)) => {
+                let now = cx.background_executor().now();
+                let draft = Draft::from_recovered(id, &recovered, now);
+                (self.add(draft, &recovered.text, None, window, cx), None)
+            }
+            (None, Err(error), None) => {
+                self.cannot_open(&opening.path, &error, opening.last.is_some());
+                cx.notify();
+                self.show_last(window, cx);
+                self.ask_next(window, cx);
+                return;
+            }
+        };
+        if let Some(recovered) = recovered {
+            draft.update(cx, |draft, cx| draft.recover(recovered, cx));
+        }
+        if let Some(path) = draft.read(cx).path().filter(|_| opening.shows) {
+            self.last_folder = path.parent().map(Into::into);
+        }
+        // While something is asked, its own tab has to stay in front.
+        if opening.shows && !self.is_asking {
+            self.show_opened(&draft, is_added, window, cx);
+        }
+        self.show_last(window, cx);
+        self.ask_next(window, cx);
+    }
+
+    fn cannot_open(&mut self, path: &Path, error: &FileError, is_one_of_many: bool) {
+        let message = format!("“{}” can't be opened: {error}", file_name(path));
+        let before = self.passing_problem.take().filter(|_| is_one_of_many);
+        self.passing_problem = Some(match before {
+            Some(before) => format!("{before}. {message}").into(),
+            None => message.into(),
+        });
+    }
+
+    /// Shows the tab that showed when Pliny closed, or one beside it if that can't be opened. It
+    /// does nothing once the writer has started something else.
+    fn show_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.last_shown else {
+            return;
+        };
+        if self.is_asking || !self.draft.read(cx).is_untouched(cx) {
+            return;
+        }
+        let is_opening = self.openings.iter().any(|it| it.last.is_some());
+        let mut last = self.tabs.iter().filter(|tab| tab.last.is_some());
+        let tab = if is_opening {
+            last.find(|tab| tab.last == Some(shown))
+        } else {
+            let after = last.clone().find(|tab| tab.last >= Some(shown));
+            after.or_else(|| last.next_back())
+        };
+        if let Some(draft) = tab.map(|tab| tab.draft.clone()) {
+            self.show_opened(&draft, false, window, cx);
+        }
     }
 
     fn refused(
         &mut self,
+        draft: &Entity<OpenDraft>,
         asked: Asked,
         problem: &Problem,
         pending: Option<&Pending>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = self.name(cx);
+        let name = self.name(draft, cx);
         let question = match (asked, problem) {
             (Asked::KeepMine | Asked::KeepTheirs, _) => return,
+            // The writer went back to the draft before it answered.
+            (Asked::Close | Asked::CloseWithoutSaving, _) if self.closing.is_none() => return,
             (Asked::SaveAs, problem) => {
                 let Some(Pending::SaveAs(path)) = pending else {
                     return;
                 };
-                save_as_question(path.clone(), problem)
+                save_as_question(draft.clone(), path.clone(), problem)
             }
-            (Asked::Recover, problem) => Question {
-                message: format!("The text of “{name}” can't be recovered now"),
-                detail: format!("{problem}. It stays where it is until you decide."),
-                answers: vec![
-                    (PromptButton::ok("Try Again"), Answer::Recover),
-                    decide_later(),
-                ],
-            },
+            (Asked::Recover, problem) => {
+                let Some(Pending::Recover(recovered)) = pending else {
+                    return;
+                };
+                Question {
+                    draft: Some(draft.clone()),
+                    message: format!("The text of “{name}” can't be recovered now"),
+                    detail: format!("{problem}. It stays where it is until you decide."),
+                    answers: vec![
+                        (
+                            PromptButton::ok("Try Again"),
+                            Answer::Recover(recovered.clone()),
+                        ),
+                        decide_later(recovered),
+                    ],
+                }
+            }
             (Asked::Close, Problem::NoFile) => Question {
+                draft: Some(draft.clone()),
                 message: "Do you want to save this draft?".into(),
                 detail: "It isn't in a file yet. If you don't save it, Pliny keeps a copy in its \
                          own folder."
@@ -607,6 +1082,7 @@ impl DraftWindow {
                 ],
             },
             (Asked::Close, Problem::Conflict) => Question {
+                draft: Some(draft.clone()),
                 message: format!("Another app changed “{name}” too"),
                 detail: "Cancel to choose which text to keep. If you close without saving, Pliny \
                          keeps a copy of yours in its own folder."
@@ -614,6 +1090,7 @@ impl DraftWindow {
                 answers: vec![another_file(), close_without_saving(), cancel()],
             },
             (Asked::Close, problem) => Question {
+                draft: Some(draft.clone()),
                 message: format!("“{name}” can't be saved"),
                 detail: format!(
                     "{problem}. If you close without saving, Pliny keeps a copy in its own folder."
@@ -626,6 +1103,7 @@ impl DraftWindow {
                 ],
             },
             (Asked::CloseWithoutSaving, problem) => Question {
+                draft: Some(draft.clone()),
                 message: "Pliny can't close the draft without losing text".into(),
                 detail: format!("{problem}."),
                 answers: vec![
@@ -638,8 +1116,39 @@ impl DraftWindow {
         self.ask(question, window, cx);
     }
 
+    /// Asks now, or once nothing else is asked.
     fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
-        self.is_asking = true;
+        self.questions.push_back(question);
+        self.ask_next(window, cx);
+    }
+
+    fn ask_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while !self.is_asking {
+            let question = self.questions.pop_front().or_else(|| self.next_offer(cx));
+            let Some(question) = question else {
+                self.show_last(window, cx);
+                return;
+            };
+            let draft = question.draft.clone();
+            if draft
+                .as_ref()
+                .is_none_or(|draft| self.index_of(draft).is_some())
+            {
+                self.is_asking = true;
+                match &draft {
+                    // The empty draft is only there until one of the last tabs shows.
+                    Some(draft) if self.last_shown.is_some() => {
+                        self.show_opened(draft, false, window, cx);
+                    }
+                    Some(draft) => self.show(draft, window, cx),
+                    None => {}
+                }
+                self.open_question(question, window, cx);
+            }
+        }
+    }
+
+    fn open_question(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
         let (buttons, answers): (Vec<_>, Vec<_>) = question.answers.into_iter().unzip();
         let answering = window.prompt(
             PromptLevel::Warning,
@@ -653,117 +1162,147 @@ impl DraftWindow {
             let answer = index.and_then(|index| answers.into_iter().nth(index));
             this.update_in(cx, |this, window, cx| {
                 this.is_asking = false;
-                this.answer(answer.unwrap_or(Answer::Cancel), window, cx);
+                let answer = answer.unwrap_or(Answer::Cancel);
+                this.answer(answer, question.draft, window, cx);
+                this.ask_next(window, cx);
             })
         })
         .detach_and_log_err(cx);
     }
 
-    fn answer(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+    fn answer(
+        &mut self,
+        answer: Answer,
+        draft: Option<Entity<OpenDraft>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = draft.unwrap_or_else(|| self.draft.clone());
         match answer {
-            Answer::ChooseFile => self.choose_file(window, cx),
-            Answer::SaveAs { path, can_replace } => self.save_as(path, can_replace, cx),
-            Answer::Close => self.draft.update(cx, OpenDraft::close),
-            Answer::CloseWithoutSaving => self.draft.update(cx, OpenDraft::close_without_saving),
-            Answer::Recover => self.recover(window, cx),
-            Answer::Decline => self.decline(window, cx),
-            Answer::DecideLater => {
-                self.offers.pop_front();
-                self.offer_next(window, cx);
+            Answer::ChooseFile => self.choose_file(draft, window, cx),
+            Answer::SaveAs { path, can_replace } => {
+                self.save_as(draft, path, can_replace, window, cx);
             }
-            Answer::Cancel => self.leaving = None,
+            Answer::Close => draft.update(cx, OpenDraft::close),
+            Answer::CloseWithoutSaving => draft.update(cx, OpenDraft::close_without_saving),
+            Answer::Recover(recovered) => self.recover(*recovered, window, cx),
+            Answer::Decline(recovered) => self.decline(recovered, window, cx),
+            Answer::DecideLater(id) => {
+                self.offered.remove(&id);
+            }
+            Answer::Cancel => self.cancel_closing(cx),
         }
     }
 
-    /// Asks about the next text from before a crash.
-    fn offer_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(recovered) = self.offers.front() {
-            let question = recovery_question(recovered, self.offers.len().saturating_sub(1));
-            self.ask(question, window, cx);
+    /// Text from before a crash that was found with a draft. Some of it can be known already, and
+    /// another open draft can have written some when it tried to save as this file.
+    fn add_offers(&mut self, recovered: Vec<Recovered>, cx: &App) {
+        for recovered in recovered {
+            let id = recovered.id();
+            let is_open = self.tabs.iter().any(|tab| tab.draft.read(cx).id() == id);
+            if is_open || self.offered.contains(&id) {
+                continue;
+            }
+            match self.offers.iter_mut().find(|offer| offer.id() == id) {
+                Some(offer) => *offer = recovered,
+                None => self.offers.push_back(recovered),
+            }
         }
     }
 
-    /// Goes on with recovered text. What else there is to recover waits for the next launch,
-    /// because there's only one window.
-    fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(recovered) = self.offers.front().cloned() else {
-            return;
-        };
-        let path = self.draft.read(cx).path();
-        if path.is_some() && path == recovered.path.as_deref() {
-            self.draft
-                .update(cx, |draft, cx| draft.recover(&recovered, cx));
+    /// Asks about text from before a crash once the draft that it can go in is open, and all of the
+    /// text before it is where it belongs.
+    fn next_offer(&mut self, cx: &App) -> Option<Question> {
+        let is_opening = |path: &Path| self.openings.iter().any(|it| it.path == path);
+        let is_pending = |tab: &Tab| tab.draft.read(cx).pending().is_some();
+        if self.closing.is_some()
+            || self.tabs.iter().any(is_pending)
+            || self.openings.iter().any(|it| it.recovered.is_some())
+        {
+            return None;
+        }
+        let is_ready = |offer: &Recovered| !offer.path.as_deref().is_some_and(is_opening);
+        let index = self.offers.iter().position(is_ready)?;
+        let recovered = self.offers.remove(index)?;
+        self.offered.insert(recovered.id());
+        let path = recovered.path.as_deref();
+        let draft = path.and_then(|path| self.draft_with(path, cx));
+        Some(recovery_question(recovered, draft, self.offers.len()))
+    }
+
+    fn recover(&mut self, recovered: Recovered, window: &mut Window, cx: &mut Context<Self>) {
+        let path = recovered.path.clone();
+        if let Some(path) = path {
+            if let Some(draft) = self.draft_with(&path, cx) {
+                self.show(&draft, window, cx);
+                draft.update(cx, |draft, cx| draft.recover(recovered, cx));
+            } else {
+                self.start_opening(path, None, Some(recovered), window, cx);
+            }
             return;
         }
+        let now = cx.background_executor().now();
+        let draft = Draft::from_recovered(self.next_id(), &recovered, now);
+        let draft = self.add(draft, &recovered.text, None, window, cx);
+        self.show_opened(&draft, true, window, cx);
+    }
+
+    fn decline(&mut self, recovered: Box<Recovered>, window: &mut Window, cx: &mut Context<Self>) {
         self.is_asking = true;
-        let id = self.next_id();
         let files = self.files.clone();
+        let declining = cx.background_spawn(async move {
+            let result = recovered.decline(&*files);
+            (recovered, result)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let opening = cx.background_spawn({
-                let path = recovered.path.clone();
-                async move { path.map(|path| Draft::open(id, path, &*files)) }
-            });
-            let opened = opening.await;
-            this.update_in(cx, |this, _, cx| {
-                this.is_asking = false;
-                let (opened, recovered) = match opened {
-                    Some(Ok(mut opened)) => {
-                        let is_same = |it: &Recovered| it.text == recovered.text;
-                        let found = std::mem::take(&mut opened.recovered);
-                        (opened, found.into_iter().find(is_same))
-                    }
-                    Some(Err(_)) | None => {
-                        let now = cx.background_executor().now();
-                        let opened = Opened {
-                            draft: Draft::from_recovered(id, &recovered, now),
-                            text: recovered.text,
-                            recovered: Vec::new(),
-                        };
-                        (opened, None)
-                    }
-                };
-                // Something can be typed by now.
-                this.close_for(Leaving::Recover(Box::new(opened), recovered), cx);
-            })
-        })
-        .detach_and_log_err(cx);
-    }
-
-    fn decline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(recovered) = self.offers.front().cloned() else {
-            return;
-        };
-        self.is_asking = true;
-        let files = self.files.clone();
-        let declining = cx.background_spawn(async move { recovered.decline(&*files) });
-        cx.spawn_in(window, async move |this, cx| {
-            let declined = declining.await;
+            let (recovered, declined) = declining.await;
             this.update_in(cx, |this, window, cx| {
                 this.is_asking = false;
                 if let Err(error) = declined {
-                    let question = Question {
+                    this.questions.push_front(Question {
+                        draft: None,
                         message: "Pliny can't keep the text as a copy now".into(),
                         detail: format!("The problem: {error}. Nothing is lost."),
                         answers: vec![
-                            (PromptButton::ok("Try Again"), Answer::Decline),
-                            decide_later(),
+                            (
+                                PromptButton::ok("Try Again"),
+                                Answer::Decline(recovered.clone()),
+                            ),
+                            decide_later(&recovered),
                         ],
-                    };
-                    this.ask(question, window, cx);
-                    return;
+                    });
                 }
-                this.offers.pop_front();
-                this.offer_next(window, cx);
+                this.ask_next(window, cx);
             })
         })
         .detach_and_log_err(cx);
     }
 
-    /// The system quits Pliny without asking, and doesn't wait long. The recovery copy is there
-    /// before this returns, and saving gets the time that's left.
+    /// The system quits Pliny without asking, and doesn't wait long. The recovery copies of all
+    /// drafts are there before this returns, and the saves share the time that's left.
     pub fn save_what_it_can(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        self.draft.update(cx, OpenDraft::record_now);
-        self.draft.update(cx, OpenDraft::save_and_go)
+        let mut drafts = self.drafts();
+        drafts.sort_by_key(|draft| *draft != self.draft);
+        for draft in &drafts {
+            draft.update(cx, OpenDraft::record_now);
+        }
+        let remembering = self.remember(cx);
+        let saving: Vec<Task<()>> = drafts
+            .iter()
+            .map(|draft| draft.update(cx, OpenDraft::save_and_go))
+            .collect();
+        cx.background_spawn(async move {
+            join_all(saving).await;
+            if let Some(remembering) = remembering {
+                remembering.await;
+            }
+        })
+    }
+}
+
+impl Answer {
+    fn is_for_closing(&self) -> bool {
+        matches!(self, Self::Close | Self::CloseWithoutSaving)
     }
 }
 
@@ -804,20 +1343,30 @@ fn place_of(window: &Window, cx: &App) -> WindowPlace {
     }
 }
 
+pub(crate) fn untitled(number: usize) -> String {
+    match number {
+        1 => UNTITLED.into(),
+        number => format!("{UNTITLED} {number}"),
+    }
+}
+
 fn follow(
     draft: &Entity<OpenDraft>,
     window: &mut Window,
     cx: &mut Context<DraftWindow>,
-) -> [Subscription; 2] {
+) -> [Subscription; 3] {
+    let editor = draft.read(cx).editor().clone();
     [
         cx.subscribe_in(draft, window, DraftWindow::on_draft_event),
         cx.observe_in(draft, window, |this, _, window, cx| {
             this.show_state(window, cx);
         }),
+        // Scrolling only notifies.
+        cx.observe(&editor, |this, _, cx| this.remember_soon(cx)),
     ]
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     name.to_string_lossy().into_owned()
 }
@@ -852,11 +1401,12 @@ fn cancel() -> (PromptButton, Answer) {
     (PromptButton::cancel("Cancel"), Answer::Cancel)
 }
 
-fn decide_later() -> (PromptButton, Answer) {
-    (PromptButton::cancel("Decide Later"), Answer::DecideLater)
+fn decide_later(recovered: &Recovered) -> (PromptButton, Answer) {
+    let answer = Answer::DecideLater(recovered.id());
+    (PromptButton::cancel("Decide Later"), answer)
 }
 
-fn save_as_question(path: PathBuf, problem: &Problem) -> Question {
+fn save_as_question(draft: Entity<OpenDraft>, path: PathBuf, problem: &Problem) -> Question {
     let name = file_name(&path);
     if *problem == Problem::File(FileError::AlreadyExists) {
         let replace = Answer::SaveAs {
@@ -864,6 +1414,7 @@ fn save_as_question(path: PathBuf, problem: &Problem) -> Question {
             can_replace: true,
         };
         return Question {
+            draft: Some(draft),
             message: format!("There's already a file named “{name}”"),
             detail: "If you replace it, Pliny keeps a copy of it in its own folder.".into(),
             answers: vec![
@@ -878,6 +1429,7 @@ fn save_as_question(path: PathBuf, problem: &Problem) -> Question {
         can_replace: false,
     };
     Question {
+        draft: Some(draft),
         message: format!("The draft can't be saved as “{name}”"),
         detail: format!("{problem}."),
         answers: vec![
@@ -888,7 +1440,11 @@ fn save_as_question(path: PathBuf, problem: &Problem) -> Question {
     }
 }
 
-fn recovery_question(recovered: &Recovered, more: usize) -> Question {
+fn recovery_question(
+    recovered: Recovered,
+    draft: Option<Entity<OpenDraft>>,
+    more: usize,
+) -> Question {
     let which = recovered.path.as_deref().map(file_name);
     let message = match which {
         Some(name) => format!("Pliny closed before it could save “{name}”"),
@@ -906,18 +1462,27 @@ fn recovery_question(recovered: &Recovered, more: usize) -> Question {
     detail.push_str(" If you don't recover it, Pliny keeps it as a copy in its own folder.");
     match more {
         0 => {}
-        1 => detail.push_str(" There's text of one more draft, which waits if you recover this."),
+        1 => detail.push_str(" There's text of one more draft, which comes next."),
         more => detail.push_str(&format!(
-            " There's text of {more} more drafts, which wait if you recover this."
+            " There's text of {more} more drafts, which come next."
         )),
     }
+    let later = decide_later(&recovered);
+    let recovered = Box::new(recovered);
     Question {
+        draft,
         message,
         detail,
         answers: vec![
-            (PromptButton::ok("Recover"), Answer::Recover),
-            (PromptButton::new("Don't Recover"), Answer::Decline),
-            decide_later(),
+            (
+                PromptButton::ok("Recover"),
+                Answer::Recover(recovered.clone()),
+            ),
+            (
+                PromptButton::new("Don't Recover"),
+                Answer::Decline(recovered),
+            ),
+            later,
         ],
     }
 }
@@ -947,11 +1512,7 @@ impl Render for DraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .child(bars::top_row(
-                self.name(cx).into(),
-                window.is_fullscreen(),
-                &self.tokens,
-            ))
+            .child(self.top_row(window, cx))
             .child(self.toolbar(window, cx))
             .children(conflict_bar)
             .child(div().flex_1().min_h_0().child(self.editor(cx)))

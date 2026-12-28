@@ -8,15 +8,17 @@ use std::{
 use futures_util::{FutureExt as _, future::Shared};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Task, TaskExt as _,
+    Subscription, Task, TaskExt as _, px,
 };
 use pliny_core::{
-    Asked, Draft, Event, FileAccess, FileError, Finished, Problem, Recovered, SAVE_PAUSE, Theirs,
+    Asked, Draft, DraftPlace, Event, FileAccess, FileError, Finished, Problem, Recovered,
+    SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Document, FormatState, Formats, ParagraphStyle, SelectedStyle, ViewMode, Viewpoint, Words,
+    Document, FormatState, Formats, ParagraphStyle, Position, SelectedStyle, Selection, ViewMode,
+    Viewpoint, Words,
 };
-use pliny_editor::{Editor, EditorEvent, Tokens};
+use pliny_editor::{Editor, EditorEvent, EditorPlace, Tokens};
 use pliny_theme::Colors;
 
 use crate::bars::WordCount;
@@ -52,6 +54,7 @@ pub(crate) struct OpenDraft {
 
     /// What the draft was asked and hasn't answered yet.
     pending: Option<Pending>,
+    closing: Option<Closing>,
     /// Goes away with the next edit or move.
     passing_problem: Option<SharedString>,
     /// Why the last answer to a conflict didn't work.
@@ -66,6 +69,17 @@ pub(crate) enum Pending {
     SaveAs(PathBuf),
     KeepMine,
     KeepTheirs,
+    Recover(Box<Recovered>),
+}
+
+/// How far a draft is with closing. It can still change until it's gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closing {
+    /// It has no answer yet, or the writer has to say what to do about the answer.
+    Asked,
+    Saved,
+    /// Only a copy in the app folder has the text.
+    WithoutSaving,
 }
 
 #[derive(Clone, Debug)]
@@ -74,7 +88,7 @@ pub(crate) enum DraftEvent {
     Edited(EditorEvent),
     /// The draft has this file now.
     SavedAs(PathBuf),
-    /// See `Event::Closed`.
+    /// `is_closed` is true now, until the text changes.
     Closed,
     /// See `Event::Refused`. A conflict's own bar shows why an answer to it was refused, so that
     /// isn't an event.
@@ -128,6 +142,7 @@ impl OpenDraft {
             next_due: None,
             pause: None,
             pending: None,
+            closing: None,
             passing_problem: None,
             conflict_problem: None,
         };
@@ -137,6 +152,10 @@ impl OpenDraft {
 
     pub fn editor(&self) -> &Entity<Editor> {
         &self.editor
+    }
+
+    pub fn id(&self) -> u64 {
+        self.draft.id()
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -149,6 +168,19 @@ impl OpenDraft {
 
     pub fn conflict(&self) -> Option<&Theirs> {
         self.draft.conflict()
+    }
+
+    /// Whether this is a new draft in which nobody has done anything.
+    pub fn is_untouched(&self, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        let document = editor.document();
+        self.draft.path().is_none()
+            && self.draft.is_saved()
+            && self.pending.is_none()
+            && !editor.is_composing()
+            && !document.can_undo()
+            && !document.can_redo()
+            && document.file_text(0).is_none_or(|text| text.is_empty())
     }
 
     /// Whether the file isn't there any more. Only `save_as` creates it again.
@@ -181,9 +213,12 @@ impl OpenDraft {
     }
 
     pub fn problem(&self) -> Option<SharedString> {
-        if let Some(problem) = &self.passing_problem {
-            return Some(problem.clone());
-        }
+        let passing = self.passing_problem.clone();
+        passing.or_else(|| self.lasting_problem())
+    }
+
+    /// A problem that doesn't go away when the writer goes on.
+    pub fn lasting_problem(&self) -> Option<SharedString> {
         let save_problem = self.draft.save_problem();
         if let Some(problem) = self.conflict_problem.as_ref().or(save_problem) {
             return Some(match problem {
@@ -301,9 +336,15 @@ impl OpenDraft {
         match self.draft.finish(finished, now, document) {
             None => {}
             Some(Event::Reload(text)) => {
-                if matches!(self.pending, Some(Pending::KeepTheirs)) {
+                let is_answer = match &self.pending {
+                    Some(Pending::KeepTheirs) => true,
+                    Some(Pending::Recover(recovered)) => recovered.text == text,
+                    _ => false,
+                };
+                if is_answer {
                     self.pending = None;
                 }
+                self.text_changes();
                 let reloaded = self
                     .editor
                     .update(cx, |editor, cx| editor.reload(0, &text, cx));
@@ -314,10 +355,21 @@ impl OpenDraft {
             }
             Some(Event::SavedAs) => {
                 if let Some(Pending::SaveAs(path)) = self.pending.take() {
+                    if self.closing.is_some() {
+                        self.draft.close();
+                    }
                     cx.emit(DraftEvent::SavedAs(path));
                 }
             }
-            Some(Event::Closed) => cx.emit(DraftEvent::Closed),
+            Some(Event::Closed) if self.closing.is_some() => {
+                self.closing = Some(if self.draft.is_saved() {
+                    Closing::Saved
+                } else {
+                    Closing::WithoutSaving
+                });
+                cx.emit(DraftEvent::Closed);
+            }
+            Some(Event::Closed) => self.go_on_unsaved(now),
             Some(Event::Refused { asked, problem }) => self.refused(asked, problem, cx),
         }
         self.go_on(cx);
@@ -325,8 +377,10 @@ impl OpenDraft {
 
     fn refused(&mut self, asked: Asked, problem: Problem, cx: &mut Context<Self>) {
         let pending = match asked {
-            Asked::SaveAs | Asked::KeepMine | Asked::KeepTheirs => self.pending.take(),
-            _ => None,
+            Asked::SaveAs | Asked::KeepMine | Asked::KeepTheirs | Asked::Recover => {
+                self.pending.take()
+            }
+            Asked::Close | Asked::CloseWithoutSaving => None,
         };
         match (asked, problem) {
             (Asked::KeepMine | Asked::KeepTheirs, Problem::NoConflict) => {}
@@ -351,6 +405,7 @@ impl OpenDraft {
             EditorEvent::ViewpointChanged => self.read_formats(cx),
             EditorEvent::TextChanged => {
                 self.read_text(cx);
+                self.text_changes();
                 self.draft.changed(cx.background_executor().now());
                 self.pause = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(SAVE_PAUSE).await;
@@ -380,9 +435,42 @@ impl OpenDraft {
         let has_changed = editor.update(cx, |editor, cx| editor.finish_composition(cx));
         if has_changed {
             // The editor's own event comes only after this update.
+            self.text_changes();
             self.draft.changed(cx.background_executor().now());
         }
         has_changed
+    }
+
+    pub fn mode(&self, cx: &App) -> ViewMode {
+        self.editor.read(cx).viewpoint().mode()
+    }
+
+    /// Where the writer is, for the next time Pliny opens. The draft is one section, so the
+    /// offsets are in its file.
+    pub fn place(&self, cx: &App) -> DraftPlace {
+        let place = self.editor.read(cx).writer_place();
+        DraftPlace {
+            anchor: place.selection.anchor.offset,
+            head: place.selection.head.offset,
+            page: place.page.offset,
+            page_top: place.page_top.as_f32().round() as i32,
+        }
+    }
+
+    pub fn go_back_to(&mut self, place: DraftPlace, cx: &mut Context<Self>) {
+        let position = |offset| Position { section: 0, offset };
+        let place = EditorPlace {
+            selection: Selection {
+                anchor: position(place.anchor),
+                head: position(place.head),
+            },
+            page: position(place.page),
+            page_top: px(place.page_top as f32),
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.go_back_to(place, cx));
+        self.show_word_count(cx);
+        self.read_formats(cx);
     }
 
     pub fn check_file(&mut self, cx: &mut Context<Self>) {
@@ -418,16 +506,57 @@ impl OpenDraft {
     }
 
     /// Goes on with text from before a crash. The answer is `Refused`, or the text is there.
-    pub fn recover(&mut self, recovered: &Recovered, cx: &mut Context<Self>) {
-        self.draft.recover(recovered);
+    pub fn recover(&mut self, recovered: Recovered, cx: &mut Context<Self>) {
+        self.draft.recover(&recovered);
+        self.pending = Some(Pending::Recover(Box::new(recovered)));
         self.go_on(cx);
     }
 
     /// Saves first. The answer is `Closed` or `Refused`.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.finish_composition(cx);
-        self.draft.close();
+        self.closing = Some(Closing::Asked);
+        // A draft that's being saved as another file closes after that.
+        if !matches!(self.pending, Some(Pending::SaveAs(_))) {
+            self.draft.close();
+        }
         self.go_on(cx);
+    }
+
+    /// Whether `close` was called and this draft can still have an answer to that.
+    pub fn is_closing(&self) -> bool {
+        self.closing.is_some()
+    }
+
+    /// Whether nothing is lost if this draft goes now.
+    pub fn is_closed(&self) -> bool {
+        match self.closing {
+            Some(Closing::Saved) => self.draft.is_saved(),
+            Some(Closing::WithoutSaving) => true,
+            Some(Closing::Asked) | None => false,
+        }
+    }
+
+    /// The writer changed their mind about closing.
+    pub fn stay_open(&mut self, cx: &mut Context<Self>) {
+        if self.closing.take() == Some(Closing::WithoutSaving) {
+            self.go_on_unsaved(cx.background_executor().now());
+            self.go_on(cx);
+        }
+    }
+
+    /// Closing without saving takes away the recovery copies, so a draft that stays needs new ones.
+    fn go_on_unsaved(&mut self, now: Instant) {
+        if !self.draft.is_saved() {
+            self.draft.changed(now);
+        }
+    }
+
+    /// What was safe for closing isn't all of the text any more.
+    fn text_changes(&mut self) {
+        if self.closing != Some(Closing::Asked) {
+            self.closing = None;
+        }
     }
 
     /// The answer is `Closed` or `Refused`.

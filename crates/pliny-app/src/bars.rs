@@ -1,10 +1,10 @@
 use std::fmt;
 
 use gpui::{
-    App, BoxShadow, ClickEvent, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels, Point, Role, SharedString,
-    Size, StatefulInteractiveElement as _, Styled, Window, actions, div, point, px, rgb, rgba,
-    size, transparent_black,
+    App, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
+    Point, Role, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled, Window,
+    actions, div, point, px, rgb, rgba, size, transparent_black,
 };
 use pliny_core::Theirs;
 use pliny_theme::{
@@ -15,6 +15,8 @@ use pliny_theme::{
 use crate::draft_window::DraftWindow;
 
 const KEY_CONTEXT: &str = "ConflictBar";
+
+pub(crate) const CONFLICT: &str = "Another app changed this file too";
 
 actions!(conflict_bar, [NextButton, PreviousButton, LeaveBar]);
 
@@ -55,7 +57,17 @@ pub(crate) struct WindowTokens {
     pub system_buttons: Point<Pixels>,
     /// How much of the top row the system's window buttons take, from the left of the window.
     pub system_buttons_width: Pixels,
-    pub title_padding: Pixels,
+    pub tab_height: Pixels,
+    pub tab_gap: Pixels,
+    pub tab_padding: Pixels,
+    pub tab_least_width: Pixels,
+    pub active_tab_least_width: Pixels,
+    pub tab_greatest_width: Pixels,
+    pub tab_close_size: Pixels,
+    pub tab_close_margin: Pixels,
+    pub tab_menu_width: Pixels,
+    /// What the tabs always leave free, to move the window by.
+    pub window_handle_width: Pixels,
     /// A problem gets lines of its own in windows that are less wide than this.
     pub problem_beside_width: Pixels,
     pub bar_padding: Pixels,
@@ -140,7 +152,16 @@ impl WindowTokens {
             bottom_row_height: px(window::BOTTOM_ROW_HEIGHT),
             system_buttons: point(px(buttons_left), px(buttons_top)),
             system_buttons_width: px(window::SYSTEM_BUTTONS_WIDTH),
-            title_padding: px(window::TITLE_PADDING),
+            tab_height: px(window::TAB_HEIGHT),
+            tab_gap: px(window::TAB_GAP),
+            tab_padding: px(window::TAB_PADDING),
+            tab_least_width: px(window::TAB_LEAST_WIDTH),
+            active_tab_least_width: px(window::ACTIVE_TAB_LEAST_WIDTH),
+            tab_greatest_width: px(window::TAB_GREATEST_WIDTH),
+            tab_close_size: px(window::TAB_CLOSE_SIZE),
+            tab_close_margin: px(window::TAB_CLOSE_MARGIN),
+            tab_menu_width: px(window::TAB_MENU_WIDTH),
+            window_handle_width: px(window::WINDOW_HANDLE_WIDTH),
             problem_beside_width: px(window::PROBLEM_BESIDE_WIDTH),
             bar_padding: px(window::BAR_PADDING),
             side_padding: px(window::SIDE_PADDING),
@@ -216,18 +237,17 @@ fn with_separators(number: usize) -> String {
     separated
 }
 
-/// The row at the top, which stands in for the system's title bar.
-pub(crate) fn top_row(
-    title: SharedString,
-    is_full_screen: bool,
-    tokens: &WindowTokens,
-) -> impl IntoElement {
-    // The system hides its buttons in full screen.
-    let start = if is_full_screen {
+/// Where the top row's own content starts. The system hides its buttons in full screen.
+pub(crate) fn top_row_start(is_full_screen: bool, tokens: &WindowTokens) -> Pixels {
+    if is_full_screen {
         tokens.side_padding
     } else {
         tokens.system_buttons_width
-    };
+    }
+}
+
+/// The row at the top, which stands in for the system's title bar.
+pub(crate) fn top_row(is_full_screen: bool, tokens: &WindowTokens) -> Stateful<Div> {
     div()
         .id("top row")
         .role(Role::TitleBar)
@@ -242,24 +262,11 @@ pub(crate) fn top_row(
         .flex_none()
         .items_center()
         .h(tokens.top_row_height)
-        .pl(start)
+        .pl(top_row_start(is_full_screen, tokens))
         .pr(tokens.side_padding)
         .bg(tokens.page)
         .font_family(tokens.font.clone())
         .text_size(tokens.text_size)
-        .child(
-            div()
-                .id("title")
-                .debug_selector(|| "title".into())
-                .role(Role::Label)
-                .aria_label(title.clone())
-                .min_w_0()
-                .px(tokens.title_padding)
-                .truncate()
-                .font_weight(tokens.title_weight)
-                .text_color(tokens.text)
-                .child(title),
-        )
 }
 
 pub(crate) fn bottom_row(
@@ -364,7 +371,7 @@ pub(crate) fn conflict_bar(
     tokens: &WindowTokens,
     cx: &mut Context<DraftWindow>,
 ) -> impl IntoElement {
-    let message = "Another app changed this file too";
+    let message = CONFLICT;
     let buttons: [(&'static str, OnClick, &FocusHandle, bool); 3] = [
         ("Keep mine", DraftWindow::keep_mine, &focus.keep_mine, true),
         (

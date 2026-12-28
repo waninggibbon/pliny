@@ -36,6 +36,8 @@ The sidebar and side panel both collapse. Research opens in a second pane beside
 
 **If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes from the text to its buttons, then to the toolbar, and back to the text.
 
+**Tabs** show the file name without `.md`. Two drafts with the same name also show their folders. The tab in front is filled and has a close button, and the others get one under the mouse. A draft that isn't safe, or that another app changed too, has a warning sign on its tab, and the tooltip says why. Tabs get narrower before a menu with all of them appears beside them. The rest of the row always has space to move the window by.
+
 **The toolbar holds only what markdown can store.** View settings are kept apart from it, under a line that says they change how the text looks and not the file. The style button says Heading 1 for a heading in a quote, and Quote for a list in one. Lists have buttons of their own.
 
 **Selecting text** shows a small bar with bold, italic, link and Comment.

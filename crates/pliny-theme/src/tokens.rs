@@ -284,7 +284,18 @@ pub mod window {
     pub const SYSTEM_BUTTONS: (f32, f32) = (18., 17.);
     /// How much of the top row the system's window buttons take, from the left of the window.
     pub const SYSTEM_BUTTONS_WIDTH: f32 = 86.;
-    pub const TITLE_PADDING: f32 = 12.;
+    pub const TAB_HEIGHT: f32 = 32.;
+    pub const TAB_GAP: f32 = 2.;
+    pub const TAB_PADDING: f32 = 12.;
+    /// Tabs get this narrow before some of them don't fit.
+    pub const TAB_LEAST_WIDTH: f32 = 120.;
+    pub const ACTIVE_TAB_LEAST_WIDTH: f32 = 150.;
+    pub const TAB_GREATEST_WIDTH: f32 = 260.;
+    pub const TAB_CLOSE_SIZE: f32 = 20.;
+    pub const TAB_CLOSE_MARGIN: f32 = 6.;
+    pub const TAB_MENU_WIDTH: f32 = 280.;
+    /// What the tabs always leave free, to move the window by.
+    pub const WINDOW_HANDLE_WIDTH: f32 = 48.;
     /// A problem gets lines of its own in windows that are less wide than this.
     pub const PROBLEM_BESIDE_WIDTH: f32 = 760.;
     pub const BAR_PADDING: f32 = 6.;
