@@ -279,6 +279,7 @@ impl DraftWindow {
         let editor = self.editor(cx).read(cx);
         matches!(self.tools.selection_bar, SelectionBarState::Settled)
             && self.tools.open_menu.is_none()
+            && !self.view_options.is_open()
             && !editor.viewpoint().selection().is_cursor()
             && !editor.is_dragging()
             && !editor.is_composing()
@@ -339,7 +340,9 @@ impl DraftWindow {
         cx.notify();
     }
 
+    /// Closes the options too, so that only one thing is open at a time.
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_options(window, cx);
         let Some(menu) = self.tools.open_menu.take() else {
             return;
         };
@@ -566,9 +569,10 @@ impl DraftWindow {
     /// What a menu puts over the rest of the window.
     pub fn menu_backdrop(&self, cx: &Context<Self>) -> Option<Deferred> {
         self.tools.open_menu.as_ref()?;
-        Some(controls::backdrop(cx.listener(|this, _, window, cx| {
-            this.close_menu(window, cx);
-        })))
+        Some(controls::backdrop(
+            controls::MENU_PRIORITY - 1,
+            cx.listener(|this, _, window, cx| this.close_menu(window, cx)),
+        ))
     }
 
     /// Adds what the keys do while the menu or the selection bar is open.

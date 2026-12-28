@@ -3,10 +3,10 @@ use std::{sync::Arc, time::Duration};
 use futures_util::{FutureExt as _, future::Shared};
 use gpui::{
     Action, App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task,
-    TaskExt as _, WindowAppearance,
+    TaskExt as _, WindowAppearance, actions,
 };
 use pliny_core::{FileAccess, FileError, FoundSettings, LastTabs, Settings, WindowPlace};
-use pliny_theme::{Appearance, Planet, Shade, Side};
+use pliny_theme::{Appearance, Column, Face, LineSpacing, Planet, Shade, Side, TextSize};
 
 use crate::launch::menus;
 
@@ -25,6 +25,20 @@ pub(crate) struct SetPlanet(pub Planet);
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = pliny, no_json)]
 pub(crate) struct SetSide(pub Side);
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = pliny, no_json)]
+pub(crate) struct SetReadingFont(pub Face);
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = pliny, no_json)]
+pub(crate) struct SetLineSpacing(pub LineSpacing);
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = pliny, no_json)]
+pub(crate) struct SetColumn(pub Column);
+
+actions!(pliny, [LargerText, SmallerText, UsualTextSize]);
 
 /// The settings of the Pliny that's open. It saves every change, and whoever shows them observes
 /// it.
@@ -77,6 +91,24 @@ impl OpenSettings {
         on_change(cx, |settings, SetSide(side)| {
             settings.theme.planet = Planet::Terra;
             settings.theme.side = *side;
+        });
+        on_change(cx, |settings, SetReadingFont(face)| {
+            settings.reading.face = *face;
+        });
+        on_change(cx, |settings, SetLineSpacing(line_spacing)| {
+            settings.reading.line_spacing = *line_spacing;
+        });
+        on_change(cx, |settings, SetColumn(column)| {
+            settings.reading.column = *column;
+        });
+        on_change(cx, |settings, _: &LargerText| {
+            settings.reading.size = settings.reading.size.larger();
+        });
+        on_change(cx, |settings, _: &SmallerText| {
+            settings.reading.size = settings.reading.size.smaller();
+        });
+        on_change(cx, |settings, _: &UsualTextSize| {
+            settings.reading.size = TextSize::default();
         });
         settings
     }

@@ -1,5 +1,6 @@
 use std::{
     collections::{HashSet, VecDeque},
+    mem,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -15,11 +16,11 @@ use gpui::{
 };
 use pliny_core::{
     Asked, Draft, FileAccess, FileError, FileSince, LastTab, LastTabs, MARKDOWN_ENDINGS, Opened,
-    Problem, Recovered, WindowPlace,
+    Problem, Recovered, Settings, WindowPlace,
 };
 use pliny_doc::ViewMode;
-use pliny_editor::{Editor, EditorEvent, Tokens};
-use pliny_theme::{Colors, Reading, Shade};
+use pliny_editor::{Editor, EditorEvent, SwitchView, Tokens};
+use pliny_theme::Shade;
 
 use crate::{
     bars::{self, ConflictButtons, WindowTokens},
@@ -31,6 +32,7 @@ use crate::{
     sidebar::{CurrentDraft, OpenDrafts, Sidebar, SidebarEvent},
     tab_row::{TabRow, draft_title},
     toolbar::{Tools, step},
+    view_options::{Options, ViewOptions},
 };
 
 pub(crate) const UNTITLED: &str = "Untitled";
@@ -53,11 +55,12 @@ pub(crate) struct DraftWindow {
     documents: PathBuf,
     last_folder: Option<PathBuf>,
     last_id: u64,
-    settings: Entity<OpenSettings>,
+    pub settings: Entity<OpenSettings>,
     /// How the system shows the window. It's the chosen appearance, unless that's to match the
     /// system.
     shade: Shade,
     pub tokens: WindowTokens,
+    editor_tokens: Tokens,
     /// From left to right. There's always at least one, until the window closes.
     pub tabs: Vec<Tab>,
     /// The draft that shows. It's in one of the tabs.
@@ -71,6 +74,7 @@ pub(crate) struct DraftWindow {
     _sidebar_events: [Subscription; 2],
     conflict_buttons: ConflictButtons,
     pub tools: Tools,
+    pub view_options: ViewOptions,
 
     openings: Vec<Opening>,
     /// The number of the last tab that showed when Pliny closed, until some tab shows again.
@@ -187,10 +191,11 @@ impl DraftWindow {
     ) -> Self {
         let id = new_id(0);
         let shade = shade_of(window.appearance());
-        let colors = settings.read(cx).get().theme.colors(shade);
+        let (tokens, editor_tokens) = tokens(settings.read(cx).get(), shade);
+        let mode = settings.read(cx).get().mode;
         let draft = Draft::new(id);
         let draft =
-            cx.new(|cx| OpenDraft::new(files.clone(), draft, "", ViewMode::Hidden, colors, cx));
+            cx.new(|cx| OpenDraft::new(files.clone(), draft, "", mode, editor_tokens.clone(), cx));
         let events = follow(&draft, window, cx);
         window.focus(&draft.focus_handle(cx), cx);
         let window_events = [
@@ -206,7 +211,7 @@ impl DraftWindow {
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.appearance_changed(window.appearance(), cx);
             }),
-            cx.observe(&settings, |this, _, cx| this.show_theme(cx)),
+            cx.observe(&settings, |this, _, cx| this.show_settings(cx)),
             cx.observe(&tab_memory, |_, _, cx| cx.notify()),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.remember_place(window, cx);
@@ -226,7 +231,6 @@ impl DraftWindow {
             current: current_draft(&draft, 1, cx),
         };
         let folder = settings.read(cx).get().folder.clone();
-        let tokens = WindowTokens::new(colors);
         let sidebar = cx.new(|cx| Sidebar::new(files.clone(), folder, open, tokens.clone(), cx));
         let sidebar_events = [
             cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
@@ -246,6 +250,7 @@ impl DraftWindow {
             settings,
             shade,
             tokens,
+            editor_tokens,
             tabs: vec![Tab {
                 draft: draft.clone(),
                 number: 1,
@@ -260,6 +265,7 @@ impl DraftWindow {
             _sidebar_events: sidebar_events,
             conflict_buttons: ConflictButtons::new(cx),
             tools: Tools::new(cx),
+            view_options: ViewOptions::new(cx),
             openings: Vec::new(),
             last_shown: Some(start.last_tabs.active),
             tab_memory,
@@ -285,26 +291,49 @@ impl DraftWindow {
 
     pub fn appearance_changed(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
         self.shade = shade_of(appearance);
-        self.show_theme(cx);
+        self.show_settings(cx);
     }
 
-    fn colors(&self, cx: &App) -> Colors {
-        self.settings.read(cx).get().theme.colors(self.shade)
-    }
-
-    fn show_theme(&mut self, cx: &mut Context<Self>) {
-        let colors = self.colors(cx);
-        self.tokens = WindowTokens::new(colors);
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_tokens(self.tokens.clone(), cx)
-        });
-        for draft in self.drafts() {
-            let editor = draft.read(cx).editor().clone();
-            editor.update(cx, |editor, cx| {
-                editor.set_tokens(Tokens::new(colors, Reading::default()), cx)
+    fn show_settings(&mut self, cx: &mut Context<Self>) {
+        let (tokens, editor_tokens) = tokens(self.settings.read(cx).get(), self.shade);
+        if self.tokens != tokens {
+            self.tokens = tokens;
+            self.sidebar.update(cx, |sidebar, cx| {
+                sidebar.set_tokens(self.tokens.clone(), cx)
             });
         }
+        if self.editor_tokens != editor_tokens {
+            self.editor_tokens = editor_tokens;
+            for draft in self.drafts() {
+                let editor = draft.read(cx).editor().clone();
+                editor.update(cx, |editor, cx| {
+                    editor.set_tokens(self.editor_tokens.clone(), cx);
+                });
+            }
+        }
         cx.notify();
+    }
+
+    /// Hides or fades the markdown symbols of the draft that shows, and of every new tab from now
+    /// on.
+    pub fn set_symbols(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        self.settings.update(cx, |settings, cx| {
+            settings.change(|settings| settings.mode = mode, cx);
+        });
+        let editor = self.editor(cx);
+        if editor.read(cx).viewpoint().mode() != mode {
+            self.view_options.is_changing_symbols = true;
+            editor.update(cx, |editor, cx| editor.set_mode(mode, cx));
+        }
+    }
+
+    fn switch_symbols(&mut self, _: &SwitchView, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let mode = match self.editor(cx).read(cx).viewpoint().mode() {
+            ViewMode::Hidden => ViewMode::Faded,
+            ViewMode::Faded => ViewMode::Hidden,
+        };
+        self.set_symbols(mode, cx);
     }
 
     fn remember_place(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -461,7 +490,9 @@ impl DraftWindow {
                     return;
                 }
                 self.passing_problem = None;
+                let is_changing_symbols = mem::take(&mut self.view_options.is_changing_symbols);
                 match event {
+                    EditorEvent::CursorMoved if is_changing_symbols => {}
                     EditorEvent::CursorMoved => self.selection_moved(window, cx),
                     EditorEvent::TextChanged => self.text_changed(window, cx),
                     EditorEvent::ViewpointChanged => {}
@@ -497,15 +528,18 @@ impl DraftWindow {
 
     pub fn focus_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
+        let place = self.sidebar_place(window, cx);
         let is_in_editor = self.is_in_editor(window, cx);
+        let is_in_toolbar = self.is_in_toolbar(window);
+        let is_in_sidebar = self.sidebar.read(cx).has_focus(window);
         if is_in_editor && self.draft.read(cx).conflict().is_some() {
             window.focus(&self.conflict_buttons.keep_mine, cx);
         } else if is_in_editor || self.conflict_buttons.have_focus(window) {
             self.focus_toolbar(window, cx);
-        } else if self.is_in_toolbar(window)
-            && self.sidebar_place(window, cx) != SidebarPlace::Hidden
-        {
+        } else if is_in_toolbar && place != SidebarPlace::Hidden {
             self.focus_sidebar(window, cx);
+        } else if is_in_toolbar || is_in_sidebar && place == SidebarPlace::Beside {
+            self.focus_view_button(window, cx);
         } else {
             self.focus_editor(window, cx);
         }
@@ -596,6 +630,9 @@ impl DraftWindow {
                         .update(cx, |draft, cx| draft.go_to_part(*part, page_margin, cx));
                     self.focus_editor(window, cx);
                 }
+            }
+            SidebarEvent::ChoosePlanet(event) => {
+                self.open_options(Options::Planet, event, window, cx);
             }
             SidebarEvent::NewDraft => self.start_new(window, cx),
             SidebarEvent::ChooseFolder => self.choose_folder(window, cx),
@@ -759,11 +796,11 @@ impl DraftWindow {
             None => self.tabs.len(),
         };
         let mode = last.as_ref().map(|(_, tab)| tab.mode);
-        let mode = mode.unwrap_or_else(|| self.draft.read(cx).mode(cx));
+        let mode = mode.unwrap_or(self.settings.read(cx).get().mode);
         let place = last.as_ref().map(|(_, tab)| tab.place);
-        let (files, colors) = (self.files.clone(), self.colors(cx));
+        let (files, tokens) = (self.files.clone(), self.editor_tokens.clone());
         let draft = cx.new(|cx| {
-            let mut draft = OpenDraft::new(files, draft, text, mode, colors, cx);
+            let mut draft = OpenDraft::new(files, draft, text, mode, tokens, cx);
             if let Some(place) = place {
                 draft.go_back_to(place, cx);
             }
@@ -1609,6 +1646,15 @@ pub(crate) fn untitled(number: usize) -> String {
     }
 }
 
+/// How the window and the drafts in it look. `system` is the shade that the Mac has.
+fn tokens(settings: &Settings, system: Shade) -> (WindowTokens, Tokens) {
+    let (theme, reading) = (settings.theme, settings.reading);
+    (
+        WindowTokens::new(theme, system, reading),
+        Tokens::new(theme.colors(system), reading),
+    )
+}
+
 fn current_draft(draft: &Entity<OpenDraft>, number: usize, cx: &App) -> CurrentDraft {
     let id = draft.entity_id();
     let draft = draft.read(cx);
@@ -1864,6 +1910,7 @@ impl Render for DraftWindow {
             })
             .children(selection_bar)
             .children(self.menu_backdrop(cx))
+            .children(self.options(window, cx))
             .when(sidebar_place == SidebarPlace::Over, |content| {
                 let this = cx.weak_entity();
                 let close = move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -1879,9 +1926,11 @@ impl Render for DraftWindow {
                     .child(self.sidebar_column(window))
                     .child(self.sidebar_button(sidebar_place, window, cx));
                 content
-                    .child(backdrop(close))
+                    .child(backdrop(MENU_PRIORITY - 1, close))
                     .child(deferred(sidebar).with_priority(MENU_PRIORITY))
             });
-        self.with_tool_keys(content, shows_selection_bar, cx)
+        let content = self.with_tool_keys(content, shows_selection_bar, cx);
+        self.with_option_keys(content, cx)
+            .capture_action(cx.listener(Self::switch_symbols))
     }
 }

@@ -204,7 +204,8 @@ impl DraftWindow {
             bars::after_sidebar_button(window.is_fullscreen(), tokens)
         };
         let row = bars::top_row(start, tokens).key_context(KEY_CONTEXT);
-        let taken = start + tokens.side_padding + tokens.window_handle_width;
+        let margins = start + tokens.side_padding;
+        let taken = margins + tokens.window_handle_width + tokens.view_button_width;
         let space = self.draft_width(window, cx) - taken;
         let menu =
             (self.least_tabs_width() > space).then(|| self.tab_menu_control(&looks, window, cx));
@@ -234,6 +235,7 @@ impl DraftWindow {
                 .h_full()
                 .min_w(tokens.window_handle_width),
         )
+        .child(self.view_button(cx))
     }
 
     /// How wide the tabs are when none of them can get narrower.

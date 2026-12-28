@@ -17,10 +17,13 @@ use pliny_doc::Outline;
 
 use crate::{
     bars::{self, WindowTokens, WordCount, with_separators},
-    controls::{Icon, IconButton, control, keep_focus, shortcut, with_focus},
+    controls::{
+        Icon, IconButton, control, keep_focus, shortcut, tooltip, with_focus, with_pointer,
+    },
     launch::NewDraft,
     mac_files::real_path,
     open_draft::log,
+    planets,
     tab_row::draft_title,
     toolbar::step,
 };
@@ -88,6 +91,8 @@ pub(crate) struct Sidebar {
     highlighted: usize,
     /// Whether the next frame has to scroll to that row.
     is_highlighted_wanted: bool,
+    is_choosing_planet: bool,
+    planet_focus: FocusHandle,
     rows_focus: FocusHandle,
     new_focus: FocusHandle,
     folder_focus: FocusHandle,
@@ -102,6 +107,8 @@ pub(crate) enum SidebarEvent {
         draft: EntityId,
         part: usize,
     },
+    /// Opens the planets below their button.
+    ChoosePlanet(ClickEvent),
     NewDraft,
     ChooseFolder,
     Leave,
@@ -261,6 +268,8 @@ impl Sidebar {
             list: ListState::new(0, ListAlignment::Top, px(0.)),
             highlighted: 0,
             is_highlighted_wanted: false,
+            is_choosing_planet: false,
+            planet_focus: cx.focus_handle(),
             rows_focus: cx.focus_handle(),
             new_focus: cx.focus_handle(),
             folder_focus: cx.focus_handle(),
@@ -273,6 +282,14 @@ impl Sidebar {
     pub fn set_tokens(&mut self, tokens: WindowTokens, cx: &mut Context<Self>) {
         self.tokens = tokens;
         cx.notify();
+    }
+
+    /// Says whether the planets below their button are open.
+    pub fn planets_opened(&mut self, is_open: bool, cx: &mut Context<Self>) {
+        if self.is_choosing_planet != is_open {
+            self.is_choosing_planet = is_open;
+            cx.notify();
+        }
     }
 
     /// The open folder, unless it can't be read.
@@ -613,7 +630,13 @@ impl Sidebar {
     }
 
     pub fn has_focus(&self, window: &Window) -> bool {
-        let mut focuses = [&self.rows_focus, &self.new_focus, &self.folder_focus].into_iter();
+        let mut focuses = [
+            &self.planet_focus,
+            &self.rows_focus,
+            &self.new_focus,
+            &self.folder_focus,
+        ]
+        .into_iter();
         focuses.any(|focus| focus.is_focused(window))
     }
 
@@ -623,7 +646,12 @@ impl Sidebar {
 
     fn step_control(&mut self, is_next: bool, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.asks_for_folder().then_some(&self.folder_focus);
-        let focuses = [Some(&self.new_focus), folder, Some(&self.rows_focus)];
+        let focuses = [
+            Some(&self.planet_focus),
+            Some(&self.new_focus),
+            folder,
+            Some(&self.rows_focus),
+        ];
         let focuses: Vec<&FocusHandle> = focuses.into_iter().flatten().collect();
         let current = focuses.iter().position(|focus| focus.is_focused(window));
         let next = step(current.unwrap_or(0), focuses.len(), is_next);
@@ -739,9 +767,28 @@ impl Sidebar {
             .h(tokens.top_row_height)
             .pl(bars::after_sidebar_button(window.is_fullscreen(), tokens))
             .pr(tokens.side_padding)
+            .child(self.planet_button(cx))
             .children(name)
             .child(div().flex_1())
             .child(new)
+    }
+
+    fn planet_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let tokens = &self.tokens;
+        let button = control("planet", tokens)
+            .debug_selector(|| "planet".into())
+            .role(Role::Button)
+            .aria_label("Planet")
+            .aria_value(tokens.planet.name())
+            .aria_expanded(self.is_choosing_planet)
+            .justify_center()
+            .when(self.is_choosing_planet, |button| button.bg(tokens.on))
+            .tooltip(tooltip("Choose a planet".into(), None, tokens))
+            .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
+                cx.emit(SidebarEvent::ChoosePlanet(event.clone()));
+            }))
+            .child(planets::icon(tokens.planet, tokens));
+        with_focus(with_pointer(button, tokens), &self.planet_focus, tokens)
     }
 
     /// What there is to say about the folder, and the button that opens one if there's none.
@@ -1026,6 +1073,7 @@ impl Render for Sidebar {
         self.reveal_highlighted(window);
         let tokens = &self.tokens;
         let is_focused = self.rows_focus.is_focused(window);
+        let has_horizon = window.viewport_size().height > tokens.horizon_least_window_height;
         let rows = list(
             self.list.clone(),
             cx.processor(move |this, index, _, cx| this.row(index, is_focused, cx)),
@@ -1081,5 +1129,8 @@ impl Render for Sidebar {
             .child(self.head(window, cx))
             .children(self.folder_state(cx))
             .child(rows)
+            .when(has_horizon, |sidebar| {
+                sidebar.child(planets::horizon(tokens))
+            })
     }
 }

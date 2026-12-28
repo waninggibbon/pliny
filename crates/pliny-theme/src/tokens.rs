@@ -386,6 +386,34 @@ pub mod window {
         (15., 700.),
         (15., 700.),
     ];
+    pub const VIEW_BUTTON_WIDTH: f32 = 68.;
+    pub const OPTIONS_WIDTH: f32 = 332.;
+    pub const PLANET_OPTIONS_WIDTH: f32 = 300.;
+    pub const OPTIONS_PADDING: f32 = 14.;
+    /// Between one option and the next.
+    pub const OPTIONS_GAP: f32 = 10.;
+    pub const OPTION_HEIGHT: f32 = 30.;
+    pub const OPTION_CORNER: f32 = 7.;
+    /// Around the choice in a row of them.
+    pub const CHOICE_MARGIN: f32 = 1.;
+    pub const CHOICE_PADDING: f32 = 10.;
+    pub const CHOICE_GAP: f32 = 6.;
+    /// The space above and below what's in a font or a planet to choose.
+    pub const CARD_PADDING: f32 = 9.;
+    /// Around the choice that the keys act on.
+    pub const CHOICE_FOCUS_WIDTH: f32 = 2.;
+    pub const FONT_SAMPLE_SIZE: f32 = 27.;
+    pub const FONT_SAMPLE_HEIGHT: f32 = 32.;
+    /// The letters on the buttons that make the text smaller and larger.
+    pub const SIZE_LETTERS: (f32, f32) = (12., 17.);
+    pub const SIZE_BUTTON_WIDTH: f32 = 34.;
+
+    /// The width and height of one drawn pixel.
+    pub const PLANET_PIXEL: f32 = 2.;
+    pub const HORIZON_PIXEL: f32 = 3.;
+    /// A window that isn't higher than this has no planet at the foot of its sidebar.
+    pub const HORIZON_LEAST_WINDOW_HEIGHT: f32 = 720.;
+
     pub const SELECTION_BAR_PADDING: f32 = 2.;
     /// Between the selected text and its bar.
     pub const SELECTION_BAR_DISTANCE: f32 = 8.;

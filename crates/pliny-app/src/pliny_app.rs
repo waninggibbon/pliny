@@ -20,6 +20,8 @@ mod mac_files;
 #[cfg(target_os = "macos")]
 mod open_draft;
 #[cfg(target_os = "macos")]
+mod planets;
+#[cfg(target_os = "macos")]
 mod settings;
 #[cfg(target_os = "macos")]
 mod sidebar;
@@ -29,6 +31,8 @@ mod tab_row;
 mod tests;
 #[cfg(target_os = "macos")]
 mod toolbar;
+#[cfg(target_os = "macos")]
+mod view_options;
 
 #[cfg(target_os = "macos")]
 pub use launch::{Folders, launch};

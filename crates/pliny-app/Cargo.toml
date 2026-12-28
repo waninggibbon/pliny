@@ -23,6 +23,7 @@ pliny-theme.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures-util.workspace = true
+image.workspace = true
 libc.workspace = true
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["NSArray", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"] }
@@ -35,7 +36,6 @@ gpui = { workspace = true, features = ["test-support"] }
 fastrand.workspace = true
 gpui_platform = { workspace = true, features = ["test-support"] }
 gpui_platform_apple.workspace = true
-image.workspace = true
 tempfile.workspace = true
 
 [lints]

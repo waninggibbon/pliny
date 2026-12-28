@@ -1,4 +1,4 @@
-use crate::{Appearance, Color, Colors, Planet, Shade, Side, Theme};
+use crate::{Appearance, Color, Colors, Planet, Shade, SheerColor, Side, Theme};
 
 const DESIGN: &str = include_str!("../../../docs/design.md");
 const SHADES: [Shade; 2] = [Shade::Light, Shade::Dark];
@@ -101,6 +101,17 @@ fn contrast(one: Color, other: Color) -> f64 {
     (one.max(other) + 0.05) / (one.min(other) + 0.05)
 }
 
+/// The color that `sheer` makes on top of `surface`.
+fn under(sheer: SheerColor, surface: Color) -> Color {
+    let [over @ .., opacity] = sheer.0.to_be_bytes();
+    let [_, surface @ ..] = surface.0.to_be_bytes();
+    let opacity = u32::from(opacity);
+    let mixed = over.iter().zip(surface).map(|(over, surface)| {
+        (u32::from(*over) * opacity + u32::from(surface) * (255 - opacity)) / 255
+    });
+    Color(mixed.fold(0, |color, channel| color << 8 | channel))
+}
+
 #[test]
 fn contrast_is_the_one_others_calculate() {
     let white = Color(0xffffff);
@@ -113,7 +124,11 @@ fn text_and_markers_stand_out_with_every_planet() {
     let mut problems = Vec::new();
     for shade in SHADES {
         for (name, theme) in planets() {
-            let Colors { greys, planet, .. } = theme.colors(shade);
+            let Colors {
+                greys,
+                overlays,
+                planet,
+            } = theme.colors(shade);
             let surfaces = [greys.page, greys.panel, greys.control];
             let mut pairs = vec![
                 (4.5, "strong text on tint", planet.strong_text, planet.tint),
@@ -136,6 +151,11 @@ fn text_and_markers_stand_out_with_every_planet() {
                     planet.selection,
                 ),
             ];
+            for (what, overlay) in [("hovered", overlays.hovered), ("on", overlays.on)] {
+                let surface = under(overlay, greys.control);
+                pairs.push((4.5, what, greys.text, surface));
+                pairs.push((4.5, what, greys.secondary_text, surface));
+            }
             let mut on_surfaces = |least, what, color, count| {
                 let surfaces = surfaces.iter().take(count);
                 pairs.extend(surfaces.map(|surface| (least, what, color, *surface)));
@@ -145,7 +165,7 @@ fn text_and_markers_stand_out_with_every_planet() {
             on_surfaces(4.5, "secondary text", greys.secondary_text, 3);
             on_surfaces(4.5, "tertiary text", greys.tertiary_text, 3);
             on_surfaces(3., "cursor", planet.cursor, 2);
-            on_surfaces(3., "accent line", planet.line, 2);
+            on_surfaces(3., "accent line", planet.line, 3);
             on_surfaces(3., "strong line", greys.strong_line, 3);
             for (least, what, color, surface) in pairs {
                 let contrast = contrast(color, surface);

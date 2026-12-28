@@ -8,7 +8,8 @@ use gpui::{
 };
 use pliny_core::Theirs;
 use pliny_theme::{
-    Color, Colors, Reading, SheerColor,
+    Color, Colors, Planet, Reading, Shade, SheerColor, Theme,
+    planets::{HORIZON_HEIGHT, ICON_SIZE},
     tokens::{editor, fonts, window},
 };
 
@@ -23,6 +24,8 @@ actions!(conflict_bar, [NextButton, PreviousButton, LeaveBar]);
 /// Every color, font and size around the page.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WindowTokens {
+    pub planet: Planet,
+    pub shade: Shade,
     pub page: Hsla,
     pub surface: Hsla,
     pub control: Hsla,
@@ -35,6 +38,8 @@ pub(crate) struct WindowTokens {
     pub control_line: Hsla,
     pub focus_line: Hsla,
     pub accent_text: Hsla,
+    pub accent_line: Hsla,
+    pub accent_tint: Hsla,
     pub writer: Hsla,
     pub hovered: Hsla,
     pub on: Hsla,
@@ -126,26 +131,59 @@ pub(crate) struct WindowTokens {
     pub style_menu_text_size: Pixels,
     /// From heading level 1 to 6.
     pub style_menu_headings: [(Pixels, FontWeight); 6],
+    pub view_button_width: Pixels,
+    pub options_width: Pixels,
+    pub planet_options_width: Pixels,
+    pub options_padding: Pixels,
+    /// Between one option and the next.
+    pub options_gap: Pixels,
+    pub option_height: Pixels,
+    pub option_corner: Pixels,
+    /// Around the choice in a row of them.
+    pub choice_margin: Pixels,
+    pub choice_padding: Pixels,
+    pub choice_gap: Pixels,
+    /// The space above and below what's in a font or a planet to choose.
+    pub card_padding: Pixels,
+    /// Around the choice that the keys act on.
+    pub choice_focus_width: Pixels,
+    pub font_sample_size: Pixels,
+    pub font_sample_height: Pixels,
+    pub small_size_letter: Pixels,
+    pub large_size_letter: Pixels,
+    pub size_button_width: Pixels,
+    /// The width and height of one drawn pixel.
+    pub planet_pixel: Pixels,
+    pub planet_size: Pixels,
+    pub horizon_pixel: Pixels,
+    pub horizon_height: Pixels,
+    /// A window that isn't higher than this has no planet at the foot of its sidebar.
+    pub horizon_least_window_height: Pixels,
+
     pub selection_bar_padding: Pixels,
     pub selection_bar_distance: Pixels,
     pub tooltip_padding: Size<Pixels>,
 }
 
 impl WindowTokens {
-    pub fn new(colors: Colors) -> Self {
+    /// `system` is the shade that the Mac has.
+    pub fn new(theme: Theme, system: Shade, reading: Reading) -> Self {
         let Colors {
             greys,
             overlays,
             planet,
-        } = colors;
+        } = theme.colors(system);
         let color = |Color(color)| rgb(color).into();
         let sheer = |SheerColor(color)| rgba(color).into();
         let shadow = |(drop, blur), color| {
             BoxShadow::new(px(0.), px(drop), sheer(color)).blur_radius(px(blur))
         };
+        let (small_letter, large_letter) = window::SIZE_LETTERS;
         let (buttons_left, buttons_top) = window::SYSTEM_BUTTONS;
         let area = |(width, height)| size(px(width), px(height));
         Self {
+            planet: theme.planet,
+            shade: theme.shade(system),
             page: color(greys.page),
             surface: color(greys.panel),
             control: color(greys.control),
@@ -157,6 +195,8 @@ impl WindowTokens {
             control_line: color(greys.strong_line),
             focus_line: color(planet.text),
             accent_text: color(planet.text),
+            accent_line: color(planet.line),
+            accent_tint: color(planet.tint),
             writer: color(planet.cursor),
             hovered: sheer(overlays.hovered),
             on: sheer(overlays.on),
@@ -168,7 +208,7 @@ impl WindowTokens {
             ],
             near_shadows: vec![shadow(window::NEAR_SHADOW, overlays.near_shadow)],
             font: fonts::INTERFACE.into(),
-            reading_font: Reading::default().face.font().family.into(),
+            reading_font: reading.face.font().family.into(),
             text_size: px(window::TEXT_SIZE),
             small_text_size: px(window::SMALL_TEXT_SIZE),
             title_weight: FontWeight(window::TITLE_WEIGHT),
@@ -213,7 +253,7 @@ impl WindowTokens {
             button_padding: px(window::BUTTON_PADDING),
             corner: px(window::CORNER),
             line_width: px(window::LINE_WIDTH),
-            column_width: px(Reading::default().column_width()),
+            column_width: px(reading.column_width()),
             page_margin: px(editor::PAGE_MARGIN),
             toolbar_height: px(window::TOOLBAR_HEIGHT),
             toolbar_least_width: px(window::TOOLBAR_LEAST_WIDTH),
@@ -235,6 +275,28 @@ impl WindowTokens {
             style_menu_text_size: px(window::STYLE_MENU_TEXT_SIZE),
             style_menu_headings: window::STYLE_MENU_HEADINGS
                 .map(|(size, weight)| (px(size), FontWeight(weight))),
+            view_button_width: px(window::VIEW_BUTTON_WIDTH),
+            options_width: px(window::OPTIONS_WIDTH),
+            planet_options_width: px(window::PLANET_OPTIONS_WIDTH),
+            options_padding: px(window::OPTIONS_PADDING),
+            options_gap: px(window::OPTIONS_GAP),
+            option_height: px(window::OPTION_HEIGHT),
+            option_corner: px(window::OPTION_CORNER),
+            choice_margin: px(window::CHOICE_MARGIN),
+            choice_padding: px(window::CHOICE_PADDING),
+            choice_gap: px(window::CHOICE_GAP),
+            card_padding: px(window::CARD_PADDING),
+            choice_focus_width: px(window::CHOICE_FOCUS_WIDTH),
+            font_sample_size: px(window::FONT_SAMPLE_SIZE),
+            font_sample_height: px(window::FONT_SAMPLE_HEIGHT),
+            small_size_letter: px(small_letter),
+            large_size_letter: px(large_letter),
+            size_button_width: px(window::SIZE_BUTTON_WIDTH),
+            planet_pixel: px(window::PLANET_PIXEL),
+            planet_size: px(window::PLANET_PIXEL) * ICON_SIZE as f32,
+            horizon_pixel: px(window::HORIZON_PIXEL),
+            horizon_height: px(window::HORIZON_PIXEL) * HORIZON_HEIGHT as f32,
+            horizon_least_window_height: px(window::HORIZON_LEAST_WINDOW_HEIGHT),
             selection_bar_padding: px(window::SELECTION_BAR_PADDING),
             selection_bar_distance: px(window::SELECTION_BAR_DISTANCE),
             tooltip_padding: area(window::TOOLTIP_PADDING),

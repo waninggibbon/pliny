@@ -20,14 +20,18 @@ use pliny_core::{
 };
 use pliny_doc::{BlockFormat, Command, Format};
 use pliny_editor::{Copy, Cut, Paste, RunCommand, SelectAll, SwitchView};
-use pliny_theme::{Appearance, Planet, Shade, Side, Theme};
+use pliny_theme::{Appearance, Planet, Reading, Shade, Side, Theme};
 
 use crate::{
     MacFiles,
     bars::{self, WindowTokens},
     draft_window::{DraftWindow, Start, display_name},
-    settings::{OpenSettings, SetAppearance, SetPlanet, SetSide, TabMemory},
+    settings::{
+        LargerText, OpenSettings, SetAppearance, SetPlanet, SetSide, SmallerText, TabMemory,
+        UsualTextSize,
+    },
     sidebar, toolbar,
+    view_options::{self, SetSymbols, ShowViewOptions},
 };
 
 actions!(
@@ -50,7 +54,7 @@ actions!(
         ShowAll,
         Quit,
         /// Goes from the text to the question about a conflict if there is one, then to the
-        /// toolbar, to the sidebar if it shows, and then back to the text.
+        /// toolbar, to the sidebar if it shows, to the View button, and then back to the text.
         FocusBar,
     ]
 );
@@ -92,6 +96,7 @@ pub(crate) fn launch_with(files: Arc<dyn FileAccess>, folders: Folders, cx: &mut
     bars::bind_keys(cx);
     sidebar::bind_keys(cx);
     toolbar::bind_keys(cx);
+    view_options::bind_keys(cx);
     bind_keys(cx);
     add_actions(cx);
     cx.set_menus(menus(Theme::default()));
@@ -261,7 +266,7 @@ pub(crate) fn fit(
 
 /// For what's needed before there's a window to say how it looks.
 fn default_tokens() -> WindowTokens {
-    WindowTokens::new(Theme::default().colors(Shade::Light))
+    WindowTokens::new(Theme::default(), Shade::Light, Reading::default())
 }
 
 fn window_options() -> WindowOptions {
@@ -335,6 +340,13 @@ fn add_actions(cx: &mut App) {
         });
     });
     add::<ShowOrHideSidebar>(DraftWindow::show_or_hide_sidebar, cx);
+    cx.on_action(|SetSymbols(mode): &SetSymbols, cx| {
+        let mode = *mode;
+        cx.defer(move |cx| {
+            in_window(|this, _, cx| this.set_symbols(mode, cx), cx);
+        });
+    });
+    add::<ShowViewOptions>(DraftWindow::show_view_options, cx);
     add::<FocusBar>(DraftWindow::focus_bar, cx);
     add::<MinimizeWindow>(|_, window, _| window.minimize_window(), cx);
     cx.on_action(|_: &HidePliny, cx| cx.hide());
@@ -382,6 +394,11 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-\\", ShowOrHideSidebar, None),
         KeyBinding::new("f6", FocusBar, None),
+        KeyBinding::new("cmd-+", LargerText, None),
+        KeyBinding::new("cmd-=", LargerText, None),
+        KeyBinding::new("cmd-shift-=", LargerText, None),
+        KeyBinding::new("cmd--", SmallerText, None),
+        KeyBinding::new("cmd-0", UsualTextSize, None),
     ]);
     // A Mac can report these keys as the characters that Shift makes of them.
     for keys in ["cmd-shift-]", "cmd-}"] {
@@ -479,6 +496,11 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
             vec![
                 MenuItem::action("Show or Hide Markdown Symbols", SwitchView),
                 MenuItem::action("Show or Hide Sidebar", ShowOrHideSidebar),
+                MenuItem::separator(),
+                MenuItem::action("Larger Text", LargerText),
+                MenuItem::action("Smaller Text", SmallerText),
+                MenuItem::action("Usual Text Size", UsualTextSize),
+                MenuItem::action("Show View Options", ShowViewOptions),
                 MenuItem::separator(),
                 MenuItem::submenu(menu("Appearance", appearances.into())),
                 MenuItem::submenu(menu("Planet", planets.collect())),

@@ -10,6 +10,8 @@ use crate::bars::WindowTokens;
 
 /// What's in front of the selection bar.
 pub(crate) const MENU_PRIORITY: usize = 2;
+/// In front of a sidebar that lies over the text, because one of these belongs to its planet.
+pub(crate) const OPTIONS_PRIORITY: usize = MENU_PRIORITY + 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Icon {
@@ -189,8 +191,9 @@ pub(crate) fn below(menu: Stateful<Div>, tokens: &WindowTokens) -> Div {
         .child(deferred(menu).with_priority(MENU_PRIORITY))
 }
 
-/// Covers the window while a menu is open.
+/// Covers the window behind something that's open.
 pub(crate) fn backdrop(
+    priority: usize,
     close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Deferred {
     let backdrop = div()
@@ -202,7 +205,7 @@ pub(crate) fn backdrop(
             keep_focus(event, window, cx);
             close(event, window, cx);
         });
-    deferred(backdrop).with_priority(MENU_PRIORITY - 1)
+    deferred(backdrop).with_priority(priority)
 }
 
 /// One choice in a menu.

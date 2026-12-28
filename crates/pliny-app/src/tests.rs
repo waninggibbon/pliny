@@ -15,15 +15,20 @@ use std::{
 
 use fastrand::Rng;
 use gpui::{
-    Bounds, ClickEvent, ClipboardItem, Context, EntityInputHandler as _, HeadlessAppContext,
-    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem,
-    OwnedMenuItem, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
-    VisualTestContext, Window, WindowAppearance, WindowHandle, point, px, size,
+    AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, EntityInputHandler as _,
+    HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, OperatingSystem, OwnedMenuItem, ParentElement as _, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, Styled as _, TestAppContext, TestDispatcher, VisualTestContext,
+    Window, WindowAppearance, WindowHandle, div, point, px, size,
 };
+use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
 use pliny_doc::{Command, Position, Selection, ViewMode};
 use pliny_editor::Tokens;
-use pliny_theme::{Appearance, Colors, Planet, Reading, Shade, Side, Theme};
+use pliny_theme::{
+    Appearance, Column, Face, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
+    planets::HORIZON_HEIGHT,
+};
 use tempfile::TempDir;
 
 use crate::{
@@ -32,10 +37,15 @@ use crate::{
     draft_window::{DraftWindow, file_name, untitled},
     launch::{CloseTab, Lock, ShowOrHideSidebar, fit, launch_with, lock_folder},
     open_draft::OpenDraft,
-    settings::{SetAppearance, SetPlanet, SetSide},
+    planets::{self, Pictures},
+    settings::{
+        LargerText, SetAppearance, SetColumn, SetLineSpacing, SetPlanet, SetReadingFont, SetSide,
+        SmallerText, UsualTextSize,
+    },
     sidebar::SidebarEvent,
     tab_row::tab_names,
     toolbar::{MenuKind, SELECTION_PAUSE, place_beside},
+    view_options::{Options, SetSymbols},
 };
 
 const POST: &str = "# Rye bread\n\nMix the flour and the water.\n";
@@ -399,10 +409,10 @@ impl Mac {
     }
 
     /// Checks the colors around the draft, and those painted in it.
-    fn check_colors(&self, colors: Colors) {
+    fn check_theme(&self, theme: Theme, system: Shade) {
         let tokens = self.read(|window, _| window.tokens.clone());
-        assert_eq!(tokens, WindowTokens::new(colors));
-        let tokens = Tokens::new(colors, Reading::default());
+        assert_eq!(tokens, WindowTokens::new(theme, system, Reading::default()));
+        let tokens = Tokens::new(theme.colors(system), Reading::default());
         let is_painted = self.window_context().update(|window, _| {
             let quads = window.painted_quads();
             let is_page = quads.iter().any(|it| it.background == tokens.page.into());
@@ -1815,6 +1825,10 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Format: Quote cmd-shift-9",
         "View: Show or Hide Markdown Symbols cmd-/",
         "View: Show or Hide Sidebar cmd-\\",
+        "View: Larger Text cmd-+",
+        "View: Smaller Text cmd--",
+        "View: Usual Text Size cmd-0",
+        "View: Show View Options ",
         "View: Appearance, Light ",
         "View: Appearance, Dark ",
         "View: Appearance, Match System ",
@@ -1851,7 +1865,7 @@ fn choose_dark_land(mac: &Mac) {
 fn the_theme_is_chosen_in_the_menus_and_comes_back() {
     let mut mac = Mac::with_new_draft();
     assert_eq!(mac.checked(), ["Match System", "Terra", "Sea"]);
-    mac.check_colors(Theme::default().colors(Shade::Light));
+    mac.check_theme(Theme::default(), Shade::Light);
 
     mac.run(SetAppearance(Appearance::Dark));
     mac.run(SetPlanet(Planet::Mars));
@@ -1860,20 +1874,20 @@ fn the_theme_is_chosen_in_the_menus_and_comes_back() {
         planet: Planet::Mars,
         ..DARK_LAND
     };
-    mac.check_colors(mars.colors(Shade::Light));
+    mac.check_theme(mars, Shade::Light);
     mac.run(SetSide(Side::Land));
     assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
-    mac.check_colors(DARK_LAND.colors(Shade::Light));
+    mac.check_theme(DARK_LAND, Shade::Light);
     assert_eq!(mac.problem(), "");
 
     mac.press("cmd-w");
     mac.check_is_closed();
     mac.launch();
     assert_eq!(mac.checked(), ["Dark", "Terra", "Land"]);
-    mac.check_colors(DARK_LAND.colors(Shade::Light));
+    mac.check_theme(DARK_LAND, Shade::Light);
     mac.write("post.md", POST);
     mac.open("post.md");
-    mac.check_colors(DARK_LAND.colors(Shade::Light));
+    mac.check_theme(DARK_LAND, Shade::Light);
 }
 
 #[test]
@@ -1903,15 +1917,15 @@ fn only_match_system_follows_the_system() {
         mac.app().run_until_parked();
     };
     system_changes(WindowAppearance::Dark);
-    mac.check_colors(Theme::default().colors(Shade::Dark));
+    mac.check_theme(Theme::default(), Shade::Dark);
     system_changes(WindowAppearance::Light);
-    mac.check_colors(Theme::default().colors(Shade::Light));
+    mac.check_theme(Theme::default(), Shade::Light);
 
     mac.run(SetAppearance(Appearance::Light));
     system_changes(WindowAppearance::Dark);
-    mac.check_colors(Theme::default().colors(Shade::Light));
+    mac.check_theme(Theme::default(), Shade::Light);
     mac.run(SetAppearance(Appearance::MatchSystem));
-    mac.check_colors(Theme::default().colors(Shade::Dark));
+    mac.check_theme(Theme::default(), Shade::Dark);
 }
 
 #[test]
@@ -1949,7 +1963,7 @@ fn settings_that_cannot_be_saved_say_so_until_they_are() {
     choose_dark_land(&mac);
     let problem = "Your settings can't be saved: the disk is full";
     assert_eq!(mac.problem(), problem);
-    mac.check_colors(DARK_LAND.colors(Shade::Light));
+    mac.check_theme(DARK_LAND, Shade::Light);
     mac.press("right");
     assert_eq!(mac.problem(), problem);
 
@@ -2581,8 +2595,14 @@ fn f6_goes_around_the_bars_and_back_to_the_text() {
     mac.press("f6 f6");
     assert!(!mac.is_in_text());
     mac.press("f6");
+    assert!(!mac.is_in_text());
+    mac.press("escape");
+    assert!(mac.is_in_text());
+    mac.press("f6 f6 f6 f6");
     assert!(mac.is_in_text());
     mac.press("cmd-\\ f6 f6");
+    assert!(!mac.is_in_text(), "it's on the View button");
+    mac.press("f6");
     assert!(mac.is_in_text(), "the sidebar is hidden");
     mac.press("cmd-\\ f6 tab escape");
     assert!(mac.is_in_text());
@@ -2592,7 +2612,7 @@ fn f6_goes_around_the_bars_and_back_to_the_text() {
     let bold = format!("{}**x**{}", &mine[..11], &mine[11..]);
     assert_eq!(mac.text(), bold);
     assert!(mac.has_conflict());
-    mac.press("f6 f6 f6");
+    mac.press("f6 f6 f6 f6");
     assert!(!mac.is_in_text());
     mac.press("f6");
     assert!(mac.is_in_text());
@@ -2773,10 +2793,11 @@ const PIXEL_TOLERANCE: usize = 100;
 
 /// The page in hidden mode, in faded mode with a conflict and a problem, the same in dark, and the
 /// smallest window with all of that. Then the style menu, the bar on selected text, tabs, with a
-/// problem in one that doesn't show, and the sidebar with a folder.
+/// problem in one that doesn't show, the sidebar with a folder, a window that's too low for the
+/// planet below it, and what the View button and the planet open.
 #[test]
 fn looks_the_same_as_its_screenshots() {
-    let tokens = WindowTokens::new(Theme::default().colors(Shade::Light));
+    let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
     let (usual, smallest) = (tokens.window_size, tokens.smallest_window);
     let (hidden, faded) = (ViewMode::Hidden, ViewMode::Faded);
     let (light, dark) = (Appearance::Light, Appearance::Dark);
@@ -2798,9 +2819,15 @@ fn looks_the_same_as_its_screenshots() {
         ("Sidebar", hidden, light, usual, Some("starter")),
         ("DarkSidebar", hidden, dark, usual, Some("rye flour")),
         ("SmallSidebar", hidden, light, smallest, Some("starter")),
+        ("LowSidebar", hidden, light, size(px(1100.), px(700.)), None),
+        ("ViewOptions", hidden, light, usual, None),
+        ("DarkViewOptions", hidden, dark, usual, None),
+        ("SmallViewOptions", hidden, light, smallest, None),
+        ("SidebarPlanets", hidden, light, usual, None),
+        ("DarkSidebarPlanets", hidden, dark, usual, None),
     ] {
         let mac = Mac::new();
-        let has_folder = name.ends_with("Sidebar");
+        let has_folder = name.contains("Sidebar");
         if has_folder {
             write_folder(&mac);
         }
@@ -2895,6 +2922,18 @@ fn looks_the_same_as_its_screenshots() {
             })
             .unwrap();
         }
+        if name.ends_with("Options") || name.ends_with("Planets") {
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    if name.ends_with("Options") {
+                        view.show_view_options(window, cx);
+                    } else {
+                        view.open_options(Options::Planet, &ClickEvent::default(), window, cx);
+                    }
+                })
+            })
+            .unwrap();
+        }
         if name.ends_with("SelectionBar") {
             cx.advance_clock(SELECTION_PAUSE);
             cx.run_until_parked();
@@ -2916,24 +2955,71 @@ fn looks_the_same_as_its_screenshots() {
         }
         let screenshot = cx.capture_screenshot(window.into()).unwrap();
 
-        let name = format!("{name}.png");
-        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
-        if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
-            fs::create_dir_all(&folder).unwrap();
-            screenshot.save(folder.join(&name)).unwrap();
-        }
-        let expected = image::open(folder.join(&name)).unwrap().into_rgba8();
-        assert_eq!(screenshot.dimensions(), expected.dimensions(), "{name}");
-        let mut different = HashMap::new();
-        for (x, y, pixel) in screenshot.enumerate_pixels() {
-            let mut channels = pixel.0.iter().zip(expected.get_pixel(x, y).0);
-            if channels.any(|(channel, expected)| channel.abs_diff(expected) > COLOR_TOLERANCE) {
-                *different.entry((x / 32, y / 32)).or_insert(0) += 1;
-            }
-        }
-        different.retain(|_, count| *count > PIXEL_TOLERANCE);
-        assert!(different.is_empty(), "{name} is different in {different:?}");
+        check_screenshot(name, &screenshot);
     }
+}
+
+/// Compares a picture with the one in the repo, or saves it there when `UPDATE_SCREENSHOTS` is set.
+fn check_screenshot(name: &str, screenshot: &RgbaImage) {
+    let name = format!("{name}.png");
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
+    if std::env::var_os("UPDATE_SCREENSHOTS").is_some() {
+        fs::create_dir_all(&folder).unwrap();
+        screenshot.save(folder.join(&name)).unwrap();
+    }
+    let expected = image::open(folder.join(&name)).unwrap().into_rgba8();
+    assert_eq!(screenshot.dimensions(), expected.dimensions(), "{name}");
+    let mut different = HashMap::new();
+    for (x, y, pixel) in screenshot.enumerate_pixels() {
+        let mut channels = pixel.0.iter().zip(expected.get_pixel(x, y).0);
+        if channels.any(|(channel, expected)| channel.abs_diff(expected) > COLOR_TOLERANCE) {
+            *different.entry((x / 32, y / 32)).or_insert(0) += 1;
+        }
+    }
+    different.retain(|_, count| *count > PIXEL_TOLERANCE);
+    assert!(different.is_empty(), "{name} is different in {different:?}");
+}
+
+struct PlanetSheet;
+
+impl Render for PlanetSheet {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let shades = [Shade::Light, Shade::Dark].map(|shade| {
+            let planets = Planet::ALL.map(|planet| {
+                let theme = Theme {
+                    planet,
+                    ..Theme::default()
+                };
+                let tokens = WindowTokens::new(theme, shade, Reading::default());
+                div()
+                    .w(tokens.sidebar_width)
+                    .child(planets::icon(planet, &tokens))
+                    .child(planets::horizon(&tokens))
+            });
+            let tokens = WindowTokens::new(Theme::default(), shade, Reading::default());
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .p_3()
+                .bg(tokens.surface)
+                .children(planets)
+        });
+        div().size_full().children(shades)
+    }
+}
+
+#[test]
+fn every_planet_looks_the_same_as_its_screenshot() {
+    let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        gpui_platform::current_headless_renderer()
+    });
+    let window = cx
+        .open_window(size(px(1164.), px(776.)), |_, cx| cx.new(|_| PlanetSheet))
+        .unwrap();
+    cx.run_until_parked();
+    check_screenshot("Planets", &cx.capture_screenshot(window.into()).unwrap());
 }
 
 /// Fills the folder of the drafts for the sidebar.
@@ -4659,7 +4745,7 @@ fn the_sidebar_works_with_the_keyboard() {
     assert_eq!(mac.tabs(), "[a.md] b.md");
     mac.press("f6 f6 down down down down enter x");
     assert!(mac.text().contains("## xWater"));
-    mac.press("f6 f6 tab enter");
+    mac.press("f6 f6 tab tab enter");
     assert_eq!(mac.tabs(), "a.md b.md [Untitled]");
     mac.press("f6 f6 down shift-tab space");
     assert_eq!(mac.tabs(), "a.md b.md [Untitled]");
@@ -4788,4 +4874,396 @@ fn an_enormous_folder_says_that_it_is_cut() {
             .unwrap()
             .contains("too much in this folder")
     );
+}
+
+impl Mac {
+    fn reading(&self) -> Reading {
+        self.read(|window, cx| window.settings.read(cx).get().reading)
+    }
+
+    fn mode(&self) -> ViewMode {
+        self.read(|window, cx| window.editor(cx).read(cx).viewpoint().mode())
+    }
+
+    fn has_options(&self) -> bool {
+        self.place_of("options").is_some()
+    }
+
+    fn theme(&self) -> Theme {
+        self.read(|window, cx| window.settings.read(cx).get().theme)
+    }
+}
+
+const TYPEWRITER: Reading = Reading {
+    face: Face::Typewriter,
+    size: TextSize::LARGEST,
+    line_spacing: LineSpacing::Open,
+    column: Column::Wide,
+};
+
+#[test]
+fn every_view_option_applies_at_once_and_comes_back() {
+    let mut mac = Mac::with_post();
+    let flour = POST.find("flour").unwrap();
+    mac.select(flour, flour + 5);
+    let selected = |mac: &Mac| {
+        let editor = mac.read(|window, cx| window.editor(cx));
+        mac.place_of("view");
+        let mut window = mac.window_context();
+        window.update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()))
+    };
+    mac.click("view");
+    assert!(mac.has_options() && mac.is_in_text());
+    for name in [
+        "Column Wide",
+        "Reading font Courier",
+        "Line spacing Open",
+        "Markdown symbols Faded",
+        "Appearance Dark",
+        "Planet Mars",
+    ] {
+        let before = selected(&mac);
+        mac.click(name);
+        assert!(mac.has_options() && mac.is_in_text(), "{name}");
+        let is_moved = ["Column", "Reading", "Line"]
+            .iter()
+            .any(|it| name.starts_with(it));
+        assert_eq!(selected(&mac) != before, is_moved, "{name}");
+    }
+    let before = selected(&mac);
+    for _ in 0..20 {
+        mac.click("Larger text");
+    }
+    let after = selected(&mac);
+    assert!(after[0].size.height > before[0].size.height);
+    let mars = Theme {
+        planet: Planet::Mars,
+        ..DARK_LAND
+    };
+    let check = |mac: &Mac| {
+        assert_eq!(mac.reading(), TYPEWRITER);
+        assert_eq!(mac.mode(), ViewMode::Faded);
+        let expected = WindowTokens::new(mars, Shade::Dark, TYPEWRITER);
+        assert_eq!(mac.read(|window, _| window.tokens.clone()), expected);
+    };
+    check(&mac);
+    assert_eq!(mac.checked(), ["Dark", "Mars"]);
+    mac.press("escape");
+    assert!(!mac.has_options() && mac.is_in_text());
+    mac.press("cmd-n");
+    assert_eq!(mac.mode(), ViewMode::Faded, "new tabs start with it");
+    assert_eq!(mac.file("post.md").unwrap(), POST);
+
+    mac.press("cmd-shift-w");
+    mac.check_is_closed();
+    mac.launch();
+    check(&mac);
+    mac.press("cmd-n");
+    check(&mac);
+}
+
+#[test]
+fn the_text_size_has_shortcuts_and_an_end() {
+    let mac = Mac::with_post();
+    let size = || mac.reading().size.get();
+    mac.press("cmd-+ cmd-=");
+    assert_eq!(size(), 21);
+    mac.press("cmd--");
+    assert_eq!(size(), 20);
+    mac.press("cmd-0");
+    assert_eq!(size(), 19);
+    for _ in 0..30 {
+        mac.run(SmallerText);
+    }
+    assert_eq!(size(), TextSize::SMALLEST.get());
+    mac.click("view");
+    assert!(mac.is_dimmed("Smaller text") && !mac.is_dimmed("Larger text"));
+    mac.click("Smaller text");
+    for _ in 0..30 {
+        mac.run(LargerText);
+    }
+    assert_eq!(size(), TextSize::LARGEST.get());
+    assert!(!mac.is_dimmed("Smaller text") && mac.is_dimmed("Larger text"));
+    mac.run(UsualTextSize);
+    assert_eq!(size(), 19);
+    assert_eq!(mac.text(), POST);
+}
+
+#[test]
+fn symbols_change_in_the_tab_that_shows_and_in_new_ones() {
+    let mac = with_drafts(&[("a.md", "**one**"), ("b.md", "two")]);
+    mac.press("cmd-/");
+    assert_eq!(mac.mode(), ViewMode::Faded);
+    mac.press("cmd-1");
+    assert_eq!(mac.mode(), ViewMode::Hidden, "the other tab keeps its own");
+    mac.press("cmd-n");
+    assert_eq!(mac.mode(), ViewMode::Faded);
+    mac.click("view");
+    let is_chosen = |name| {
+        let tree = mac.accessibility_tree();
+        described(&tree, name).contains("\"toggled\": \"True\"")
+    };
+    assert!(is_chosen("Faded") && !is_chosen("Hidden"));
+    mac.click("Markdown symbols Hidden");
+    assert!(is_chosen("Hidden") && !is_chosen("Faded"));
+    mac.press("escape cmd-n");
+    assert_eq!(mac.mode(), ViewMode::Hidden);
+}
+
+#[test]
+fn the_draft_stays_as_it_is_when_the_view_options_change() {
+    let mac = Mac::with_post();
+    let change_all = || {
+        mac.run(SetReadingFont(Face::Clear));
+        mac.run(SetLineSpacing(LineSpacing::Tight));
+        mac.run(SetColumn(Column::Narrow));
+        mac.run(LargerText);
+        mac.run(SetSymbols(ViewMode::Faded));
+        mac.run(SetSymbols(ViewMode::Hidden));
+    };
+    mac.select(2, 5);
+    change_all();
+    mac.press("cmd-b");
+    assert_eq!(mac.text(), POST.replace("Rye", "**Rye**"));
+    change_all();
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), POST);
+    assert!(mac.marked().contains("⟦Rye⟧"));
+    mac.press("right");
+
+    mac.compose("にほ");
+    mac.click("view");
+    mac.click("Reading font Georgia");
+    mac.click("Markdown symbols Faded");
+    mac.click("Larger text");
+    change_all();
+    assert!(mac.has_options());
+    assert_eq!(mac.text(), POST, "the text is still unfinished");
+    mac.compose("にほん");
+    mac.press("right");
+    assert_eq!(mac.text(), POST.replace("Rye", "Ryeにほん"));
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), POST);
+}
+
+#[test]
+fn the_view_options_work_with_the_keyboard() {
+    let mac = Mac::with_post();
+    mac.press("cmd-\\ f6 f6 enter");
+    assert!(mac.has_options() && !mac.is_in_text());
+    mac.press("right");
+    assert_eq!(mac.reading().face, Face::Clear);
+    mac.press("left left");
+    assert_eq!(mac.reading().face, Face::Typewriter);
+    mac.press("right");
+    assert_eq!(mac.reading().face, Face::Book);
+    mac.press("tab right right left up up down");
+    assert_eq!(mac.reading().size.get(), 21);
+    mac.press("tab left tab right tab right");
+    let reading = mac.reading();
+    assert_eq!(reading.line_spacing, LineSpacing::Tight);
+    assert_eq!(reading.column, Column::Wide);
+    assert_eq!(mac.mode(), ViewMode::Faded);
+    mac.press("tab left");
+    assert_eq!(mac.theme().appearance, Appearance::Dark);
+    mac.press("tab shift-tab tab tab right");
+    assert_eq!(mac.theme().side, Side::Land);
+    mac.press("shift-tab right right down");
+    assert_eq!(mac.theme().planet, Planet::Pluto);
+    mac.press("up left");
+    assert_eq!(mac.theme().planet, Planet::Mars);
+    mac.press("tab right");
+    assert_eq!(
+        mac.reading().face,
+        Face::Clear,
+        "Mars has only one main color"
+    );
+    mac.press("escape");
+    assert!(!mac.has_options() && mac.is_in_text());
+    assert_eq!(mac.text(), POST);
+
+    mac.click("view");
+    mac.press("tab right");
+    assert_eq!(mac.reading().face, Face::Typewriter);
+    mac.press("escape");
+    assert!(mac.is_in_text());
+    mac.click("view");
+    mac.press("escape");
+    assert!(!mac.has_options() && mac.is_in_text());
+    mac.click("view");
+    mac.type_text("x");
+    assert!(!mac.has_options() && mac.text().contains('x'));
+}
+
+#[test]
+fn screen_readers_get_every_view_option_and_its_state() {
+    let mac = Mac::with_post();
+    let button = mac.accessibility_tree();
+    assert!(described(&button, "View").contains("\"expanded\": false"));
+    mac.click("view");
+    let tree = mac.accessibility_tree();
+    for (label, state) in [
+        ("View", "\"expanded\": true"),
+        ("This changes how the text looks, not the file.", ""),
+        ("Reading font", "\"role\": \"RadioGroup\""),
+        ("Size", "\"role\": \"SpinButton\""),
+        ("Size", "\"numeric_value\": 19"),
+        ("Line spacing", "\"role\": \"RadioGroup\""),
+        ("Normal", "\"toggled\": \"True\""),
+        ("Tight", "\"toggled\": \"False\""),
+        ("Column", "\"role\": \"RadioGroup\""),
+        ("Medium", "\"toggled\": \"True\""),
+        ("Match System", "\"role\": \"RadioButton\""),
+        ("Terra", "\"toggled\": \"True\""),
+        ("Luna", "\"toggled\": \"False\""),
+        ("Main color", "\"role\": \"RadioGroup\""),
+        ("Sea", "\"toggled\": \"True\""),
+    ] {
+        let description = described(&tree, label);
+        assert!(description.contains(state), "{label}: {description}");
+    }
+}
+
+#[test]
+fn the_view_options_fit_and_scroll_in_the_smallest_window() {
+    let mac = Mac::with_post();
+    let smallest = mac.read(|window, _| window.tokens.smallest_window);
+    mac.resize(smallest.width, smallest.height);
+    let window = Bounds::new(Point::default(), smallest);
+    mac.press("f6 f6 enter");
+    for name in [
+        "option Reading font",
+        "option Size",
+        "option Line spacing",
+        "option Column",
+        "option Markdown symbols",
+        "option Appearance",
+        "option Planet",
+        "option Main color",
+        "option Reading font",
+    ] {
+        let options = mac.place_of("options").unwrap();
+        assert_eq!(options.intersect(&window), options);
+        let place = mac.place_of(name).unwrap();
+        assert_eq!(options.intersect(&place), place, "{name} isn't in view");
+        mac.press("tab");
+    }
+}
+
+#[test]
+fn the_planet_in_the_sidebar_opens_the_planets() {
+    let mac = with_folder(&[("a.md", "one")]);
+    mac.click("planet");
+    assert!(mac.has_options() && mac.is_in_text());
+    assert!(mac.place_of("option Size").is_none());
+    mac.click("Main color Land");
+    assert_eq!(mac.theme().side, Side::Land);
+    mac.click("Planet Saturn");
+    assert_eq!(mac.theme().planet, Planet::Saturn);
+    assert!(mac.has_options() && mac.place_of("option Main color").is_none());
+    mac.click_at(point(px(700.), px(500.)), 1);
+    assert!(!mac.has_options());
+    mac.press("f6 f6 tab enter");
+    assert!(mac.has_options() && !mac.is_in_text());
+    mac.press("right");
+    assert_eq!(mac.theme().planet, Planet::Uranus);
+    mac.press("escape");
+    assert!(!mac.has_options() && mac.is_in_text());
+
+    let mac = Mac::with_new_draft();
+    let least = mac.read(|window, _| window.tokens.smallest_window);
+    mac.resize(least.width, least.height);
+    mac.press("cmd-\\");
+    mac.click("planet");
+    mac.click("Planet Mars");
+    assert_eq!(mac.theme().planet, Planet::Mars);
+}
+
+#[test]
+fn the_planet_below_the_sidebar_needs_a_high_window() {
+    let mac = with_folder(&[("a.md", "one")]);
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let rows = || mac.place_of("sidebar rows").unwrap().bottom();
+    let least = tokens.horizon_least_window_height;
+    mac.resize(px(1100.), least);
+    assert_eq!(rows(), least);
+    mac.resize(px(1100.), least + px(1.));
+    assert_eq!(rows(), least + px(1.) - tokens.horizon_height);
+}
+
+#[test]
+fn a_planet_is_worked_out_once_and_not_while_typing() {
+    let mac = with_folder(&[("a.md", "one")]);
+    mac.click("row a");
+    mac.click("view");
+    let pictures = || {
+        mac.place_of("sidebar");
+        mac.app().read(|cx| {
+            let pictures = cx.global::<Pictures>();
+            let mut icons: Vec<_> = pictures
+                .icons
+                .values()
+                .map(|picture| picture.id.0)
+                .collect();
+            icons.sort();
+            (
+                icons,
+                pictures.horizon.as_ref().map(|(_, picture)| picture.id.0),
+            )
+        })
+    };
+    let before = pictures();
+    assert_eq!(before.0.len(), Planet::ALL.len());
+    mac.press("escape");
+    mac.type_text("two three");
+    mac.resize(px(1003.), px(801.));
+    mac.run(SetColumn(Column::Wide));
+    assert_eq!(pictures(), before);
+    mac.run(SetPlanet(Planet::Mars));
+    let after = pictures();
+    assert_eq!(after.0, before.0);
+    assert_ne!(after.1, before.1);
+}
+
+/// The planets in a window whose size and scale don't suit them.
+#[test]
+fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
+    let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || {
+        gpui_platform::current_headless_renderer()
+    });
+    let mac = Mac::new();
+    let folders = Folders {
+        app: mac.folder.path().join("app"),
+        documents: mac.path(""),
+    };
+    let settings = Settings {
+        window: Some(place(0, 0, 1101, 777)),
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    cx.update(|cx| launch_with(mac.files.clone(), folders, cx));
+    cx.run_until_parked();
+    let window = cx.update(|cx| cx.windows()[0]);
+    let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
+    for scale in [1, 2] {
+        cx.simulate_window_scale_factor_change(window, scale as f32);
+        cx.run_until_parked();
+        let screenshot = cx.capture_screenshot(window).unwrap();
+        let pixel = tokens.horizon_pixel.as_f32() as u32 * scale;
+        let drawing = pliny_theme::planets::horizon(Planet::Terra, Shade::Light, 91);
+        let bottom = screenshot.height();
+        let width = tokens.sidebar_width.as_f32() as u32 * scale - scale;
+        for (x, y) in
+            (0..width).flat_map(|x| (1..=HORIZON_HEIGHT as u32 * pixel).map(move |y| (x, y)))
+        {
+            let row = HORIZON_HEIGHT - 1 - ((y - 1) / pixel) as usize;
+            let Some(color) = drawing.at((x / pixel) as usize, row) else {
+                continue;
+            };
+            let [_, red, green, blue] = color.0.to_be_bytes();
+            let shown = screenshot.get_pixel(x, bottom - y).0;
+            assert_eq!(shown[..3], [red, green, blue], "{x}, {y} at {scale}x");
+        }
+    }
 }
