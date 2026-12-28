@@ -5367,7 +5367,7 @@ fn the_draft_stays_as_it_is_when_the_view_options_change() {
 
     mac.compose("にほ");
     mac.click("view");
-    mac.click("Reading font Georgia");
+    mac.click("Reading font Source Serif 4");
     mac.click("Markdown symbols Faded");
     mac.click("Larger text");
     change_all();

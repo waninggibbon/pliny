@@ -207,12 +207,11 @@ pub mod fonts {
     use super::{FontFile, ReadingFont};
 
     pub const INTERFACE: &str = "Schibsted Grotesk";
-    /// It comes with macOS.
     pub const BOOK: ReadingFont = ReadingFont {
-        family: "Georgia",
-        name: "Georgia",
+        family: "Source Serif 4 SmText",
+        name: "Source Serif 4",
         description: "A book face",
-        column_widths: [23.65, 27.95, 32.25],
+        column_widths: [24.85, 29.35, 33.9],
     };
     pub const CLEAR: ReadingFont = ReadingFont {
         family: "Atkinson Hyperlegible Next",
@@ -239,9 +238,14 @@ pub mod fonts {
     }
 
     /// Every font above that doesn't come with the system.
-    pub static FILES: [FontFile; 8] = [
+    pub static FILES: [FontFile; 13] = [
         font_file!("schibstedgrotesk/SchibstedGrotesk[wght].ttf"),
         font_file!("schibstedgrotesk/SchibstedGrotesk-Italic[wght].ttf"),
+        font_file!("sourceserif4/SourceSerif4SmText-Regular.ttf"),
+        font_file!("sourceserif4/SourceSerif4SmText-Semibold.ttf"),
+        font_file!("sourceserif4/SourceSerif4SmText-Bold.ttf"),
+        font_file!("sourceserif4/SourceSerif4SmText-It.ttf"),
+        font_file!("sourceserif4/SourceSerif4SmText-BoldIt.ttf"),
         font_file!("atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext[wght].ttf"),
         font_file!("atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext-Italic[wght].ttf"),
         font_file!("courierprime/CourierPrime-Regular.ttf"),

@@ -142,10 +142,12 @@ In dark mode the writing area is the darkest part of the window, and tools get l
 ## Type
 
 - **Interface:** Schibsted Grotesk
-- **Reading:** Literata by default, Atkinson Hyperlegible Next for clarity, or Courier Prime for a typewriter feel
+- **Reading:** Source Serif 4 by default, Atkinson Hyperlegible Next for clarity, or Courier Prime for a typewriter feel
 - **Draft text:** 19 px with a line height of 1.62, in a column of about 65 characters. Size, line spacing and column width are view settings. The size goes from 15 to 26 px, and headings, quotes and code grow with it. The other two have three steps each. The columns hold about 55, 65 and 75 characters in every font, so each font has its own widths.
 
-All four are open fonts under the SIL Open Font License. Schibsted Grotesk, Atkinson Hyperlegible Next and Courier Prime are built into the app, from `crates/pliny-theme/fonts/`. Georgia, which comes with macOS, stands in for Literata. GPUI 0.3.0 draws a new letter in Literata about 50 times slower than in the others, because Literata's shapes change with its size. That puts typing over its limit and stops the window for a third of a second at each change of size.
+All four are open fonts under the SIL Open Font License, built into the app from `crates/pliny-theme/fonts/`.
+
+Source Serif comes as five files with fixed shapes, the ones that Adobe draws for small text ("SmText"). Its variable font has shapes that change with the size of the text, as Literata's does. GPUI 0.3.0 draws a new letter in such a font about 50 times slower, which puts typing over its limit and stops the window for a third of a second at each change of size. The five files are regular, semibold, bold, italic and bold italic. Italic words in a level 1 or 2 heading show in bold italic, because there is no semibold italic among them.
 
 The draft never joins letters such as "fi" into one shape, because the cursor has no place inside it.
 

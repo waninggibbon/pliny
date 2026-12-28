@@ -304,7 +304,7 @@ fn up_and_down_visit_every_row_and_come_back() {
 #[test]
 fn up_and_down_keep_their_column_past_short_rows() {
     Page::each(|page| {
-        page.go_to("looked up");
+        page.go_to("anyone");
         let start = page.cursor();
         page.press("up");
         assert_eq!(
@@ -346,6 +346,15 @@ fn every_weight_and_slant_is_a_face_of_its_own() {
     let text_system = text_system();
     let cx = HeadlessAppContext::with_platform(text_system, Arc::new(()), || Ok(None));
     let text_system = cx.text_system();
+    let look = |family: &'static str, weight, style| {
+        let font = Font {
+            weight: FontWeight(weight),
+            style,
+            ..font(family)
+        };
+        let id = text_system.resolve_font(&font);
+        text_system.typographic_bounds(id, px(100.), 'a').unwrap()
+    };
     let interface = (fonts::INTERFACE, &[400., 500., 600., 700.][..]);
     let reading = Face::ALL.map(|face| (face.font().family, &[400., 700.][..]));
     let heading = (Face::Clear.font().family, &[600., 700.][..]);
@@ -354,14 +363,7 @@ fn every_weight_and_slant_is_a_face_of_its_own() {
         let mut looks = Vec::new();
         for weight in [&[400.], weights].concat() {
             for style in [FontStyle::Normal, FontStyle::Italic] {
-                let font = Font {
-                    weight: FontWeight(weight),
-                    style,
-                    ..font(family)
-                };
-                let id = text_system.resolve_font(&font);
-                let look = text_system.typographic_bounds(id, px(100.), 'a').unwrap();
-                looks.push((weight, style, look));
+                looks.push((weight, style, look(family, weight, style)));
             }
         }
         for (index, (weight, style, look)) in looks.iter().enumerate() {
@@ -371,6 +373,16 @@ fn every_weight_and_slant_is_a_face_of_its_own() {
             }
         }
     }
+
+    let book = |weight, style| look(Face::Book.font().family, weight, style);
+    let heading = book(600., FontStyle::Normal);
+    assert_ne!(heading, book(400., FontStyle::Normal));
+    assert_ne!(heading, book(700., FontStyle::Normal));
+    assert_eq!(
+        book(600., FontStyle::Italic),
+        book(700., FontStyle::Italic),
+        "the book face has no semibold italic, so bold italic stands in"
+    );
 }
 
 /// Fonts that join letters, such as "fi", would leave the cursor no place inside a pair.
