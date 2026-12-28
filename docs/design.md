@@ -40,11 +40,13 @@ The sidebar and side panel both collapse. Research opens in a second pane beside
 
 **The sidebar is beside the draft only if that leaves the draft 480 px.** In a narrower window it's closed. Its button then lays it over the text until you choose something, click outside it or press Esc. That doesn't change whether it's open in a wide window.
 
-**If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes from the text to its buttons, then to the toolbar, to the sidebar if it shows, and back to the text.
+**If another app changed the draft's file too,** a bar above the draft asks which text to keep. It never stops the writer from typing. F6 goes from the text to its buttons, then to the toolbar, to the sidebar if it shows, to the View button, and back to the text. From a sidebar that lies over the text it goes straight back.
 
 **Tabs** show the file name without `.md`. Two drafts with the same name also show their folders. The tab in front is filled and has a close button, and the others get one under the mouse. A draft that isn't safe, or that another app changed too, has a warning sign on its tab, and the tooltip says why. Tabs get narrower before a menu with all of them appears beside them. The rest of the row always has space to move the window by.
 
-**The toolbar holds only what markdown can store.** View settings are kept apart from it, under a line that says they change how the text looks and not the file. The style button says Heading 1 for a heading in a quote, and Quote for a list in one. Lists have buttons of their own.
+**The View button opens every setting for how the text looks:** font, size, line spacing, column width, markdown symbols, appearance and planet. A line at the top says that they don't change the file. Each one applies at once, and the row that the cursor is on, or else the first row on screen, stays where it is. Tab goes from one setting to the next, the arrows choose, and Esc goes back to the text.
+
+**The toolbar holds only what markdown can store.** View settings are kept apart from it, behind the View button. The style button says Heading 1 for a heading in a quote, and Quote for a list in one. Lists have buttons of their own.
 
 **Selecting text** shows a small bar with bold, italic, link and Comment.
 
@@ -117,24 +119,25 @@ In dark mode the writing area is the darkest part of the window, and tools get l
 
 | Where | What it does |
 | --- | --- |
-| Beside the project name | Shows the chosen planet. Clicking it opens the color picker. |
-| Color picker | One icon for each planet, with its name |
-| Foot of the sidebar | The top of the planet, brightest at its edge and darker below. It's hidden when the window is short, so it never crowds the list of drafts. |
+| Beside the project name | Shows the chosen planet. Clicking it opens the planet picker. Without a folder it stays in the same place. |
+| Planet picker | One icon for each planet, with its name |
+| Foot of the sidebar | The top of the planet, brightest at its edge and darker below. It's hidden when the window is 720 px high or less, so it never crowds the list of drafts. |
 | Beside the word count | Fills from a crescent to a full planet as the draft nears its word target. The count is always written next to it. |
 | Progress and Practice | The whole planet, large, on the banner |
 
 - Icons are drawn on a 16 by 16 grid. Large planets use bigger pixels and dithered shading.
 - Every drawn pixel covers a whole number of screen pixels, so edges stay sharp.
-- In light mode the planet at the foot of the sidebar has a thin darker edge, because pale planets fade into the grey.
+- In light mode the planet at the foot of the sidebar has a thin darker edge, because pale planets fade into the grey. Pale pixels at the edge of an icon are darker there too.
+- Every drawn pixel covers a whole number of the screen's pixels, so that none of them blurs.
 - The planets are decoration to a screen reader. The button and the word count carry the meaning.
 
 ## Type
 
 - **Interface:** Schibsted Grotesk
 - **Reading:** Literata by default, Atkinson Hyperlegible Next for clarity, or Courier Prime for a typewriter feel
-- **Draft text:** 19 px with a line height of 1.62, in a column of about 65 characters. Size, line spacing and column width are view settings.
+- **Draft text:** 19 px with a line height of 1.62, in a column of about 65 characters. Size, line spacing and column width are view settings. The size goes from 15 to 26 px, and headings, quotes and code grow with it. The other two have three steps each, and every font has its own column widths.
 
-All four are open fonts, which the app would include. Check each license before shipping.
+All four are open fonts, which the app would include. Check each license before shipping. While their files aren't in the repo, Pliny offers Georgia, Verdana and Courier for reading, which come with macOS.
 
 ## Phone
 
