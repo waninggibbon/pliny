@@ -24,7 +24,7 @@ mod tokens;
 
 pub use editor::{
     Copy, Cut, Editor, EditorEvent, EditorPlace, KEY_CONTEXT, Passage, PassageLook, Paste, Problem,
-    RunCommand, SelectAll, SwitchView, bind_keys,
+    Reach, RunCommand, SelectAll, SwitchView, bind_keys,
 };
 pub use moving::{DeleteTo, Direction, Move, ScrollTo};
 pub use piece::Pictures;

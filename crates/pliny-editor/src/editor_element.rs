@@ -97,7 +97,9 @@ impl Element for EditorElement {
                 editor.update(cx, |editor, cx| editor.on_mouse_move(event, window, cx));
             }
         });
-        let mask = ContentMask { bounds };
+        let mask = ContentMask {
+            bounds: self.0.read(cx).reached(bounds),
+        };
         self.0.update(cx, |editor, cx| {
             let painted = window.with_content_mask(Some(mask), |window| editor.paint(window, cx));
             if let Err(error) = painted {
@@ -140,6 +142,7 @@ impl Editor {
     /// cursor can move there.
     fn try_to_lay_out(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Frame {
         self.layout.start_frame();
+        let seen = self.reached(bounds);
         let mut pieces = Vec::new();
         let Some(first) = self.piece_at(self.anchor.position) else {
             return Frame::default();
@@ -148,7 +151,7 @@ impl Editor {
         let mut next = Some(first.clone());
         while let Some(piecing) = next {
             let piece = self.place(&piecing, top, bounds, pieces.len(), window);
-            let is_past_edge = top > bounds.bottom();
+            let is_past_edge = top > seen.bottom();
             top = piece.bottom();
             pieces.push(piece);
             next = if is_past_edge {
@@ -163,7 +166,7 @@ impl Editor {
         while let Some(piecing) = next {
             let slot = pieces.len() + above.len();
             let mut piece = self.place(&piecing, bottom, bounds, slot, window);
-            let is_past_edge = bottom < bounds.top();
+            let is_past_edge = bottom < seen.top();
             bottom -= piece.height;
             piece.origin.y = bottom;
             above.push(piece);
@@ -463,7 +466,7 @@ impl Editor {
     /// least a part of is in the editor.
     pub fn selection_boxes(&mut self) -> Vec<Bounds<Pixels>> {
         let selection = self.viewpoint.selection();
-        let bounds = self.bounds;
+        let bounds = self.reached(self.bounds);
         let boxes = self.with_last_frame(|editor, frame| {
             let mut boxes = Vec::new();
             for piece in &frame.pieces {

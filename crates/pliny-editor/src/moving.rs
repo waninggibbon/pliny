@@ -357,7 +357,16 @@ impl Editor {
                 }
                 editor.move_selection(range, false, cx);
             }
+            editor.stay_under_mouse();
         });
+    }
+
+    /// Text past the editor's edges stays where it is when the mouse selects it. Otherwise the
+    /// second click of two would be on other words.
+    fn stay_under_mouse(&mut self) {
+        if self.has_reach() {
+            self.should_show_cursor = false;
+        }
     }
 
     fn click(&mut self, place: Point<Pixels>, selects: bool, cx: &mut Context<Self>) {
@@ -400,7 +409,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let bounds = self.bounds;
+        let bounds = self.reached(self.bounds);
         let Some(dragging) = self.dragging.as_mut().filter(|_| event.dragging()) else {
             return;
         };
@@ -409,7 +418,10 @@ impl Editor {
         if !is_past_edge {
             dragging.scrolling = None;
             let place = event.position;
-            self.with_frame(window, cx, move |editor, _, cx| editor.drag_to(place, cx));
+            self.with_frame(window, cx, move |editor, _, cx| {
+                editor.drag_to(place, cx);
+                editor.stay_under_mouse();
+            });
         } else if dragging.scrolling.is_none() {
             let scrolling = cx.spawn_in(window, async move |editor, cx| {
                 loop {
@@ -428,7 +440,7 @@ impl Editor {
         let Some(place) = self.dragging.as_ref().map(|dragging| dragging.place) else {
             return;
         };
-        let bounds = self.bounds;
+        let bounds = self.reached(self.bounds);
         let edge = place.y.clamp(bounds.top(), bounds.bottom());
         self.scroll_by((edge - place.y) * DRAG_SPEED, cx);
         self.with_frame(window, cx, move |editor, _, cx| {

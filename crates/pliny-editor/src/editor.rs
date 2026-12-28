@@ -4,7 +4,7 @@ use gpui::{
     AccessibleAction, Action, App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
     ParentElement as _, Pixels, Render, Role, ScrollEvent, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div,
+    Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div, point, px,
 };
 use pliny_doc::{
     BlockFormat, Command, Document, EditError, Format, Outcome, ParagraphStyle, Position,
@@ -104,6 +104,13 @@ pub struct EditorPlace {
     pub page_top: Pixels,
 }
 
+/// How far text shows past the editor's own edges, where nothing else is in front of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reach {
+    pub above: Pixels,
+    pub below: Pixels,
+}
+
 /// Shows a document and lets the writer edit it.
 pub struct Editor {
     document: Document,
@@ -131,6 +138,7 @@ pub struct Editor {
     pub(crate) dragging: Option<Dragging>,
     /// Where the editor is in the window.
     pub(crate) bounds: Bounds<Pixels>,
+    reach: Reach,
     pub(crate) composition: Option<Composition>,
     pub(crate) text_runs: Rc<RefCell<TextRuns>>,
 }
@@ -300,6 +308,7 @@ impl Editor {
             column_x: None,
             dragging: None,
             bounds: Bounds::default(),
+            reach: Reach::default(),
             composition: None,
             text_runs: Rc::default(),
         };
@@ -331,6 +340,25 @@ impl Editor {
     /// Where the editor is in the window.
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
+    }
+
+    /// Lets text show past the editor's edges, and take clicks there. It moves nothing, because
+    /// the editor's own edges still decide where the text is. The caller draws the window again.
+    pub fn set_reach(&mut self, reach: Reach) {
+        self.reach = reach;
+    }
+
+    pub(crate) fn has_reach(&self) -> bool {
+        self.reach != Reach::default()
+    }
+
+    /// Where text shows, in a part of the window that the editor could have to itself.
+    pub(crate) fn reached(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let Reach { above, below } = self.reach;
+        Bounds::from_corners(
+            bounds.origin - point(px(0.), above),
+            bounds.bottom_right() + point(px(0.), below),
+        )
     }
 
     pub fn writer_place(&self) -> EditorPlace {
@@ -460,7 +488,9 @@ impl Editor {
         self.should_show_cursor = self.held.is_none();
     }
 
-    fn hold_row(&mut self) {
+    /// Keeps the row that the writer is looking at where it is, although the text is about to wrap
+    /// at other words. The caller draws the window again.
+    pub fn hold_row(&mut self) {
         let cursor = self.viewpoint.selection().head;
         let is_still_there = |held: &Held| {
             held.cursor == cursor && held.anchor.is_none_or(|anchor| anchor == self.anchor)
@@ -486,7 +516,8 @@ impl Editor {
         };
         let with_cursor = self.cursor_place(cursor, frame);
         let with_cursor = with_cursor.and_then(|place| frame.row_bounds(&self.layout, place));
-        if let Some(row) = with_cursor.filter(|row| row.intersects(&bounds)) {
+        let seen = self.reached(bounds);
+        if let Some(row) = with_cursor.filter(|row| row.intersects(&seen)) {
             return Some(held(row, None));
         }
         let place = frame.first_row(&self.layout, bounds)?;
@@ -1193,13 +1224,19 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let runs = self.text_runs.clone();
-        div()
+        let editor = div()
             .id("editor")
             .role(Role::MultilineTextInput)
             .aria_label("Draft")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
-            .size_full()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(-self.reach.above)
+            .bottom(-self.reach.below)
+            .pt(self.reach.above)
+            .pb(self.reach.below)
             .bg(self.tokens.page)
             .cursor(CursorStyle::IBeam)
             .a11y_synthetic_children(move |builder| runs.borrow_mut().describe(builder))
@@ -1222,6 +1259,7 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
-            .child(EditorElement(cx.entity()))
+            .child(EditorElement(cx.entity()));
+        div().relative().size_full().child(editor)
     }
 }

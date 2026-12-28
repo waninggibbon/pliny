@@ -11,17 +11,18 @@ use std::{
 
 use gpui::{
     AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _, Focusable as _,
-    HeadlessAppContext, Hsla, Modifiers, MouseButton, MouseDownEvent, Pixels, ScaledPixels,
-    ScrollDelta, ScrollEvent, Size, TestAppContext, TestDispatcher, VisualTestContext,
+    HeadlessAppContext, Hsla, IntoElement, Modifiers, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Render, ScaledPixels, ScrollDelta, ScrollEvent, Size, Styled as _,
+    TestAppContext, TestDispatcher, VisualTestContext, Window,
     accesskit::{ActionData, TextPosition, TextSelection},
-    point, px, size,
+    div, point, px, size,
 };
 use pliny_doc::{Command, Document, Format, Position, Selection, ViewMode};
 use pliny_theme::{Column, Face, LineSpacing, Planet, Reading, Shade, TextSize, Theme};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    Editor, EditorEvent, EditorPlace, Passage, PassageLook, Problem, Tokens,
+    Editor, EditorEvent, EditorPlace, Passage, PassageLook, Problem, Reach, Tokens,
     accessibility::TextRuns,
     bind_keys,
     editor::{changes, follow},
@@ -684,6 +685,66 @@ fn a_scrolled_page_stays_still() {
         let still = above(top, letters);
         assert!(still.len() > 50);
         assert_eq!(above(top, page.letters()), still);
+    }
+}
+
+/// An editor with bars above and below it.
+struct Framed(Entity<Editor>);
+
+const BARS: Reach = Reach {
+    above: px(90.),
+    below: px(40.),
+};
+
+impl Render for Framed {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let editor = self.0.clone();
+        div()
+            .size_full()
+            .pt(BARS.above)
+            .pb(BARS.below)
+            .child(editor)
+    }
+}
+
+#[test]
+fn text_reaches_past_the_edges_without_moving() {
+    for mode in MODES {
+        let mut page = Page::open(&sample::DRAFT.repeat(3), mode, WINDOW);
+        let framed = page.editor.clone();
+        page.cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| Framed(framed));
+        });
+        page.scroll(px(-1500.));
+        let scale = page.cx.update(|window, _| window.scale_factor());
+        let top = BARS.above.scale(scale);
+        let bottom = (WINDOW.height - BARS.below).scale(scale);
+        let is_inside =
+            |letter: &Bounds<ScaledPixels>| letter.bottom() > top && letter.top() < bottom;
+        let letters = page.letters();
+        assert!(letters.iter().all(is_inside));
+
+        page.update(|editor, cx| {
+            editor.set_reach(BARS);
+            cx.notify();
+        });
+        let (inside, outside): (Vec<_>, Vec<_>) = page.letters().into_iter().partition(is_inside);
+        assert_eq!(inside, letters);
+        assert!(outside.iter().any(|letter| letter.top() < top));
+        assert!(outside.iter().any(|letter| letter.top() >= bottom));
+
+        page.press_mouse(point(WINDOW.width / 2., BARS.above / 2.), 1);
+        assert!(page.cursor().top() < BARS.above, "a click there works");
+        page.drag_mouse(point(WINDOW.width / 2., BARS.above / 4.));
+        page.release_mouse(point(WINDOW.width / 2., BARS.above / 4.));
+        let (inside, _): (Vec<_>, Vec<_>) = page.letters().into_iter().partition(is_inside);
+        assert_eq!(inside, letters, "the mouse moved the text");
+
+        page.update(|editor, cx| {
+            editor.set_reach(Reach::default());
+            cx.notify();
+        });
+        assert_eq!(page.letters(), letters);
     }
 }
 
