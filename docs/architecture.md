@@ -389,7 +389,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 - **Each draft file has a random id,** kept with its last path and a hash of its contents. If another app renames a file, Pliny matches the hash, then close similarity, then asks.
 - **Habits and anything the tutor infers about you go only in the profile,** never in a project.
 
-**The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. It also says whether two paths lead to the same one. It lists one folder at a time, in the system's order of names, without links and what the system hides. In the app folder it can list, read, create and remove. Projects will add moving and deleting. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
+**The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. It can give a draft or a folder another name in the folder that it's in, and never replaces what has that name, also if that appears at the same moment. A name in other capitals is the same file on a disk that ignores them, and a link gets the name itself. It also says whether two paths lead to the same one. It lists one folder at a time, in the system's order of names, without links and what the system hides. In the app folder it can list, read, create and remove. Projects will add moving and deleting. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
 
 **A draft's saving state has no clock or threads either.** The app tells it the time and that the text changed. It answers with a piece of work when something is due, and the app runs that in the background while you type on. Only one runs at a time for each draft.
 
@@ -411,7 +411,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 
 **Focus mode never changes the editor's size.** The tools lie in front of the page and fade there, and the editor draws text past its own edges where they were. So the text can't move when they come or go.
 
-**The sidebar only reads its folders.** It writes nothing in them, and it opens drafts the same way as File > Open. It looks through a folder when it's added, and through all of them when the window becomes active, and after a draft gets a new file or its tab closes. Nothing watches them in between. Each folder is looked through by itself, so a slow one doesn't hold up the others.
+**The sidebar reads its folders, and changes nothing in them but names.** It asks the window for a rename, and it opens drafts the same way as File > Open. It looks through a folder when it's added, and through all of them when the window becomes active, and after a draft gets a new file or its tab closes. Nothing watches them in between. Each folder is looked through by itself, so a slow one doesn't hold up the others.
 
 - **What it lists:** files that end in `.md`, `.markdown`, `.mdown`, `.mkd` or `.mdx`, in a listed folder and the folders inside it. It leaves out hidden files and folders, `node_modules`, `bower_components`, `__pycache__`, and folders with a `CACHEDIR.TAG`, which build tools put in what they can make again. It doesn't leave out folders by names like `build`, because a writer's folder can have that name.
 - **It never follows links,** so it can't leave the folder or go in circles.
@@ -421,6 +421,18 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 - **It draws again only when something in it changes,** so typing doesn't cost more with a large folder.
 
 **Each folder in the sidebar is a project.** A draft belongs to the folder that it's in, and follows that folder's settings. A draft in none of them has no project.
+
+**A rename takes along everything that had the old path.** It runs away from the thread that draws the window, and the field for the name stays until it's done.
+
+- **It waits until no draft in it reads or writes its file.** Then those drafts wait in turn, so no save goes to the old path and autosave can't create the old file again. A file that's still being opened is waited for, and one that's opened in the folder meanwhile opens after the rename.
+- **An open draft keeps its text, its unsaved changes, its undo history and its place.** Only its path changes. The file has the same contents under its new name, so the next save finds what it expects and no warning shows.
+- **Recovery copies get the new path,** those of open drafts and those from before a crash that haven't been answered. A copy can only be written again after the rename. A crash between the two offers the text for the old path and says that the file is gone, and nothing is lost.
+- **The tabs are saved right away,** not two seconds later, so that Pliny opens the right files again.
+- **A listed folder is remembered under its new path.** Its settings go with it in `.pliny`, and the ones of a git project move to the new path's place in the app folder.
+- **A name that a draft in another tab has is taken,** also if that draft's file is gone, so that two tabs never have one file.
+- **Copies stay where they are,** under the name the draft had when they were made.
+- **The sidebar gives its rows the new name at once** and keeps which groups are closed and the word counts it has. Then it looks through the folder again for the order.
+- **If some of this fails after the rename itself worked,** the bottom line says so. A draft whose recovery copy couldn't be written tries again.
 
 **Themes later, tokens now.** Every color, font, size and spacing comes from a named token in one file, `crates/pliny-theme/src/tokens.rs`. It's a list of Rust constants, so a value that's missing or misspelled stops the build and nothing can fail when Pliny opens. Tests compare the colors with [design.md](design.md#planet-colors) and check their contrast. No view contains a literal color. 0.5 ships a light and a dark theme with accent colors from a planet the user picks, plus settings for font, size, line spacing and column width. The reading fonts are a list in that file too, with a name, a font family and column widths for each. The font files are built into that crate. macOS finds all the weights of a variable font only if it's registered from a file, so Pliny writes the fonts to its app folder and registers them from there, for itself only, before the window opens. If that fails, Pliny says so and the text shows in a font from the system. Each planet is a fixed set of colors in that file, listed in [design.md](design.md#planet-colors). Custom themes can follow without touching the views.
 
