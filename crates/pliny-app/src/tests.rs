@@ -7955,6 +7955,22 @@ impl Mac {
         *self.clipboard.formatted.borrow_mut() = Some((plain_text.into(), formatted));
     }
 
+    /// Another app copies some text with its formatting as RTF.
+    fn copy_rtf(&self, plain_text: &str, rtf: &[u8]) {
+        let item = ClipboardItem::new_string(plain_text.into());
+        self.app().write_to_clipboard(item);
+        let formatted = Formatted::Rtf(rtf.into());
+        *self.clipboard.formatted.borrow_mut() = Some((plain_text.into(), formatted));
+    }
+
+    /// Runs a command in the editor without waiting for what it leaves for later.
+    fn run_in_editor(&self, command: Command) {
+        self.act(|window, _, cx| {
+            let editor = window.editor(cx);
+            editor.update(cx, |editor, cx| editor.run(&command, cx));
+        });
+    }
+
     /// Presses keys and stops before anything that they leave for later.
     fn press_only(&self, keys: &'static str) {
         let mut app = self.app().clone();
@@ -7996,22 +8012,62 @@ fn a_large_paste_becomes_markdown_away_from_the_window() {
     assert_eq!(mac.text(), "Start\n");
     mac.copy_html("end", "<i>end</i>");
     mac.press_only("cmd-v");
-    mac.act(|window, _, cx| {
-        let editor = window.editor(cx);
-        editor.update(cx, |editor, cx| editor.run(&Command::Type("!".into()), cx));
-    });
+    mac.run_in_editor(Command::Type("!".into()));
     assert_eq!(mac.text(), "Start!\n");
     mac.app().run_until_parked();
-    let pasted = "Some **bold** words and [a link](https://example.com).";
-    let expected = format!("Start!{}*end*\n", vec![pasted; 1_000].join("\n\n"));
-    assert_eq!(mac.text(), expected);
+    let pasted = vec!["Some **bold** words and [a link](https://example.com)."; 1_000].join("\n\n");
+    assert_eq!(mac.marked(), format!("Start{pasted}*end*!⟦⟧\n"));
     mac.press("cmd-z");
-    assert_eq!(
-        mac.text(),
-        format!("Start!{}\n", vec![pasted; 1_000].join("\n\n"))
-    );
+    assert_eq!(mac.text(), format!("Start{pasted}!\n"));
     mac.press("cmd-z");
     assert_eq!(mac.text(), "Start!\n");
+}
+
+#[test]
+fn a_large_paste_lands_where_cmd_v_was_pressed() {
+    let mac = Mac::with_draft("One⟦⟧ two\n");
+    let html = "<p>A <b>bold</b> word.</p>".repeat(2_000);
+    mac.copy_html("A bold word.", &html);
+    mac.press_only("cmd-v");
+    mac.act(|window, _, cx| {
+        let editor = window.editor(cx);
+        let end = Selection::cursor(Position {
+            section: 0,
+            offset: "One two".len(),
+        });
+        editor.update(cx, |editor, cx| editor.select(end, cx));
+    });
+    mac.run_in_editor(Command::Type("!".into()));
+    mac.app().run_until_parked();
+    let pasted = vec!["A **bold** word."; 2_000].join("\n\n");
+    assert_eq!(mac.marked(), format!("One{pasted} two!⟦⟧\n"));
+}
+
+#[test]
+fn a_large_paste_gives_its_notes_labels_when_it_lands() {
+    let mac = Mac::with_draft("Text⟦⟧\n");
+    let html = format!(
+        "{}<p>Noted<sup><a id=r href=#n>1</a></sup></p><p id=n>A note <a href=#r>^</a></p>",
+        "<p>Words.</p>".repeat(4_000)
+    );
+    mac.copy_html("Words.", &html);
+    mac.press_only("cmd-v");
+    mac.run_in_editor(Command::Type("[^1]".into()));
+    mac.app().run_until_parked();
+    let words = vec!["Words."; 4_000].join("\n\n");
+    assert_eq!(
+        mac.text(),
+        format!("Text{words}\n\nNoted[^2]\n\n[^2]: A note\n\n[^1]\n")
+    );
+}
+
+#[test]
+fn a_short_rtf_paste_lands_at_once() {
+    let mac = Mac::with_draft("A ⟦⟧ loaf\n");
+    let rtf = br"{\rtf1\ansi{\fonttbl\f0 Helvetica;}\f0 \b round\b0  rye\par}";
+    mac.copy_rtf("round rye", rtf);
+    mac.press_only("cmd-v");
+    assert_eq!(mac.marked(), "A **round** rye⟦⟧ loaf\n");
 }
 
 #[test]
@@ -8036,5 +8092,8 @@ fn the_find_field_pastes_formatted_text_as_plain_text() {
     mac.copy_html("rye", "<b>rye</b>");
     mac.press("cmd-v");
     assert_eq!(mac.find_field(), "rye");
+    mac.copy_html("loaf", "<i>loaf</i>");
+    mac.press("alt-cmd-shift-v");
+    assert_eq!(mac.find_field(), "ryeloaf");
     assert_eq!(mac.marked(), "A ⟦⟧ loaf\n");
 }

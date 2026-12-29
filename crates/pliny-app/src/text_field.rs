@@ -9,7 +9,7 @@ use gpui::{
     TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, font, point, px, relative,
     size,
 };
-use pliny_editor::{Copy, Cut, Paste, SelectAll};
+use pliny_editor::{Copy, Cut, Paste, PasteAndMatchStyle, SelectAll};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::bars::WindowTokens;
@@ -67,6 +67,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-c", Copy, context),
         KeyBinding::new("cmd-x", Cut, context),
         KeyBinding::new("cmd-v", Paste, context),
+        KeyBinding::new("cmd-alt-shift-v", PasteAndMatchStyle, context),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, context),
     ]);
 }
@@ -333,6 +334,19 @@ impl TextField {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_plain_text(window, cx);
+    }
+
+    fn paste_and_match_style(
+        &mut self,
+        _: &PasteAndMatchStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paste_plain_text(window, cx);
+    }
+
+    fn paste_plain_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.replace_text_in_range(None, &single_line(&text), window, cx);
         }
@@ -587,6 +601,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_and_match_style))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))

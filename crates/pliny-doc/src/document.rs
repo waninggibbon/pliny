@@ -360,6 +360,44 @@ impl Document {
         }
     }
 
+    /// Where a selection in an earlier copy of this document is now. Each section's edits since
+    /// then count as one change, between the start and the end that both texts have. An end of the
+    /// selection in that change goes to its start. Where text was only added, an end stays before
+    /// it if `stays_before`, and goes after it if not. Returns `None` if a section is missing.
+    pub fn follow(
+        &self,
+        earlier: &Document,
+        selection: Selection,
+        stays_before: bool,
+    ) -> Option<Selection> {
+        let follow = |position: Position| {
+            let old = earlier.section_text(position.section)?;
+            let new = self.section_text(position.section)?;
+            let start = common_start(&old, &new);
+            let shared_end = common_end(&old, &new, start);
+            let old_end = old.len().saturating_sub(shared_end);
+            let new_end = new.len().saturating_sub(shared_end);
+            let offset = position.offset;
+            let offset = if old == new || offset < start || offset == start && stays_before {
+                offset
+            } else if offset <= old_end && stays_before {
+                start
+            } else if offset <= old_end {
+                new_end
+            } else {
+                new_end + (offset - old_end)
+            };
+            Some(Position {
+                section: position.section,
+                offset: character_start(&new, offset.min(new.len())),
+            })
+        };
+        Some(Selection {
+            anchor: follow(selection.anchor)?,
+            head: follow(selection.head)?,
+        })
+    }
+
     /// Takes in what another app wrote to a section's file, as one change with `Origin::Outside`,
     /// and returns where the selection is after it. `file_text` then gives exactly this text.
     ///
@@ -875,6 +913,34 @@ mod tests {
         assert_eq!(texts(&document), ["héllo", "b"]);
         document.redo().unwrap();
         assert_eq!(texts(&document), ["héllo", "ab"]);
+    }
+
+    #[test]
+    fn a_selection_follows_the_edits_made_after_it() {
+        let earlier = Document::new(["one two three"]);
+        let cursor = |offset| Selection::cursor(position(0, offset));
+        let selection = |start, end| Selection {
+            anchor: position(0, start),
+            head: position(0, end),
+        };
+        let after = |text: &str| Document::new([text]);
+        for (now, then, stays_before, expected) in [
+            ("one two three", selection(4, 7), true, selection(4, 7)),
+            ("one two!x three", cursor(7), true, cursor(7)),
+            ("one two!x three", cursor(7), false, cursor(9)),
+            ("one, two three", cursor(7), true, cursor(8)),
+            ("o two three", cursor(7), true, cursor(5)),
+            ("one ! three", selection(4, 7), true, cursor(4)),
+            ("one ! three", selection(4, 7), false, cursor(5)),
+            ("one twé three", cursor(13), true, cursor(14)),
+        ] {
+            assert_eq!(
+                after(now).follow(&earlier, then, stays_before),
+                Some(expected),
+                "{now}"
+            );
+        }
+        assert_eq!(Document::new([]).follow(&earlier, cursor(1), true), None);
     }
 
     #[test]

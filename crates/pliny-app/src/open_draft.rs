@@ -17,7 +17,8 @@ use pliny_core::{
 };
 use pliny_doc::{
     Command, Document, FormatState, Formats, Found, FromHtml, Outline, ParagraphStyle, Part,
-    Position, Prose, Search, SelectedStyle, Selection, ViewMode, Viewpoint, Words, paste_from_html,
+    PastedHtml, Position, Prose, Search, SelectedStyle, Selection, ViewMode, Viewpoint, Words,
+    read_pasted_html,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Passage, PassageLook, Tokens};
 
@@ -27,8 +28,8 @@ use crate::{
     spelling::{self, DraftSpelling, Misspelling, Spelling},
 };
 
-/// HTML up to this long becomes markdown in a few milliseconds, so it's pasted right away.
-const QUICK_HTML: usize = 32 << 10;
+/// HTML or RTF up to this long becomes markdown in a few milliseconds, so it's pasted right away.
+const QUICK_PASTE: usize = 32 << 10;
 
 /// One open draft with its text, and everything that keeps the text safe. It goes on by itself
 /// whether or not it's on screen.
@@ -81,6 +82,15 @@ pub(crate) struct OpenDraft {
     /// tells it apart from those.
     pasting: Option<(u64, Task<()>)>,
     pastes: u64,
+    /// Where each paste that's still becoming markdown goes, in the order they were asked for.
+    paste_places: VecDeque<PastePlace>,
+}
+
+/// The selection when a paste was asked for, in the text it was asked for in.
+struct PastePlace {
+    paste: u64,
+    document: Document,
+    selection: Selection,
 }
 
 /// What the find bar looks for in the draft, and where it found it.
@@ -217,6 +227,7 @@ impl OpenDraft {
             conflict_problem: None,
             pasting: None,
             pastes: 0,
+            paste_places: VecDeque::new(),
         };
         this.read_text(cx);
         this
@@ -884,8 +895,8 @@ impl OpenDraft {
     }
 
     /// Pastes what another app copied, as markdown made from its formatting if there is some.
-    /// Large HTML becomes markdown away from the thread that draws the window, and each paste
-    /// still comes after the ones before it.
+    /// Large HTML becomes markdown away from the thread that draws the window. It then goes where
+    /// the selection was, with what's typed meanwhile after it, and after the pastes before it.
     pub fn paste(
         &mut self,
         plain_text: String,
@@ -895,34 +906,32 @@ impl OpenDraft {
         let is_quick = self.pasting.is_none()
             && match &formatted {
                 None => true,
-                Some(Formatted::Html(html)) => html.len() <= QUICK_HTML,
-                Some(Formatted::Rtf(_)) => false,
+                Some(Formatted::Html(html)) => html.len() <= QUICK_PASTE,
+                Some(Formatted::Rtf(rtf)) => rtf.len() <= QUICK_PASTE,
             };
-        let section_text = {
-            let editor = self.editor.read(cx);
-            let section = editor.viewpoint().selection().head.section;
-            editor.document().section_text(section).unwrap_or_default()
-        };
-        let convert = move || match formatted.and_then(clipboard::html_of) {
-            Some(html) => paste_from_html(&html, &plain_text, &section_text),
-            None => FromHtml {
-                text: plain_text,
-                pictures_left_out: 0,
-            },
+        let read = move || match formatted.and_then(clipboard::html_of) {
+            Some(html) => read_pasted_html(&html, &plain_text),
+            None => PastedHtml::plain(plain_text),
         };
         if is_quick {
-            self.paste_markdown(convert(), cx);
+            self.land_paste(read(), None, cx);
             return;
         }
         let before = self.pasting.take().map(|(_, task)| task);
         self.pastes += 1;
         let paste = self.pastes;
-        let converting = cx.background_spawn(async move { convert() });
+        let editor = self.editor.read(cx);
+        self.paste_places.push_back(PastePlace {
+            paste,
+            document: editor.document().without_history(),
+            selection: editor.viewpoint().selection(),
+        });
+        let reading = cx.background_spawn(async move { read() });
         let task = cx.spawn(async move |this, cx| {
             if let Some(before) = before {
                 before.await;
             }
-            let pasted = converting.await;
+            let pasted = reading.await;
             log(this.update(cx, |this, cx| {
                 let is_last = this
                     .pasting
@@ -931,19 +940,70 @@ impl OpenDraft {
                 if let Some((_, this_task)) = this.pasting.take_if(|_| is_last) {
                     this_task.detach();
                 }
-                this.paste_markdown(pasted, cx);
+                this.land_paste(pasted, Some(paste), cx);
             }));
         });
         self.pasting = Some((paste, task));
     }
 
-    fn paste_markdown(&mut self, pasted: FromHtml, cx: &mut Context<Self>) {
-        if !pasted.text.is_empty() {
-            let command = Command::Paste(pasted.text);
-            self.editor
-                .update(cx, |editor, cx| editor.run(&command, cx));
+    /// Pastes markdown where the paste with this number was asked for, or at the selection.
+    fn land_paste(&mut self, pasted: PastedHtml, paste: Option<u64>, cx: &mut Context<Self>) {
+        let place = paste.and_then(|paste| {
+            let index = self
+                .paste_places
+                .iter()
+                .position(|place| place.paste == paste)?;
+            self.paste_places.remove(index)
+        });
+        let editor = self.editor.read(cx);
+        let before = editor.document().without_history();
+        let writers_selection = editor.viewpoint().selection();
+        let selection = place
+            .and_then(|place| before.follow(&place.document, place.selection, true))
+            .unwrap_or(writers_selection);
+        for later in &mut self.paste_places {
+            later.selection = before
+                .follow(&later.document, later.selection, true)
+                .unwrap_or(later.selection);
+            later.document = before.without_history();
         }
-        let message = match pasted.pictures_left_out {
+        let section_text = if pasted.has_notes() {
+            before.section_text(selection.head.section)
+        } else {
+            None
+        };
+        let FromHtml {
+            text,
+            pictures_left_out,
+        } = pasted.labeled(&section_text.unwrap_or_default());
+        if !text.is_empty() {
+            let command = Command::Paste(text);
+            let is_elsewhere = selection != writers_selection;
+            self.editor.update(cx, |editor, cx| {
+                if is_elsewhere {
+                    editor.select(selection, cx);
+                }
+                editor.run(&command, cx);
+                let after = editor.document();
+                if is_elsewhere
+                    && let Some(writers_selection) = after.follow(&before, writers_selection, false)
+                {
+                    editor.select(writers_selection, cx);
+                }
+            });
+            let after = self.editor.read(cx).document().without_history();
+            for later in &mut self.paste_places {
+                later.selection = after
+                    .follow(&later.document, later.selection, false)
+                    .unwrap_or(later.selection);
+                later.document = after.without_history();
+            }
+        }
+        self.say_pictures_left_out(pictures_left_out, cx);
+    }
+
+    fn say_pictures_left_out(&mut self, count: usize, cx: &mut Context<Self>) {
+        let message = match count {
             0 => return,
             1 => "Pliny left out a picture, because it isn't on the web".to_string(),
             count => format!("Pliny left out {count} pictures, because they aren't on the web"),

@@ -66,8 +66,13 @@ fn html_of_rtf(rtf: &[u8]) -> Option<String> {
         let attributes = NSDictionary::from_slices(&[key], &[html]);
         // SAFETY: the dictionary holds a document type, as the method expects.
         let html = unsafe { text.dataFromRange_documentAttributes_error(range, &attributes) };
-        let html = html.ok()?;
-        Some(String::from_utf8_lossy(&html.to_vec()).into_owned())
+        match html {
+            Ok(html) => Some(String::from_utf8_lossy(&html.to_vec()).into_owned()),
+            Err(error) => {
+                eprintln!("AppKit couldn't write HTML for a paste of RTF: {error:?}");
+                None
+            }
+        }
     })
 }
 
