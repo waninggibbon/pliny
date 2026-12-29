@@ -296,7 +296,9 @@ pub(crate) fn correction(
         let place = if prefix > 0 {
             prose.source_range(text.start..text.start + prefix)?.end
         } else {
-            prose.source_range(text.end.checked_sub(suffix)?..text.end)?.start
+            prose
+                .source_range(text.end.checked_sub(suffix)?..text.end)?
+                .start
         };
         return Some(vec![(place..place, replacement.to_string())]);
     }
@@ -403,6 +405,11 @@ pub(crate) fn to_check(prose: &[Arc<Prose>], found: &Found, near: &[Position]) -
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        task::{Context, Poll, Wake, Waker},
+        thread::{self, Thread},
+    };
+
     use pliny_doc::Document;
 
     use super::*;
@@ -481,6 +488,38 @@ mod tests {
         assert_eq!(correction(&mark_of(text, "abcd"), "x", text), None);
         let text = "x**a**bx";
         assert_eq!(correction(&mark_of(text, "xabx"), "xx", text), None);
+    }
+
+    struct Unpark(Thread);
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Parks this thread until the future is done. The checker answers on a thread of its own.
+    fn wait_for<T>(mut future: LocalBoxFuture<'static, T>) -> T {
+        let waker = Waker::from(Arc::new(Unpark(thread::current())));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(answer) = future.as_mut().poll(&mut context) {
+                return answer;
+            }
+            thread::park();
+        }
+    }
+
+    #[test]
+    fn the_mac_checker_gives_the_bytes_of_a_misspelled_word() {
+        let checker = MacSpelling;
+        let draft = checker.open_draft();
+        let text = "The café was good 👍🏽 and I likd the bread.";
+        let found = wait_for(checker.check(draft, vec![text.into(), String::new()]));
+        checker.close_draft(draft);
+        let start = text.find("likd").unwrap();
+        let word = start..start + 4;
+        assert_eq!(found, [Some(vec![word]), Some(Vec::new())]);
     }
 
     #[test]
