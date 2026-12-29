@@ -225,11 +225,52 @@ pub(crate) struct Mark {
     pub text: Range<usize>,
 }
 
-/// The smallest edit that puts a guess in place of a misspelled word: the bytes in the section's
-/// source, and what goes there. Only the letters that differ change, so symbols inside the word stay,
-/// unless the letters that differ are on both sides of some.
-pub(crate) fn correction(mark: &Mark, guess: &str, source: &str) -> (Range<usize>, String) {
-    let whole = (mark.range.clone(), guess.to_string());
+/// Letters of a misspelled word that are next to each other in the source.
+struct Letters {
+    /// Bytes in the word.
+    word: Range<usize>,
+    source: Range<usize>,
+    /// Whether the source has the same bytes. `&amp;` for `&` doesn't.
+    is_copied: bool,
+}
+
+fn letters(mark: &Mark, source: &str) -> Option<Vec<Letters>> {
+    let mut all: Vec<Letters> = Vec::new();
+    for (offset, letter) in mark.word.char_indices() {
+        let word = offset..offset + letter.len_utf8();
+        let start = mark.text.start + offset;
+        let in_source = mark.prose.source_range(start..start + letter.len_utf8())?;
+        let is_copied = source.get(in_source.clone()) == mark.word.get(word.clone());
+        match all.last_mut() {
+            Some(last) if last.is_copied && is_copied && last.source.end == in_source.start => {
+                last.word.end = word.end;
+                last.source.end = in_source.end;
+            }
+            Some(last) if !last.is_copied && !is_copied && last.source == in_source => {
+                last.word.end = word.end;
+            }
+            _ => all.push(Letters {
+                word,
+                source: in_source,
+                is_copied,
+            }),
+        }
+    }
+    Some(all)
+}
+
+/// The edits that put a guess in place of a misspelled word: bytes in the section's source, in
+/// order and apart, and what goes in each. There are none for a guess that can't take its place.
+///
+/// Only the letters that differ change, so the symbols inside the word stay where they are. When
+/// symbols part the letters that differ, the letters on each side of them stay as many as they
+/// were, and those after the last symbols take up a difference in length. A guess that would leave
+/// one side without letters can't take the word's place.
+pub(crate) fn correction(
+    mark: &Mark,
+    guess: &str,
+    source: &str,
+) -> Option<Vec<(Range<usize>, String)>> {
     let word = mark.word.as_str();
     let prefix: usize = word
         .chars()
@@ -237,9 +278,7 @@ pub(crate) fn correction(mark: &Mark, guess: &str, source: &str) -> (Range<usize
         .take_while(|(letter, other)| letter == other)
         .map(|(letter, _)| letter.len_utf8())
         .sum();
-    let (Some(word_rest), Some(guess_rest)) = (word.get(prefix..), guess.get(prefix..)) else {
-        return whole;
-    };
+    let (word_rest, guess_rest) = (word.get(prefix..)?, guess.get(prefix..)?);
     let suffix: usize = word_rest
         .chars()
         .rev()
@@ -247,24 +286,54 @@ pub(crate) fn correction(mark: &Mark, guess: &str, source: &str) -> (Range<usize
         .take_while(|(letter, other)| letter == other)
         .map(|(letter, _)| letter.len_utf8())
         .sum();
-    let middle = word_rest.get(..word_rest.len() - suffix);
-    let replacement = guess_rest.get(..guess_rest.len() - suffix);
-    let (Some(middle), Some(replacement)) = (middle, replacement) else {
-        return whole;
-    };
-    let text = &mark.text;
-    let prose = &mark.prose;
-    let range = if !middle.is_empty() {
-        let range = prose.source_range(text.start + prefix..text.end - suffix);
-        range.filter(|range| source.get(range.clone()) == Some(middle))
-    } else if prefix > 0 {
-        let before = prose.source_range(text.start..text.start + prefix);
-        before.map(|before| before.end..before.end)
-    } else {
-        let after = prose.source_range(text.end - suffix..text.end);
-        after.map(|after| after.start..after.start)
-    };
-    range.map_or(whole, |range| (range, replacement.to_string()))
+    let middle = prefix..word.len().checked_sub(suffix)?;
+    let replacement = guess_rest.get(..guess_rest.len().checked_sub(suffix)?)?;
+    if middle.is_empty() {
+        if replacement.is_empty() {
+            return Some(Vec::new());
+        }
+        let (text, prose) = (&mark.text, &mark.prose);
+        let place = if prefix > 0 {
+            prose.source_range(text.start..text.start + prefix)?.end
+        } else {
+            prose.source_range(text.end.checked_sub(suffix)?..text.end)?.start
+        };
+        return Some(vec![(place..place, replacement.to_string())]);
+    }
+    let all = letters(mark, source)?;
+    let differing = all
+        .iter()
+        .filter(|letters| letters.word.start < middle.end && middle.start < letters.word.end);
+    let differing: Vec<&Letters> = differing.collect();
+    let mut left = replacement;
+    let mut edits = Vec::new();
+    for (index, letters) in differing.iter().enumerate() {
+        let start = letters.word.start.max(middle.start);
+        let end = letters.word.end.min(middle.end);
+        let old = word.get(start..end)?;
+        let range = if letters.is_copied {
+            let source_start = letters.source.start + (start - letters.word.start);
+            source_start..source_start + old.len()
+        } else if letters.word == (start..end) {
+            letters.source.clone()
+        } else {
+            return None;
+        };
+        let new = if index + 1 == differing.len() {
+            left
+        } else {
+            let kept = left.char_indices().nth(old.chars().count());
+            left.get(..kept.map_or(left.len(), |(offset, _)| offset))?
+        };
+        left = left.get(new.len()..)?;
+        if new.is_empty() && differing.len() > 1 {
+            return None;
+        }
+        if new != old {
+            edits.push((range, new.to_string()));
+        }
+    }
+    Some(edits)
 }
 
 /// What the checker found in each text of prose.
@@ -343,8 +412,7 @@ mod tests {
         prose.into_iter().map(Arc::new).collect()
     }
 
-    #[track_caller]
-    fn check_correction(text: &str, word: &str, guess: &str, expected: &str) {
+    fn mark_of(text: &str, word: &str) -> Mark {
         let prose = prose_of(text);
         let mut found = Found::new();
         for prose in &prose {
@@ -353,9 +421,16 @@ mod tests {
                 found.insert(prose.text.clone(), vec![range]);
             }
         }
-        let mark = &marks(&prose, &found)[0];
-        let (range, replacement) = correction(mark, guess, text);
-        let corrected = [&text[..range.start], &replacement, &text[range.end..]].concat();
+        marks(&prose, &found).remove(0)
+    }
+
+    #[track_caller]
+    fn check_correction(text: &str, word: &str, guess: &str, expected: &str) {
+        let edits = correction(&mark_of(text, word), guess, text).unwrap();
+        let mut corrected = text.to_string();
+        for (range, replacement) in edits.iter().rev() {
+            corrected.replace_range(range.clone(), replacement);
+        }
         assert_eq!(corrected, expected);
     }
 
@@ -386,12 +461,26 @@ mod tests {
         check_correction("xteh", "xteh", "teh", "teh");
         check_correction("teh", "teh", "tehs", "tehs");
         check_correction("teh", "teh", "teh", "teh");
+        check_correction("R&amp;D", "R&D", "RND", "RND");
     }
 
     #[test]
-    fn letters_that_differ_on_both_sides_of_symbols_change_the_whole_word() {
-        check_correction("a**b**c", "abc", "xbz", "xbz");
-        check_correction("R&amp;D", "R&D", "RND", "RND");
+    fn letters_that_differ_on_both_sides_of_symbols_change_on_their_own_side() {
+        check_correction("a**b**c", "abc", "xbz", "x**b**z");
+        check_correction("**a**bc", "abc", "xbz", "**x**bz");
+        check_correction("[te](x)h", "teh", "the", "[th](x)e");
+        check_correction("[te](x)hh", "tehh", "the", "[th](x)e");
+        check_correction("[te](x)h", "teh", "them", "[th](x)em");
+        check_correction("*naï*f 👍🏽", "naïf", "noïr", "*noï*r 👍🏽");
+        check_correction("a&amp;*b*", "a&b", "xyz", "xy*z*");
+    }
+
+    #[test]
+    fn a_guess_that_would_leave_one_side_of_symbols_without_letters_has_no_correction() {
+        let text = "[ab](x)cd";
+        assert_eq!(correction(&mark_of(text, "abcd"), "x", text), None);
+        let text = "x**a**bx";
+        assert_eq!(correction(&mark_of(text, "xabx"), "xx", text), None);
     }
 
     #[test]

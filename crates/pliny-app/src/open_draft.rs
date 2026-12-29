@@ -16,8 +16,8 @@ use pliny_core::{
     SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Command, Document, FormatState, Formats, Outline, ParagraphStyle, Part, Position, Prose,
-    SelectedStyle, Selection, ViewMode, Viewpoint, Words,
+    Document, FormatState, Formats, Outline, ParagraphStyle, Part, Position, Prose, SelectedStyle,
+    Selection, ViewMode, Viewpoint, Words,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Passage, PassageLook, Tokens};
 
@@ -444,9 +444,9 @@ impl OpenDraft {
         });
     }
 
-    /// The misspelled word that a passage marks, with other spellings of it. There's none while the
-    /// marks are from older text.
-    pub fn misspelling(&self, passage: &Passage) -> Option<Misspelling> {
+    /// The misspelled word that a passage marks, with the other spellings that can take its place.
+    /// There's none while the marks are from older text.
+    pub fn misspelling(&self, passage: &Passage, cx: &App) -> Option<Misspelling> {
         let spelling = &self.spelling;
         if spelling.marks_version != spelling.version {
             return None;
@@ -458,7 +458,9 @@ impl OpenDraft {
                 && mark.range == passage.range
         };
         let mark = marks.find(is_mark)?.clone();
+        let source = self.editor.read(cx).document().section_text(mark.section)?;
         let mut guesses = spelling.checker.guesses(spelling.draft, &mark.word);
+        guesses.retain(|guess| spelling::correction(&mark, guess, &source).is_some());
         guesses.truncate(spelling::MOST_GUESSES);
         Some(Misspelling {
             guesses,
@@ -483,25 +485,11 @@ impl OpenDraft {
         let Some(source) = source else {
             return;
         };
-        let (range, replacement) = spelling::correction(mark, spelling, &source);
-        let command = if !replacement.is_empty() {
-            Command::Type(replacement)
-        } else if !range.is_empty() {
-            Command::Backspace
-        } else {
+        let Some(edits) = spelling::correction(mark, spelling, &source) else {
             return;
         };
-        let position = |offset| Position {
-            section: mark.section,
-            offset,
-        };
-        let selection = Selection {
-            anchor: position(range.start),
-            head: position(range.end),
-        };
         self.editor.update(cx, |editor, cx| {
-            editor.select(selection, cx);
-            editor.run(&command, cx);
+            editor.replace_parts(mark.section, &edits, cx);
             editor.end_run();
         });
     }

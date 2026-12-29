@@ -26,7 +26,7 @@ mod words;
 pub use block_list::{BlockList, Blocks};
 pub use command::{
     BlockFormat, Command, CommandError, FormatState, Outcome, ParagraphStyle, SelectedStyle,
-    Viewpoint, choose_style,
+    Viewpoint, choose_style, replace_parts,
 };
 pub use document::{Change, Document, Edit, EditError, Origin, Position, Selection};
 pub use markdown::{

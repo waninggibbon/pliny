@@ -388,7 +388,7 @@ impl DraftWindow {
         let Some(passage) = passage else {
             return;
         };
-        let Some(misspelling) = self.draft.read(cx).misspelling(&passage) else {
+        let Some(misspelling) = self.draft.read(cx).misspelling(&passage, cx) else {
             return;
         };
         self.close_menu(window, cx);

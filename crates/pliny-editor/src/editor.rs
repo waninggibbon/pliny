@@ -562,6 +562,32 @@ impl Editor {
         });
     }
 
+    /// Types a text over each of some ranges of a section as one undo step, or says on screen that
+    /// it can't. The ranges have to be in order and apart.
+    pub fn replace_parts(
+        &mut self,
+        section: usize,
+        parts: &[(Range<usize>, String)],
+        cx: &mut Context<Self>,
+    ) {
+        let (Some((first, _)), Some((last, _))) = (parts.first(), parts.last()) else {
+            return;
+        };
+        let position = |offset| Position { section, offset };
+        let selection = Selection {
+            anchor: position(first.start),
+            head: position(last.end),
+        };
+        self.select(selection, cx);
+        self.act(cx, |editor, cx| {
+            editor.change(
+                |document, viewpoint| pliny_doc::replace_parts(document, viewpoint, section, parts),
+                false,
+                cx,
+            )
+        });
+    }
+
     /// Does something that returns whether the text changed, and says what it did.
     fn act(
         &mut self,

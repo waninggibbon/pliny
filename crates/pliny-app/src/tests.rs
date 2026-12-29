@@ -974,6 +974,50 @@ fn a_guess_changes_only_the_letters_that_differ() {
 }
 
 #[test]
+fn a_guess_leaves_the_symbols_inside_its_word_where_they_are() {
+    for (before, word, guess, after) in [
+        ("[te](x)h\n", "teh", "the", "[th](x)e\n"),
+        ("**a**bc\n", "abc", "xbz", "**x**bz\n"),
+        ("a**b**c\n", "abc", "xbz", "x**b**z\n"),
+        ("[te](x)hh\n", "tehh", "the", "[th](x)e\n"),
+        ("[te](x)h\n", "teh", "them", "[th](x)em\n"),
+        ("*naï*f 👍🏽\n", "naïf", "noïr", "*noï*r 👍🏽\n"),
+    ] {
+        for mode in ["hidden", "faded"] {
+            let mac = Mac::with_new_draft();
+            mac.spelling.misspell(word, &[guess]);
+            mac.write("post.md", before);
+            mac.open("post.md");
+            if mode == "faded" {
+                mac.press("cmd-/");
+            }
+            let (range, _) = mac.marks()[0].clone();
+            mac.right_click(range);
+            mac.press("enter");
+            assert_eq!(mac.text(), after, "{before:?} in {mode}");
+            mac.press("cmd-z");
+            assert_eq!(mac.text(), before, "{before:?} in {mode}");
+            mac.press("cmd-shift-z");
+            assert_eq!(mac.text(), after, "{before:?} in {mode}");
+        }
+    }
+}
+
+#[test]
+fn the_menu_leaves_out_a_guess_that_would_empty_one_side_of_symbols() {
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("abcd", &["x", "abed"]);
+    mac.write("post.md", "[ab](x)cd\n");
+    mac.open("post.md");
+    let (range, _) = mac.marks()[0].clone();
+    mac.right_click(range);
+    let rows = mac.read(|window, _| window.spelling_rows());
+    assert_eq!(rows, ["abed", "Learn Spelling", "Ignore Spelling"]);
+    mac.press("enter");
+    assert_eq!(mac.text(), "[ab](x)ed\n");
+}
+
+#[test]
 fn a_learned_word_loses_its_marks_in_every_tab() {
     let mac = with_misspelled("teh\n");
     mac.write("other.md", "more teh\n");
