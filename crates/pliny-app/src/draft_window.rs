@@ -69,9 +69,9 @@ pub(crate) struct DraftWindow {
     is_reading_substitutions: bool,
     /// What drafts get in a project that turns substitutions off.
     no_substitutions: Arc<Substitutions>,
-    /// The folder in the sidebar, and its settings once they're read.
-    project: Option<(PathBuf, ProjectSettings)>,
-    reading_project: Option<Task<()>>,
+    /// The folders in the sidebar whose settings are read. Each is a project.
+    projects: Vec<Project>,
+    reading_projects: Option<Task<()>>,
     documents: PathBuf,
     last_folder: Option<PathBuf>,
     last_id: u64,
@@ -134,6 +134,13 @@ pub(crate) enum SidebarPlace {
     Beside,
     /// Over the text, in a window that's too narrow for both.
     Over,
+}
+
+/// A folder in the sidebar with what Pliny remembers for it.
+struct Project {
+    /// Without links, as the paths of open drafts are.
+    folder: PathBuf,
+    settings: ProjectSettings,
 }
 
 /// An open file panel. The writer can go back to the text without answering it.
@@ -279,8 +286,8 @@ impl DraftWindow {
             words: Vec::new(),
             current: current_draft(&draft, 1, cx),
         };
-        let folder = settings.read(cx).get().folder.clone();
-        let sidebar = cx.new(|cx| Sidebar::new(files.clone(), folder, open, tokens.clone(), cx));
+        let folders = settings.read(cx).get().folders.clone();
+        let sidebar = cx.new(|cx| Sidebar::new(files.clone(), folders, open, tokens.clone(), cx));
         let horizon = cx.new(|_| Horizon::new(tokens.clone()));
         let sidebar_events = [
             cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
@@ -300,8 +307,8 @@ impl DraftWindow {
             substitutions: Arc::default(),
             is_reading_substitutions: false,
             no_substitutions: Arc::default(),
-            project: None,
-            reading_project: None,
+            projects: Vec::new(),
+            reading_projects: None,
             documents,
             last_folder: None,
             last_id: id,
@@ -346,7 +353,7 @@ impl DraftWindow {
             let path = tab.path.clone();
             this.start_opening(path, Some((index, tab)), None, window, cx);
         }
-        this.read_project(cx);
+        this.read_projects(cx);
         this.read_substitutions_after_frame(window, cx);
         this.show_state(window, cx);
         this.ask_next(window, cx);
@@ -373,32 +380,52 @@ impl DraftWindow {
         }
     }
 
-    /// Reads the settings of the folder in the sidebar, which is the project.
-    fn read_project(&mut self, cx: &mut Context<Self>) {
-        let Some(folder) = self.settings.read(cx).get().folder.clone() else {
-            self.project = None;
-            self.reading_project = None;
+    /// Reads the settings of every folder in the sidebar, each on another thread.
+    fn read_projects(&mut self, cx: &mut Context<Self>) {
+        let folders = self.settings.read(cx).get().folders.clone();
+        if folders.is_empty() {
+            self.projects = Vec::new();
+            self.reading_projects = None;
             self.give_substitutions(cx);
             return;
-        };
-        let files = self.files.clone();
-        self.reading_project = Some(cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn({
-                let folder = folder.clone();
-                async move { find_project_settings(&*files, &folder) }
-            });
-            let (settings, problem) = found.await;
+        }
+        let reading = folders.into_iter().map(|folder| {
+            cx.background_spawn({
+                let files = self.files.clone();
+                async move {
+                    let (settings, problem) = find_project_settings(&*files, &folder);
+                    let name = file_name(&folder);
+                    let folder = real_path(&folder).unwrap_or(folder);
+                    (Project { folder, settings }, problem.map(|it| (name, it)))
+                }
+            })
+        });
+        let reading: Vec<_> = reading.collect();
+        self.reading_projects = Some(cx.spawn(async move |this, cx| {
+            let mut projects = Vec::new();
+            let mut first_problem = None;
+            for reading in reading {
+                let (project, problem) = reading.await;
+                projects.push(project);
+                first_problem = first_problem.or(problem);
+            }
             log(this.update(cx, |this, cx| {
-                if let Some(problem) = problem {
-                    let message = format!("This folder's settings can't be read: {problem}");
+                if let Some((name, problem)) = first_problem {
+                    let message = format!("The settings of “{name}” can't be read: {problem}");
                     this.passing_problem = Some(message.into());
                 }
-                this.project = Some((folder, settings));
-                this.reading_project = None;
+                this.projects = projects;
+                this.reading_projects = None;
                 this.give_substitutions(cx);
                 cx.notify();
             }));
         }));
+    }
+
+    /// The project of a draft, which is the folder in the sidebar that it's in.
+    fn project_of(&self, draft: &Path) -> Option<&Project> {
+        let mut projects = self.projects.iter();
+        projects.find(|project| draft.starts_with(&project.folder))
     }
 
     /// Gives each draft what the system puts in place of some keys, unless the draft is in a
@@ -406,10 +433,8 @@ impl DraftWindow {
     fn give_substitutions(&self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             let draft = tab.draft.read(cx);
-            let is_off = self.project.as_ref().is_some_and(|(folder, settings)| {
-                !settings.substitutes_text
-                    && draft.path().is_some_and(|path| path.starts_with(folder))
-            });
+            let project = draft.path().and_then(|path| self.project_of(path));
+            let is_off = project.is_some_and(|project| !project.settings.substitutes_text);
             let wanted = if is_off {
                 &self.no_substitutions
             } else {
@@ -826,6 +851,7 @@ impl DraftWindow {
             }
             SidebarEvent::NewDraft => self.start_new(window, cx),
             SidebarEvent::ChooseFolder => self.choose_folder(window, cx),
+            SidebarEvent::FoldersChanged => self.folders_changed(cx),
             SidebarEvent::ShowCurrent | SidebarEvent::Leave => self.focus_editor(window, cx),
         }
     }
@@ -1211,7 +1237,7 @@ impl DraftWindow {
         let own_path = draft.read(cx).path();
         let own_folder = own_path.and_then(Path::parent);
         let folder = own_folder
-            .or(self.sidebar.read(cx).folder())
+            .or(self.sidebar.read(cx).folder_for_new_file())
             .or(self.last_folder.as_deref())
             .unwrap_or(&self.documents);
         let name = self.name(&draft, cx);
@@ -1316,27 +1342,33 @@ impl DraftWindow {
         self.choose_path(false, Self::open, window, cx);
     }
 
-    /// Chooses the folder that the sidebar shows. The tabs stay.
+    /// Chooses a folder for the sidebar to list as well.
     pub fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose_path(true, Self::open_folder, window, cx);
+        self.choose_path(true, Self::add_folder, window, cx);
     }
 
-    fn open_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the sidebar with the folder in it, and goes to the folder's row.
+    fn add_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.update(cx, |settings, cx| {
-            settings.change(
-                |settings| {
-                    settings.folder = Some(path.clone());
-                    settings.is_sidebar_hidden = false;
-                },
-                cx,
-            );
+            settings.change(|settings| settings.is_sidebar_hidden = false, cx);
         });
         self.sidebar
-            .update(cx, |sidebar, cx| sidebar.open_folder(path, cx));
-        self.read_project(cx);
+            .update(cx, |sidebar, cx| sidebar.add_folder(path, cx));
         if self.sidebar_place(window, cx) == SidebarPlace::Hidden {
             self.show_or_hide_sidebar(window, cx);
         }
+        if self.sidebar_place(window, cx) != SidebarPlace::Hidden {
+            self.focus_sidebar(window, cx);
+        }
+    }
+
+    /// Remembers the folders in the sidebar, and reads the settings of each.
+    fn folders_changed(&mut self, cx: &mut Context<Self>) {
+        let folders = self.sidebar.read(cx).folders();
+        self.settings.update(cx, |settings, cx| {
+            settings.change(|settings| settings.folders = folders, cx);
+        });
+        self.read_projects(cx);
     }
 
     fn choose_path(
@@ -1354,7 +1386,7 @@ impl DraftWindow {
             files: !is_folder,
             directories: is_folder,
             multiple: false,
-            prompt: None,
+            prompt: is_folder.then(|| "Add".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let chosen = choosing.await;

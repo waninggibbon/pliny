@@ -18,7 +18,8 @@ use pliny_doc::Outline;
 use crate::{
     bars::{self, WindowTokens, WordCount, with_separators},
     controls::{
-        Icon, IconButton, control, keep_focus, shortcut, tooltip, with_focus, with_pointer,
+        Icon, IconButton, control, keep_focus, shortcut, shortcut_in, tooltip, with_focus,
+        with_pointer,
     },
     launch::NewDraft,
     mac_files::real_path,
@@ -29,8 +30,10 @@ use crate::{
 };
 
 const KEY_CONTEXT: &str = "Sidebar";
+const ROWS_KEY_CONTEXT: &str = "SidebarRows";
 
-const OPEN_FOLDER: &str = "Open Folder…";
+const ADD_FOLDER: &str = "Add Folder…";
+const REMOVE_FOLDER: &str = "Remove from sidebar";
 const NEW_DRAFT: &str = "New draft";
 /// The text before the first heading.
 const OPENING: &str = "Opening";
@@ -50,6 +53,8 @@ actions!(
         /// Closes an open row, or else goes to the one that it's in.
         GoOut,
         ChooseRow,
+        /// Takes the highlighted folder out of the sidebar, if it's one of the listed ones.
+        RemoveFolder,
         NextControl,
         PreviousControl,
         LeaveSidebar,
@@ -65,25 +70,33 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", LastRow, Some(KEY_CONTEXT)),
         KeyBinding::new("right", GoIn, Some(KEY_CONTEXT)),
         KeyBinding::new("left", GoOut, Some(KEY_CONTEXT)),
-        KeyBinding::new("enter", ChooseRow, Some("SidebarRows")),
+        KeyBinding::new("enter", ChooseRow, Some(ROWS_KEY_CONTEXT)),
+        KeyBinding::new("delete", RemoveFolder, Some(ROWS_KEY_CONTEXT)),
+        KeyBinding::new("backspace", RemoveFolder, Some(ROWS_KEY_CONTEXT)),
         KeyBinding::new("tab", NextControl, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", PreviousControl, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", LeaveSidebar, Some(KEY_CONTEXT)),
     ]);
 }
 
-/// The folder's drafts and the sections of the one that shows.
+/// The drafts of the listed folders and the sections of the draft that shows.
 ///
 /// It only looks at files. The window tells it about the open drafts, and does what its events say.
 /// It draws again only when something in it changes, and not at every key in the text.
 pub(crate) struct Sidebar {
     files: Arc<dyn FileAccess>,
     tokens: WindowTokens,
-    folder: Option<Folder>,
+    /// From the top down. None of them is inside another, so no draft shows twice.
+    folders: Vec<Folder>,
+    last_folder_id: u64,
     open: OpenDrafts,
+    /// The listed folders and the groups that are closed.
     closed_groups: HashSet<Arc<Path>>,
     /// The drafts whose sections are hidden.
     closed_drafts: HashSet<EntityId>,
+    /// The folder that the writer added last, with the id of the listed one that shows it. Its row
+    /// can be missing until that one's drafts are listed, so it's highlighted again then.
+    added: Option<(u64, PathBuf)>,
 
     rows: Vec<Row>,
     list: ListState,
@@ -111,6 +124,9 @@ pub(crate) enum SidebarEvent {
     ChoosePlanet(ClickEvent),
     NewDraft,
     ChooseFolder,
+    /// A folder was added or removed. This also follows one that was added again, because the
+    /// writer wants everything about it read again.
+    FoldersChanged,
     Leave,
 }
 
@@ -136,8 +152,12 @@ pub(crate) struct CurrentDraft {
     pub part: Option<usize>,
 }
 
+/// One of the folders that the writer put in the sidebar.
 struct Folder {
-    path: PathBuf,
+    /// Stays the same for as long as the folder is listed.
+    id: u64,
+    /// As it's remembered. The groups and drafts in it have paths without links.
+    path: Arc<Path>,
     content: Content,
     /// The words in files, and nothing for one that isn't text. They count for as long as the file
     /// has the same version.
@@ -160,7 +180,7 @@ enum Content {
 
 struct Group {
     folder: Arc<Path>,
-    /// Nothing for the open folder itself.
+    /// Nothing for the listed folder itself.
     name: Option<SharedString>,
     files: Vec<ListedFile>,
     is_unreadable: bool,
@@ -185,18 +205,29 @@ struct Row {
 
 #[derive(Clone, Debug, PartialEq)]
 enum RowId {
+    /// One of the listed folders, by the path it's remembered with.
+    Folder(Arc<Path>),
     Group(Arc<Path>),
     /// Nothing for the draft that shows if it isn't in the list of files.
     Draft(Option<Arc<Path>>),
     /// Of the draft that shows.
     Part(usize),
-    /// Says that a folder can't be read.
-    Problem(Arc<Path>),
+    /// Something to say about a listed folder or a group.
+    Note(Arc<Path>, Note),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Note {
+    Looking,
+    Unreadable,
+    Cut,
+    Empty,
 }
 
 impl Folder {
-    fn new(path: PathBuf) -> Self {
+    fn new(id: u64, path: Arc<Path>) -> Self {
         Self {
+            id,
             path,
             content: Content::Unknown,
             counted: HashMap::new(),
@@ -210,6 +241,19 @@ impl Folder {
             Content::Listed { groups, .. } => groups,
             Content::Unknown | Content::Unreadable(_) => &[],
         }
+    }
+
+    fn is_readable(&self) -> bool {
+        !matches!(self.content, Content::Unreadable(_))
+    }
+
+    /// Whether a path without links is this folder or in it, as far as its drafts are listed.
+    fn has(&self, path: &Path) -> bool {
+        let own = self
+            .groups()
+            .first()
+            .map_or(&*self.path, |own| &*own.folder);
+        path.starts_with(own)
     }
 
     /// The files whose words aren't known, in the order of the list.
@@ -226,6 +270,39 @@ impl Folder {
     fn name(&self) -> SharedString {
         let name = self.path.file_name().unwrap_or(self.path.as_os_str());
         name.to_string_lossy().into_owned().into()
+    }
+
+    /// What there is to say about the folder as a whole.
+    fn note(&self) -> Option<(Note, SharedString)> {
+        Some(match &self.content {
+            Content::Unknown => (Note::Looking, "Looking for drafts…".into()),
+            Content::Unreadable(error) => {
+                let message = match error {
+                    FileError::Gone => {
+                        "This folder is gone. It was moved, renamed or deleted, or its disk \
+                         isn't there."
+                            .into()
+                    }
+                    FileError::NoPermission => "Your account can't read this folder.".into(),
+                    error => format!("This folder can't be read: {error}").into(),
+                };
+                (Note::Unreadable, message)
+            }
+            Content::Listed { is_cut: true, .. } => (
+                Note::Cut,
+                "There's too much in this folder to show it all. The drafts deepest inside it \
+                 are left out."
+                    .into(),
+            ),
+            Content::Listed { groups, .. } => {
+                let mut groups = groups.iter();
+                let is_empty = groups.all(|group| group.files.is_empty() && !group.is_unreadable);
+                if !is_empty {
+                    return None;
+                }
+                (Note::Empty, "There are no drafts in this folder.".into())
+            }
+        })
     }
 }
 
@@ -249,10 +326,15 @@ fn groups(folder: &Path, list: DraftList) -> Vec<Group> {
     groups.collect()
 }
 
+/// A path without links if the disk gives one, so that two spellings of a folder are the same.
+fn real_or_same(path: &Path) -> PathBuf {
+    real_path(path).unwrap_or_else(|_| path.into())
+}
+
 impl Sidebar {
     pub fn new(
         files: Arc<dyn FileAccess>,
-        folder: Option<PathBuf>,
+        folders: Vec<PathBuf>,
         open: OpenDrafts,
         tokens: WindowTokens,
         cx: &mut Context<Self>,
@@ -260,10 +342,12 @@ impl Sidebar {
         let mut this = Self {
             files,
             tokens,
-            folder: folder.map(Folder::new),
+            folders: Vec::new(),
+            last_folder_id: 0,
             open,
             closed_groups: HashSet::new(),
             closed_drafts: HashSet::new(),
+            added: None,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(0.)),
             highlighted: 0,
@@ -274,9 +358,18 @@ impl Sidebar {
             new_focus: cx.focus_handle(),
             folder_focus: cx.focus_handle(),
         };
+        for folder in folders {
+            let id = this.next_folder_id();
+            this.folders.push(Folder::new(id, folder.into()));
+        }
         this.read_rows(cx);
         this.look(cx);
         this
+    }
+
+    fn next_folder_id(&mut self) -> u64 {
+        self.last_folder_id += 1;
+        self.last_folder_id
     }
 
     pub fn set_tokens(&mut self, tokens: WindowTokens, cx: &mut Context<Self>) {
@@ -292,32 +385,158 @@ impl Sidebar {
         }
     }
 
-    /// The open folder, unless it can't be read.
-    pub fn folder(&self) -> Option<&Path> {
-        let folder = self.folder.as_ref()?;
-        let is_readable = !matches!(folder.content, Content::Unreadable(_));
-        is_readable.then_some(folder.path.as_path())
+    /// The listed folders from the top down, as they're to be remembered.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let folders = self.folders.iter();
+        folders.map(|folder| folder.path.to_path_buf()).collect()
     }
 
-    /// Opens a folder in place of the last one. If it's the same, this looks at it again.
-    pub fn open_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self
-            .folder
-            .as_ref()
-            .is_none_or(|folder| folder.path != path)
-        {
-            self.folder = Some(Folder::new(path));
-            self.closed_groups.clear();
-            self.read_rows(cx);
+    /// Where the writer most likely wants a draft that has no file yet: in the folder of the
+    /// highlighted row, or else in the first listed one that can be read.
+    pub fn folder_for_new_file(&self) -> Option<&Path> {
+        let highlighted = self.rows.get(self.highlighted);
+        let highlighted = highlighted.and_then(|row| match &row.id {
+            RowId::Folder(path) | RowId::Group(path) | RowId::Note(path, _) => Some(&**path),
+            RowId::Draft(path) => path.as_deref()?.parent(),
+            RowId::Part(_) => None,
+        });
+        let is_readable = |path: &Path| {
+            let mut folders = self.folders.iter();
+            folders
+                .any(|folder| folder.is_readable() && (*folder.path == *path || folder.has(path)))
+        };
+        let mut readable = self.folders.iter().filter(|folder| folder.is_readable());
+        highlighted
+            .filter(|path| is_readable(path))
+            .or_else(|| Some(&*readable.next()?.path))
+    }
+
+    /// Lists a folder below the others, unless its drafts show already. A folder inside a listed
+    /// one only has its group opened, and one around listed ones takes their place. Then its row
+    /// is highlighted, and `SidebarEvent::FoldersChanged` follows in every case.
+    pub fn add_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let listed: Vec<Arc<Path>> = self.folders.iter().map(|it| it.path.clone()).collect();
+        let resolving = cx.background_spawn(async move {
+            let listed = listed.into_iter().map(|path| {
+                let real = real_or_same(&path);
+                (path, real)
+            });
+            (real_or_same(&path), listed.collect::<Vec<_>>())
+        });
+        cx.spawn(async move |this, cx| {
+            let (path, listed) = resolving.await;
+            log(this.update(cx, |this, cx| this.place_folder(path, &listed, cx)));
+        })
+        .detach();
+    }
+
+    /// `path` has no links. `listed` has the same for the folders that were listed when the writer
+    /// chose it.
+    fn place_folder(
+        &mut self,
+        path: PathBuf,
+        listed: &[(Arc<Path>, PathBuf)],
+        cx: &mut Context<Self>,
+    ) {
+        let real = |folder: &Folder| {
+            let mut listed = listed.iter();
+            let found = listed.find(|(listed, _)| *listed == folder.path);
+            found.map_or_else(|| folder.path.to_path_buf(), |(_, real)| real.clone())
+        };
+        let around = self.folders.iter().find(|it| path.starts_with(real(it)));
+        let id = if let Some(around) = around {
+            let (id, around) = (around.id, around.path.clone());
+            self.closed_groups.remove(&around);
+            self.closed_groups.remove(path.as_path());
+            id
+        } else {
+            let mut inside = self.folders.iter();
+            let place = inside.position(|it| real(it).starts_with(&path));
+            self.folders.retain(|it| !real(it).starts_with(&path));
+            let id = self.next_folder_id();
+            let place = place.unwrap_or(self.folders.len()).min(self.folders.len());
+            self.folders
+                .insert(place, Folder::new(id, path.as_path().into()));
+            id
+        };
+        self.added = Some((id, path));
+        self.read_rows(cx);
+        self.highlight_added(cx);
+        self.look_at(id, cx);
+        cx.emit(SidebarEvent::FoldersChanged);
+    }
+
+    /// Highlights the row of the folder that was added last. For a listed one that's its own
+    /// row. For one inside a listed folder it's the group that it shows as, or the first group
+    /// inside it, or else the listed folder.
+    fn highlight_added(&mut self, cx: &mut Context<Self>) {
+        let Some((id, added)) = &self.added else {
+            return;
+        };
+        let Some(around) = self.folders.iter().find(|folder| folder.id == *id) else {
+            return;
+        };
+        let own = around
+            .groups()
+            .first()
+            .map_or(&around.path, |own| &own.folder);
+        let is_listed = **own == **added || *around.path == **added;
+        let position = |is_wanted: &dyn Fn(&RowId) -> bool| {
+            let mut rows = self.rows.iter();
+            rows.position(|row| is_wanted(&row.id))
+        };
+        let group = || {
+            position(&|id| matches!(id, RowId::Group(group) if **group == **added)).or_else(|| {
+                position(&|id| matches!(id, RowId::Group(group) if group.starts_with(added)))
+            })
+        };
+        let group = if is_listed { None } else { group() };
+        let index = group.or_else(|| {
+            position(&|id| matches!(id, RowId::Folder(folder) if *folder == around.path))
+        });
+        if let Some(index) = index {
+            self.highlight(index, cx);
         }
-        self.look(cx);
     }
 
-    /// Finds out what's in the folder now, on another thread. Files that haven't changed aren't read
-    /// again.
+    /// Takes a listed folder out of the sidebar. Nothing on the disk changes, and its drafts stay
+    /// open.
+    pub fn remove_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(index) = self.folders.iter().position(|it| *it.path == *path) else {
+            return;
+        };
+        let folder = self.folders.remove(index);
+        self.closed_groups.remove(&folder.path);
+        for group in folder.groups() {
+            self.closed_groups.remove(&group.folder);
+        }
+        self.read_rows(cx);
+        cx.emit(SidebarEvent::FoldersChanged);
+    }
+
+    fn remove_highlighted(&mut self, cx: &mut Context<Self>) {
+        let row = self.rows.get(self.highlighted);
+        if let Some(RowId::Folder(path)) = row.map(|row| row.id.clone()) {
+            self.remove_folder(&path, cx);
+        }
+    }
+
+    /// Finds out what's in the folders now. Files that haven't changed aren't read again.
     pub fn look(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.folders.iter().map(|folder| folder.id).collect();
+        for id in ids {
+            self.look_at(id, cx);
+        }
+    }
+
+    fn folder_mut(&mut self, id: u64) -> Option<&mut Folder> {
+        self.folders.iter_mut().find(|folder| folder.id == id)
+    }
+
+    /// Looks through one folder on another thread, so that a slow one holds up nothing else.
+    fn look_at(&mut self, id: u64, cx: &mut Context<Self>) {
         let files = self.files.clone();
-        let Some(folder) = &mut self.folder else {
+        let Some(folder) = self.folder_mut(id) else {
             return;
         };
         if folder.looking.is_some() {
@@ -339,7 +558,7 @@ impl Sidebar {
         // This goes with the folder, so what it finds can't end up in another one.
         folder.looking = Some(cx.spawn(async move |this, cx| {
             let listed = listing.await;
-            let uncounted = this.update(cx, |this, cx| this.listed(listed, cx));
+            let uncounted = this.update(cx, |this, cx| this.listed(id, listed, cx));
             let uncounted = match uncounted {
                 Ok(uncounted) => uncounted,
                 Err(error) => return log(Err(error)),
@@ -362,7 +581,7 @@ impl Sidebar {
                 });
                 let counted = counting.await;
                 let shown = this.update(cx, |this, cx| {
-                    if let Some(folder) = &mut this.folder {
+                    if let Some(folder) = this.folder_mut(id) {
                         folder.counted.extend(counted);
                     }
                     cx.notify();
@@ -372,12 +591,12 @@ impl Sidebar {
                 }
             }
             log(this.update(cx, |this, cx| {
-                let Some(folder) = &mut this.folder else {
+                let Some(folder) = this.folder_mut(id) else {
                     return;
                 };
                 folder.looking = None;
                 if folder.has_to_look_again {
-                    this.look(cx);
+                    this.look_at(id, cx);
                 }
             }));
         }));
@@ -386,10 +605,11 @@ impl Sidebar {
     /// Returns the files whose words have to be counted.
     fn listed(
         &mut self,
+        id: u64,
         listed: Result<(Vec<Group>, bool), FileError>,
         cx: &mut Context<Self>,
     ) -> Vec<(Arc<Path>, FileVersion)> {
-        let Some(folder) = &mut self.folder else {
+        let Some(folder) = self.folder_mut(id) else {
             return Vec::new();
         };
         folder.content = match listed {
@@ -403,6 +623,10 @@ impl Sidebar {
         }
         let uncounted = folder.uncounted();
         self.read_rows(cx);
+        if self.added.as_ref().is_some_and(|(added, _)| *added == id) {
+            self.highlight_added(cx);
+            self.added = None;
+        }
         uncounted
     }
 
@@ -415,7 +639,8 @@ impl Sidebar {
         let current = &self.open.current;
         let is_other = (before.id, &before.path) != (current.id, &current.path);
         let has_other_rows = before.title != current.title || before.outline != current.outline;
-        if is_other && let Some(group) = self.current_group() {
+        if is_other && let Some((folder, group)) = self.current_group() {
+            self.closed_groups.remove(&folder);
             self.closed_groups.remove(&group);
         }
         if is_other || has_other_rows {
@@ -428,12 +653,16 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// The folder in the list that has the draft that shows.
-    fn current_group(&self) -> Option<Arc<Path>> {
+    /// The listed folder that has the draft that shows, and the folder in it that the draft is
+    /// right inside.
+    fn current_group(&self) -> Option<(Arc<Path>, Arc<Path>)> {
         let current = self.open.current.path.as_deref()?;
-        let mut groups = self.folder.as_ref()?.groups().iter();
-        let group = groups.find(|group| group.files.iter().any(|file| *file.path == *current))?;
-        Some(group.folder.clone())
+        self.folders.iter().find_map(|folder| {
+            let has_current =
+                |group: &&Group| group.files.iter().any(|file| *file.path == *current);
+            let group = folder.groups().iter().find(has_current)?;
+            Some((folder.path.clone(), group.folder.clone()))
+        })
     }
 
     /// Works out the rows again. This has to follow every change to which ones there are.
@@ -442,16 +671,44 @@ impl Sidebar {
         if self.current_group().is_none() {
             self.add_current(None, 1, &mut rows);
         }
-        let groups = self.folder.as_ref().map_or(&[][..], Folder::groups);
-        for group in groups {
-            let mut level = 1;
+        for folder in &self.folders {
+            let is_open = !self.closed_groups.contains(&folder.path);
+            rows.push(Row {
+                id: RowId::Folder(folder.path.clone()),
+                name: folder.name(),
+                level: 1,
+                is_open: Some(is_open),
+                is_current: false,
+            });
+            if is_open {
+                self.add_folder_rows(folder, &mut rows);
+            }
+        }
+        self.set_rows(rows);
+        cx.notify();
+    }
+
+    /// Adds what's below the row of a listed folder.
+    fn add_folder_rows(&self, folder: &Folder, rows: &mut Vec<Row>) {
+        let note = |path: &Arc<Path>, note: Note, name: SharedString, level: usize| Row {
+            id: RowId::Note(path.clone(), note),
+            name,
+            level,
+            is_open: None,
+            is_current: false,
+        };
+        if let Some((kind, message)) = folder.note() {
+            rows.push(note(&folder.path, kind, message, 2));
+        }
+        for group in folder.groups() {
+            let mut level = 2;
             if let Some(name) = &group.name {
-                level = 2;
+                level = 3;
                 let is_open = !self.closed_groups.contains(&group.folder);
                 rows.push(Row {
                     id: RowId::Group(group.folder.clone()),
                     name: name.clone(),
-                    level: 1,
+                    level: 2,
                     is_open: Some(is_open),
                     is_current: false,
                 });
@@ -460,17 +717,12 @@ impl Sidebar {
                 }
             }
             if group.is_unreadable {
-                rows.push(Row {
-                    id: RowId::Problem(group.folder.clone()),
-                    name: "Pliny can't read this folder.".into(),
-                    level,
-                    is_open: None,
-                    is_current: false,
-                });
+                let message = "Pliny can't read this folder.".into();
+                rows.push(note(&group.folder, Note::Unreadable, message, level));
             }
             for file in &group.files {
                 if self.open.current.path.as_deref() == Some(&*file.path) {
-                    self.add_current(Some(file.path.clone()), level, &mut rows);
+                    self.add_current(Some(file.path.clone()), level, rows);
                 } else {
                     rows.push(Row {
                         id: RowId::Draft(Some(file.path.clone())),
@@ -482,8 +734,6 @@ impl Sidebar {
                 }
             }
         }
-        self.set_rows(rows);
-        cx.notify();
     }
 
     fn add_current(&self, path: Option<Arc<Path>>, level: usize, rows: &mut Vec<Row>) {
@@ -542,7 +792,7 @@ impl Sidebar {
         let tokens = &self.tokens;
         let mut space = self.list.viewport_bounds().size.height;
         if space == px(0.) {
-            // The list hasn't been drawn. This leaves room for the button that opens a folder.
+            // The list hasn't been drawn. This leaves room for the button that adds a folder.
             space = window.viewport_size().height - tokens.top_row_height * 2.;
         }
         space -= tokens.bar_padding + tokens.side_padding;
@@ -565,11 +815,14 @@ impl Sidebar {
     fn greatest_height(&self, row: &Row) -> Pixels {
         let tokens = &self.tokens;
         match row.id {
+            RowId::Folder(_) => tokens.sidebar_group_gap + tokens.sidebar_row_height,
             RowId::Group(_) => tokens.sidebar_group_gap + tokens.sidebar_group_height,
             RowId::Draft(_) if row.is_current => {
                 tokens.sidebar_row_height + tokens.sidebar_line_height
             }
-            RowId::Draft(_) | RowId::Problem(_) => tokens.sidebar_row_height,
+            RowId::Draft(_) => tokens.sidebar_row_height,
+            // The longest note takes four lines.
+            RowId::Note(..) => tokens.sidebar_row_height + tokens.sidebar_line_height * 3.,
             RowId::Part(_) => tokens.sidebar_part_height + tokens.sidebar_parts_margin,
         }
     }
@@ -581,15 +834,15 @@ impl Sidebar {
                 let path = path.as_ref()?;
                 let mut open = self.open.words.iter();
                 let open = open.find(|(open, _)| *open == **path);
-                let counted = &self.folder.as_ref()?.counted;
+                let mut folders = self.folders.iter();
                 open.map(|(_, words)| *words)
-                    .or_else(|| counted.get(path)?.1)
+                    .or_else(|| folders.find_map(|folder| folder.counted.get(path))?.1)
             }
             RowId::Part(index) => {
                 let part = self.open.current.outline.parts().get(*index)?;
                 Some(part.words)
             }
-            RowId::Group(_) | RowId::Problem(_) => None,
+            RowId::Folder(_) | RowId::Group(_) | RowId::Note(..) => None,
         }
     }
 
@@ -640,8 +893,9 @@ impl Sidebar {
         focuses.any(|focus| focus.is_focused(window))
     }
 
+    /// Whether no listed folder can be read, so that the button to add one shows.
     fn asks_for_folder(&self) -> bool {
-        self.folder().is_none()
+        !self.folders.iter().any(Folder::is_readable)
     }
 
     fn step_control(&mut self, is_next: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -694,10 +948,10 @@ impl Sidebar {
             return;
         };
         match (row.is_open, &row.id) {
-            (Some(true), RowId::Group(group)) => {
+            (Some(true), RowId::Folder(group) | RowId::Group(group)) => {
                 self.closed_groups.insert(group.clone());
             }
-            (Some(false), RowId::Group(group)) => {
+            (Some(false), RowId::Folder(group) | RowId::Group(group)) => {
                 self.closed_groups.remove(&group.clone());
             }
             (Some(true), _) => {
@@ -718,7 +972,7 @@ impl Sidebar {
         };
         self.highlighted = index;
         match &row.id {
-            RowId::Group(_) => self.open_or_close(index, cx),
+            RowId::Folder(_) | RowId::Group(_) => self.open_or_close(index, cx),
             RowId::Draft(Some(path)) if !row.is_current => {
                 cx.emit(SidebarEvent::Open(path.to_path_buf()));
             }
@@ -727,7 +981,7 @@ impl Sidebar {
                 draft: self.open.current.id,
                 part: *part,
             }),
-            RowId::Problem(_) => {}
+            RowId::Note(..) => {}
         }
         cx.notify();
     }
@@ -747,18 +1001,6 @@ impl Sidebar {
         let new = with_focus(new.draw(tokens), &self.new_focus, tokens)
             .debug_selector(|| "new draft".into())
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SidebarEvent::NewDraft)));
-        let name = self.folder.as_ref().map(|folder| {
-            div()
-                .id("folder name")
-                .debug_selector(|| "folder name".into())
-                .role(Role::Label)
-                .aria_label(folder.name())
-                .min_w_0()
-                .truncate()
-                .text_size(tokens.sidebar_title_size)
-                .font_weight(tokens.strong_weight)
-                .child(folder.name())
-        });
         bars::window_handle("sidebar head")
             .flex()
             .flex_none()
@@ -768,7 +1010,6 @@ impl Sidebar {
             .pl(bars::after_sidebar_button(window.is_fullscreen(), tokens))
             .pr(tokens.side_padding)
             .child(self.planet_button(cx))
-            .children(name)
             .child(div().flex_1())
             .child(new)
     }
@@ -791,38 +1032,14 @@ impl Sidebar {
         with_focus(with_pointer(button, tokens), &self.planet_focus, tokens)
     }
 
-    /// What there is to say about the folder, and the button that opens one if there's none.
-    fn folder_state(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// Shows while there's no folder whose drafts can be listed.
+    fn folder_button(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let tokens = &self.tokens;
-        let message: Option<SharedString> = match self.folder.as_ref().map(|it| &it.content) {
-            None => None,
-            Some(Content::Unknown) => Some("Looking for drafts…".into()),
-            Some(Content::Unreadable(error)) => Some(match error {
-                FileError::Gone => {
-                    "This folder is gone. It was moved, renamed or deleted, or its disk isn't \
-                     there."
-                        .into()
-                }
-                FileError::NoPermission => "Your account can't read this folder.".into(),
-                error => format!("This folder can't be read: {error}").into(),
-            }),
-            Some(Content::Listed { is_cut: true, .. }) => Some(
-                "There's too much in this folder to show it all. The drafts deepest inside it \
-                 are left out."
-                    .into(),
-            ),
-            Some(Content::Listed { groups, .. }) => {
-                let is_empty = groups
-                    .iter()
-                    .all(|group| group.files.is_empty() && !group.is_unreadable);
-                is_empty.then(|| "There are no drafts in this folder.".into())
-            }
-        };
-        let button = self.asks_for_folder().then(|| {
-            let button = control("open folder", tokens)
-                .debug_selector(|| "open folder".into())
+        self.asks_for_folder().then(|| {
+            let button = control("add folder", tokens)
+                .debug_selector(|| "add folder".into())
                 .role(Role::Button)
-                .aria_label(OPEN_FOLDER)
+                .aria_label(ADD_FOLDER)
                 .justify_center()
                 .h(tokens.tool_size)
                 .bg(tokens.control)
@@ -831,33 +1048,24 @@ impl Sidebar {
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                     cx.emit(SidebarEvent::ChooseFolder);
                 }))
-                .child(OPEN_FOLDER);
-            with_focus(button, &self.folder_focus, tokens)
-        });
-        (message.is_some() || button.is_some()).then(|| {
-            let message = message.map(|message| {
-                div()
-                    .id("folder state")
-                    .debug_selector(|| "folder state".into())
-                    .role(Role::Status)
-                    .aria_label(message.clone())
-                    .text_size(tokens.small_text_size)
-                    .text_color(tokens.quietest_text)
-                    .child(message)
-            });
+                .child(ADD_FOLDER);
             div()
                 .flex()
                 .flex_none()
                 .flex_col()
-                .gap(tokens.gap)
                 .px(tokens.sidebar_text_margin)
                 .py(tokens.gap)
-                .children(message)
-                .children(button)
+                .child(with_focus(button, &self.folder_focus, tokens))
         })
     }
 
-    fn row(&self, index: usize, is_focused: bool, cx: &Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        index: usize,
+        is_focused: bool,
+        remove_shortcut: Option<SharedString>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let Some(row) = self.rows.get(index) else {
             return div().into_any_element();
         };
@@ -877,13 +1085,19 @@ impl Sidebar {
         let here_label = is_here.then(|| "The cursor is here".to_string());
         let labels: Vec<String> = count_label.into_iter().chain(here_label).collect();
         let description = labels.join(". ");
-        let content = match row.id {
+        let content = match &row.id {
+            RowId::Folder(path) => {
+                let remove = self.remove_button(index, row, path, is_highlighted, cx);
+                let hint = tooltip(REMOVE_FOLDER.into(), remove_shortcut, tokens);
+                self.folder_row(index, row, cx).child(remove.tooltip(hint))
+            }
             RowId::Group(_) => self.group_row(index, row, cx),
             RowId::Draft(_) => self.draft_row(index, row, cx),
-            RowId::Part(part) => self.part_row(part, row, is_here),
-            RowId::Problem(_) => self.problem_row(row),
+            RowId::Part(part) => self.part_row(*part, row, is_here),
+            RowId::Note(..) => self.note_row(index, row),
         };
-        let is_choosable = !matches!(row.id, RowId::Problem(_));
+        let is_choosable = !matches!(row.id, RowId::Note(..));
+        let is_head = matches!(row.id, RowId::Folder(_) | RowId::Group(_));
         let content = content
             .debug_selector(|| format!("row {}", row.name))
             .role(Role::TreeItem)
@@ -927,7 +1141,7 @@ impl Sidebar {
         };
         div()
             .px(tokens.sidebar_padding)
-            .when(matches!(row.id, RowId::Group(_)) && index > 0, |place| {
+            .when(is_head && index > 0, |place| {
                 place.pt(tokens.sidebar_group_gap)
             })
             .when(is_part(index) && !is_part(index + 1), |place| {
@@ -935,6 +1149,47 @@ impl Sidebar {
             })
             .child(content)
             .into_any_element()
+    }
+
+    /// The head of a listed folder. Its button shows under the mouse and on the highlighted row.
+    fn folder_row(&self, index: usize, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
+        let tokens = &self.tokens;
+        self.line(("folder", index), tokens.sidebar_row_height)
+            .group(folder_hover(index))
+            .text_size(tokens.sidebar_title_size)
+            .font_weight(tokens.strong_weight)
+            .child(self.twist(index, row, cx))
+            .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
+    }
+
+    fn remove_button(
+        &self,
+        index: usize,
+        row: &Row,
+        folder: &Arc<Path>,
+        is_highlighted: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let tokens = &self.tokens;
+        with_pointer(control(("remove folder", index), tokens), tokens)
+            .debug_selector(|| format!("remove {}", row.name))
+            .role(Role::Button)
+            .aria_label(format!("Remove {} from the sidebar", row.name))
+            .justify_center()
+            .size(tokens.sidebar_line_height)
+            .when(!is_highlighted, |remove| {
+                remove
+                    .opacity(0.)
+                    .group_hover(folder_hover(index), |style| style.opacity(1.))
+            })
+            .on_click(cx.listener({
+                let folder = folder.clone();
+                move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.remove_folder(&folder, cx);
+                }
+            }))
+            .child(Icon::Close.draw(tokens))
     }
 
     fn group_row(&self, index: usize, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
@@ -1008,13 +1263,14 @@ impl Sidebar {
             )
     }
 
-    fn problem_row(&self, row: &Row) -> Stateful<Div> {
+    /// Its text takes as many lines as it needs.
+    fn note_row(&self, index: usize, row: &Row) -> Stateful<Div> {
         let tokens = &self.tokens;
-        self.line("problem", tokens.sidebar_row_height)
-            .pl(tokens.sidebar_twist_width)
+        self.line(("note", index), tokens.sidebar_row_height)
+            .pl(tokens.sidebar_twist_width + tokens.sidebar_gap)
             .text_size(tokens.small_text_size)
             .text_color(tokens.quietest_text)
-            .child(row.name.clone())
+            .child(div().flex_1().min_w_0().child(row.name.clone()))
     }
 
     /// A row that's one line high if its text is.
@@ -1060,6 +1316,11 @@ impl Sidebar {
     }
 }
 
+/// The name that ties the button of a listed folder to the mouse over its row.
+fn folder_hover(index: usize) -> SharedString {
+    format!("sidebar folder {index}").into()
+}
+
 fn count(words: usize, color: Hsla, tokens: &WindowTokens) -> Div {
     div()
         .flex_none()
@@ -1073,18 +1334,22 @@ impl Render for Sidebar {
         self.reveal_highlighted(window);
         let tokens = &self.tokens;
         let is_focused = self.rows_focus.is_focused(window);
+        let remove_shortcut = shortcut_in(ROWS_KEY_CONTEXT, &RemoveFolder, window, cx);
         let rows = list(
             self.list.clone(),
-            cx.processor(move |this, index, _, cx| this.row(index, is_focused, cx)),
+            cx.processor(move |this, index, _, cx| {
+                this.row(index, is_focused, remove_shortcut.clone(), cx)
+            }),
         );
         let rows = div()
             .id("sidebar rows")
             .debug_selector(|| "sidebar rows".into())
             .role(Role::Tree)
             .aria_label("Drafts")
-            .key_context("SidebarRows")
+            .key_context(ROWS_KEY_CONTEXT)
             .track_focus(&self.rows_focus)
             .on_action(cx.listener(|this, _: &ChooseRow, _, cx| this.choose(this.highlighted, cx)))
+            .on_action(cx.listener(|this, _: &RemoveFolder, _, cx| this.remove_highlighted(cx)))
             .flex_1()
             .min_h_0()
             .child(
@@ -1125,7 +1390,7 @@ impl Render for Sidebar {
             .text_size(tokens.text_size)
             .text_color(tokens.text)
             .child(self.head(window, cx))
-            .children(self.folder_state(cx))
+            .children(self.folder_button(cx))
             .child(rows)
     }
 }
