@@ -34,4 +34,4 @@ pub use markdown::{
 };
 pub use outline::{Outline, Part};
 pub use view::{Run, ScreenPosition, View, ViewBlock, ViewMode};
-pub use words::Words;
+pub use words::{Prose, Words};
