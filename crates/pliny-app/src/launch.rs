@@ -31,6 +31,7 @@ use crate::{
     draft_window::{DraftWindow, Start, display_name},
     find_bar::{self, FindNext, FindPrevious, ShowFind, ShowFindAndReplace},
     focus_mode::{self, EnterOrLeaveFocusMode},
+    link_field::{self, RemoveLink, ShowLink},
     settings::{
         LargerText, OpenSettings, SetAppearance, SetPlanet, SetSide, SmallerText, TabMemory,
         UsualTextSize,
@@ -160,6 +161,7 @@ pub(crate) fn launch_with(
     sidebar::bind_keys(cx);
     focus_mode::bind_keys(cx);
     find_bar::bind_keys(cx);
+    link_field::bind_keys(cx);
     text_field::bind_keys(cx);
     toolbar::bind_keys(cx);
     view_options::bind_keys(cx);
@@ -492,6 +494,7 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
     let run = |name: &'static str, command| MenuItem::action(name, RunCommand(command));
     let format = |name, format| run(name, Command::Format(format));
     let block = |name, format| run(name, Command::Block(format));
+    let insert = |name, insertion| run(name, Command::Insert(insertion));
     let menu = |name: &'static str, items| Menu {
         name: name.into(),
         items,
@@ -555,12 +558,22 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
             ],
         ),
         menu(
+            "Insert",
+            toolbar::INSERTIONS
+                .iter()
+                .map(|(insertion, name)| insert(*name, *insertion))
+                .collect(),
+        ),
+        menu(
             "Format",
             vec![
                 format("Bold", Format::Bold),
                 format("Italic", Format::Italic),
                 format("Strikethrough", Format::Strikethrough),
                 format("Code", Format::Code),
+                MenuItem::separator(),
+                MenuItem::action("Link…", ShowLink),
+                MenuItem::action("Remove Link", RemoveLink),
                 MenuItem::separator(),
                 block("Paragraph", BlockFormat::Paragraph),
                 block("Heading 1", BlockFormat::Heading(1)),
@@ -572,6 +585,8 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
                 MenuItem::separator(),
                 block("Numbered List", BlockFormat::NumberedList),
                 block("Bulleted List", BlockFormat::BulletedList),
+                block("Task List", BlockFormat::TaskList),
+                run("Check or Uncheck Task", Command::ToggleDone),
                 block("Quote", BlockFormat::Quote),
             ],
         ),

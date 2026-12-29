@@ -335,6 +335,10 @@ impl Editor {
     ) {
         window.focus(&self.focus, cx);
         self.finish_composition(cx);
+        if event.click_count <= 1 && !event.modifiers.shift && self.tick_task_at(event.position, cx)
+        {
+            return;
+        }
         let unit = match event.click_count {
             0 | 1 => Unit::Letter,
             2 => Unit::Word,
@@ -367,6 +371,32 @@ impl Editor {
         if self.has_reach() {
             self.should_show_cursor = false;
         }
+    }
+
+    /// Ticks or clears the check box at a point, as Notes does, without moving the cursor. Returns
+    /// whether there was one.
+    fn tick_task_at(&mut self, place: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let task = self.with_last_frame(|editor, frame| {
+            let mut pieces = frame.pieces.iter();
+            pieces.find_map(|piece| {
+                let offset = piece.task_at(place, &editor.layout, &editor.tokens)?;
+                Some(Position {
+                    section: piece.section,
+                    offset,
+                })
+            })
+        });
+        let Some(task) = task else {
+            return false;
+        };
+        self.act(cx, |editor, cx| {
+            editor.change(
+                |document, viewpoint| pliny_doc::toggle_done(document, viewpoint, Some(task)),
+                true,
+                cx,
+            )
+        });
+        true
     }
 
     fn click(&mut self, place: Point<Pixels>, selects: bool, cx: &mut Context<Self>) {

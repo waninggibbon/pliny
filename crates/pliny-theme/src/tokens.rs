@@ -464,6 +464,8 @@ pub mod window {
     /// A multiple of the interface's text size.
     pub const FIELD_LINE_HEIGHT: f32 = 1.4;
     pub const FIND_FIELD_WIDTH: f32 = 220.;
+    /// Holds most web addresses whole.
+    pub const LINK_FIELD_WIDTH: f32 = 280.;
     /// Holds "1,234 of 5,678" in the interface's small text.
     pub const FOUND_COUNT_WIDTH: f32 = 96.;
 

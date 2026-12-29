@@ -20,6 +20,8 @@ mod focus_mode;
 #[cfg(target_os = "macos")]
 mod launch;
 #[cfg(target_os = "macos")]
+mod link_field;
+#[cfg(target_os = "macos")]
 mod mac_files;
 #[cfg(target_os = "macos")]
 mod open_draft;

@@ -52,10 +52,14 @@ One ⟦two⟧
 > test.refused
 One ⟦two⟧
 ⟨script⟩
-With nothing selected outside a link, the address goes in as a link
+With nothing selected outside a link, the address goes in as a link, and typing goes on after it
 
 One ⟦⟧three
 > format.link "https://example.com/a_b"
+One [https://example.com/a\_b⟦⟧](https://example.com/a_b)three
+> edit.type " "
+One [https://example.com/a\_b](https://example.com/a_b) ⟦⟧three
+> edit.undo
 One [https://example.com/a\_b⟦⟧](https://example.com/a_b)three
 > edit.undo
 One ⟦⟧three

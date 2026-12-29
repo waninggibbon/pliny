@@ -91,6 +91,36 @@ impl PlacedPiece {
         self.origin.y + self.height
     }
 
+    /// The space on the first row in front of the text at a level, where its marker goes.
+    pub fn marker_bounds(
+        &self,
+        level: usize,
+        layout: &TextLayout,
+        tokens: &Tokens,
+    ) -> Bounds<Pixels> {
+        let levels = self.surroundings.levels.saturating_sub(level) + 1;
+        let left = self.origin.x - tokens.indent * levels as f32;
+        let rows = self.geometry(layout).map(Geometry::rows);
+        let first_row = rows.and_then(|rows| rows.first());
+        let top = self.origin.y + first_row.map_or(px(0.), |row| row.bounds.top());
+        let line_height = self.piece.kind.line_height(tokens);
+        Bounds::new(point(left, top), size(tokens.indent, line_height))
+    }
+
+    /// Where the item starts in the section, if a point is on the check box of a task.
+    pub fn task_at(
+        &self,
+        place: Point<Pixels>,
+        layout: &TextLayout,
+        tokens: &Tokens,
+    ) -> Option<usize> {
+        let markers = self.surroundings.markers.iter();
+        let mut tasks = markers.filter_map(|marker| Some((marker.task?, marker.level)));
+        let task =
+            tasks.find(|(_, level)| self.marker_bounds(*level, layout, tokens).contains(&place));
+        task.map(|(task, _)| task)
+    }
+
     pub fn geometry<'a>(&self, layout: &'a TextLayout) -> Option<&'a Geometry> {
         layout.geometry(self.slot)
     }

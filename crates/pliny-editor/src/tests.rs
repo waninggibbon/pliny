@@ -1384,6 +1384,41 @@ fn keys_change_blocks_and_the_view() {
     assert_eq!(page.rows()[0].0, shown);
 }
 
+#[test]
+fn keys_make_tasks_and_code() {
+    let cases = [
+        ("⟦⟧one\n", "cmd-shift-l", "- [ ] ⟦⟧one\n"),
+        ("- [ ] ⟦⟧one\n", "cmd-shift-u", "- [x] ⟦⟧one\n"),
+        (
+            "- [x] o⟦ne\n- [ ] tw⟧o\n",
+            "cmd-shift-u",
+            "- [x] o⟦ne\n- [x] tw⟧o\n",
+        ),
+        ("one\n\n⟦two⟧\n", "cmd-alt-c", "one\n\n```\ntwo⟦⟧\n```\n"),
+    ];
+    check_keys(ViewMode::Hidden, &cases);
+}
+
+#[test]
+fn a_click_on_a_check_box_ticks_it_and_leaves_the_cursor() {
+    let gap = tokens().marker_gap;
+    for mode in MODES {
+        let mut page = Page::open("- [ ] one\n- [x] two\n", mode, WINDOW);
+        let row = page.rows()[0].1;
+        let on_box = point(row.left() - gap * 2., row.center().y);
+        page.go_to("wo");
+        page.press_mouse(on_box, 1);
+        page.release_mouse(on_box);
+        if mode == ViewMode::Hidden {
+            assert_eq!(marked(&mut page), "- [x] one\n- [x] t⟦⟧wo\n");
+            page.press("cmd-z");
+            assert_eq!(page.text(), "- [ ] one\n- [x] two\n");
+        } else {
+            assert_eq!(marked(&mut page), "⟦⟧- [ ] one\n- [x] two\n");
+        }
+    }
+}
+
 impl Page {
     fn copied(&self) -> Option<String> {
         self.cx.read_from_clipboard()?.text()

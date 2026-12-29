@@ -173,6 +173,7 @@ pub(crate) struct WindowTokens {
     /// A multiple of the text's size.
     pub field_line_height: f32,
     pub find_field_width: Pixels,
+    pub link_field_width: Pixels,
     pub found_count_width: Pixels,
     pub cursor_width: Pixels,
 
@@ -330,6 +331,7 @@ impl WindowTokens {
             field_padding: px(window::FIELD_PADDING),
             field_line_height: window::FIELD_LINE_HEIGHT,
             find_field_width: px(window::FIND_FIELD_WIDTH),
+            link_field_width: px(window::LINK_FIELD_WIDTH),
             found_count_width: px(window::FOUND_COUNT_WIDTH),
             cursor_width: px(editor::CURSOR_WIDTH),
             selection_bar_padding: px(window::SELECTION_BAR_PADDING),

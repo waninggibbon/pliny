@@ -12,7 +12,6 @@ use crate::{
     accessibility::TextRuns,
     editor::{Editor, Passage, PassageLook, Problem},
     frame::{Anchor, Frame, PlacedPiece},
-    layout::Geometry,
     piece::{Piece, Surroundings, piece_around},
 };
 
@@ -481,6 +480,19 @@ impl Editor {
         boxes.unwrap_or_default()
     }
 
+    /// Where the cursor is in the window, as last drawn, if there's no selection and it's in the
+    /// editor.
+    pub fn cursor_box(&mut self) -> Option<Bounds<Pixels>> {
+        let selection = self.viewpoint.selection();
+        let bounds = self.reached(self.bounds);
+        let tokens = self.tokens.clone();
+        let cursor = self.with_last_frame(|editor, frame| {
+            let place = editor.cursor_place(selection.head, frame)?;
+            frame.cursor_bounds(&editor.layout, place, &tokens)
+        });
+        cursor.filter(|cursor| selection.is_cursor() && cursor.intersects(&bounds))
+    }
+
     /// A passage with some look that's drawn under a point in the window, as last drawn. One that's
     /// drawn later comes first.
     pub fn passage_at(&mut self, place: Point<Pixels>, look: PassageLook) -> Option<Passage> {
@@ -630,21 +642,16 @@ impl Editor {
         cx: &mut App,
     ) -> gpui::Result<()> {
         let tokens = &self.tokens;
-        let level_left = |level: usize| {
-            piece.origin.x - tokens.indent * (piece.surroundings.levels - level) as f32
-        };
         if piece.surroundings.is_scene_break {
             let place = point(piece.origin.x, piece.origin.y + piece.height / 2.);
             let line = Bounds::new(place, size(piece.width, tokens.line_width));
             window.paint_quad(fill(line, tokens.line));
         }
         let text_size = tokens.text_size;
-        let rows = piece.geometry(&self.layout).map(Geometry::rows);
-        let first_row = rows.and_then(|rows| rows.first());
-        let top = piece.origin.y + first_row.map_or(px(0.), |row| row.bounds.top());
-        for (marker, level) in &piece.surroundings.markers {
+        for marker in &piece.surroundings.markers {
+            let bounds = piece.marker_bounds(marker.level, &self.layout, tokens);
             let run = TextRun {
-                len: marker.len(),
+                len: marker.text.len(),
                 font: font(tokens.reading_font.clone()),
                 color: tokens.marker,
                 background_color: None,
@@ -652,11 +659,11 @@ impl Editor {
                 strikethrough: None,
             };
             let text_system = window.text_system().clone();
-            let marker = text_system.shape_line(marker.clone(), text_size, &[run], None);
-            let left = level_left(*level) - marker.width() - tokens.marker_gap;
-            let place = point(left, top);
-            let line_height = piece.piece.kind.line_height(tokens);
-            marker.paint(place, line_height, TextAlign::Left, None, window, cx)?;
+            let shaped = text_system.shape_line(marker.text.clone(), text_size, &[run], None);
+            let left = bounds.right() - shaped.width() - tokens.marker_gap;
+            let place = point(left, bounds.top());
+            let line_height = bounds.size.height;
+            shaped.paint(place, line_height, TextAlign::Left, None, window, cx)?;
         }
         let mut bottom = piece.bottom();
         for picture in piece.surroundings.pictures.iter().rev() {

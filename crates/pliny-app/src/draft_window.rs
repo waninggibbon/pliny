@@ -29,6 +29,7 @@ use crate::{
     find_bar::FindBar,
     focus_mode::{self, FocusMode},
     launch::ShowOrHideSidebar,
+    link_field::LinkField,
     mac_files::real_path,
     open_draft::{CloseState, DraftEvent, OpenDraft, Pending, log},
     planets::Horizon,
@@ -97,6 +98,7 @@ pub(crate) struct DraftWindow {
     pub view_options: ViewOptions,
     pub focus_mode: FocusMode,
     pub find: FindBar,
+    pub link: LinkField,
 
     openings: Vec<Opening>,
     /// The number of the last tab that showed when Pliny closed, until some tab shows again.
@@ -289,6 +291,7 @@ impl DraftWindow {
             }),
         ];
         let find = FindBar::new(&tokens, window, cx);
+        let link = LinkField::new(&tokens, cx);
         let mut this = Self {
             files,
             system: start.system,
@@ -322,6 +325,7 @@ impl DraftWindow {
             view_options: ViewOptions::new(cx),
             focus_mode: FocusMode::new(),
             find,
+            link,
             openings: Vec::new(),
             last_shown: Some(start.last_tabs.active),
             tab_memory,
@@ -433,6 +437,7 @@ impl DraftWindow {
                 horizon.set_tokens(self.tokens.clone(), cx)
             });
             self.find.set_tokens(&self.tokens, cx);
+            self.link.set_tokens(&self.tokens, cx);
         }
         if self.editor_tokens != editor_tokens {
             self.editor_tokens = editor_tokens;
@@ -2153,6 +2158,7 @@ impl Render for DraftWindow {
             }))
             .on_action(cx.listener(Self::leave_from_text))
             .children(selection_bar)
+            .children(self.link_field(cx).into_iter().flatten())
             .children(self.menu_backdrop(cx))
             .children(self.spelling_menu(cx))
             .children(self.options(window, cx))
@@ -2176,6 +2182,7 @@ impl Render for DraftWindow {
             });
         let content = self.with_tool_keys(content, shows_selection_bar, cx);
         let content = self.with_find_keys(content, cx);
+        let content = self.with_link_keys(content, cx);
         self.with_option_keys(content, cx)
             .capture_action(cx.listener(Self::switch_symbols))
     }

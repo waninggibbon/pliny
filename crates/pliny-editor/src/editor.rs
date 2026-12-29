@@ -7,8 +7,8 @@ use gpui::{
     Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div, point, px,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, EditError, Format, Outcome, ParagraphStyle, Position,
-    ScreenPosition, Search, Selection, Substitutions, View, ViewMode, Viewpoint,
+    BlockFormat, Command, Document, EditError, Format, Insertion, Outcome, ParagraphStyle,
+    Position, ScreenPosition, Search, Selection, Substitutions, View, ViewMode, Viewpoint,
 };
 
 use crate::{
@@ -217,6 +217,9 @@ pub fn bind_keys(cx: &mut App) {
         block("cmd-alt-4", BlockFormat::Heading(4)),
         block("cmd-alt-5", BlockFormat::Heading(5)),
         block("cmd-alt-6", BlockFormat::Heading(6)),
+        block("cmd-shift-l", BlockFormat::TaskList),
+        run("cmd-shift-u", Command::ToggleDone),
+        run("cmd-alt-c", Command::Insert(Insertion::CodeBlock)),
         bind("cmd-/", SwitchView),
         bind("home", ScrollTo::DraftStart),
         bind("end", ScrollTo::DraftEnd),
@@ -633,7 +636,7 @@ impl Editor {
     }
 
     /// Does something that returns whether the text changed, and says what it did.
-    fn act(
+    pub(crate) fn act(
         &mut self,
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Self, &mut Context<Self>) -> bool,
@@ -668,7 +671,7 @@ impl Editor {
 
     /// Changes the draft without saying what that did, unless it can't be done. `is_anywhere` is
     /// for changes that can be away from the selection. Returns whether the text changed.
-    fn change(
+    pub(crate) fn change(
         &mut self,
         change: impl FnOnce(&mut Document, &mut Viewpoint) -> Result<Outcome, EditError>,
         is_anywhere: bool,
