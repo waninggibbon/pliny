@@ -1111,6 +1111,57 @@ pub fn choose_style(
     outcome
 }
 
+/// Types a text over each of some ranges of one section, the last first, as one undo step. The
+/// ranges have to be in order and apart, and a range with no text for it is deleted. If any of it
+/// can't be done, nothing has changed.
+pub fn replace_parts(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    section: usize,
+    parts: &[(Range<usize>, String)],
+) -> Result<Outcome, EditError> {
+    let before = (document.clone(), viewpoint.clone());
+    let selection = viewpoint.selection;
+    let start = document.steps_start();
+    let outcome = type_over_parts(document, viewpoint, section, parts);
+    if matches!(outcome, Ok(Outcome::Done)) {
+        document.join_steps(start, selection);
+    } else {
+        (*document, *viewpoint) = before;
+    }
+    outcome
+}
+
+fn type_over_parts(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    section: usize,
+    parts: &[(Range<usize>, String)],
+) -> Result<Outcome, EditError> {
+    for (range, text) in parts.iter().rev() {
+        let position = |offset| Position { section, offset };
+        let selection = Selection {
+            anchor: position(range.start),
+            head: position(range.end),
+        };
+        document.check_selection(selection)?;
+        viewpoint.select(document, selection);
+        document.end_run();
+        let command = if !text.is_empty() {
+            Command::Type(text.clone())
+        } else if !range.is_empty() {
+            Command::Delete
+        } else {
+            continue;
+        };
+        let outcome = command.run(document, viewpoint)?;
+        if outcome != Outcome::Done {
+            return Ok(outcome);
+        }
+    }
+    Ok(Outcome::Done)
+}
+
 fn run_style_commands(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
@@ -1208,4 +1259,61 @@ fn set_blocks(
         viewpoint.formats = formats;
     }
     Ok(Outcome::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(parts: &[(Range<usize>, &str)]) -> Vec<(Range<usize>, String)> {
+        let owned = |(range, text): &(Range<usize>, &str)| (range.clone(), text.to_string());
+        parts.iter().map(owned).collect()
+    }
+
+    #[test]
+    fn replaced_parts_undo_as_one() {
+        for mode in [ViewMode::Hidden, ViewMode::Faded] {
+            let text = "One [te](x)h 👍🏽 **naï**f.\n";
+            let mut document = Document::new([text]);
+            let selection = Selection::cursor(Position {
+                section: 0,
+                offset: 0,
+            });
+            let mut viewpoint = Viewpoint::new(&document, selection, mode);
+            let parts = parts(&[(6..7, "h"), (11..12, "e"), (25..28, "o"), (30..31, "")]);
+            let outcome = replace_parts(&mut document, &mut viewpoint, 0, &parts).unwrap();
+            assert_eq!(outcome, Outcome::Done);
+            let replaced = "One [th](x)e 👍🏽 **no**.\n";
+            assert_eq!(document.section_text(0).unwrap(), replaced, "{mode:?}");
+            let undone = Command::Undo.run(&mut document, &mut viewpoint).unwrap();
+            assert_eq!(undone, Outcome::Done);
+            assert_eq!(document.section_text(0).unwrap(), text, "{mode:?}");
+            assert_eq!(viewpoint.selection(), selection);
+            assert!(!document.can_undo());
+            let redone = Command::Redo.run(&mut document, &mut viewpoint).unwrap();
+            assert_eq!(redone, Outcome::Done);
+            assert_eq!(document.section_text(0).unwrap(), replaced, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn parts_that_are_not_in_the_text_change_nothing() {
+        let text = "naïf 👍🏽\n";
+        let mut document = Document::new([text]);
+        let selection = Selection::cursor(Position {
+            section: 0,
+            offset: 0,
+        });
+        let mut viewpoint = Viewpoint::new(&document, selection, ViewMode::Hidden);
+        for range in [3..4, 6..8, 40..41] {
+            let mut parts = parts(&[(0..1, "m"), (range.clone(), "x")]);
+            if range.end <= 4 {
+                parts.push((4..5, "r".into()));
+            }
+            assert!(replace_parts(&mut document, &mut viewpoint, 0, &parts).is_err());
+            assert_eq!(document.section_text(0).unwrap(), text);
+            assert!(!document.can_undo());
+            assert_eq!(viewpoint.selection(), selection);
+        }
+    }
 }

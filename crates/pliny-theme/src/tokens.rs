@@ -48,6 +48,11 @@ pub(crate) const OVERLAYS: Shades<Overlays> = Shades {
     },
 };
 
+pub(crate) const SPELLING: Shades<Color> = Shades {
+    light: Color(0xff3b30),
+    dark: Color(0xff453a),
+};
+
 /// Takes a planet's two rows in docs/design.md, with the columns in the same order.
 const fn planet(accent: [u32; 7], other: [u32; 5]) -> PlanetColors {
     let [text, strong_text, line, tint, fill, fill_hover, on_fill] = accent;
@@ -407,6 +412,8 @@ pub mod window {
     pub const MENU_ROW_HEIGHT: f32 = 32.;
     pub const MENU_ROW_PADDING: f32 = 8.;
     pub const STYLE_MENU_WIDTH: f32 = 236.;
+    /// The least width of the menu on a misspelled word. Longer suggestions make it wider.
+    pub const SPELLING_MENU_WIDTH: f32 = 200.;
     pub const STYLE_MENU_TEXT_SIZE: f32 = 15.;
     /// The size and weight for heading levels 1 to 6.
     pub const STYLE_MENU_HEADINGS: [(f32, f32); 6] = [

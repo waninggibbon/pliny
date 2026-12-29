@@ -128,6 +128,7 @@ pub(crate) struct WindowTokens {
     pub menu_row_height: Pixels,
     pub menu_row_padding: Pixels,
     pub style_menu_width: Pixels,
+    pub spelling_menu_width: Pixels,
     pub style_menu_text_size: Pixels,
     /// From heading level 1 to 6.
     pub style_menu_headings: [(Pixels, FontWeight); 6],
@@ -186,6 +187,7 @@ impl WindowTokens {
             greys,
             overlays,
             planet,
+            ..
         } = theme.colors(system);
         let color = |Color(color)| rgb(color).into();
         let sheer = |SheerColor(color)| rgba(color).into();
@@ -286,6 +288,7 @@ impl WindowTokens {
             menu_row_height: px(window::MENU_ROW_HEIGHT),
             menu_row_padding: px(window::MENU_ROW_PADDING),
             style_menu_width: px(window::STYLE_MENU_WIDTH),
+            spelling_menu_width: px(window::SPELLING_MENU_WIDTH),
             style_menu_text_size: px(window::STYLE_MENU_TEXT_SIZE),
             style_menu_headings: window::STYLE_MENU_HEADINGS
                 .map(|(size, weight)| (px(size), FontWeight(weight))),

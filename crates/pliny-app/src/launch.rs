@@ -4,6 +4,7 @@ use std::{
     io,
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -32,7 +33,9 @@ use crate::{
         LargerText, OpenSettings, SetAppearance, SetPlanet, SetSide, SmallerText, TabMemory,
         UsualTextSize,
     },
-    sidebar, toolbar,
+    sidebar,
+    spelling::{MacSpelling, Spelling},
+    toolbar,
     view_options::{self, SetSymbols, ShowViewOptions},
 };
 
@@ -105,7 +108,7 @@ pub fn launch(folders: Folders, cx: &mut App) {
         let (files, app_folder) = (files.clone(), folders.app.clone());
         move || load_fonts(&*files, &app_folder)
     };
-    launch_with(files, load_fonts, folders, cx);
+    launch_with(files, Rc::new(MacSpelling), load_fonts, folders, cx);
 }
 
 /// Puts the fonts in the app folder, because macOS takes them only from files, and lets this
@@ -139,6 +142,7 @@ fn reduces_motion() -> bool {
 /// `load_fonts` runs away from the thread that draws the window, and before there is one.
 pub(crate) fn launch_with(
     files: Arc<dyn FileAccess>,
+    spelling: Rc<dyn Spelling>,
     load_fonts: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     folders: Folders,
     cx: &mut App,
@@ -179,7 +183,7 @@ pub(crate) fn launch_with(
         });
         let opening = match looking.await {
             Some((lock, found)) => {
-                cx.update(|cx| open_window(files, folders.documents, lock, found, cx))
+                cx.update(|cx| open_window(files, spelling, folders.documents, lock, found, cx))
             }
             None => cx.update(say_already_open),
         };
@@ -224,6 +228,7 @@ pub(crate) fn lock_folder(app_folder: &Path) -> Result<File, TryLockError> {
 
 fn open_window(
     files: Arc<dyn FileAccess>,
+    spelling: Rc<dyn Spelling>,
     documents: PathBuf,
     lock: Result<File, TryLockError>,
     found: Found,
@@ -261,6 +266,7 @@ fn open_window(
     let settings = OpenSettings::start(files.clone(), settings, cx);
     let tab_memory = TabMemory::start(files.clone(), last_tabs.clone(), cx);
     let start = Start {
+        spelling,
         recovered: recoverable.drafts,
         last_tabs,
         problem,

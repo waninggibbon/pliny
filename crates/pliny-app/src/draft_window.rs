@@ -2,6 +2,7 @@ use std::{
     collections::{HashSet, VecDeque},
     mem,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -9,8 +10,8 @@ use std::{
 use futures_util::future::join_all;
 use gpui::{
     App, AppContext as _, AsyncWindowContext, ClickEvent, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, PathPromptOptions,
-    Pixels, PlatformDisplay, PromptButton, PromptLevel, Render, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    PathPromptOptions, Pixels, PlatformDisplay, PromptButton, PromptLevel, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task,
     TaskExt as _, WeakEntity, Window, WindowAppearance, deferred, div, prelude::FluentBuilder as _,
 };
@@ -32,6 +33,7 @@ use crate::{
     planets::Horizon,
     settings::{OpenSettings, SavingTabs, TabMemory},
     sidebar::{CurrentDraft, OpenDrafts, Sidebar, SidebarEvent},
+    spelling::Spelling,
     tab_row::{TabRow, draft_title},
     toolbar::{Tools, step},
     view_options::{Options, ViewOptions},
@@ -54,6 +56,7 @@ const REMEMBER_PAUSE: Duration = Duration::from_secs(2);
 /// the tabs, asks the writer what a draft can't decide, and draws what's around the text.
 pub(crate) struct DraftWindow {
     files: Arc<dyn FileAccess>,
+    spelling: Rc<dyn Spelling>,
     documents: PathBuf,
     last_folder: Option<PathBuf>,
     last_id: u64,
@@ -179,6 +182,7 @@ enum Answer {
 }
 
 pub(crate) struct Start {
+    pub spelling: Rc<dyn Spelling>,
     pub recovered: Vec<Recovered>,
     pub last_tabs: LastTabs,
     pub problem: Option<String>,
@@ -199,8 +203,11 @@ impl DraftWindow {
         let (tokens, editor_tokens) = tokens(settings.read(cx).get(), shade);
         let mode = settings.read(cx).get().mode;
         let draft = Draft::new(id);
-        let draft =
-            cx.new(|cx| OpenDraft::new(files.clone(), draft, "", mode, editor_tokens.clone(), cx));
+        let spelling = start.spelling.clone();
+        let draft = cx.new(|cx| {
+            let (files, tokens) = (files.clone(), editor_tokens.clone());
+            OpenDraft::new(files, spelling.clone(), draft, "", mode, tokens, cx)
+        });
         let events = follow(&draft, window, cx);
         window.focus(&draft.focus_handle(cx), cx);
         let this = cx.weak_entity();
@@ -261,6 +268,7 @@ impl DraftWindow {
         ];
         let mut this = Self {
             files,
+            spelling,
             documents,
             last_folder: None,
             last_id: id,
@@ -857,8 +865,9 @@ impl DraftWindow {
         let mode = mode.unwrap_or(self.settings.read(cx).get().mode);
         let place = last.as_ref().map(|(_, tab)| tab.place);
         let (files, tokens) = (self.files.clone(), self.editor_tokens.clone());
+        let spelling = self.spelling.clone();
         let draft = cx.new(|cx| {
-            let mut draft = OpenDraft::new(files, draft, text, mode, tokens, cx);
+            let mut draft = OpenDraft::new(files, spelling, draft, text, mode, tokens, cx);
             if let Some(place) = place {
                 draft.go_back_to(place, cx);
             }
@@ -1737,10 +1746,14 @@ fn follow(
     [
         cx.subscribe_in(draft, window, DraftWindow::on_draft_event),
         cx.observe_in(draft, window, |this, _, window, cx| {
+            this.close_stale_menu(window, cx);
             this.show_state(window, cx);
         }),
-        // Scrolling only notifies.
-        cx.observe(&editor, |this, _, cx| this.remember_soon(cx)),
+        // Scrolling and unfinished text from an input method only notify.
+        cx.observe_in(&editor, window, |this, _, window, cx| {
+            this.close_stale_menu(window, cx);
+            this.remember_soon(cx);
+        }),
     ]
 }
 
@@ -1998,7 +2011,18 @@ impl Render for DraftWindow {
                 }
             })
             .children(conflict_bar)
-            .child(div().flex_1().min_h_0().child(self.editor(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.open_spelling_menu(event.position, window, cx);
+                        }),
+                    )
+                    .child(self.editor(cx)),
+            )
             .child(bottom_row)
             .when(has_focus_mode, |content| {
                 content.children(self.tools_over_text(opacity, window, cx))
@@ -2023,6 +2047,7 @@ impl Render for DraftWindow {
             .on_action(cx.listener(Self::leave_from_text))
             .children(selection_bar)
             .children(self.menu_backdrop(cx))
+            .children(self.spelling_menu(cx))
             .children(self.options(window, cx))
             .when(sidebar_place == SidebarPlace::Over, |content| {
                 let this = cx.weak_entity();

@@ -121,6 +121,8 @@ In dark mode the writing area is the darkest part of the window, and tools get l
 - Find highlights are grey, and the current match is inverted, so they never look like a tutor passage.
 - Text needs a contrast of at least 4.5:1 and markers at least 3:1, for every planet in both themes. This should be an automatic test.
 
+**Spelling.** A misspelled word has a wavy red line under it, `#ff3b30` in light mode and `#ff453a` in dark, with every planet. These are the Mac's own reds.
+
 **Appearance** is Light, Dark or Match system.
 
 ## Pixel planets

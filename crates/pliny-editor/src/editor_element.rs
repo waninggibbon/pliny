@@ -3,14 +3,14 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, GlobalElementId, InspectorElementId, LayoutId, MouseMoveEvent,
-    Pixels, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px, relative,
-    size,
+    Pixels, Point, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px,
+    relative, size,
 };
 use pliny_doc::{Position, ScreenPosition, View};
 
 use crate::{
     accessibility::TextRuns,
-    editor::{Editor, PassageLook, Problem},
+    editor::{Editor, Passage, PassageLook, Problem},
     frame::{Anchor, Frame, PlacedPiece},
     layout::Geometry,
     piece::{Piece, Surroundings, piece_around},
@@ -411,24 +411,11 @@ impl Editor {
         let mut underlines = Vec::new();
         let mut selected_until = None;
         for piece in &frame.pieces {
-            for passage in self.passages.clone() {
-                let start = Position {
-                    section: passage.section,
-                    offset: passage.range.start,
-                };
-                let end = Position {
-                    offset: passage.range.end,
-                    ..start
-                };
-                let boxes = self.boxes(piece, start, end, px(0.));
-                match passage.look {
-                    PassageLook::Tint => {
-                        for part in boxes {
-                            window.paint_quad(fill(part, tokens.passage_tint));
-                        }
-                    }
-                    PassageLook::Underline => {
-                        underlines.extend(boxes.into_iter().map(|part| (piece, part)));
+            for (look, part) in self.passage_boxes(piece) {
+                match look {
+                    PassageLook::Tint => window.paint_quad(fill(part, tokens.passage_tint)),
+                    PassageLook::Underline | PassageLook::Wavy => {
+                        underlines.push((piece, look, part));
                     }
                 }
             }
@@ -447,14 +434,19 @@ impl Editor {
             self.paint_surroundings(piece, window, cx)?;
             self.layout.paint(piece.slot, window)?;
         }
-        for (piece, part) in underlines {
+        for (piece, look, part) in underlines {
             let line_height = piece.piece.kind.line_height(&tokens);
             let middle = part.bottom() - line_height / 2.;
             let place = point(part.left(), middle + line_height / 2. * PASSAGE_LINE_DROP);
+            let is_wavy = look == PassageLook::Wavy;
             let style = UnderlineStyle {
                 thickness: tokens.passage_line_width,
-                color: Some(tokens.passage_line),
-                wavy: false,
+                color: Some(if is_wavy {
+                    tokens.wavy_line
+                } else {
+                    tokens.passage_line
+                }),
+                wavy: is_wavy,
             };
             window.paint_underline(place, part.size.width, &style);
         }
@@ -476,6 +468,78 @@ impl Editor {
             Some(boxes)
         });
         boxes.unwrap_or_default()
+    }
+
+    /// A passage with some look that's drawn under a point in the window, as last drawn. One that's
+    /// drawn later comes first.
+    pub fn passage_at(&mut self, place: Point<Pixels>, look: PassageLook) -> Option<Passage> {
+        self.with_last_frame(|editor, frame| {
+            let mut pieces = frame.pieces.iter().rev();
+            pieces.find_map(|piece| {
+                let passages = editor.passages_in(piece);
+                let mut found = passages.into_iter().rev().filter_map(|index| {
+                    let passage = editor.passages.get(index)?.clone();
+                    if passage.look != look {
+                        return None;
+                    }
+                    let boxes = editor.passage_parts(piece, &passage);
+                    boxes
+                        .iter()
+                        .any(|part| part.contains(&place))
+                        .then_some(passage)
+                });
+                found.next()
+            })
+        })
+    }
+
+    /// The indexes of the passages that can have a part in a piece.
+    fn passages_in(&mut self, piece: &PlacedPiece) -> Vec<usize> {
+        let Some(view) = self.view(piece.section) else {
+            return Vec::new();
+        };
+        let blocks = view.blocks();
+        let first = blocks.get(piece.blocks.start);
+        let last = piece
+            .blocks
+            .end
+            .checked_sub(1)
+            .and_then(|last| blocks.get(last));
+        let Some((first, last)) = first.zip(last) else {
+            return Vec::new();
+        };
+        let source = first.source.start..last.source.end;
+        let passages = self.passages.iter().enumerate();
+        let inside = passages.filter(|(_, passage)| {
+            passage.section == piece.section
+                && passage.range.start <= source.end
+                && source.start <= passage.range.end
+        });
+        inside.map(|(index, _)| index).collect()
+    }
+
+    fn passage_parts(&mut self, piece: &PlacedPiece, passage: &Passage) -> Vec<Bounds<Pixels>> {
+        let start = Position {
+            section: passage.section,
+            offset: passage.range.start,
+        };
+        let end = Position {
+            offset: passage.range.end,
+            ..start
+        };
+        self.boxes(piece, start, end, px(0.))
+    }
+
+    fn passage_boxes(&mut self, piece: &PlacedPiece) -> Vec<(PassageLook, Bounds<Pixels>)> {
+        let mut boxes = Vec::new();
+        for index in self.passages_in(piece) {
+            let Some(passage) = self.passages.get(index).cloned() else {
+                continue;
+            };
+            let parts = self.passage_parts(piece, &passage);
+            boxes.extend(parts.into_iter().map(|part| (passage.look, part)));
+        }
+        boxes
     }
 
     /// Where the part of a piece between two places in the document is.

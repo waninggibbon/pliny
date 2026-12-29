@@ -21,6 +21,7 @@ pub struct Tokens {
     pub selection: Hsla,
     pub passage_tint: Hsla,
     pub passage_line: Hsla,
+    pub wavy_line: Hsla,
 
     pub reading_font: SharedString,
     pub code_font: SharedString,
@@ -56,7 +57,12 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn new(colors: Colors, reading: Reading) -> Self {
-        let Colors { greys, planet, .. } = colors;
+        let Colors {
+            greys,
+            planet,
+            spelling,
+            ..
+        } = colors;
         let color = |Color(color)| rgb(color).into();
         let text_size = f32::from(reading.size.get());
         let scaled = |size: f32| px(size * text_size / f32::from(editor::TEXT_SIZE));
@@ -74,6 +80,7 @@ impl Tokens {
             selection: color(planet.selection),
             passage_tint: color(planet.tint),
             passage_line: color(planet.line),
+            wavy_line: color(spelling),
             reading_font: reading.face.font().family.into(),
             code_font: fonts::CODE.into(),
             reference_font: fonts::INTERFACE.into(),

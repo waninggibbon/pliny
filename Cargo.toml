@@ -18,6 +18,7 @@ pliny-theme = { path = "crates/pliny-theme" }
 anyhow = "1"
 block2 = "0.6"
 fastrand = "2.5"
+futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
@@ -25,6 +26,7 @@ gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
 objc2-foundation = "0.3"
 raw-window-handle = "0.6"
 tempfile = "3.27"

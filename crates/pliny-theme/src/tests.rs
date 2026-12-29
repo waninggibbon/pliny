@@ -83,6 +83,20 @@ fn every_grey_is_the_one_in_the_design() {
     }
 }
 
+#[test]
+fn the_spelling_line_is_the_one_in_the_design_and_stands_out() {
+    let line = DESIGN
+        .lines()
+        .find(|line| line.starts_with("**Spelling.**"));
+    let expected = colors(line.unwrap());
+    for (shade, expected) in SHADES.into_iter().zip(expected) {
+        let colors = Theme::default().colors(shade);
+        assert_eq!(colors.spelling, expected, "{shade:?}");
+        let contrast = contrast(colors.spelling, colors.greys.page);
+        assert!(contrast >= 3., "{shade:?} has a contrast of {contrast:.2}");
+    }
+}
+
 /// How bright a color is, from 0 to 1, as WCAG 2 defines it.
 fn luminance(Color(color): Color) -> f64 {
     let channel = |shift: u32| {
@@ -128,6 +142,7 @@ fn text_and_markers_stand_out_with_every_planet() {
                 greys,
                 overlays,
                 planet,
+                ..
             } = theme.colors(shade);
             let surfaces = [greys.page, greys.panel, greys.control];
             let mut pairs = vec![

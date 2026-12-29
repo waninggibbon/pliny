@@ -450,6 +450,12 @@ impl Document {
         self.run = None;
     }
 
+    /// Whether the last change was typing or deleting that the next key press can still join, as
+    /// opposed to a paste, a command, undo or a pause.
+    pub fn is_in_run(&self) -> bool {
+        self.run.is_some()
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -762,6 +768,23 @@ mod tests {
 
         document.redo().unwrap();
         assert_eq!(texts(&document), ["ab1two!", "t"]);
+    }
+
+    #[test]
+    fn only_typing_and_deleting_are_in_a_run() {
+        let mut document = Document::new(["one"]);
+        let end = Selection::cursor(position(0, 3));
+        assert!(!document.is_in_run());
+        let typed = run(&Command::Type("s".into()), &mut document, end).unwrap();
+        assert!(document.is_in_run());
+        run(&Command::Undo, &mut document, typed).unwrap();
+        assert!(!document.is_in_run());
+        let end = run(&Command::Paste("two".into()), &mut document, end).unwrap();
+        assert!(!document.is_in_run());
+        run(&Command::Backspace, &mut document, end).unwrap();
+        assert!(document.is_in_run());
+        document.end_run();
+        assert!(!document.is_in_run());
     }
 
     #[test]

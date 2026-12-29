@@ -86,6 +86,8 @@ pub struct Colors {
     pub greys: Greys,
     pub overlays: Overlays,
     pub planet: PlanetColors,
+    /// The line under a misspelled word.
+    pub spelling: Color,
 }
 
 /// How a heading looks. All but the weight are multiples: the line height of the heading's own
@@ -222,6 +224,7 @@ impl Theme {
             greys: tokens::GREYS.get(shade),
             overlays: tokens::OVERLAYS.get(shade),
             planet: planet.get(shade),
+            spelling: tokens::SPELLING.get(shade),
         }
     }
 }

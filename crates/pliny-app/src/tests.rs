@@ -1,19 +1,24 @@
 #![cfg(target_os = "macos")]
 
 use std::{
-    collections::HashMap,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     env,
     fs::{self, TryLockError},
     io::{BufRead as _, BufReader},
+    ops::Range,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{self, Stdio},
+    rc::Rc,
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
 use fastrand::Rng;
+use futures_channel::oneshot;
+use futures_util::future::LocalBoxFuture;
 use gpui::{
     AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Entity, EntityInputHandler as _,
     HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
@@ -25,7 +30,7 @@ use gpui::{
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
 use pliny_doc::{Command, Position, Selection, ViewMode};
-use pliny_editor::{Tokens, register_font};
+use pliny_editor::{PassageLook, Tokens, register_font};
 use pliny_theme::{
     Appearance, Column, Face, FontFile, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
     planets::HORIZON_HEIGHT, tokens::fonts,
@@ -46,6 +51,7 @@ use crate::{
         SmallerText, UsualTextSize,
     },
     sidebar::SidebarEvent,
+    spelling::{Misspelling, Spelling},
     tab_row::tab_names,
     toolbar::{MenuKind, SELECTION_PAUSE, place_beside},
     view_options::{Options, SetSymbols},
@@ -154,10 +160,116 @@ impl FileAccess for Files {
     }
 }
 
+/// A spelling checker that finds the words it's told are misspelled. It can hold its answers until
+/// the test lets them go.
+#[derive(Default)]
+struct FakeSpelling {
+    /// Each misspelled word, with its guesses.
+    misspelled: RefCell<HashMap<String, Vec<String>>>,
+    learned: RefCell<HashSet<String>>,
+    ignored: RefCell<HashMap<isize, HashSet<String>>>,
+    last_draft: Cell<isize>,
+    closed: RefCell<Vec<isize>>,
+    holds: Cell<bool>,
+    held: RefCell<Vec<oneshot::Sender<()>>>,
+    /// Every text it was asked to check, in order.
+    checked: RefCell<Vec<String>>,
+    /// Whether it gives no answer, as when the system drops a request.
+    drops: Cell<bool>,
+}
+
+impl FakeSpelling {
+    fn misspell(&self, word: &str, guesses: &[&str]) {
+        let guesses = guesses.iter().map(|guess| guess.to_string()).collect();
+        self.misspelled.borrow_mut().insert(word.into(), guesses);
+    }
+
+    fn find(&self, draft: isize, text: &str) -> Vec<Range<usize>> {
+        let ignored = self.ignored.borrow();
+        let ignored = ignored.get(&draft);
+        let is_misspelled = |word: &str| {
+            self.misspelled.borrow().contains_key(word)
+                && !self.learned.borrow().contains(word)
+                && !ignored.is_some_and(|ignored| ignored.contains(word))
+        };
+        let mut found = Vec::new();
+        let mut start = None;
+        let ends = text.char_indices().map(Some).chain([None]);
+        for end in ends {
+            let is_letter = end.is_some_and(|(_, letter)| letter.is_alphanumeric());
+            let offset = end.map_or(text.len(), |(offset, _)| offset);
+            match (start, is_letter) {
+                (None, true) => start = Some(offset),
+                (Some(first), false) => {
+                    if is_misspelled(&text[first..offset]) {
+                        found.push(first..offset);
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Lets the oldest held answer go.
+    fn answer(&self) {
+        let sender = self.held.borrow_mut().remove(0);
+        // The draft can have stopped waiting.
+        sender.send(()).ok();
+    }
+}
+
+impl Spelling for FakeSpelling {
+    fn open_draft(&self) -> isize {
+        self.last_draft.set(self.last_draft.get() + 1);
+        self.last_draft.get()
+    }
+
+    fn close_draft(&self, draft: isize) {
+        self.closed.borrow_mut().push(draft);
+    }
+
+    fn check(
+        &self,
+        draft: isize,
+        texts: Vec<String>,
+    ) -> LocalBoxFuture<'static, Vec<Option<Vec<Range<usize>>>>> {
+        let drops = self.drops.get();
+        let find = |text: &String| (!drops).then(|| self.find(draft, text));
+        let found: Vec<_> = texts.iter().map(find).collect();
+        self.checked.borrow_mut().extend(texts);
+        if !self.holds.get() {
+            return Box::pin(async move { found });
+        }
+        let (sender, receiver) = oneshot::channel();
+        self.held.borrow_mut().push(sender);
+        Box::pin(async move {
+            receiver.await.unwrap();
+            found
+        })
+    }
+
+    fn guesses(&self, _: isize, word: &str) -> Vec<String> {
+        let misspelled = self.misspelled.borrow();
+        misspelled.get(word).cloned().unwrap_or_default()
+    }
+
+    fn learn(&self, word: &str) {
+        self.learned.borrow_mut().insert(word.into());
+    }
+
+    fn ignore(&self, draft: isize, word: &str) {
+        let mut ignored = self.ignored.borrow_mut();
+        ignored.entry(draft).or_default().insert(word.into());
+    }
+}
+
 /// A Mac with a temporary disk, where Pliny can be open.
 struct Mac {
     folder: TempDir,
     files: Arc<Files>,
+    spelling: Rc<FakeSpelling>,
     app: Option<TestAppContext>,
 }
 
@@ -175,6 +287,7 @@ impl Mac {
         Self {
             folder,
             files,
+            spelling: Rc::default(),
             app: None,
         }
     }
@@ -219,7 +332,8 @@ impl Mac {
         };
         let problem = self.files.problems.lock().unwrap().fonts.clone();
         let load_fonts = || problem.map_or(Ok(()), |error| Err(error.into()));
-        app.update(|cx| launch_with(self.files.clone(), load_fonts, folders, cx));
+        let spelling = self.spelling.clone();
+        app.update(|cx| launch_with(self.files.clone(), spelling, load_fonts, folders, cx));
         app
     }
 
@@ -532,6 +646,544 @@ impl Mac {
         let copies = self.app_files("recovery");
         copies.iter().any(|copy| copy.ends_with(text))
     }
+
+    /// The source of each word with a spelling mark, in order.
+    fn marks(&self) -> Vec<(Range<usize>, String)> {
+        self.app().run_until_parked();
+        self.read(|window, cx| {
+            let editor = window.editor(cx).read(cx);
+            let text = editor.document().section_text(0).unwrap();
+            let passages = editor.passages().iter();
+            let marks = passages.filter(|passage| passage.look == PassageLook::Wavy);
+            let marks = marks.map(|mark| (mark.range.clone(), text[mark.range.clone()].into()));
+            marks.collect()
+        })
+    }
+
+    fn misspelled(&self) -> Vec<String> {
+        self.marks().into_iter().map(|(_, word)| word).collect()
+    }
+
+    /// The wavy lines on the page.
+    fn wavy_lines(&self) -> usize {
+        let mut window = self.window_context();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.update(|window, _| {
+            let lines = window.painted_underlines().into_iter();
+            lines.filter(|line| line.wavy.as_bool()).count()
+        })
+    }
+
+    /// Where some text is on the page. The cursor goes back where it was.
+    fn place_of_text(&self, range: Range<usize>) -> Point<Pixels> {
+        let editor = self.read(|window, cx| window.editor(cx));
+        let before = self.read(|_, cx| editor.read(cx).viewpoint().selection());
+        self.select(range.start, range.end);
+        let mut window = self.window_context();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let boxes = window.update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()));
+        let mut window = self.window_context();
+        window.update(|_, cx| editor.update(cx, |editor, cx| editor.select(before, cx)));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        self.app().run_until_parked();
+        boxes[0].center()
+    }
+
+    fn right_click(&self, range: Range<usize>) {
+        let position = self.place_of_text(range);
+        let mut window = self.window_context();
+        window.simulate_event(MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        });
+        window.simulate_event(MouseUpEvent {
+            button: MouseButton::Right,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        });
+        self.app().run_until_parked();
+    }
+
+    fn has_spelling_menu(&self) -> bool {
+        self.read(|window, _| window.tools.highlighted(MenuKind::Spelling).is_some())
+    }
+}
+
+/// Pliny with a draft open that has `teh` in it, which the checker finds misspelled.
+fn with_misspelled(text: &str) -> Mac {
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("teh", &["the", "ten"]);
+    mac.write("post.md", text);
+    mac.open("post.md");
+    mac
+}
+
+#[test]
+fn only_misspelled_prose_is_marked_in_both_modes() {
+    let text = "---\ntitle: teh\n---\n\nI saw teh cat, `teh`, [teh](teh.md) and \
+        <b title=\"teh\">x</b> at https://teh.com\n\n```\nteh\n```\n\n    teh\n\n\
+        | teh |\n|---|\n| x |\n\n<div>\nteh\n</div>\n";
+    let mac = with_misspelled(text);
+    let words = ["teh"; 3];
+    assert_eq!(mac.misspelled(), words);
+    let starts: Vec<usize> = mac.marks().iter().map(|(range, _)| range.start).collect();
+    let expected = ["I saw teh", "[teh]", "| teh |"].map(|it| text.find(it).unwrap());
+    assert_eq!(starts, [expected[0] + 6, expected[1] + 1, expected[2] + 2]);
+    assert_eq!(mac.wavy_lines(), 3);
+    mac.press("cmd-/");
+    assert_eq!(
+        mac.read(|window, cx| window.draft.read(cx).mode(cx)),
+        ViewMode::Faded
+    );
+    assert_eq!(mac.misspelled(), words);
+    assert_eq!(mac.wavy_lines(), 3);
+}
+
+#[test]
+fn japanese_accents_and_emoji_do_not_move_the_marks() {
+    let text = "最初は teh 👍🏽 naïve **tehh** été\n\n## 日本 teh\n";
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("teh", &["the"]);
+    mac.spelling.misspell("tehh", &["teeth"]);
+    mac.write("post.md", text);
+    mac.open("post.md");
+    assert_eq!(mac.misspelled(), ["teh", "tehh", "teh"]);
+}
+
+#[test]
+fn the_word_being_typed_is_marked_once_the_writer_leaves_it() {
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("teh", &["the"]);
+    mac.type_text("I saw teh");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    mac.type_text(" cat");
+    assert_eq!(mac.misspelled(), ["teh"]);
+    mac.type_text(" and teh");
+    assert_eq!(mac.misspelled(), ["teh"]);
+    mac.press("left");
+    assert_eq!(mac.misspelled(), ["teh", "teh"]);
+}
+
+#[test]
+fn only_prose_that_changed_is_checked_again() {
+    let mac = with_misspelled("# One teh\n\nTwo **teh** here.\n\n- three\n");
+    let checked = mac.spelling.checked.take();
+    assert_eq!(checked, ["One teh", "Two teh here.", "three"]);
+    mac.select(19, 19);
+    mac.type_text("x");
+    assert_eq!(mac.text(), "# One teh\n\nTwo **texh** here.\n\n- three\n");
+    assert_eq!(mac.spelling.checked.take(), ["Two texh here."]);
+    mac.press("cmd-z");
+    assert_eq!(mac.spelling.checked.take(), ["Two teh here."]);
+    assert_eq!(mac.misspelled(), ["teh", "teh"]);
+}
+
+#[test]
+fn what_the_checker_found_in_older_text_is_dropped() {
+    let mac = with_misspelled("teh cat\n");
+    assert_eq!(mac.marks(), [(0..3, "teh".into())]);
+    mac.spelling.holds.set(true);
+    mac.select(0, 0);
+    mac.type_text("a ");
+    mac.type_text("b ");
+    assert_eq!(mac.spelling.held.borrow().len(), 2);
+    mac.spelling.answer();
+    assert_eq!(
+        mac.marks(),
+        [(4..7, "teh".into())],
+        "the mark follows the text"
+    );
+    mac.spelling.answer();
+    assert_eq!(mac.marks(), [(4..7, "teh".into())]);
+    assert_eq!(mac.text(), "a b teh cat\n");
+}
+
+#[test]
+fn a_guess_takes_the_place_of_only_its_word_in_one_undo_step() {
+    for (before, after) in [
+        ("I saw teh cat.\n", "I saw the cat.\n"),
+        ("I saw **teh** cat.\n", "I saw **the** cat.\n"),
+        ("See [teh starter](a.md).\n", "See [the starter](a.md).\n"),
+        ("最初は teh 👍🏽 naïve.\n", "最初は the 👍🏽 naïve.\n"),
+        ("> - [ ] teh\n", "> - [ ] the\n"),
+    ] {
+        for mode in ["hidden", "faded"] {
+            let mac = with_misspelled(before);
+            if mode == "faded" {
+                mac.press("cmd-/");
+            }
+            let (range, _) = mac.marks()[0].clone();
+            mac.right_click(range);
+            assert!(mac.has_spelling_menu(), "{before:?} in {mode}");
+            mac.press("enter");
+            assert!(!mac.has_spelling_menu());
+            assert_eq!(mac.text(), after, "{mode}");
+            assert_eq!(mac.misspelled(), Vec::<String>::new());
+            mac.press("cmd-z");
+            assert_eq!(mac.text(), before, "{mode}");
+            assert_eq!(mac.misspelled(), ["teh"]);
+            mac.press("cmd-shift-z");
+            assert_eq!(mac.text(), after, "{mode}");
+        }
+    }
+}
+
+#[test]
+fn a_guess_can_be_chosen_with_the_mouse() {
+    let mac = with_misspelled("I saw teh cat.\n");
+    mac.right_click(6..9);
+    mac.click("spelling ten");
+    assert_eq!(mac.text(), "I saw ten cat.\n");
+    mac.type_text("x");
+    mac.press("cmd-z");
+    assert_eq!(
+        mac.text(),
+        "I saw ten cat.\n",
+        "typing after it is another step"
+    );
+}
+
+#[test]
+fn a_right_click_anywhere_else_opens_nothing() {
+    let mac = with_misspelled("I saw teh cat.\n");
+    mac.right_click(10..13);
+    assert!(!mac.has_spelling_menu());
+    assert_eq!(mac.text(), "I saw teh cat.\n");
+}
+
+#[test]
+fn the_menu_on_a_word_without_guesses_only_learns_and_ignores() {
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("zqx", &[]);
+    mac.write("post.md", "A zqx.\n");
+    mac.open("post.md");
+    mac.right_click(2..5);
+    let rows = mac.read(|window, _| window.spelling_rows());
+    assert_eq!(rows, ["Learn Spelling", "Ignore Spelling"]);
+    mac.press("escape");
+    assert!(!mac.has_spelling_menu());
+    assert_eq!(mac.text(), "A zqx.\n");
+}
+
+#[test]
+fn a_learned_word_is_never_marked_again() {
+    let mac = with_misspelled("teh and teh\n\nmore teh\n");
+    assert_eq!(mac.misspelled().len(), 3);
+    mac.right_click(0..3);
+    mac.click("spelling Learn Spelling");
+    assert!(mac.spelling.learned.borrow().contains("teh"));
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    mac.select(21, 21);
+    mac.type_text(" teh");
+    mac.press("left");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    assert_eq!(mac.text(), "teh and teh\n\nmore teh teh\n");
+}
+
+#[test]
+fn a_mark_that_moved_opens_its_menu_only_once_it_is_checked_again() {
+    for row in ["abd", "Learn Spelling", "Ignore Spelling"] {
+        let mac = Mac::with_new_draft();
+        mac.spelling.misspell("teh", &["the"]);
+        mac.spelling.misspell("abc", &["abd"]);
+        mac.write("post.md", "teh abc\n");
+        mac.open("post.md");
+        assert_eq!(mac.misspelled(), ["teh", "abc"]);
+        mac.spelling.holds.set(true);
+        mac.select(0, 4);
+        mac.press("backspace");
+        assert_eq!(mac.text(), "abc\n");
+        mac.right_click(0..3);
+        assert!(
+            !mac.has_spelling_menu(),
+            "{row}: the marks are from older text"
+        );
+        assert_eq!(mac.text(), "abc\n");
+        mac.spelling.answer();
+        mac.right_click(0..3);
+        let rows = mac.read(|window, _| window.spelling_rows());
+        assert_eq!(rows, ["abd", "Learn Spelling", "Ignore Spelling"], "{row}");
+        let index = rows.iter().position(|it| it == row).unwrap();
+        mac.act(|window, view, cx| window.choose_row(index, view, cx));
+        mac.spelling.holds.set(false);
+        while !mac.spelling.held.borrow().is_empty() {
+            mac.spelling.answer();
+        }
+        mac.app().run_until_parked();
+        if row == "abd" {
+            assert_eq!(mac.text(), "abd\n");
+        } else {
+            assert_eq!(mac.text(), "abc\n");
+            let learned = mac.spelling.learned.borrow().clone();
+            let ignored: Vec<_> = mac.spelling.ignored.borrow().values().cloned().collect();
+            let word = HashSet::from(["abc".to_string()]);
+            if row == "Learn Spelling" {
+                assert_eq!(learned, word);
+            } else {
+                assert_eq!(ignored, [word]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_guess_changes_only_the_letters_that_differ() {
+    for (before, word, guess, after) in [
+        (
+            "[un](x)belevable here\n",
+            "unbelevable",
+            "unbelievable",
+            "[un](x)believable here\n",
+        ),
+        (
+            "*un*belevable\n",
+            "unbelevable",
+            "unbelievable",
+            "*un*believable\n",
+        ),
+        (
+            "un**believ**abel\n",
+            "unbelievabel",
+            "unbelievable",
+            "un**believ**able\n",
+        ),
+        ("最初は tehh 👍🏽\n", "tehh", "teh", "最初は teh 👍🏽\n"),
+        ("naïvee été\n", "naïvee", "naïve", "naïve été\n"),
+        ("日本ごは x\n", "日本ごは", "日本語は", "日本語は x\n"),
+        ("a **teh** b\n", "teh", "the", "a **the** b\n"),
+    ] {
+        for mode in ["hidden", "faded"] {
+            let mac = Mac::with_new_draft();
+            mac.spelling.misspell(word, &[guess]);
+            mac.write("post.md", before);
+            mac.open("post.md");
+            if mode == "faded" {
+                mac.press("cmd-/");
+            }
+            let (range, _) = mac.marks()[0].clone();
+            mac.right_click(range);
+            mac.press("enter");
+            assert_eq!(mac.text(), after, "{before:?} in {mode}");
+            mac.press("cmd-z");
+            assert_eq!(mac.text(), before, "{before:?} in {mode}");
+        }
+    }
+}
+
+#[test]
+fn a_guess_leaves_the_symbols_inside_its_word_where_they_are() {
+    for (before, word, guess, after) in [
+        ("[te](x)h\n", "teh", "the", "[th](x)e\n"),
+        ("**a**bc\n", "abc", "xbz", "**x**bz\n"),
+        ("a**b**c\n", "abc", "xbz", "x**b**z\n"),
+        ("[te](x)hh\n", "tehh", "the", "[th](x)e\n"),
+        ("[te](x)h\n", "teh", "them", "[th](x)em\n"),
+        ("*naï*f 👍🏽\n", "naïf", "noïr", "*noï*r 👍🏽\n"),
+    ] {
+        for mode in ["hidden", "faded"] {
+            let mac = Mac::with_new_draft();
+            mac.spelling.misspell(word, &[guess]);
+            mac.write("post.md", before);
+            mac.open("post.md");
+            if mode == "faded" {
+                mac.press("cmd-/");
+            }
+            let (range, _) = mac.marks()[0].clone();
+            mac.right_click(range);
+            mac.press("enter");
+            assert_eq!(mac.text(), after, "{before:?} in {mode}");
+            mac.press("cmd-z");
+            assert_eq!(mac.text(), before, "{before:?} in {mode}");
+            mac.press("cmd-shift-z");
+            assert_eq!(mac.text(), after, "{before:?} in {mode}");
+        }
+    }
+}
+
+#[test]
+fn the_menu_leaves_out_a_guess_that_would_empty_one_side_of_symbols() {
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("abcd", &["x", "abed"]);
+    mac.write("post.md", "[ab](x)cd\n");
+    mac.open("post.md");
+    let (range, _) = mac.marks()[0].clone();
+    mac.right_click(range);
+    let rows = mac.read(|window, _| window.spelling_rows());
+    assert_eq!(rows, ["abed", "Learn Spelling", "Ignore Spelling"]);
+    mac.press("enter");
+    assert_eq!(mac.text(), "[ab](x)ed\n");
+}
+
+#[test]
+fn a_learned_word_loses_its_marks_in_every_tab() {
+    let mac = with_misspelled("teh\n");
+    mac.write("other.md", "more teh\n");
+    mac.open("other.md");
+    assert_eq!(mac.misspelled(), ["teh"]);
+    mac.right_click(5..8);
+    mac.click("spelling Learn Spelling");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    mac.press("cmd-1");
+    assert_eq!(mac.tabs(), "[post.md] other.md");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+}
+
+#[test]
+fn undo_and_paste_mark_a_word_at_the_cursor_at_once() {
+    let mac = with_misspelled("teh\n");
+    mac.select(3, 3);
+    mac.type_text("s");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "teh\n");
+    assert_eq!(mac.misspelled(), ["teh"]);
+
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("teh", &["the"]);
+    mac.app()
+        .write_to_clipboard(ClipboardItem::new_string("I saw teh".into()));
+    mac.press("cmd-v");
+    assert_eq!(mac.text(), "I saw teh");
+    assert_eq!(mac.misspelled(), ["teh"]);
+}
+
+#[test]
+fn a_paragraph_without_an_answer_is_checked_again() {
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("teh", &["the"]);
+    mac.spelling.drops.set(true);
+    mac.write("post.md", "teh\n\nok\n");
+    mac.open("post.md");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    mac.spelling.drops.set(false);
+    mac.select(7, 7);
+    mac.type_text("x");
+    assert_eq!(mac.misspelled(), ["teh"]);
+}
+
+#[test]
+fn the_menu_closes_when_the_text_changes_under_it() {
+    let mac = with_misspelled("I saw teh cat.\n");
+    mac.right_click(6..9);
+    assert!(mac.has_spelling_menu());
+    mac.write("post.md", "teh\n");
+    mac.act(|window, _, cx| window.draft.update(cx, OpenDraft::check_file));
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), "teh\n");
+    assert!(!mac.has_spelling_menu());
+}
+
+fn first_misspelling(mac: &Mac) -> Misspelling {
+    mac.read(|window, cx| {
+        let passage = window.editor(cx).read(cx).passages()[0].clone();
+        window.draft.read(cx).misspelling(&passage, cx).unwrap()
+    })
+}
+
+fn correct(mac: &Mac, misspelling: &Misspelling, guess: &str) {
+    mac.act(|window, _, cx| {
+        let draft = window.draft.clone();
+        draft.update(cx, |draft, cx| {
+            draft.correct_spelling(misspelling, guess, cx)
+        });
+    });
+    mac.app().run_until_parked();
+}
+
+#[test]
+fn a_guess_chosen_after_unfinished_text_replaced_its_word_changes_nothing() {
+    for unfinished in ["に", "abc"] {
+        let mac = with_misspelled("I saw teh cat.\n");
+        mac.right_click(6..9);
+        let misspelling = first_misspelling(&mac);
+        mac.compose(unfinished);
+        correct(&mac, &misspelling, "the");
+        assert_eq!(mac.text(), format!("I saw {unfinished} cat.\n"));
+        assert_eq!(mac.problem(), "");
+    }
+}
+
+#[test]
+fn a_guess_for_a_word_that_is_no_longer_there_changes_nothing() {
+    for (before, range, typed, after) in [
+        ("I saw teh cat.\n", 7..7, "x", "I saw txeh cat.\n"),
+        ("I saw teh cat.\n", 0..1, "We", "We saw teh cat.\n"),
+    ] {
+        let mac = with_misspelled(before);
+        mac.spelling.holds.set(true);
+        let mut misspelling = first_misspelling(&mac);
+        mac.select(range.start, range.end);
+        mac.type_text(typed);
+        assert_eq!(mac.text(), after);
+        misspelling.version = mac.read(|window, cx| window.draft.read(cx).spelling_version());
+        correct(&mac, &misspelling, "the");
+        assert_eq!(mac.text(), after);
+        assert_eq!(mac.problem(), "");
+    }
+}
+
+#[test]
+fn unfinished_text_over_a_misspelled_word_closes_its_menu() {
+    let mac = with_misspelled("I saw teh cat.\n");
+    mac.right_click(6..9);
+    assert!(mac.has_spelling_menu());
+    mac.compose("に");
+    assert!(!mac.has_spelling_menu());
+    mac.compose("");
+    assert_eq!(mac.text(), "I saw teh cat.\n");
+}
+
+#[test]
+fn the_menu_has_at_most_eight_guesses() {
+    let mac = Mac::with_new_draft();
+    let guesses = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+    mac.spelling.misspell("zqx", &guesses);
+    mac.write("post.md", "A zqx.\n");
+    mac.open("post.md");
+    mac.right_click(2..5);
+    let rows = mac.read(|window, _| window.spelling_rows());
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[7], "h");
+    assert_eq!(rows[8], "Learn Spelling");
+}
+
+#[test]
+fn a_right_click_on_a_misspelled_word_selects_it() {
+    let mac = with_misspelled("I saw teh cat.\n");
+    mac.right_click(6..9);
+    assert!(mac.has_spelling_menu());
+    let selection = mac.read(|window, cx| window.editor(cx).read(cx).viewpoint().selection());
+    let position = |offset| Position { section: 0, offset };
+    let expected = Selection {
+        anchor: position(6),
+        head: position(9),
+    };
+    assert_eq!(selection, expected);
+}
+
+#[test]
+fn an_ignored_word_is_marked_only_in_other_drafts() {
+    let mac = with_misspelled("teh and teh\n");
+    mac.right_click(8..11);
+    mac.click("spelling Ignore Spelling");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    let ignored = mac.spelling.ignored.borrow().clone();
+    assert_eq!(ignored.len(), 1);
+    let (draft, words) = ignored.into_iter().next().unwrap();
+    assert_eq!(words, HashSet::from(["teh".to_string()]));
+
+    mac.write("other.md", "teh\n");
+    mac.open("other.md");
+    assert_eq!(mac.misspelled(), ["teh"]);
+    let closed = mac.spelling.closed.borrow().len();
+    assert!(!mac.spelling.closed.borrow().contains(&draft));
+    mac.press("cmd-1");
+    mac.press("cmd-w");
+    let closed = mac.spelling.closed.borrow()[closed..].to_vec();
+    assert_eq!(closed, [draft], "its list goes with its tab");
 }
 
 #[test]
@@ -3025,8 +3677,9 @@ const PIXEL_TOLERANCE: usize = 100;
 /// The page in hidden mode, in faded mode with a conflict and a problem, the same in dark, and the
 /// smallest window with all of that. Then the style menu, the bar on selected text, tabs, with a
 /// problem in one that doesn't show, the sidebar with a folder, a window that's too low for the
-/// planet below it, and what the View button and the planet open. Last, focus mode while the writer
-/// types, with the tools back, and with a draft that can't be saved.
+/// planet below it, and what the View button and the planet open. Then focus mode while the writer
+/// types, with the tools back, and with a draft that can't be saved. Last, misspelled words with the
+/// menu on one of them.
 #[test]
 fn looks_the_same_as_its_screenshots() {
     let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
@@ -3063,6 +3716,8 @@ fn looks_the_same_as_its_screenshots() {
         ("DarkFocusTools", hidden, dark, usual, None),
         ("FocusProblem", hidden, light, usual, None),
         ("SmallFocusTools", hidden, light, smallest, None),
+        ("Spelling", hidden, light, usual, None),
+        ("DarkSpelling", hidden, dark, usual, None),
     ] {
         let mac = Mac::new();
         let has_folder = name.contains("Sidebar");
@@ -3077,9 +3732,15 @@ fn looks_the_same_as_its_screenshots() {
         };
         settings.save(&*mac.files).unwrap();
         let has_focus_mode = name.contains("Focus");
+        let has_spelling = name.ends_with("Spelling");
         if has_focus_mode {
             let draft = format!("{DRAFT}\n{PROSE}\n\n## The second loaf\n\n{PROSE}");
             mac.write("rye.md", draft);
+        } else if has_spelling {
+            mac.spelling.misspell("frist", &["first", "fist", "frost"]);
+            mac.spelling.misspell("lte", &["let", "lie"]);
+            let draft = DRAFT.replace("first loaf", "frist loaf");
+            mac.write("rye.md", draft.replace("let it", "lte it"));
         } else {
             mac.write("rye.md", DRAFT);
         }
@@ -3091,7 +3752,8 @@ fn looks_the_same_as_its_screenshots() {
             app: mac.folder.path().join("app"),
             documents: mac.path(""),
         };
-        cx.update(|cx| launch_with(mac.files.clone(), || Ok(()), folders, cx));
+        let spelling = mac.spelling.clone();
+        cx.update(|cx| launch_with(mac.files.clone(), spelling, || Ok(()), folders, cx));
         cx.run_until_parked();
         let window = cx.update(|cx| cx.windows()[0].downcast::<DraftWindow>().unwrap());
         let path = mac.path("rye.md");
@@ -3219,7 +3881,29 @@ fn looks_the_same_as_its_screenshots() {
             }
             cx.run_until_parked();
         }
-        if mode == ViewMode::Faded {
+        if has_spelling {
+            let editor = cx.update(|cx| window.read(cx).unwrap().editor(cx));
+            let word = DRAFT.find("first").unwrap()..DRAFT.find(" loaf").unwrap();
+            let position = |offset| Position { section: 0, offset };
+            let selection = Selection {
+                anchor: position(word.start),
+                head: position(word.end),
+            };
+            cx.update(|cx| editor.update(cx, |editor, cx| editor.select(selection, cx)));
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            let boxes = cx.update(|cx| editor.update(cx, |editor, _| editor.selection_boxes()));
+            let start = Selection::cursor(position(0));
+            cx.update(|cx| editor.update(cx, |editor, cx| editor.select(start, cx)));
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    view.open_spelling_menu(boxes[0].center(), window, cx);
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        if mode == ViewMode::Faded && !has_spelling {
             mac.write("rye.md", THEIRS);
             mac.set_problems(|it| it.app_folder = Some(FileError::DiskFull));
             cx.update(|cx| {
@@ -5698,7 +6382,8 @@ fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
         ..Settings::default()
     };
     settings.save(&*mac.files).unwrap();
-    cx.update(|cx| launch_with(mac.files.clone(), || Ok(()), folders, cx));
+    let spelling = mac.spelling.clone();
+    cx.update(|cx| launch_with(mac.files.clone(), spelling, || Ok(()), folders, cx));
     cx.run_until_parked();
     let window = cx.update(|cx| cx.windows()[0]);
     let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
