@@ -1936,7 +1936,7 @@ impl<'a> Converter<'a> {
         let source = ["src", "data-src"]
             .into_iter()
             .filter_map(|attribute| node.attribute(attribute))
-            .map(|source| source.trim().to_string())
+            .map(|source| address(&source))
             .find(|source| is_on_the_web(source));
         match source {
             Some(source) => blocks.push(Content::Picture { alt, source }, context),
@@ -2136,18 +2136,24 @@ fn is_on_the_web(address: &str) -> bool {
     lowercase.starts_with("http://") || lowercase.starts_with("https://")
 }
 
-/// The address of a link, unless it leads nowhere a draft can go.
-fn link(href: &str) -> Option<String> {
-    let href: String = href
+/// An address as a browser reads it from an attribute, without control characters such as line
+/// breaks, which would end the link or image in markdown.
+fn address(attribute: &str) -> String {
+    let address: String = attribute
         .chars()
         .filter(|character| !character.is_control())
         .collect();
-    let href = href.trim();
+    address.trim().to_string()
+}
+
+/// The address of a link, unless it leads nowhere a draft can go.
+fn link(href: &str) -> Option<String> {
+    let href = address(href);
     let scheme = href.split(':').next().unwrap_or("").to_ascii_lowercase();
     let is_useless = href.is_empty()
         || href.starts_with('#')
         || href.contains(':') && matches!(scheme.as_str(), "javascript" | "vbscript" | "data");
-    (!is_useless).then(|| href.to_string())
+    (!is_useless).then_some(href)
 }
 
 /// The text of some blocks on one line, as a table cell or heading holds it.
@@ -3092,6 +3098,14 @@ mod tests {
                 fallback: None,
             }
         );
+    }
+
+    #[test]
+    fn a_picture_keeps_no_control_characters_in_its_address() {
+        let html = "<p>a <img src=\" https://e.com/a\nb\t.png\r\n# Title\u{7}\" alt=\"x\"> b</p>";
+        assert_eq!(markdown(html), "a ![x](<https://e.com/ab.png# Title>) b");
+        let late = "<img src=\"data:x\" data-src=\"\nhttps://e.com/a.png\n\" alt=\"x\">";
+        assert_eq!(markdown(late), "![x](https://e.com/a.png)");
     }
 
     #[test]
