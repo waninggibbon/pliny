@@ -305,6 +305,9 @@ impl Folded {
             } else {
                 drops_marks = has_droppable_accents(character);
                 for lower in character.to_lowercase() {
+                    // Lowercasing leaves the sigma that ends a word as it is, and maps Σ to the
+                    // other one wherever it stands.
+                    let lower = if lower == 'ς' { 'σ' } else { lower };
                     if drops_marks {
                         self.push_without_marks(lower, &place);
                     } else {
@@ -558,6 +561,14 @@ mod tests {
             found("\u{201e}a\u{201f}", "\"", ViewMode::Hidden),
             ["\u{201e}", "\u{201f}"]
         );
+    }
+
+    #[test]
+    fn folds_the_greek_final_sigma() {
+        let draft = "οδός, ΟΔΟΣ";
+        assert_eq!(found(draft, "ΟΔΟΣ", ViewMode::Hidden), ["οδός", "ΟΔΟΣ"]);
+        assert_eq!(found(draft, "οδοσ", ViewMode::Hidden), ["οδός", "ΟΔΟΣ"]);
+        assert_eq!(found(draft, "οδός", ViewMode::Hidden), ["οδός", "ΟΔΟΣ"]);
     }
 
     #[test]
