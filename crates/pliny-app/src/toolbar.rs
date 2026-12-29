@@ -5,13 +5,13 @@ use gpui::{
     ElementId, Entity, FocusHandle, FontWeight, GlobalElementId, InspectorElementId,
     InteractiveElement as _, IntoElement, KeyBinding, LayoutId, MouseButton, MouseMoveEvent,
     ParentElement as _, Pixels, Point, Role, SharedString, Size, Stateful,
-    StatefulInteractiveElement as _, Style, Styled as _, Task, Window, actions, deferred, div,
-    point, prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Style, Styled as _, Task, Window, actions, anchored, deferred,
+    div, point, prelude::FluentBuilder as _,
 };
 use pliny_doc::{
     BlockFormat, Command, Document, Format, FormatState, ParagraphStyle, SelectedStyle,
 };
-use pliny_editor::{Editor, RunCommand};
+use pliny_editor::{Editor, PassageLook, RunCommand};
 
 use crate::{
     bars::WindowTokens,
@@ -21,10 +21,13 @@ use crate::{
     },
     draft_window::DraftWindow,
     open_draft::log,
+    spelling::Misspelling,
 };
 
 const KEY_CONTEXT: &str = "Toolbar";
 const STYLE_BUTTON: &str = "Paragraph style";
+const LEARN_SPELLING: &str = "Learn Spelling";
+const IGNORE_SPELLING: &str = "Ignore Spelling";
 
 /// The styles that are always in the menu.
 const STYLES: [ParagraphStyle; 5] = [
@@ -143,6 +146,7 @@ impl Tool {
 pub(crate) enum MenuKind {
     Style,
     Tabs,
+    Spelling,
 }
 
 struct OpenMenu {
@@ -157,6 +161,8 @@ pub(crate) struct Tools {
     tool_focuses: [FocusHandle; TOOLS.len()],
     menu_focus: FocusHandle,
     open_menu: Option<OpenMenu>,
+    /// The misspelled word that the spelling menu is for, and where the mouse opened it.
+    misspelling: Option<(Misspelling, Point<Pixels>)>,
     selection_bar: SelectionBarState,
 }
 
@@ -175,6 +181,7 @@ impl Tools {
             tool_focuses: [(); TOOLS.len()].map(|()| cx.focus_handle()),
             menu_focus: cx.focus_handle(),
             open_menu: None,
+            misspelling: None,
             selection_bar: SelectionBarState::Hidden,
         }
     }
@@ -333,6 +340,7 @@ impl DraftWindow {
                 .iter()
                 .position(|style| self.formats(cx).style == SelectedStyle::Shared(*style)),
             MenuKind::Tabs => self.tabs.iter().position(|tab| tab.draft == self.draft),
+            MenuKind::Spelling => None,
         };
         let highlighted = chosen.unwrap_or(0);
         self.tools.open_menu = Some(OpenMenu { kind, highlighted });
@@ -348,15 +356,42 @@ impl DraftWindow {
     /// Closes the options too, so that only one thing is open at a time.
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_options(window, cx);
+        self.tools.misspelling = None;
         let Some(menu) = self.tools.open_menu.take() else {
             return;
         };
         if self.tools.menu_focus.is_focused(window) {
             match menu.kind {
                 MenuKind::Style => self.focus_toolbar(window, cx),
-                MenuKind::Tabs => self.focus_editor(window, cx),
+                MenuKind::Tabs | MenuKind::Spelling => self.focus_editor(window, cx),
             }
         }
+        cx.notify();
+    }
+
+    /// Opens the spelling menu if the mouse is on a misspelled word. Anywhere else, nothing opens.
+    pub fn open_spelling_menu(
+        &mut self,
+        place: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let passage = self
+            .editor(cx)
+            .update(cx, |editor, _| editor.passage_at(place));
+        let passage = passage.filter(|passage| passage.look == PassageLook::Wavy);
+        let Some(passage) = passage else {
+            return;
+        };
+        let Some(misspelling) = self.draft.read(cx).misspelling(&passage) else {
+            return;
+        };
+        self.close_menu(window, cx);
+        self.tools.misspelling = Some((misspelling, place));
+        self.tools.open_menu = Some(OpenMenu {
+            kind: MenuKind::Spelling,
+            highlighted: 0,
+        });
         cx.notify();
     }
 
@@ -367,6 +402,7 @@ impl DraftWindow {
         let count = match menu.kind {
             MenuKind::Style => styles(self.formats(cx)).len(),
             MenuKind::Tabs => self.tabs.len(),
+            MenuKind::Spelling => self.spelling_rows().len(),
         };
         let next = step(menu.highlighted, count, is_next);
         self.tab_row.scroll_menu_to(next);
@@ -386,12 +422,43 @@ impl DraftWindow {
         let Some(menu) = self.tools.open_menu.take() else {
             return;
         };
+        let misspelling = self.tools.misspelling.take();
         self.focus_editor(window, cx);
         cx.notify();
         match menu.kind {
             MenuKind::Style => self.choose_style(index, cx),
             MenuKind::Tabs => self.show_tab(index, window, cx),
+            MenuKind::Spelling => {
+                if let Some((misspelling, _)) = misspelling {
+                    self.choose_spelling(&misspelling, index, cx);
+                }
+            }
         }
+    }
+
+    /// The names of the spelling menu's rows: the guesses, then learning and ignoring the word.
+    pub fn spelling_rows(&self) -> Vec<SharedString> {
+        let Some((misspelling, _)) = &self.tools.misspelling else {
+            return Vec::new();
+        };
+        let guesses = misspelling.guesses.iter().cloned().map(SharedString::from);
+        let others = [LEARN_SPELLING, IGNORE_SPELLING].map(SharedString::from);
+        guesses.chain(others).collect()
+    }
+
+    fn choose_spelling(&mut self, misspelling: &Misspelling, index: usize, cx: &mut Context<Self>) {
+        let word = misspelling.mark.word.as_str();
+        let guesses = misspelling.guesses.len();
+        self.draft
+            .update(cx, |draft, cx| match index.checked_sub(guesses) {
+                None => {
+                    if let Some(guess) = misspelling.guesses.get(index) {
+                        draft.correct_spelling(misspelling, guess, cx);
+                    }
+                }
+                Some(0) => draft.learn_spelling(word, cx),
+                Some(_) => draft.ignore_spelling(word, cx),
+            });
     }
 
     fn choose_style(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -547,7 +614,7 @@ impl DraftWindow {
             let label = name(style);
             let row = MenuRow {
                 label: label.into(),
-                is_chosen: self.formats(cx).style == SelectedStyle::Shared(style),
+                is_chosen: Some(self.formats(cx).style == SelectedStyle::Shared(style)),
                 is_highlighted: index == highlighted,
                 shortcut: shortcut(&RunCommand(command(style)), window, cx),
                 content: style_sample(style, tokens),
@@ -570,6 +637,55 @@ impl DraftWindow {
             .w(tokens.style_menu_width)
             .p(tokens.menu_padding)
             .children(rows)
+    }
+
+    /// The menu on a misspelled word, where the mouse opened it.
+    pub fn spelling_menu(&self, cx: &Context<Self>) -> Option<Deferred> {
+        let tokens = &self.tokens;
+        let highlighted = self.tools.highlighted(MenuKind::Spelling)?;
+        let (misspelling, place) = self.tools.misspelling.as_ref()?;
+        let guesses = misspelling.guesses.len();
+        let rows = self.spelling_rows().into_iter().enumerate();
+        let rows = rows.map(|(index, label)| {
+            let row = MenuRow {
+                label: label.clone(),
+                is_chosen: None,
+                is_highlighted: index == highlighted,
+                shortcut: None,
+                content: div().truncate().child(label.clone()).into_any_element(),
+            };
+            let row = row
+                .draw(("spelling row", index), tokens)
+                .debug_selector(|| format!("spelling {label}"))
+                .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    this.highlight(index, cx);
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.choose_row(index, window, cx);
+                }));
+            let line = (index == guesses && guesses > 0).then(|| {
+                div()
+                    .h(tokens.line_width)
+                    .my(tokens.menu_padding)
+                    .bg(tokens.separator_line)
+            });
+            line.map(IntoElement::into_any_element)
+                .into_iter()
+                .chain([row.into_any_element()])
+        });
+        let menu = floating("spelling menu", tokens)
+            .debug_selector(|| "spelling menu".into())
+            .role(Role::Menu)
+            .aria_label(misspelling.mark.word.clone())
+            .track_focus(&self.tools.menu_focus)
+            .min_w(tokens.spelling_menu_width)
+            .p(tokens.menu_padding)
+            .children(rows.flatten());
+        let menu = anchored()
+            .position(*place)
+            .snap_to_window_with_margin(tokens.floating_margin)
+            .child(menu.occlude());
+        Some(deferred(menu).with_priority(controls::MENU_PRIORITY))
     }
 
     /// What a menu puts over the rest of the window.

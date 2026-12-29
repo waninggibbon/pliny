@@ -445,7 +445,7 @@ impl DraftWindow {
         let rows = looks.iter().enumerate().map(|(index, look)| {
             let row = MenuRow {
                 label: look.name.to_string().into(),
-                is_chosen: Some(index) == active,
+                is_chosen: Some(Some(index) == active),
                 is_highlighted: index == highlighted,
                 shortcut: None,
                 content: self.tab_menu_name(look),

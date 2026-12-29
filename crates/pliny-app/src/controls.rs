@@ -215,7 +215,8 @@ pub(crate) fn backdrop(
 /// One choice in a menu.
 pub(crate) struct MenuRow {
     pub label: SharedString,
-    pub is_chosen: bool,
+    /// Whether it's the one chosen, in a menu that has a chosen one.
+    pub is_chosen: Option<bool>,
     /// Whether Enter would choose it.
     pub is_highlighted: bool,
     pub shortcut: Option<SharedString>,
@@ -227,12 +228,14 @@ impl MenuRow {
         let is_chosen = self.is_chosen;
         div()
             .id(id)
-            .role(Role::MenuItemRadio)
             .aria_label(self.label)
-            .aria_toggled(if is_chosen {
-                Toggled::True
-            } else {
-                Toggled::False
+            .map(|row| match is_chosen {
+                Some(is_chosen) => row.role(Role::MenuItemRadio).aria_toggled(if is_chosen {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                }),
+                None => row.role(Role::MenuItem),
             })
             .when(self.is_highlighted, |row| {
                 row.aria_active_descendant().bg(tokens.hovered)
@@ -247,14 +250,16 @@ impl MenuRow {
             .h(tokens.menu_row_height)
             .px(tokens.menu_row_padding)
             .rounded(tokens.tool_corner)
-            .child(
-                div()
-                    .flex_none()
-                    .size(tokens.icon_size)
-                    .when(is_chosen, |place| {
-                        place.child(Icon::Check.draw(tokens).text_color(tokens.accent_text))
-                    }),
-            )
+            .when_some(is_chosen, |row, is_chosen| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .size(tokens.icon_size)
+                        .when(is_chosen, |place| {
+                            place.child(Icon::Check.draw(tokens).text_color(tokens.accent_text))
+                        }),
+                )
+            })
             .child(div().flex_1().min_w_0().child(self.content))
             .children(self.shortcut.map(|shortcut| {
                 div()
