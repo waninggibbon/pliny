@@ -1027,7 +1027,7 @@ impl Model {
             }
             _ => None,
         };
-        let is_typing = matches!(command, Command::Type(_));
+        let is_typing = matches!(command, Command::Type(_) | Command::NewLine);
         if after.sections == self.draft.sections {
             self.draft = after;
             self.run = None;
