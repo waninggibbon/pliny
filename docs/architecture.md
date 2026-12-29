@@ -364,6 +364,10 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 
 **GPUI 0.3.0, pinned.** On the Mac, 95% of keystrokes reached the display within 3.4 ms in our GPUI prototype and 25.7 ms in the Tauri one. GPUI is pre-1.0 and has 53 breaking changes waiting for its next release, so we upgrade on purpose. GPUI types stay inside `pliny-editor` and `pliny-app`.
 
+**We tried Apple's text view on the Mac, and stayed with GPUI.** On 2026-12-28 we tested a small Swift window with `NSTextView` over `pliny-doc`. Hidden mode worked, but it took 22 workarounds, and 11 of them rely on behaviour that Apple doesn't document. Tables were the most fragile. In ordinary paragraphs of a 10,000-word draft, 95% of keystrokes took 11 to 14 ms, over the 8 ms limit. GPUI took 3 to 5 ms, though its number leaves out the graphics chip's work. Staying means that we build spellcheck, smart quotes, find and the right-click menu ourselves. The results are in [issue 47](https://github.com/waninggibbon/pliny/issues/47), and the window is in git history at `ae06411`.
+
+**The choice has a checkpoint** in [milestone 2](plan.md#milestone-2-everything-a-draft-needs). If our own text features turn out fragile there, we test Electron before we build the tutor's screens. We haven't tested it. It brings its own browser engine, so it wouldn't have the differences between systems that Tauri has.
+
 **GPUI Kit for the window,** wrapped in our own controls: sidebar tree, menus, dialogs, settings, text fields. It requires one exact GPUI version, so it decides when we can upgrade.
 
 **Text layout is our own, behind one interface.** It takes blocks and a width, and returns where to draw each letter, cursor and selection. We compared it with GPUI Kit's `editor_host`, which typed as fast and saved about 240 lines, but left us working out where its rows are and unable to fix what it draws. The interface never assumes that later text is further right, so Arabic and Hebrew can come after v1. The long column lays out only what's on screen or near it.
@@ -416,6 +420,8 @@ Swift over the same Rust core, connected with UniFFI. GPUI on iOS needed 11 work
 - Calls made per keystroke are small and never touch files.
 - Expected failures are typed errors. A Rust panic would crash the app.
 - Slow work can be cancelled, and is safe to repeat after iOS kills the app.
+
+`pliny-ffi` gives a text view one string: the visible text of the current mode, with a line feed between blocks and U+2028 for a line break inside one. Every position it takes or returns is a UTF-16 offset in that string. After a command it says which part of the string and which blocks to replace, so a key press doesn't copy the draft. It keeps the real selection, because several places in the source can look like one on screen.
 
 The phone starts in faded mode, because hiding symbols in Apple's text view is harder.
 

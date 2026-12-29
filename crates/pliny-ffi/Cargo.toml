@@ -1,0 +1,20 @@
+[package]
+name = "pliny-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/pliny_ffi.rs"
+
+[dependencies]
+pliny-doc.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+fastrand.workspace = true
+
+[lints]
+workspace = true

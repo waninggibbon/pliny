@@ -30,6 +30,8 @@ raw-window-handle = "0.6"
 tempfile = "3.27"
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.12"
+# 0.33.0 depends on target-lexicon, and `cargo xtask check` doesn't approve its license.
+uniffi = { version = "=0.32.2", default-features = false }
 
 [workspace.lints.clippy]
 disallowed_macros = "deny"

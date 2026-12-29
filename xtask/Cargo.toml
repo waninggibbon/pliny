@@ -11,6 +11,7 @@ anyhow.workspace = true
 cargo_metadata = "0.23.1"
 spdx = "0.13.8"
 toml = "1.2.3"
+uniffi = { workspace = true, features = ["bindgen", "cargo-metadata"] }
 
 [lints]
 workspace = true

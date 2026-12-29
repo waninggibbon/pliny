@@ -9,7 +9,9 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     process::{Command, ExitCode},
 };
 
@@ -32,6 +34,7 @@ const FORBIDDEN_DEPENDENCIES: &[(&str, &[&str])] = &[
     ("pliny-core", &["gpui", "uniffi"]),
     ("pliny-editor", &["pliny-core", "pliny-app"]),
     ("pliny-cli", &["gpui"]),
+    ("pliny-ffi", &["gpui"]),
     ("pliny-app", &[]),
     ("xtask", &[]),
 ];
@@ -49,13 +52,21 @@ const APPROVED_LICENSES: &[&str] = &[
     "Zlib",
 ];
 
+/// The oldest macOS that the Swift build runs on.
+const OLDEST_MACOS: &str = "26.0";
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
-    if arguments != ["check"] {
-        eprintln!("Usage: cargo xtask check");
-        return ExitCode::FAILURE;
-    }
-    match check() {
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let result = match arguments.as_slice() {
+        ["check"] => check(),
+        ["swift"] => build_swift(),
+        _ => {
+            eprintln!("Usage: cargo xtask <check | swift>");
+            return ExitCode::FAILURE;
+        }
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("\nerror: {error:#}");
@@ -126,6 +137,38 @@ fn check() -> Result<()> {
     Ok(())
 }
 
+/// Builds `pliny-ffi` for this Mac, with the Swift that calls it, into `target/swift`.
+fn build_swift() -> Result<()> {
+    let metadata = MetadataCommand::new()
+        .other_options(["--locked".to_string()])
+        .exec()?;
+    let mut build = cargo(&metadata);
+    build
+        .args(["rustc", "--locked", "--release", "--package=pliny-ffi"])
+        .args(["--lib", "--crate-type=staticlib"])
+        .env("MACOSX_DEPLOYMENT_TARGET", OLDEST_MACOS);
+    run_command(&mut build)?;
+
+    let library = metadata.target_directory.join("release/libpliny_ffi.a");
+    let folder = metadata.target_directory.join("swift");
+    uniffi::generate_swift_bindings(uniffi::SwiftBindingsOptions {
+        generate_swift_sources: true,
+        generate_headers: true,
+        generate_modulemap: true,
+        source: library.clone(),
+        out_dir: folder.clone(),
+        xcframework: false,
+        module_name: Some("PlinyBridgeFFI".into()),
+        modulemap_filename: Some("module.modulemap".into()),
+        metadata_no_deps: false,
+        link_frameworks: Vec::new(),
+        config: None,
+    })?;
+    fs::copy(&library, folder.join("libpliny_ffi.a"))?;
+    println!("{folder}");
+    Ok(())
+}
+
 /// Returns the name of the check if it fails.
 fn run(name: &str, check: impl FnOnce() -> Result<()>) -> Option<&str> {
     println!("\n==> {name}");
@@ -134,14 +177,20 @@ fn run(name: &str, check: impl FnOnce() -> Result<()>) -> Option<&str> {
     Some(name)
 }
 
+fn cargo(metadata: &Metadata) -> Command {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo.current_dir(&metadata.workspace_root);
+    cargo
+}
+
 fn run_cargo(metadata: &Metadata, arguments: &[&str]) -> Result<()> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let status = Command::new(cargo)
-        .args(arguments)
-        .current_dir(&metadata.workspace_root)
-        .status()
-        .context("couldn't start cargo")?;
+    run_command(cargo(metadata).args(arguments))
+}
+
+fn run_command(command: &mut Command) -> Result<()> {
+    let status = command.status().context("couldn't start cargo")?;
     if !status.success() {
+        let arguments: Vec<_> = command.get_args().map(OsStr::to_string_lossy).collect();
         bail!("`cargo {}` ended with {status}", arguments.join(" "));
     }
     Ok(())
