@@ -45,7 +45,7 @@ use crate::{
     launch::{
         CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
     },
-    link_field::ShowLink,
+    link_field::{RemoveLink, ShowLink},
     open_draft::OpenDraft,
     planets::{self, Horizon, Pictures},
     settings::{
@@ -3712,6 +3712,27 @@ fn the_link_field_shows_when_the_selection_fills_the_page_or_is_out_of_sight() {
         .app()
         .update(|cx| editor.update(cx, |editor, _| editor.cursor_box()));
     assert!(cursor.is_some(), "the cursor is in sight");
+}
+
+#[test]
+fn link_and_task_commands_say_what_is_missing() {
+    let mac = Mac::with_draft("One [tw⟦⟧o](a.md)");
+    mac.press("cmd-k enter");
+    assert_eq!(mac.text(), "One [two](a.md)");
+    assert_eq!(mac.problem(), "", "the address didn't change");
+
+    let mac = Mac::with_draft("On⟦⟧e");
+    mac.press("cmd-shift-u");
+    assert_eq!(mac.problem(), "There's no task here");
+    let window = mac.window();
+    mac.app()
+        .update(|cx| {
+            window.update(cx, |view, window, cx| {
+                view.remove_link(&RemoveLink, window, cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(mac.problem(), "There's no link here");
 }
 
 #[test]

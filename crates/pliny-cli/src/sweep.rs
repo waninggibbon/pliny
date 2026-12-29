@@ -1083,7 +1083,12 @@ fn script(start: &Start, moves: &[Move]) -> Result<ScriptBody> {
             Ok(())
         };
         step(action)?;
-        if result.is_ok() && matches!(walk.outcome, Outcome::CannotFormat | Outcome::CannotPaste) {
+        if result.is_ok()
+            && matches!(
+                walk.outcome,
+                Outcome::CannotFormat | Outcome::CannotPaste | Outcome::NoLink | Outcome::NoTask
+            )
+        {
             step(Action::Refused)?;
         }
     }

@@ -265,7 +265,10 @@ fn check(
         let Some(outcome) = model.run(command) else {
             continue;
         };
-        let is_refused = matches!(outcome, Outcome::CannotFormat | Outcome::CannotPaste);
+        let is_refused = matches!(
+            outcome,
+            Outcome::CannotFormat | Outcome::CannotPaste | Outcome::NoLink | Outcome::NoTask
+        );
         let refused = is_refused.then_some(Action::Refused);
         steps.extend(
             iter::once(command.action())

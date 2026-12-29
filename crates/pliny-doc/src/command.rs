@@ -146,6 +146,10 @@ pub enum Outcome {
     /// Nothing changed, because markdown has no way to write the pasted or inserted text in that
     /// place.
     CannotPaste,
+    /// Nothing changed, because there's no link at the cursor or in the selection to take off.
+    NoLink,
+    /// Nothing changed, because there's no task at the cursor or in the selection to tick.
+    NoTask,
 }
 
 /// Where a writer is in a document, and how they see it. Several can share one document.
@@ -2069,12 +2073,15 @@ fn set_link(
     let mut edits = Vec::new();
     if selection.is_cursor() {
         let section = section(document, start)?;
-        let Some((index, atoms, _)) = section.link_at(start.offset) else {
+        let Some((index, atoms, link)) = section.link_at(start.offset) else {
             let Some(address) = address else {
-                return Ok(Outcome::CannotFormat);
+                return Ok(Outcome::NoLink);
             };
             return insert_link(document, viewpoint, address);
         };
+        if address == Some(link.address.as_str()) {
+            return Ok(Outcome::Done);
+        }
         let inline = section
             .inline(&(index..index + 1))
             .ok_or(EditError::NoSuchPosition(start))?;
@@ -2087,7 +2094,8 @@ fn set_link(
     } else {
         for (index, section, range) in sections_in(document, (start, end))? {
             let Some((section_edits, range)) = section.set_link(&range, address) else {
-                if address.is_some() {
+                let first = section.first_link(&range).map(|link| link.address);
+                if address.is_some() && first.as_deref() != address {
                     return Ok(Outcome::CannotFormat);
                 }
                 continue;
@@ -2102,7 +2110,11 @@ fn set_link(
         }
     }
     if edits.is_empty() {
-        return Ok(Outcome::CannotFormat);
+        return Ok(if address.is_some() {
+            Outcome::Done
+        } else {
+            Outcome::NoLink
+        });
     }
     let selection_after = with_ends(selection, start, end);
     document.apply(Change {
@@ -2184,7 +2196,7 @@ pub fn toggle_done(
         tasks.extend(found.map(|(item, is_done)| (index, section.box_of(&item), is_done)));
     }
     if tasks.is_empty() {
-        return Ok(Outcome::CannotFormat);
+        return Ok(Outcome::NoTask);
     }
     let is_done = !tasks.iter().all(|(_, _, is_done)| *is_done);
     let tick = if is_done { "x" } else { " " };
@@ -2200,7 +2212,7 @@ pub fn toggle_done(
         })
         .collect();
     if edits.is_empty() {
-        return Ok(Outcome::CannotFormat);
+        return Ok(Outcome::NoTask);
     }
     document.end_run();
     document.apply_between(

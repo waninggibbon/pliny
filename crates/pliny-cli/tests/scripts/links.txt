@@ -153,3 +153,17 @@ One ⟦⟧
 One [two](a.md)⟦⟧
 > edit.type " three"
 One [two](a.md) three⟦⟧
+⟨script⟩
+Giving a link the address it has changes nothing and isn't refused
+
+One [tw⟦⟧o](a.md)
+> format.link "a.md"
+One [tw⟦⟧o](a.md)
+> format.link "b.md"
+One [two⟦⟧](b.md)
+⟨script⟩
+Giving a selected link the address it has changes nothing and isn't refused
+
+One [⟦two⟧](a.md)
+> format.link "a.md"
+One [⟦two⟧](a.md)

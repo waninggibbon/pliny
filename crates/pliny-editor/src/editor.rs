@@ -61,6 +61,8 @@ pub enum Problem {
     CannotFormat,
     CannotDelete,
     CannotPaste,
+    NoLink,
+    NoTask,
     CannotEdit(EditError),
     CannotDraw(anyhow::Error),
 }
@@ -73,6 +75,8 @@ impl fmt::Display for Problem {
                 formatter.write_str("Markdown can't write what this would leave behind")
             }
             Self::CannotPaste => formatter.write_str("Markdown can't write this text here"),
+            Self::NoLink => formatter.write_str("There's no link here"),
+            Self::NoTask => formatter.write_str("There's no task here"),
             Self::CannotEdit(error) => write!(formatter, "Nothing changed: {error}"),
             Self::CannotDraw(error) => write!(formatter, "Some of the page can't show: {error}"),
         }
@@ -686,6 +690,8 @@ impl Editor {
             Ok(Outcome::CannotFormat) => cx.emit(Problem::CannotFormat),
             Ok(Outcome::CannotDelete) => cx.emit(Problem::CannotDelete),
             Ok(Outcome::CannotPaste) => cx.emit(Problem::CannotPaste),
+            Ok(Outcome::NoLink) => cx.emit(Problem::NoLink),
+            Ok(Outcome::NoTask) => cx.emit(Problem::NoTask),
             Err(error) => cx.emit(Problem::CannotEdit(error)),
         }
         let after = self.viewpoint.selection();
