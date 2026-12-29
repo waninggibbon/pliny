@@ -5,7 +5,7 @@ use crate::{
     Origin, Position, RunKind, ScreenPosition, Search, Selection, Substitutions, View, ViewBlock,
     ViewMode,
     document::{EmptyLine, Place},
-    formatting::{Edits, Replacement, Section, Typed, smallest_edit},
+    formatting::{Edits, Linked, Replacement, Section, Typed, smallest_edit},
     inline::InlineLink,
 };
 
@@ -2201,6 +2201,7 @@ fn set_link(
     let selection = viewpoint.selection;
     let (mut start, mut end) = (selection.start(), selection.end());
     let mut edits = Vec::new();
+    let mut has_address = false;
     if selection.is_cursor() {
         let section = section(document, start)?;
         let Some((index, atoms, link)) = section.link_at(start.offset) else {
@@ -2215,8 +2216,10 @@ fn set_link(
         let inline = section
             .inline(&(index..index + 1))
             .ok_or(EditError::NoSuchPosition(start))?;
-        let Some((link_edits, range)) = section.link_atoms(index, &inline, atoms, address) else {
-            return Ok(Outcome::CannotFormat);
+        let (link_edits, range) = match section.link_atoms(index, &inline, atoms, address) {
+            Some(Linked::Changed(edits, range)) => (edits, range),
+            Some(Linked::Unchanged) => return Ok(Outcome::Done),
+            None => return Ok(Outcome::CannotFormat),
         };
         edits.extend(edits_in(start.section, link_edits));
         start.offset = range.end;
@@ -2224,12 +2227,13 @@ fn set_link(
     } else {
         for (index, section, range) in sections_in(document, (start, end))? {
             let Some((section_edits, range)) = section.set_link(&range, address) else {
-                let first = section.first_link(&range).map(|link| link.address);
-                if address.is_some() && first.as_deref() != address {
-                    return Ok(Outcome::CannotFormat);
-                }
-                continue;
+                return Ok(Outcome::CannotFormat);
             };
+            if section_edits.is_empty() {
+                let first = section.first_link(&range).map(|link| link.address);
+                has_address |= address.is_some() && first.as_deref() == address;
+                continue;
+            }
             edits.extend(edits_in(index, section_edits));
             if index == start.section {
                 start.offset = range.start;
@@ -2240,10 +2244,10 @@ fn set_link(
         }
     }
     if edits.is_empty() {
-        return Ok(if address.is_some() {
-            Outcome::Done
-        } else {
-            Outcome::NoLink
+        return Ok(match address {
+            None => Outcome::NoLink,
+            Some(_) if selection.is_cursor() || has_address => Outcome::Done,
+            Some(_) => Outcome::CannotFormat,
         });
     }
     let selection_after = with_ends(selection, start, end);

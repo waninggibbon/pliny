@@ -2958,7 +2958,8 @@ impl Section {
     /// Makes the selected text a link to an address, or takes the links off it without one. Spaces
     /// at either end stay outside. Also returns where the text is afterwards.
     ///
-    /// Returns `None` if markdown can't say it, or if nothing would change.
+    /// Returns `None` if markdown can't say it for a block that has to change. The edits are empty if
+    /// no block has to.
     pub fn set_link(
         &self,
         range: &Range<usize>,
@@ -2971,11 +2972,9 @@ impl Section {
         let first = self.blocks_in(range).start;
         let last = self.block_at(range.end);
         for (index, draft, atoms) in blocks {
-            let Some((block_edits, written)) = self.link_atoms(index, &draft, atoms, address)
+            let Linked::Changed(block_edits, written) =
+                self.link_atoms(index, &draft, atoms, address)?
             else {
-                if address.is_some() {
-                    return None;
-                }
                 continue;
             };
             let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
@@ -2989,26 +2988,26 @@ impl Section {
             }
             edits.extend(block_edits);
         }
-        if edits.is_empty() {
-            return None;
-        }
         let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
         let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
         let end = end.unwrap_or((range.end + added).saturating_sub(removed));
         Some((edits, start..end))
     }
 
-    /// Gives some atoms of a block a link, or takes theirs off. Also returns where they are
-    /// afterwards, before the edits of other blocks.
+    /// Gives some atoms of a block a link, or takes theirs off.
+    ///
+    /// Returns `None` if markdown can't say it.
     pub fn link_atoms(
         &self,
         index: usize,
         draft: &Inline,
         atoms: Range<usize>,
         address: Option<&str>,
-    ) -> Option<(Edits, Range<usize>)> {
+    ) -> Option<Linked> {
         let selected = draft.atoms.get(atoms.clone())?;
-        let first = selected.iter().position(|atom| !atom.is_space())?;
+        let Some(first) = selected.iter().position(|atom| !atom.is_space()) else {
+            return Some(Linked::Unchanged);
+        };
         let last = selected.iter().rposition(|atom| !atom.is_space())?;
         let atoms = atoms.start + first..atoms.start + last + 1;
         let selected = draft.atoms.get(atoms.clone())?;
@@ -3035,7 +3034,7 @@ impl Section {
             }
         });
         if is_same {
-            return None;
+            return Some(Linked::Unchanged);
         }
         for atom in wanted.atoms.get_mut(atoms.clone())? {
             let is_address = atom
@@ -3054,7 +3053,8 @@ impl Section {
         let (attempt, _) = self.rewrite(&rewrite, &gaps, true)?;
         let start = attempt.atoms.get(atoms.start)?.start;
         let end = attempt.atoms.get(atoms.end.checked_sub(1)?)?.end;
-        Some((rewrite.edits(&self.text, &attempt.written)?, start..end))
+        let edits = rewrite.edits(&self.text, &attempt.written)?;
+        Some(Linked::Changed(edits, start..end))
     }
 
     /// Turns a format on or off for a range, and returns where the range is afterwards.
@@ -3107,6 +3107,14 @@ impl Section {
         let end = end.unwrap_or((range.end + added).saturating_sub(removed));
         Some((edits, start..end))
     }
+}
+
+/// What giving some text of a block a link, or taking its links off, comes to.
+pub enum Linked {
+    /// The text has that link or none already, or all of it is spaces.
+    Unchanged,
+    /// The edits, and where the text is after them, before the edits of other blocks.
+    Changed(Edits, Range<usize>),
 }
 
 impl Rewrite<'_> {
