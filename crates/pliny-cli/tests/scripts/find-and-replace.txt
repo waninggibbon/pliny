@@ -403,3 +403,23 @@ Replace All puts the text in place of a whole sharp s
 ⟦⟧Straße
 > find.replace_all "z"
 Straz⟦⟧e
+⟨script⟩
+Find next with a straight apostrophe finds a curly one, and a curly one finds a straight one
+
+⟦⟧I don’t and I don't
+> test.search "don't"
+⟦⟧I don’t and I don't
+> find.next
+I ⟦don’t⟧ and I don't
+> test.search "don’t"
+I ⟦don’t⟧ and I don't
+> find.next
+I don’t and I ⟦don't⟧
+⟨script⟩
+Replace All with a straight quote replaces only the curly quotes
+
+⟦⟧Say “word” twice
+> test.search """
+⟦⟧Say “word” twice
+> find.replace_all "%"
+Say %word%⟦⟧ twice

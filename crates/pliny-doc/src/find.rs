@@ -289,6 +289,7 @@ impl Folded {
         let mut drops_marks = false;
         for (offset, character) in text.char_indices() {
             let place = offset..offset + character.len_utf8();
+            let character = straight_quote(character).unwrap_or(character);
             if character.is_ascii() {
                 self.push_character(character.to_ascii_lowercase(), &place);
                 drops_marks = true;
@@ -368,6 +369,15 @@ fn has_droppable_accents(character: char) -> bool {
             | '\u{a720}'..='\u{a7ff}'
             | '\u{ab30}'..='\u{ab6f}'
     )
+}
+
+/// The straight quote that a curly one is found as, so that a search typed with either finds both.
+fn straight_quote(character: char) -> Option<char> {
+    match character {
+        '\u{2018}'..='\u{201b}' => Some('\''),
+        '\u{201c}'..='\u{201f}' => Some('"'),
+        _ => None,
+    }
 }
 
 /// The letters that the Mac matches a sharp s or a ligature with, in lowercase.
@@ -521,6 +531,33 @@ mod tests {
         assert_eq!(found("ﬁsh", "fi", ViewMode::Hidden), ["ﬁ"]);
         assert_eq!(found("sß", "ss", ViewMode::Hidden), ["ß"]);
         assert_eq!(found("ßs", "ss", ViewMode::Hidden), ["ß"]);
+    }
+
+    #[test]
+    fn straight_and_curly_quotes_find_each_other() {
+        let draft = "don\u{2019}t say \u{201c}word\u{201d}, don't say \"word\"";
+        assert_eq!(
+            found(draft, "don't", ViewMode::Hidden),
+            ["don\u{2019}t", "don't"]
+        );
+        assert_eq!(found(draft, "don\u{2019}t", ViewMode::Hidden).len(), 2);
+        assert_eq!(
+            found(draft, "\"word\"", ViewMode::Hidden),
+            ["\u{201c}word\u{201d}", "\"word\""]
+        );
+        assert_eq!(
+            found(draft, "\u{201c}word\u{201d}", ViewMode::Hidden).len(),
+            2
+        );
+        assert_eq!(found(draft, "'", ViewMode::Hidden), ["\u{2019}", "'"]);
+        assert_eq!(
+            found("\u{2018}a\u{201a}b\u{201b}", "'", ViewMode::Hidden),
+            ["\u{2018}", "\u{201a}", "\u{201b}"]
+        );
+        assert_eq!(
+            found("\u{201e}a\u{201f}", "\"", ViewMode::Hidden),
+            ["\u{201e}", "\u{201f}"]
+        );
     }
 
     #[test]
