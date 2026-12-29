@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     mem,
     panic::{self, AssertUnwindSafe},
@@ -13,7 +13,8 @@ use html5ever::{
     local_name, ns, parse_document,
     tendril::{StrTendril, TendrilSink as _},
 };
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+use pulldown_cmark::{Event, Parser, Tag};
 
 use crate::{
     Format, Formats,
@@ -39,6 +40,17 @@ const LONGEST_HTML: usize = 16 << 20;
 /// a page can't make the search slow.
 const LARGEST_NOTE: usize = 2_000;
 
+/// Parsing HTML takes no more work than this for each byte of it, or this in all if that's more.
+/// html5ever copies formatting elements into every paragraph that they're left open over, so a
+/// few bytes could otherwise make millions of nodes.
+const MOST_WORK_PER_BYTE: usize = 50;
+const FEWEST_MOST_WORK: usize = 1 << 20;
+
+/// The work of a node and an attribute of the tree, about the bytes that each takes besides the
+/// text in it.
+const NODE_WORK: usize = 64;
+const ATTRIBUTE_WORK: usize = 32;
+
 /// What a paste of formatted text puts in the draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FromHtml {
@@ -49,64 +61,155 @@ pub struct FromHtml {
     pub pictures_left_out: usize,
 }
 
+/// Formatted text from another app as markdown, with labels for its footnotes still to choose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastedHtml {
+    text: String,
+    has_notes: bool,
+    pictures_left_out: usize,
+}
+
 /// The markdown for a paste of the HTML that another app put on the clipboard with some plain
-/// text. It's the plain text where that came from a markdown or code editor that colored the
-/// source, or where the HTML has nothing in it. Pasted footnotes get labels that the text of the
-/// section doesn't have, as `insert.footnote` does.
-pub fn paste_from_html(html: &str, plain_text: &str, section_text: &str) -> FromHtml {
-    let is_label_taken = |label: &str| section_text.contains(&format!("[^{label}]"));
-    let plain = |pictures_left_out| FromHtml {
+/// text. It's the plain text where the HTML shows source as a code editor does, with its lines
+/// kept as they are or in a monospace font and no formatting, or where the HTML has nothing in
+/// it. This takes time in proportion to the HTML.
+pub fn read_pasted_html(html: &str, plain_text: &str) -> PastedHtml {
+    let plain = |pictures_left_out| PastedHtml {
         text: plain_text.into(),
+        has_notes: false,
         pictures_left_out,
     };
-    let Some(converted) = convert(html, &is_label_taken) else {
+    let Some(converted) = convert(html, &Rc::default()) else {
         return plain(0);
     };
     let has_plain_text = !plain_text.trim().is_empty();
-    let is_source = !converted.has_formatting
-        && has_plain_text
-        && (converted.is_source || has_formatting(plain_text));
+    let is_source = !converted.has_formatting && has_plain_text && converted.is_source;
     if converted.text.is_empty() || is_source {
         return plain(converted.pictures_left_out);
     }
-    FromHtml {
+    PastedHtml {
         text: converted.text,
+        has_notes: converted.has_notes,
         pictures_left_out: converted.pictures_left_out,
     }
 }
 
-/// Whether some markdown has more than paragraphs of plain text.
-fn has_formatting(text: &str) -> bool {
-    Parser::new_ext(text, markdown::options()).any(|event| {
-        !matches!(
-            event,
-            Event::Text(_)
-                | Event::SoftBreak
-                | Event::HardBreak
-                | Event::Start(Tag::Paragraph)
-                | Event::End(TagEnd::Paragraph)
-        )
-    })
+impl PastedHtml {
+    /// A paste of plain text, which is markdown already.
+    pub fn plain(text: String) -> Self {
+        Self {
+            text,
+            has_notes: false,
+            pictures_left_out: 0,
+        }
+    }
+
+    /// Whether [`Self::labeled`] needs the text of the section.
+    pub fn has_notes(&self) -> bool {
+        self.has_notes
+    }
+
+    /// The paste for a section with this text. Its footnotes get labels that the section doesn't
+    /// have, as `insert.footnote` does.
+    pub fn labeled(self, section_text: &str) -> FromHtml {
+        let text = if self.has_notes {
+            relabeled(&self.text, section_text)
+        } else {
+            self.text
+        };
+        FromHtml {
+            text,
+            pictures_left_out: self.pictures_left_out,
+        }
+    }
+}
+
+/// [`read_pasted_html`] and [`PastedHtml::labeled`] at once.
+pub fn paste_from_html(html: &str, plain_text: &str, section_text: &str) -> FromHtml {
+    read_pasted_html(html, plain_text).labeled(section_text)
+}
+
+/// Markdown with its footnotes numbered from 1, skipping the labels that a section has.
+fn relabeled(markdown: &str, section_text: &str) -> String {
+    let taken = labels_in(section_text);
+    let mut next_number = 0_u64;
+    let mut new_labels: HashMap<String, String> = HashMap::new();
+    let mut text = String::with_capacity(markdown.len());
+    let mut copied = 0;
+    for (event, range) in Parser::new_ext(markdown, markdown::options()).into_offset_iter() {
+        let (Event::FootnoteReference(label) | Event::Start(Tag::FootnoteDefinition(label))) =
+            event
+        else {
+            continue;
+        };
+        let start = range.start + "[^".len();
+        let end = start + label.len();
+        if markdown.get(range.start..start) != Some("[^")
+            || markdown.get(start..end) != Some(&label)
+        {
+            continue;
+        }
+        let new_label = new_labels.entry(label.to_string()).or_insert_with(|| {
+            loop {
+                next_number += 1;
+                let number = next_number.to_string();
+                if !taken.contains(number.as_str()) {
+                    break number;
+                }
+            }
+        });
+        text.push_str(markdown.get(copied..start).unwrap_or_default());
+        text.push_str(new_label);
+        copied = end;
+    }
+    text.push_str(markdown.get(copied..).unwrap_or_default());
+    text
+}
+
+/// What follows each `[^` in a text, up to the next `]`.
+fn labels_in(text: &str) -> HashSet<&str> {
+    text.match_indices("[^")
+        .filter_map(|(start, opening)| {
+            let after = text.get(start + opening.len()..)?;
+            after.split_once(']').map(|(label, _)| label)
+        })
+        .collect()
 }
 
 struct Converted {
     text: String,
     pictures_left_out: usize,
     has_formatting: bool,
+    has_notes: bool,
     /// Whether the HTML shows source text, as a code editor's does.
     is_source: bool,
 }
 
-fn convert(html: &str, is_label_taken: &dyn Fn(&str) -> bool) -> Option<Converted> {
+/// `work` counts the nodes, bytes of attributes and steps that the conversion takes.
+fn convert(html: &str, work: &Rc<Cell<usize>>) -> Option<Converted> {
     if html.len() > LONGEST_HTML || is_too_deep(html) {
         return None;
     }
+    let most_work = most_work(html);
     // html5ever is a parser from outside, so a page it can't handle mustn't end the app.
     let document = panic::catch_unwind(AssertUnwindSafe(|| {
-        parse_document(Sink::default(), ParseOpts::default()).one(html)
-    }))
-    .ok()?;
-    let mut converter = Converter::new(&document, is_label_taken);
+        let mut parser = parse_document(Sink::new(work.clone(), most_work), ParseOpts::default());
+        for chunk in chunks(html, 1 << 10) {
+            parser.process(StrTendril::from_slice(chunk));
+            if work.get() > most_work {
+                return None;
+            }
+        }
+        Some(parser.finish())
+    }));
+    let document = match document {
+        Ok(document) => document?,
+        Err(_) => {
+            log::error!("html5ever panicked while it read a paste");
+            return None;
+        }
+    };
+    let mut converter = Converter::new(&document, work);
     let mut blocks = Blocks::default();
     converter.walk_children(&document, &Context::default(), &mut blocks);
     let edges = mem::take(&mut blocks.edges);
@@ -141,7 +244,30 @@ fn convert(html: &str, is_label_taken: &dyn Fn(&str) -> bool) -> Option<Converte
         text: parts.join("\n\n"),
         pictures_left_out: converter.pictures_left_out,
         has_formatting,
+        has_notes: !notes.is_empty(),
         is_source: converter.is_source,
+    })
+}
+
+fn most_work(html: &str) -> usize {
+    MOST_WORK_PER_BYTE
+        .saturating_mul(html.len())
+        .max(FEWEST_MOST_WORK)
+}
+
+/// Pieces of a text about as long as `length`, each ending at the end of a character.
+fn chunks(text: &str, length: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let ends = length.min(rest.len())..=rest.len();
+        let (chunk, after) = ends
+            .into_iter()
+            .find_map(|end| rest.split_at_checked(end))?;
+        rest = after;
+        Some(chunk)
     })
 }
 
@@ -288,21 +414,33 @@ fn key(node: &Rc<Node>) -> *const Node {
     Rc::as_ptr(node)
 }
 
+fn add_work(work: &Cell<usize>, amount: usize) {
+    work.set(work.get().saturating_add(amount));
+}
+
+/// Builds the tree until it takes more than `most_work`, and then lets html5ever finish the chunk
+/// it's reading without keeping what it makes.
 struct Sink {
     document: Rc<Node>,
     nameless: QualName,
-}
-
-impl Default for Sink {
-    fn default() -> Self {
-        Self {
-            document: Node::new(NodeData::Document),
-            nameless: QualName::new(None, ns!(), local_name!("")),
-        }
-    }
+    work: Rc<Cell<usize>>,
+    most_work: usize,
 }
 
 impl Sink {
+    fn new(work: Rc<Cell<usize>>, most_work: usize) -> Self {
+        Self {
+            document: Node::new(NodeData::Document),
+            nameless: QualName::new(None, ns!(), local_name!("")),
+            work,
+            most_work,
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.work.get() > self.most_work
+    }
+
     fn append_child(parent: &Rc<Node>, child: Rc<Node>) {
         Self::detach(&child);
         *child.parent.borrow_mut() = Some(Rc::downgrade(parent));
@@ -348,6 +486,18 @@ impl TreeSink for Sink {
         attributes: Vec<Attribute>,
         flags: ElementFlags,
     ) -> Rc<Node> {
+        let attributes = if self.is_full() {
+            Vec::new()
+        } else {
+            let attribute_work: usize = attributes
+                .iter()
+                .map(|attribute| {
+                    ATTRIBUTE_WORK + attribute.name.local.len() + attribute.value.len()
+                })
+                .sum();
+            add_work(&self.work, NODE_WORK + attribute_work);
+            attributes
+        };
         Node::new(NodeData::Element {
             name,
             attributes: RefCell::new(attributes),
@@ -364,6 +514,9 @@ impl TreeSink for Sink {
     }
 
     fn append(&self, parent: &Rc<Node>, child: NodeOrText<Rc<Node>>) {
+        if self.is_full() {
+            return;
+        }
         match child {
             NodeOrText::AppendNode(node) => Self::append_child(parent, node),
             NodeOrText::AppendText(text) => {
@@ -373,6 +526,7 @@ impl TreeSink for Sink {
                     content.borrow_mut().push_tendril(&text);
                     return;
                 }
+                add_work(&self.work, NODE_WORK);
                 Self::append_child(parent, Node::new(NodeData::Text(RefCell::new(text))));
             }
         }
@@ -410,13 +564,17 @@ impl TreeSink for Sink {
     fn set_quirks_mode(&self, _: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &Rc<Node>, new_node: NodeOrText<Rc<Node>>) {
+        if self.is_full() {
+            return;
+        }
         let Some(parent) = sibling.parent() else {
             return;
         };
         let node = match new_node {
             NodeOrText::AppendText(text) => {
                 let children = parent.children.borrow();
-                let index = children.iter().position(|child| is_same(child, sibling));
+                let index = children.iter().rposition(|child| is_same(child, sibling));
+                add_work(&self.work, children.len() - index.unwrap_or(0));
                 let before = index
                     .and_then(|index| index.checked_sub(1))
                     .and_then(|index| children.get(index));
@@ -432,9 +590,12 @@ impl TreeSink for Sink {
         };
         Self::detach(&node);
         let mut children = parent.children.borrow_mut();
-        let Some(index) = children.iter().position(|child| is_same(child, sibling)) else {
+        // Searched from the end, because the sibling is most often a table and html5ever moves
+        // what follows it to its front.
+        let Some(index) = children.iter().rposition(|child| is_same(child, sibling)) else {
             return;
         };
+        add_work(&self.work, children.len() - index);
         *node.parent.borrow_mut() = Some(Rc::downgrade(&parent));
         children.insert(index, node);
     }
@@ -533,6 +694,7 @@ struct Declared {
     is_struck: bool,
     is_hidden: bool,
     is_preformatted: bool,
+    is_monospace: bool,
     /// The element is the number or bullet of an item in Word.
     is_list_marker: bool,
     /// The paragraph is an item in Word, in this list and at this level.
@@ -540,16 +702,51 @@ struct Declared {
     is_comment: bool,
 }
 
+/// The properties that [`Declared::read_one`] reads.
+const KNOWN_PROPERTIES: [&str; 14] = [
+    "font-weight",
+    "font-style",
+    "font",
+    "font-family",
+    "text-decoration",
+    "text-decoration-line",
+    "display",
+    "visibility",
+    "mso-hide",
+    "white-space",
+    "mso-list",
+    "mso-special-character",
+    "mso-element",
+    "mso-comment-reference",
+];
+
+/// The declarations in a style of the properties that matter here, each property once with its
+/// last value, in lowercase.
+fn declarations(style: &str) -> Vec<(String, String)> {
+    let mut known: Vec<(String, String)> = Vec::new();
+    for declaration in style.split(';') {
+        let Some((property, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        let property = property.trim().to_ascii_lowercase();
+        if !KNOWN_PROPERTIES.contains(&property.as_str()) {
+            continue;
+        }
+        let value = value.trim().trim_end_matches("!important").trim();
+        set_declaration(&mut known, property, value.to_ascii_lowercase());
+    }
+    known
+}
+
+fn set_declaration(declarations: &mut Vec<(String, String)>, property: String, value: String) {
+    declarations.retain(|(old, _)| *old != property);
+    declarations.push((property, value));
+}
+
 impl Declared {
-    fn read(&mut self, declarations: &str) {
-        for declaration in declarations.split(';') {
-            let Some((property, value)) = declaration.split_once(':') else {
-                continue;
-            };
-            let property = property.trim().to_ascii_lowercase();
-            let value = value.trim().trim_end_matches("!important").trim();
-            let value = value.to_ascii_lowercase();
-            self.read_one(&property, &value);
+    fn read(&mut self, declarations: &[(String, String)]) {
+        for (property, value) in declarations {
+            self.read_one(property, value);
         }
     }
 
@@ -564,14 +761,20 @@ impl Declared {
             // The shorthand also sets the weight and style back to normal, but writers of HTML
             // for the clipboard put it on spans with bold and italic elements around them.
             "font" => {
-                for word in value.split_whitespace() {
+                let mut words = value.split_whitespace();
+                for word in words.by_ref() {
+                    if is_font_size(word) {
+                        break;
+                    }
                     if weight(word) == Some(true) {
                         self.bold = Some(true);
                     } else if matches!(word, "italic" | "oblique") {
                         self.italic = Some(true);
                     }
                 }
+                self.is_monospace |= is_monospace(&words.collect::<Vec<_>>().join(" "));
             }
+            "font-family" => self.is_monospace = is_monospace(value),
             "text-decoration" | "text-decoration-line" if value.contains("line-through") => {
                 self.is_struck = true;
             }
@@ -600,6 +803,54 @@ fn weight(value: &str) -> Option<bool> {
     }
 }
 
+/// Whether a word of the `font` shorthand is its size, which comes just before the family.
+fn is_font_size(word: &str) -> bool {
+    let starts_with_number = word
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_digit() || character == '.');
+    let is_weight = word.parse::<u16>().is_ok();
+    let is_keyword = matches!(
+        word.split('/').next().unwrap_or_default(),
+        "xx-small"
+            | "x-small"
+            | "small"
+            | "medium"
+            | "large"
+            | "x-large"
+            | "xx-large"
+            | "xxx-large"
+            | "larger"
+            | "smaller"
+    );
+    (starts_with_number && !is_weight) || is_keyword
+}
+
+/// Whether a list of font families, in lowercase, puts a monospace font first.
+fn is_monospace(families: &str) -> bool {
+    const MONOSPACE: [&str; 14] = [
+        "monospace",
+        "menlo",
+        "monaco",
+        "consolas",
+        "courier",
+        "sf mono",
+        "fira code",
+        "fira mono",
+        "jetbrains mono",
+        "source code pro",
+        "cascadia",
+        "dejavu sans mono",
+        "roboto mono",
+        "ubuntu mono",
+    ];
+    let first = families.split(',').next().unwrap_or_default();
+    let first = first
+        .trim()
+        .trim_matches(|character| character == '"' || character == '\'');
+    MONOSPACE.iter().any(|font| first.starts_with(font))
+}
+
 /// Word's list and level of an item, from a value such as `l0 level2 lfo1`.
 fn word_list(value: &str) -> Option<(String, usize)> {
     let mut list = String::new();
@@ -618,7 +869,7 @@ fn word_list(value: &str) -> Option<(String, usize)> {
 /// The styles that a `<style>` element gives to classes. Others don't matter here.
 #[derive(Default)]
 struct StyleRules {
-    by_class: HashMap<String, String>,
+    by_class: HashMap<String, Vec<(String, String)>>,
 }
 
 impl StyleRules {
@@ -635,7 +886,7 @@ impl StyleRules {
             let Some(close) = after.find('}') else {
                 break;
             };
-            let declarations = after.get(..close).unwrap_or("");
+            let declarations = declarations(after.get(..close).unwrap_or(""));
             for selector in selectors.split(',') {
                 let class = selector.trim().split_once('.').map(|(_, class)| class);
                 let is_simple = class.is_some_and(|class| {
@@ -646,8 +897,9 @@ impl StyleRules {
                 });
                 if let Some(class) = class.filter(|_| is_simple) {
                     let rules = self.by_class.entry(class.into()).or_default();
-                    rules.push_str(declarations);
-                    rules.push(';');
+                    for (property, value) in &declarations {
+                        set_declaration(rules, property.clone(), value.clone());
+                    }
                 }
             }
             rest = after.get(close + 1..).unwrap_or("");
@@ -698,12 +950,13 @@ struct Footnotes {
 impl Footnotes {
     /// A link is a reference if it leads to an element further on that links back to it, as
     /// notes from Word, Google Docs, Wikipedia and most blogs do.
-    fn find(document: &Rc<Node>) -> Self {
+    fn find(document: &Rc<Node>, work: &Cell<usize>) -> Self {
         let mut ids: HashMap<String, Rc<Node>> = HashMap::new();
         let mut links: Vec<(Rc<Node>, String)> = Vec::new();
         let mut order: HashMap<*const Node, usize> = HashMap::new();
         let mut stack = vec![document.clone()];
         while let Some(node) = stack.pop() {
+            add_work(work, 1);
             order.insert(key(&node), order.len());
             if !node.is_element() {
                 stack.extend(node.children().into_iter().rev());
@@ -728,7 +981,7 @@ impl Footnotes {
                 continue;
             };
             let names = names_around(link);
-            if names.is_empty() {
+            if names.is_empty() || !looks_like_reference(link) {
                 continue;
             }
             let note = note_around(target);
@@ -738,7 +991,7 @@ impl Footnotes {
             }
             let inside = links_in
                 .entry(key(&note))
-                .or_insert_with(|| links_inside(&note));
+                .or_insert_with(|| links_inside(&note, work));
             let back_links: Vec<_> = inside
                 .iter()
                 .filter(|(_, target)| names.contains(target))
@@ -753,6 +1006,25 @@ impl Footnotes {
         }
         footnotes
     }
+}
+
+/// Whether a link reads as a footnote's marker, such as `1`, `[a]` or `†`, or is raised as one.
+fn looks_like_reference(link: &Rc<Node>) -> bool {
+    let is_raised = |node: &Rc<Node>| node.name() == Some("sup");
+    if link.parent().is_some_and(|parent| is_raised(&parent))
+        || link.children().iter().any(is_raised)
+    {
+        return true;
+    }
+    let text = link.text();
+    let marker = text
+        .trim()
+        .trim_start_matches(['[', '('])
+        .trim_end_matches([']', ')']);
+    (1..=4).contains(&marker.chars().count())
+        && marker
+            .chars()
+            .all(|character| character.is_alphanumeric() || "*†‡".contains(character))
 }
 
 /// The target of a link within the same page, such as `note` for `#note`.
@@ -816,14 +1088,16 @@ fn is_inside(node: &Rc<Node>, ancestor: &Rc<Node>) -> bool {
     false
 }
 
-/// The links within the page in an element, unless it's too large to be a note.
-fn links_inside(note: &Rc<Node>) -> Vec<(Rc<Node>, String)> {
+/// The links within the page in an element, unless it's too large to be a note or has a heading.
+fn links_inside(note: &Rc<Node>, work: &Cell<usize>) -> Vec<(Rc<Node>, String)> {
     let mut links = Vec::new();
     let mut stack = vec![note.clone()];
     let mut count = 0;
     while let Some(node) = stack.pop() {
+        add_work(work, 1);
         count += 1;
-        if count > LARGEST_NOTE {
+        let is_heading = matches!(node.name(), Some("h1" | "h2" | "h3" | "h4" | "h5" | "h6"));
+        if count > LARGEST_NOTE || is_heading {
             return Vec::new();
         }
         if node.name() == Some("a")
@@ -1244,17 +1518,25 @@ fn list_start(number: &str) -> u64 {
 struct Converter<'a> {
     rules: StyleRules,
     footnotes: Footnotes,
-    is_label_taken: &'a dyn Fn(&str) -> bool,
+    work: &'a Cell<usize>,
     labels: HashMap<*const Node, String>,
-    used_labels: HashSet<String>,
     queued: Vec<(String, Rc<Node>)>,
     pictures_left_out: usize,
     is_source: bool,
     marker: Option<String>,
+    parents_with_rules_read: RefCell<HashSet<*const Node>>,
+    rules_before_notes: RefCell<HashSet<*const Node>>,
+    below: RefCell<HashMap<*const Node, Below>>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Below {
+    has_text: bool,
+    has_note: bool,
 }
 
 impl<'a> Converter<'a> {
-    fn new(document: &Rc<Node>, is_label_taken: &'a dyn Fn(&str) -> bool) -> Self {
+    fn new(document: &Rc<Node>, work: &'a Cell<usize>) -> Self {
         let mut rules = StyleRules::default();
         let mut stack = vec![document.clone()];
         while let Some(node) = stack.pop() {
@@ -1265,14 +1547,16 @@ impl<'a> Converter<'a> {
         }
         Self {
             rules,
-            footnotes: Footnotes::find(document),
-            is_label_taken,
+            footnotes: Footnotes::find(document, work),
+            work,
             labels: HashMap::new(),
-            used_labels: HashSet::new(),
             queued: Vec::new(),
             pictures_left_out: 0,
             is_source: false,
             marker: None,
+            parents_with_rules_read: RefCell::default(),
+            rules_before_notes: RefCell::default(),
+            below: RefCell::default(),
         }
     }
 
@@ -1281,6 +1565,7 @@ impl<'a> Converter<'a> {
         if let Some(classes) = node.attribute("class") {
             for class in classes.split_whitespace() {
                 if let Some(rules) = self.rules.by_class.get(class) {
+                    add_work(self.work, rules.len());
                     declared.read(rules);
                 }
                 let class = class.to_ascii_lowercase();
@@ -1293,7 +1578,8 @@ impl<'a> Converter<'a> {
             }
         }
         if let Some(style) = node.attribute("style") {
-            declared.read(&style);
+            add_work(self.work, style.len());
+            declared.read(&declarations(&style));
         }
         declared
     }
@@ -1320,29 +1606,77 @@ impl<'a> Converter<'a> {
         let Some(parent) = rule.parent() else {
             return false;
         };
-        let children = parent.children();
-        let after = children
-            .iter()
-            .skip_while(|child| !is_same(child, rule))
-            .skip(1);
-        let mut has_note = false;
-        let mut stack: Vec<Rc<Node>> = after.cloned().collect();
-        while let Some(node) = stack.pop() {
-            match &node.data {
-                NodeData::Text(text) if !text.borrow().trim().is_empty() => return false,
-                NodeData::Element { .. } if self.footnotes.is_note.contains(&key(&node)) => {
-                    has_note = true;
+        if self
+            .parents_with_rules_read
+            .borrow_mut()
+            .insert(key(&parent))
+        {
+            let mut after = Below::default();
+            for child in parent.children().iter().rev() {
+                if child.name() == Some("hr") && after.has_note && !after.has_text {
+                    self.rules_before_notes.borrow_mut().insert(key(child));
                 }
-                NodeData::Element { .. } => {
-                    if node.name() == Some("img") {
-                        return false;
-                    }
-                    stack.extend(node.children());
-                }
-                _ => {}
+                let below = self.below(child);
+                after.has_text |= below.has_text;
+                after.has_note |= below.has_note;
             }
         }
-        has_note
+        self.rules_before_notes.borrow().contains(&key(rule))
+    }
+
+    /// Whether there's text or a picture in a node, and whether there's a note, which is read
+    /// once for each node.
+    fn below(&self, node: &Rc<Node>) -> Below {
+        let mut stack = vec![(node.clone(), false)];
+        while let Some((current, are_children_read)) = stack.pop() {
+            if self.below.borrow().contains_key(&key(&current)) {
+                continue;
+            }
+            add_work(self.work, 1);
+            let own = match &current.data {
+                NodeData::Text(text) => Some(Below {
+                    has_text: !text.borrow().trim().is_empty(),
+                    has_note: false,
+                }),
+                NodeData::Element { .. } if self.footnotes.is_note.contains(&key(&current)) => {
+                    Some(Below {
+                        has_text: false,
+                        has_note: true,
+                    })
+                }
+                NodeData::Element { .. } if current.name() == Some("img") => Some(Below {
+                    has_text: true,
+                    has_note: false,
+                }),
+                NodeData::Element { .. } => None,
+                _ => Some(Below::default()),
+            };
+            let children = current.children();
+            let below = match own {
+                Some(own) => own,
+                None if !are_children_read => {
+                    stack.push((current, true));
+                    stack.extend(children.into_iter().map(|child| (child, false)));
+                    continue;
+                }
+                None => {
+                    let below = self.below.borrow();
+                    let mut sum = Below::default();
+                    for child in &children {
+                        let child = below.get(&key(child)).copied().unwrap_or_default();
+                        sum.has_text |= child.has_text;
+                        sum.has_note |= child.has_note;
+                    }
+                    sum
+                }
+            };
+            self.below.borrow_mut().insert(key(&current), below);
+        }
+        self.below
+            .borrow()
+            .get(&key(node))
+            .copied()
+            .unwrap_or_default()
     }
 
     fn walk_children(&mut self, node: &Rc<Node>, context: &Context, blocks: &mut Blocks) {
@@ -1352,6 +1686,7 @@ impl<'a> Converter<'a> {
     }
 
     fn walk(&mut self, node: &Rc<Node>, context: &Context, blocks: &mut Blocks) {
+        add_work(self.work, 1);
         match &node.data {
             NodeData::Text(text) => blocks.text(&text.borrow(), context),
             NodeData::Document => self.walk_children(node, context, blocks),
@@ -1375,7 +1710,8 @@ impl<'a> Converter<'a> {
             self.marker = Some(node.text());
             return;
         }
-        if declared.is_preformatted && is_block(name) {
+        let is_outer_block = is_block(name) && !context.is_in_block;
+        if declared.is_preformatted && is_block(name) || declared.is_monospace && is_outer_block {
             self.is_source = true;
         }
         let mut context = context.clone();
@@ -1521,16 +1857,14 @@ impl<'a> Converter<'a> {
         }
     }
 
-    /// The label of a footnote reference, with its note queued to come after the text.
+    /// The label of a footnote reference, with its note queued to come after the text. Labels count
+    /// up from 1 until [`PastedHtml::labeled`] chooses the ones the draft doesn't have.
     fn reference(&mut self, link: &Rc<Node>) -> Option<String> {
         let note = self.footnotes.notes.get(&key(link))?.clone();
         if let Some(label) = self.labels.get(&key(&note)) {
             return Some(label.clone());
         }
-        let label = (1_u64..1_000_000)
-            .map(|number| number.to_string())
-            .find(|label| !(self.is_label_taken)(label) && !self.used_labels.contains(label))?;
-        self.used_labels.insert(label.clone());
+        let label = (self.queued.len() + 1).to_string();
         self.labels.insert(key(&note), label.clone());
         self.queued.push((label.clone(), note));
         Some(label)
@@ -2326,15 +2660,24 @@ impl Writer {
         let is_word = |character: Option<char>| character.is_some_and(char::is_alphanumeric);
         let is_line_end = after.is_none() || after == Some('\n');
         let at_start = self.is_line_start;
+        let formats_of =
+            |spot: Option<&Spot>| spot.map(|spot| emphasis(spot.formats)).unwrap_or_default();
+        let formats = formats_of(spots.get(index));
+        // A symbol with formatting, or next to where formatting starts or ends, would join the
+        // symbols that write the formatting.
+        let is_formatted = formats != Formats::default()
+            || formats_of(previous) != formats
+            || formats_of(next) != formats;
         let needs_escape = match character {
             '\\' => after.is_none_or(|after| after.is_ascii_punctuation() || after == '\n'),
             '`' | '[' => true,
             ']' => self.place == Place::LinkText,
-            '|' => self.place == Place::Cell,
-            '*' | '~' => !(is_space(before) && is_space(after)) || at_start,
+            '|' => true,
+            '*' | '~' => !(is_space(before) && is_space(after)) || at_start || is_formatted,
             '_' => {
                 !(is_word(before) && is_word(after) || is_space(before) && is_space(after))
                     || at_start
+                    || is_formatted
             }
             '$' => self.has_dollars,
             '<' => after.is_some_and(|after| after.is_ascii_alphabetic() || "/!?".contains(after)),
@@ -2410,13 +2753,9 @@ fn destination(address: &str, is_in_cell: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        path::Path,
-        time::{Duration, Instant},
-    };
+    use std::{fs, path::Path};
 
-    use pulldown_cmark::{Event, Parser, Tag};
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
     use super::*;
 
@@ -2540,6 +2879,19 @@ mod tests {
             ("<span style=\"font-weight: 700\">a</span>", "**a**"),
             ("<b style=\"font-weight:400\">a</b>", "a"),
             ("<span style=\"font-style:italic\">a</span>", "*a*"),
+            ("<span style=\"font: bold 12px Arial\">a</span>", "**a**"),
+            (
+                "<span style=\"font: italic 700 12px/1.5 Arial\">a</span>",
+                "***a***",
+            ),
+            (
+                "<span style=\"font: 12px Avenir Next Demi Bold\">a</span>",
+                "a",
+            ),
+            (
+                "<span style=\"font: 12px 'Bold Italic Sans'\">a</span>",
+                "a",
+            ),
             (
                 "<span style=\"text-decoration:line-through\">a</span>",
                 "~~a~~",
@@ -2772,6 +3124,155 @@ mod tests {
     }
 
     #[test]
+    fn many_notes_get_labels_in_one_pass_over_the_section() {
+        let references: String = (0..1_500)
+            .map(|number| format!("<a id=r{number} href=#n{number}>{number}</a> "))
+            .collect();
+        let notes: String = (0..1_500)
+            .map(|number| format!("<li id=n{number}>n <a href=#r{number}>^</a></li>"))
+            .collect();
+        let html = format!("<p>{references}</p><ol>{notes}</ol>");
+        let section = format!("{}[^2] [^5]", "word ".repeat(20_000));
+        let pasted = paste_from_html(&html, "plain", &section).text;
+        let labels: Vec<&str> = pasted
+            .split("[^")
+            .skip(1)
+            .filter_map(|after| after.split_once("]:"))
+            .map(|(label, _)| label)
+            .collect();
+        let expected: Vec<String> = (1..=1_502)
+            .filter(|number| ![2, 5].contains(number))
+            .map(|number| number.to_string())
+            .collect();
+        assert_eq!(labels, expected);
+    }
+
+    #[test]
+    fn links_within_a_page_are_footnotes_only_when_they_look_like_ones() {
+        let contents = "<ul><li><a id=\"t1\" href=\"#s1\">Intro</a></li><li><a id=\"t2\" \
+            href=\"#s2\">More</a></li></ul><section><h2 id=\"s1\">Intro</h2><p>Body one.</p>\
+            <p><a href=\"#t1\">Back to contents</a></p></section><section><h2 id=\"s2\">More</h2>\
+            <p>Body two.</p><p><a href=\"#t2\">Back</a></p></section>";
+        let top = "<p><a name=\"top\"></a>Start <a href=\"#end\">jump to end</a></p>\
+            <p>middle</p><p id=\"end\">End. <a href=\"#top\">top</a></p>";
+        for html in [contents, top] {
+            let pasted = markdown(html);
+            assert!(!pasted.contains("[^"), "{pasted}");
+        }
+        assert_eq!(
+            markdown(
+                "<p>a<a id=r href=#n>†</a></p><p>b<sup><a id=s href=#m>note</a></sup></p>\
+                <p id=n>dagger <a href=#r>^</a></p><p id=m>long <a href=#s>^</a></p>"
+            ),
+            "a[^1]\n\nb[^2]\n\n[^1]: dagger\n\n[^2]: long"
+        );
+    }
+
+    /// The formatting that some markdown shows, as HTML.
+    fn shown(markdown: &str) -> String {
+        let mut html = String::new();
+        for event in Parser::new_ext(markdown, markdown::options()) {
+            match event {
+                Event::Text(text) => html.push_str(&text),
+                Event::SoftBreak | Event::HardBreak => html.push_str("<br>"),
+                Event::Start(Tag::Paragraph) | Event::End(TagEnd::Paragraph) => {}
+                Event::Start(Tag::Strong) => html.push_str("<b>"),
+                Event::End(TagEnd::Strong) => html.push_str("</b>"),
+                Event::Start(Tag::Emphasis) => html.push_str("<i>"),
+                Event::End(TagEnd::Emphasis) => html.push_str("</i>"),
+                Event::Start(Tag::Strikethrough) => html.push_str("<s>"),
+                Event::End(TagEnd::Strikethrough) => html.push_str("</s>"),
+                other => html.push_str(&format!("{other:?}")),
+            }
+        }
+        html
+    }
+
+    #[test]
+    fn formatted_symbols_stay_symbols() {
+        for html in [
+            "<b>*</b>",
+            "<b>_</b>",
+            "<i>*</i>",
+            "<i>_</i>",
+            "<s>~</s>",
+            "<b>~</b>",
+            "<b>**</b>",
+            "a <b>*</b> b",
+            "<b>-</b>",
+            "<i>-</i>",
+            "<b>* *</b>",
+            "x<br><b>*</b>",
+            "<b>a*</b>",
+            "<b>_a_</b>",
+            "<i>a</i>*",
+            "<b>a</b>**",
+            "<s>~~</s>",
+            "<i>*a*</i>",
+        ] {
+            let pasted = markdown(&format!("<p>{html}</p>"));
+            assert_eq!(shown(&pasted), html, "{pasted}");
+        }
+        assert_eq!(shown(&markdown("<p>snake<b>_</b>case</p>")), "snake_case");
+    }
+
+    #[test]
+    fn pipes_never_make_a_table() {
+        for (html, visible) in [
+            ("<p>|a|b|<br>|-|-|</p>", "|a|b|\n|-|-|"),
+            ("<p>a | b<br>-|-</p>", "a | b\n-|-"),
+            ("<p>Name | Age<br>:--- | ---</p>", "Name | Age\n:--- | ---"),
+            ("<p>a|b<br>:-:|:-:</p>", "a|b\n:-:|:-:"),
+            ("<h2>a | b</h2><p>-|-</p>", "a | b-|-"),
+        ] {
+            let pasted = markdown(html);
+            assert!(!shown(&pasted).contains("Table"), "{pasted}");
+            assert_eq!(read(&pasted).0, visible, "{pasted}");
+        }
+    }
+
+    /// How much work a paste of some HTML takes, in nodes, bytes of attributes and steps.
+    fn work(html: &str) -> usize {
+        let work = Rc::default();
+        convert(html, &work);
+        work.get()
+    }
+
+    #[test]
+    fn small_html_cant_make_a_huge_tree() {
+        let open: String = (0..250).map(|number| format!("<b id={number}>")).collect();
+        let html = format!("<p>{open}</p>{}", "<p>x</p>".repeat(2_000));
+        assert_eq!(paste_from_html(&html, "plain", "").text, "plain");
+        let element = NODE_WORK + ATTRIBUTE_WORK + 10;
+        assert!(work(&html) <= most_work(&html) + element);
+    }
+
+    #[test]
+    fn work_grows_with_the_html_and_no_faster() {
+        let rules = ".a{font-weight:bold}".repeat(1_500);
+        let pages = [
+            "<hr>".repeat(8_000),
+            format!("<table>{}", "<i>a</i>".repeat(4_000)),
+            format!("<style>{rules}</style>{}", "<i class=a>x</i>".repeat(1_000)),
+            format!("{}{}", "<div>".repeat(255), "<p>x".repeat(8_000)),
+            format!(
+                "{}{}",
+                "<ul><li><blockquote>".repeat(85),
+                "x<br>".repeat(8_000)
+            ),
+        ];
+        for html in pages {
+            let work = work(&html);
+            assert!(work <= 64 * html.len(), "{} bytes took {work}", html.len());
+        }
+        let bold = markdown(&format!(
+            "<style>{rules}</style>{}",
+            "<i class=a>x</i>".repeat(2)
+        ));
+        assert_eq!(bold, "***xx***");
+    }
+
+    #[test]
     fn a_reference_without_its_note_is_text() {
         let html = "<p>a<sup id=\"r1\"><a href=\"#n1\">[1]</a></sup></p>";
         assert_eq!(markdown(html), "a\\[1]");
@@ -2810,13 +3311,52 @@ mod tests {
             monospace;white-space: pre;\"><div><span style=\"color: #569cd6;\"># Title</span></div>\
             <br><div><span>Some *words*.</span></div></div>";
         assert_eq!(paste_from_html(vs_code, source, "").text, source);
+        let monospace = "<div style=\"font-family: 'SF Mono', monospace\"><div><span \
+            style=\"color:red\"># Title</span></div><div>Some *words*.</div></div>";
+        assert_eq!(paste_from_html(monospace, source, "").text, source);
         let colored = "<div><span style=\"color:red\"># Title</span></div><div>Some *words*.</div>";
-        assert_eq!(paste_from_html(colored, source, "").text, source);
-        let formatted = "<h1>Title</h1><p>Some <i>words</i>.</p>";
-        assert_eq!(paste_from_html(formatted, source, "").text, source);
+        assert_eq!(
+            paste_from_html(colored, source, "").text,
+            "\\# Title\n\nSome \\*words\\*."
+        );
+        let inner = "<p>Use <span style=\"font-family: Courier\">*args</span> here</p>";
+        assert_eq!(
+            paste_from_html(inner, "Use *args here", "").text,
+            "Use \\*args here"
+        );
         let plain = "<p>One</p><p>Two</p>";
         assert_eq!(paste_from_html(plain, "One\nTwo", "").text, "One\n\nTwo");
         assert_eq!(paste_from_html("", "plain", "").text, "plain");
+    }
+
+    #[test]
+    fn plain_text_that_looks_like_markdown_still_takes_the_formatting() {
+        let word_break = "<p class=MsoNormal>Night fell.</p><p class=MsoNormal align=center \
+            style='text-align:center'>#</p><p class=MsoNormal>Morning came.</p>";
+        let pasted = paste_from_html(word_break, "Night fell.\n#\nMorning came.", "").text;
+        assert_eq!(pasted, "Night fell.\n\n\\#\n\nMorning came.");
+        let dashes = "<p>Chapter one</p><p>---</p>";
+        let pasted = paste_from_html(dashes, "Chapter one\n---", "").text;
+        assert_eq!(read(&pasted), ("Chapter one---".into(), false), "{pasted}");
+        let docs = "<meta charset=\"utf-8\"><b style=\"font-weight:normal;\" \
+            id=\"docs-internal-guid-1\"><p dir=\"ltr\"><span>She said *no* twice.</span></p>\
+            <p dir=\"ltr\"><span>Then left.</span></p></b>";
+        let pasted = paste_from_html(docs, "She said *no* twice.\nThen left.", "").text;
+        assert_eq!(pasted, "She said \\*no\\* twice.\n\nThen left.");
+        let tag = "<p>Use &lt;b&gt; for bold</p>";
+        let pasted = paste_from_html(tag, "Use <b> for bold", "").text;
+        assert_eq!(
+            read(&pasted),
+            ("Use <b> for bold".into(), false),
+            "{pasted}"
+        );
+        let link = "<div>[link](http://x)</div>";
+        let pasted = paste_from_html(link, "[link](http://x)", "").text;
+        assert_eq!(
+            read(&pasted),
+            ("[link](http://x)".into(), false),
+            "{pasted}"
+        );
     }
 
     #[test]
@@ -2922,7 +3462,7 @@ mod tests {
     }
 
     #[test]
-    fn any_html_gives_some_markdown_soon() {
+    fn any_html_gives_some_markdown_with_work_in_proportion() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/html");
         let mut fixtures: Vec<String> = fs::read_dir(folder)
             .unwrap()
@@ -2942,12 +3482,12 @@ mod tests {
             } else {
                 mutated(&fixtures[round % fixtures.len()], &mut random)
             };
-            let started = Instant::now();
             let pasted = paste_from_html(&html, "plain", "[^1]");
+            let work = work(&html);
             assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "round {round} took {:?}",
-                started.elapsed()
+                work <= 64 * html.len() + FEWEST_MOST_WORK,
+                "round {round} took {work} for {} bytes",
+                html.len()
             );
             assert!(
                 pasted.text.len() <= 64 * html.len() + 1_000,
