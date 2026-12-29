@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
     BlockFormat, BlockKind, BlockList, Blocks, Command, Container, ContainerKind, Document, Format,
-    Formats, Link, Outcome, Position, Run, RunKind, Selection, View, ViewBlock, ViewMode,
-    Viewpoint,
+    Formats, Link, Outcome, Position, Run, RunKind, Selection, Substitutions, View, ViewBlock,
+    ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -61,7 +61,18 @@ pub fn run(
     } else {
         let before = Draft::new(&start, &from);
         let command = &with_text_for_html(command, &before)?;
-        check(command, from.mode(), outcome, &before, &after)?;
+        match system_substitution(command, &from, &start, &after)? {
+            Some((typed, selection)) => {
+                let typed = Draft {
+                    document: &typed,
+                    selection,
+                    is_on_line: false,
+                };
+                check(command, from.mode(), outcome, &before, &typed)?;
+                check_system_substitution(from.substitutions(), from.mode(), &typed, &after)?;
+            }
+            None => check(command, from.mode(), outcome, &before, &after)?,
+        }
         if let Command::Paste(pasted) = command
             && outcome == Outcome::Done
         {
@@ -1174,6 +1185,87 @@ pub fn state_before_substitution(
         return Ok(None);
     };
     Ok((!has_same_text(before, &typed)).then_some((typed, change.selection_after)))
+}
+
+/// The document as undo leaves it, if the system put something in place of the key just typed.
+/// That keeps the run of typing going, where a heading or list that the key started ends it.
+fn system_substitution(
+    command: &Command,
+    viewpoint: &Viewpoint,
+    before: &Document,
+    after: &Draft<'_>,
+) -> Result<Option<(Document, Selection)>> {
+    let is_typed = matches!(command, Command::Type(_));
+    if !is_typed || viewpoint.substitutions().is_empty() || !after.document.is_in_run() {
+        return Ok(None);
+    }
+    state_before_substitution(before, after.document)
+}
+
+/// A substitution of the system changes one block, by putting a replacement's text in place of its
+/// shortcut, a curly quote in place of a straight one, or both.
+fn check_system_substitution(
+    substitutions: &Substitutions,
+    mode: ViewMode,
+    typed: &Draft<'_>,
+    after: &Draft<'_>,
+) -> Result<()> {
+    let (cursor, cursor_after) = (typed.selection.head, after.selection.head);
+    for section in 0..typed.document.section_count() {
+        if section != cursor.section {
+            ensure!(
+                typed.document.file_text(section) == after.document.file_text(section),
+                "a substitution changed another section"
+            );
+        }
+    }
+    let (old, new) = (
+        view(typed, cursor.section, mode)?,
+        view(after, cursor.section, mode)?,
+    );
+    check_elsewhere((&old, cursor.offset), (&new, cursor_after.offset))?;
+    let (_, old) = block_at(&old, cursor.offset)?;
+    let (_, new) = block_at(&new, cursor_after.offset)?;
+    let straight = ["\"", "'"];
+    let quotes = substitutions.quotes.iter().flat_map(|quotes| {
+        [
+            &quotes.double_open,
+            &quotes.double_close,
+            &quotes.single_open,
+            &quotes.single_close,
+        ]
+    });
+    let quotes: Vec<&str> = quotes.map(String::as_str).collect();
+    let quoted = || {
+        straight
+            .into_iter()
+            .flat_map(|key| quotes.iter().map(move |quote| (key, *quote)))
+    };
+    let mut pairs: Vec<(String, String)> = quoted()
+        .map(|(key, quote)| (key.into(), quote.into()))
+        .collect();
+    for replacement in &substitutions.replacements {
+        let (shortcut, text) = (&replacement.shortcut, &replacement.text);
+        pairs.push((shortcut.clone(), text.clone()));
+        pairs.extend(
+            quoted().map(|(key, quote)| (format!("{shortcut}{key}"), format!("{text}{quote}"))),
+        );
+    }
+    let is_substituted = pairs.iter().any(|(from, to)| {
+        old.text.match_indices(from.as_str()).any(|(index, _)| {
+            let head = old.text.get(..index);
+            let rest = old.text.get(index + from.len()..);
+            head.zip(rest)
+                .is_some_and(|(head, rest)| format!("{head}{to}{rest}") == new.text)
+        })
+    });
+    ensure!(
+        is_substituted,
+        "the substitution turned {:?} into {:?}, which no shortcut or quote does",
+        old.text,
+        new.text
+    );
+    Ok(())
 }
 
 /// Finishing some formatting hides symbols, or what's between them, but the source keeps it all.

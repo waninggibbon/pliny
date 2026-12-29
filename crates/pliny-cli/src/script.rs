@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
-    Change, Command, Document, Edit, EditError, Origin, Outcome, Position, Selection, View,
-    ViewMode, Viewpoint,
+    Change, Command, Document, Edit, EditError, Origin, Outcome, Position, Quotes, Selection,
+    TextReplacement, View, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -62,7 +62,14 @@ pub enum Action {
     /// Turns the text into the one that follows. When a section keeps its number of lines, each
     /// line that differs is a separate edit. Otherwise the section gets one edit.
     Change(Origin),
+    /// Types these quotes in place of straight ones in prose from now on.
+    Quotes(Quotes),
+    /// Puts text in place of a shortcut in prose from now on, once a word ends after it.
+    Replacement(TextReplacement),
 }
+
+/// What separates a shortcut from its text in `test.replacement`.
+const REPLACED_BY: char = '→';
 
 pub fn parse(file: &str) -> Result<Vec<Script>> {
     let mut lines: Vec<(usize, &str)> = (1..).zip(file.split('\n')).collect();
@@ -278,6 +285,32 @@ impl Action {
                     ),
                 }));
             }
+            "test.quotes" => {
+                let quotes: Vec<String> = text
+                    .as_deref()
+                    .unwrap_or_default()
+                    .chars()
+                    .map(String::from)
+                    .collect();
+                let [double_open, double_close, single_open, single_close] = <[String; 4]>::try_from(quotes)
+                    .map_err(|_| anyhow::anyhow!("it needs four quotes: double ones and then single ones, each opening and then closing"))?;
+                return Ok(Self::Quotes(Quotes {
+                    double_open,
+                    double_close,
+                    single_open,
+                    single_close,
+                }));
+            }
+            "test.replacement" => {
+                let (shortcut, text) = text
+                    .as_deref()
+                    .and_then(|text| text.split_once(REPLACED_BY))
+                    .with_context(|| format!("it needs a shortcut, {REPLACED_BY} and its text"))?;
+                return Ok(Self::Replacement(TextReplacement {
+                    shortcut: shortcut.into(),
+                    text: text.into(),
+                }));
+            }
             _ => return Ok(Self::Run(Command::from_name(name, text.as_deref())?)),
         };
         ensure!(text.is_none(), "this command doesn't take text");
@@ -341,6 +374,16 @@ impl Action {
                 viewpoint.select(document, selection);
             }
             Self::Pause => document.end_run(),
+            Self::Quotes(quotes) => {
+                let mut substitutions = (**viewpoint.substitutions()).clone();
+                substitutions.quotes = Some(quotes.clone());
+                viewpoint.set_substitutions(Arc::new(substitutions));
+            }
+            Self::Replacement(replacement) => {
+                let mut substitutions = (**viewpoint.substitutions()).clone();
+                substitutions.replacements.push(replacement.clone());
+                viewpoint.set_substitutions(Arc::new(substitutions));
+            }
             Self::Refused => {}
             Self::Copied(text) => {
                 let copied = viewpoint.copy(document)?.unwrap_or_default();
@@ -719,6 +762,26 @@ impl fmt::Display for Action {
                     | Origin::Undo => "command",
                 };
                 write!(formatter, "test.change \"{origin}\"")
+            }
+            Self::Quotes(quotes) => {
+                formatter.write_str("test.quotes")?;
+                let Quotes {
+                    double_open,
+                    double_close,
+                    single_open,
+                    single_close,
+                } = quotes;
+                write_quoted(
+                    formatter,
+                    &[double_open, double_close, single_open, single_close]
+                        .map(String::as_str)
+                        .concat(),
+                )
+            }
+            Self::Replacement(replacement) => {
+                formatter.write_str("test.replacement")?;
+                let TextReplacement { shortcut, text } = replacement;
+                write_quoted(formatter, &format!("{shortcut}{REPLACED_BY}{text}"))
             }
         }
     }

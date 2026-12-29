@@ -1,0 +1,353 @@
+Without smart quotes, quotes stay as they're typed
+
+He said ⟦⟧
+> edit.type "'hi'"
+He said 'hi'⟦⟧
+⟨script⟩
+A quote at the start of a paragraph opens
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> edit.type """
+“⟦⟧
+⟨script⟩
+A quote after a space opens, and one after a letter closes
+
+He said ⟦⟧
+> test.quotes "“”‘’"
+He said ⟦⟧
+> edit.type ""hi""
+He said “hi”⟦⟧
+> edit.type " and 'bye'"
+He said “hi” and ‘bye’⟦⟧
+⟨script⟩
+An apostrophe in a word closes
+
+don⟦⟧
+> test.quotes "“”‘’"
+don⟦⟧
+> edit.type "'t"
+don’t⟦⟧
+⟨script⟩
+A quote after a digit closes
+
+5⟦⟧
+> test.quotes "“”‘’"
+5⟦⟧
+> edit.type "' 6""
+5’ 6”⟦⟧
+⟨script⟩
+A quote after an opening bracket or a dash opens
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> edit.type "("a") [""
+(“a”) [“⟦⟧
+> edit.type "b"—'c'"
+(“a”) [“b”—‘c’⟦⟧
+⟨script⟩
+A single quote right after an opening double one opens
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> edit.type ""'"
+“‘⟦⟧
+⟨script⟩
+A quote after a closing quote closes
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> edit.type "'a'""
+‘a’”⟦⟧
+⟨script⟩
+Quotes in a heading, a list item and a block quote
+
+# ⟦⟧
+
+- x
+
+> y
+> test.quotes "“”‘’"
+# ⟦⟧
+
+- x
+
+> y
+> edit.type ""a""
+# “a”⟦⟧
+
+- x
+
+> y
+> test.select
+# “a”
+
+- ⟦⟧x
+
+> y
+> edit.type """
+# “a”
+
+- “⟦⟧x
+
+> y
+> test.select
+# “a”
+
+- “x
+
+> ⟦⟧y
+> edit.type "'"
+# “a”
+
+- “x
+
+> ‘⟦⟧y
+⟨script⟩
+In hidden mode, a quote after symbols that start formatting opens
+
+A ⟦⟧
+> test.quotes "“”‘’"
+A ⟦⟧
+> format.italic
+A ⟦⟧
+> edit.type """
+A *“⟦⟧*
+⟨script⟩
+In hidden mode, a quote after symbols that end formatting closes
+
+A **b⟦⟧**
+> test.quotes "“”‘’"
+A **b⟦⟧**
+> format.bold
+A **b⟦⟧**
+> edit.type """
+A **b**”⟦⟧
+⟨script⟩
+In hidden mode, a quote inside formatting opens and closes
+
+A *⟦⟧b*
+> test.quotes "“”‘’"
+A *⟦⟧b*
+> edit.type """
+A “⟦⟧*b*
+> test.select
+A “*b⟦⟧*
+> edit.type """
+A “*b”⟦⟧*
+⟨script⟩
+In faded mode, a quote after symbols that start formatting opens
+
+A *⟦⟧b*
+> test.quotes "“”‘’"
+A *⟦⟧b*
+> view.faded
+A *⟦⟧b*
+> edit.type """
+A *“⟦⟧b*
+⟨script⟩
+In faded mode, a quote after symbols that end formatting closes
+
+A **b**⟦⟧
+> test.quotes "“”‘’"
+A **b**⟦⟧
+> view.faded
+A **b**⟦⟧
+> edit.type "'s"
+A **b**’s⟦⟧
+⟨script⟩
+In faded mode, quotes in a list item open and close
+
+- ⟦⟧
+> test.quotes "“”‘’"
+- ⟦⟧
+> view.faded
+- ⟦⟧
+> edit.type ""a""
+- “a”⟦⟧
+⟨script⟩
+A quote after inline code closes
+
+Run `x`⟦⟧
+> test.quotes "“”‘’"
+Run `x`⟦⟧
+> edit.type """
+Run `x`”⟦⟧
+⟨script⟩
+Quotes in inline code stay straight
+
+Run `x⟦⟧`
+> test.quotes "“”‘’"
+Run `x⟦⟧`
+> view.faded
+Run `x⟦⟧`
+> edit.type ""'"
+Run `x"'⟦⟧`
+⟨script⟩
+Quotes in a code block stay straight
+
+```
+x⟦⟧
+```
+> test.quotes "“”‘’"
+```
+x⟦⟧
+```
+> edit.type "" '"
+```
+x" '⟦⟧
+```
+⟨script⟩
+Quotes in frontmatter stay straight
+
+---
+title: ⟦⟧
+---
+
+Text
+> test.quotes "“”‘’"
+---
+title: ⟦⟧
+---
+
+Text
+> view.faded
+---
+title: ⟦⟧
+---
+
+Text
+> edit.type ""a""
+---
+title: "a"⟦⟧
+---
+
+Text
+⟨script⟩
+Quotes in a link's address stay straight, and in its text they curl
+
+[a](x⟦⟧)
+> test.quotes "“”‘’"
+[a](x⟦⟧)
+> view.faded
+[a](x⟦⟧)
+> edit.type "'"
+[a](x'⟦⟧)
+> test.select
+[a⟦⟧](x')
+> edit.type "'s"
+[a’s⟦⟧](x')
+⟨script⟩
+Quotes in raw HTML stay straight
+
+A <span title="x⟦⟧">b</span>
+> test.quotes "“”‘’"
+A <span title="x⟦⟧">b</span>
+> view.faded
+A <span title="x⟦⟧">b</span>
+> edit.type "'"
+A <span title="x'⟦⟧">b</span>
+⟨script⟩
+Quotes beside Japanese, accents and emoji
+
+日本⟦⟧
+> test.quotes "“”‘’"
+日本⟦⟧
+> edit.type "" 👍🏽 ""
+日本” 👍🏽 “⟦⟧
+> edit.type "café's 'é'"
+日本” 👍🏽 “café’s ‘é’⟦⟧
+⟨script⟩
+The quotes of the writer's language
+
+Er sagte ⟦⟧
+> test.quotes "„“‚‘"
+Er sagte ⟦⟧
+> edit.type ""Hallo" und 'tschüs'"
+Er sagte „Hallo“ und ‚tschüs‘⟦⟧
+⟨script⟩
+A quote typed over a selection
+
+He said ⟦hi⟧
+> test.quotes "“”‘’"
+He said ⟦hi⟧
+> edit.type """
+He said “⟦⟧
+⟨script⟩
+Undo right after a quote gives back the straight one, and then the typing
+
+He said⟦⟧
+> test.quotes "“”‘’"
+He said⟦⟧
+> edit.type " ""
+He said “⟦⟧
+> edit.undo
+He said "⟦⟧
+> edit.undo
+He said⟦⟧
+> edit.redo
+He said "⟦⟧
+> edit.redo
+He said “⟦⟧
+⟨script⟩
+In faded mode, undo right after a quote gives back the straight one
+
+He said⟦⟧
+> test.quotes "“”‘’"
+He said⟦⟧
+> view.faded
+He said⟦⟧
+> edit.type " ""
+He said “⟦⟧
+> edit.undo
+He said "⟦⟧
+> edit.undo
+He said⟦⟧
+⟨script⟩
+Once the writer types on, undo takes the quote back with the typing
+
+He said⟦⟧
+> test.quotes "“”‘’"
+He said⟦⟧
+> edit.type " "hi"
+He said “hi⟦⟧
+> edit.undo
+He said⟦⟧
+> edit.redo
+He said “hi⟦⟧
+⟨script⟩
+After a pause, the quote stays an undo step of its own
+
+He said⟦⟧
+> test.quotes "“”‘’"
+He said⟦⟧
+> edit.type " ""
+He said “⟦⟧
+> test.pause
+He said “⟦⟧
+> edit.type "hi"
+He said “hi⟦⟧
+> edit.undo
+He said “⟦⟧
+> edit.undo
+He said "⟦⟧
+> edit.undo
+He said⟦⟧
+⟨script⟩
+Deleting right after a quote deletes the curly one
+
+He said ⟦⟧
+> test.quotes "“”‘’"
+He said ⟦⟧
+> edit.type """
+He said “⟦⟧
+> edit.backspace
+He said ⟦⟧
+> edit.type "'"
+He said ‘⟦⟧
+> edit.undo
+He said '⟦⟧

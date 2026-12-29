@@ -1,8 +1,8 @@
-use std::{error::Error, fmt, ops::Range};
+use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use crate::{
     Change, Document, Edit, EditError, Format, Formats, Origin, Position, ScreenPosition,
-    Selection, View, ViewMode,
+    Selection, Substitutions, View, ViewMode,
     document::{EmptyLine, Place},
     formatting::{Edits, Replacement, Section, Typed},
 };
@@ -115,6 +115,7 @@ pub struct Viewpoint {
     /// What to type next with, if the text around the cursor doesn't say.
     formats: Option<Formats>,
     line: EmptyLine,
+    substitutions: Arc<Substitutions>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,7 +240,12 @@ impl Command {
                 {
                     return Ok(Outcome::Done);
                 }
-                return replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing);
+                let outcome =
+                    replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing)?;
+                if outcome == Outcome::Done {
+                    substitute(document, viewpoint, text)?;
+                }
+                return Ok(outcome);
             }
             Self::Type(_) | Self::NewLine => return end_line(document, viewpoint, false),
             Self::LineBreak => return end_line(document, viewpoint, true),
@@ -377,9 +383,19 @@ impl Viewpoint {
             mode,
             formats: None,
             line: EmptyLine::Blank,
+            substitutions: Arc::default(),
         };
         viewpoint.place(document, selection);
         viewpoint
+    }
+
+    /// What typing in prose puts in place of some keys from now on.
+    pub fn set_substitutions(&mut self, substitutions: Arc<Substitutions>) {
+        self.substitutions = substitutions;
+    }
+
+    pub fn substitutions(&self) -> &Arc<Substitutions> {
+        &self.substitutions
     }
 
     pub fn selection(&self) -> Selection {
@@ -835,6 +851,60 @@ fn apply(
         let around = section(document, cursor)?.formats_at(cursor.offset, viewpoint.mode);
         viewpoint.formats = (formats != around).then_some(formats);
     }
+    Ok(())
+}
+
+/// Puts in what the writer's system substitutes for a key that was just typed in prose, such as a
+/// curly quote. Undo right after takes back only that.
+fn substitute(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    typed: &str,
+) -> Result<(), EditError> {
+    let substitutions = Arc::clone(&viewpoint.substitutions);
+    let cursor = viewpoint.selection;
+    // A key that started a heading or a list is out of the run already, with a substitution of its
+    // own.
+    if substitutions.is_empty() || !cursor.is_cursor() || !document.is_in_run() {
+        return Ok(());
+    }
+    let end = cursor.head;
+    let Some(start) = end.offset.checked_sub(typed.len()) else {
+        return Ok(());
+    };
+    let parsed = document
+        .parsed(end.section)
+        .ok_or(EditError::NoSuchPosition(end))?;
+    let planned = substitutions.plan(&parsed.text, &parsed.blocks, start..end.offset);
+    let mut edits = Edits::new();
+    if let Some((shortcut, text)) = planned.replacement {
+        let section = section_with(document, viewpoint, end)?;
+        let replaced = section.replace(shortcut, Typed::Text(text), viewpoint.mode, None);
+        if replaced.edits.iter().all(|(range, _)| range.end <= start) {
+            edits = replaced.edits;
+        }
+    }
+    edits.extend(
+        planned
+            .quote
+            .map(|(range, quote)| (range, quote.to_string())),
+    );
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
+    let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
+    let offset = end.offset.saturating_add(added).saturating_sub(removed);
+    let after = Selection::cursor(Position { offset, ..end });
+    document.apply_substitution(Change {
+        edits: edits_in(end.section, edits).collect(),
+        origin: Origin::Substitution,
+        selection_before: cursor,
+        selection_after: after,
+    })?;
+    let formats = viewpoint.formats;
+    viewpoint.select(document, after);
+    viewpoint.formats = formats;
     Ok(())
 }
 

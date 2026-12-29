@@ -1041,7 +1041,12 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
                 let selection = document_selection(&document, step.after.file_selection)?;
                 moves.push(Move::Select(selection));
             }
-            Action::Pause | Action::Refused | Action::Copied(_) | Action::Change(_) => {}
+            Action::Pause
+            | Action::Refused
+            | Action::Copied(_)
+            | Action::Change(_)
+            | Action::Quotes(_)
+            | Action::Replacement(_) => {}
         }
     }
     Ok((start, moves))

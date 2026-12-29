@@ -1,0 +1,211 @@
+A shortcut is replaced once a space ends it
+
+I'm ⟦⟧
+> test.replacement "omw→On my way!"
+I'm ⟦⟧
+> edit.type "omw "
+I'm On my way! ⟦⟧
+⟨script⟩
+Without the replacement, the shortcut stays
+
+I'm ⟦⟧
+> edit.type "omw "
+I'm omw ⟦⟧
+⟨script⟩
+Punctuation ends a shortcut too
+
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> edit.type "omw, omw. omw?"
+On my way!, On my way!. On my way!?⟦⟧
+⟨script⟩
+A shortcut in the middle of a word stays
+
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> edit.type "nomw omwx "
+nomw omwx ⟦⟧
+⟨script⟩
+The longest shortcut that fits is replaced
+
+⟦⟧
+> test.replacement "w→with"
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> edit.type "omw w "
+On my way! with ⟦⟧
+⟨script⟩
+Undo right after a replacement gives back the shortcut, and then the typing
+
+I'm⟦⟧
+> test.replacement "omw→On my way!"
+I'm⟦⟧
+> edit.type " omw "
+I'm On my way! ⟦⟧
+> edit.undo
+I'm omw ⟦⟧
+> edit.undo
+I'm⟦⟧
+> edit.redo
+I'm omw ⟦⟧
+> edit.redo
+I'm On my way! ⟦⟧
+⟨script⟩
+In faded mode, undo right after a replacement gives back the shortcut
+
+I'm⟦⟧
+> test.replacement "omw→On my way!"
+I'm⟦⟧
+> view.faded
+I'm⟦⟧
+> edit.type " omw "
+I'm On my way! ⟦⟧
+> edit.undo
+I'm omw ⟦⟧
+⟨script⟩
+Once the writer types on, undo takes the replacement back with the typing
+
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> edit.type "omw x"
+On my way! x⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+A formatted shortcut keeps its formatting
+
+**omw⟦⟧**
+> test.replacement "omw→On my way!"
+**omw⟦⟧**
+> edit.type " "
+**On my way!** ⟦⟧
+⟨script⟩
+In faded mode, a shortcut before the symbols that end its formatting is replaced
+
+**omw**⟦⟧
+> test.replacement "omw→On my way!"
+**omw**⟦⟧
+> view.faded
+**omw**⟦⟧
+> edit.type " "
+**On my way!** ⟦⟧
+⟨script⟩
+In hidden mode, a replacement with symbols shows them as they are
+
+⟦⟧
+> test.replacement "x→*not* #1"
+⟦⟧
+> edit.type "x "
+\*not\* #1 ⟦⟧
+⟨script⟩
+A shortcut in code, frontmatter or a link's address stays
+
+---
+a: ⟦⟧
+---
+
+`b`
+
+[c](d)
+> test.replacement "omw→On my way!"
+---
+a: ⟦⟧
+---
+
+`b`
+
+[c](d)
+> view.faded
+---
+a: ⟦⟧
+---
+
+`b`
+
+[c](d)
+> edit.type "omw."
+---
+a: omw.⟦⟧
+---
+
+`b`
+
+[c](d)
+> test.select
+---
+a: omw.
+---
+
+`b⟦⟧`
+
+[c](d)
+> edit.type " omw."
+---
+a: omw.
+---
+
+`b omw.⟦⟧`
+
+[c](d)
+> test.select
+---
+a: omw.
+---
+
+`b omw.`
+
+[c](d⟦⟧)
+> edit.type "/omw."
+---
+a: omw.
+---
+
+`b omw.`
+
+[c](d/omw.⟦⟧)
+⟨script⟩
+A closing quote after a shortcut comes with its replacement
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> edit.type ""omw""
+“On my way!”⟦⟧
+> edit.undo
+“omw"⟦⟧
+⟨script⟩
+Shortcuts and replacements in other scripts
+
+⟦⟧
+> test.replacement "やくそく→約束"
+⟦⟧
+> test.replacement "café→Café 👍🏽"
+⟦⟧
+> edit.type "やくそく、café "
+約束、Café 👍🏽 ⟦⟧
+⟨script⟩
+A single quote ends a shortcut only where it closes a quote
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> edit.type "'omw' omw's"
+‘On my way!’ omw’s⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+Without smart quotes, a straight single quote still closes a quoted shortcut
+
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> edit.type "'omw' omw's"
+'On my way!' omw's⟦⟧

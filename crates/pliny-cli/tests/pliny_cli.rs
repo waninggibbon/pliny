@@ -11,9 +11,13 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::Arc,
 };
 
-use pliny_doc::{Command as Edit, Document, Outcome, Position, Selection, ViewMode, Viewpoint};
+use pliny_doc::{
+    Command as Edit, Document, Outcome, Position, Quotes, Selection, Substitutions,
+    TextReplacement, ViewMode, Viewpoint,
+};
 
 const PASSING: &str = "typing
 
@@ -266,4 +270,59 @@ fn markdown_files_come_back_the_same() {
     assert!((0..files.len()).all(|section| document.section_text(section).unwrap().is_empty()));
     document.undo().unwrap();
     assert!(texts().eq(saved(&document)));
+}
+
+#[test]
+fn substitutions_undo_exactly_at_every_place_in_the_drafts() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/drafts");
+    let replacement = |shortcut: &str, text: &str| TextReplacement {
+        shortcut: shortcut.into(),
+        text: text.into(),
+    };
+    let substitutions = Arc::new(Substitutions {
+        quotes: Some(Quotes {
+            double_open: "“".into(),
+            double_close: "”".into(),
+            single_open: "‘".into(),
+            single_close: "’".into(),
+        }),
+        replacements: vec![replacement("two", "*2* `x`"), replacement("four", "4 👍🏽")],
+    });
+    let mut substituted = 0;
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "md") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let mut document = Document::new([text.as_str()]);
+        let mut position = Position {
+            section: 0,
+            offset: 0,
+        };
+        loop {
+            for mode in [ViewMode::Hidden, ViewMode::Faded] {
+                for key in ["\"", "'", " ", ","] {
+                    let mut viewpoint =
+                        Viewpoint::new(&document, Selection::cursor(position), mode);
+                    viewpoint.set_substitutions(substitutions.clone());
+                    let outcome = Edit::Type(key.into()).run(&mut document, &mut viewpoint);
+                    let place = format!("{key:?} at {position:?} of {path:?} in {mode:?}");
+                    assert_eq!(outcome, Ok(Outcome::Done), "{place}");
+                    document.undo().unwrap();
+                    if document.file_text(0).unwrap() != text {
+                        substituted += 1;
+                        document.undo().unwrap();
+                    }
+                    assert_eq!(document.file_text(0).unwrap(), text, "{place}");
+                }
+            }
+            let next = document.next_character(position).unwrap();
+            if next == position {
+                break;
+            }
+            position = next;
+        }
+    }
+    assert!(substituted > 1000, "only {substituted} substitutions");
 }
