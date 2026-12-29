@@ -1316,9 +1316,17 @@ impl Section {
             let (section, offset) = section.with_fences_beside(offset)?;
             section.place_blocks(offset, paste)
         })?;
-        let own = placed.section.text.strip_suffix(&below)?;
+        let own = Self::new(placed.section.text.strip_suffix(&below)?.into());
+        // Hidden mode's place after a table can be the start of the next block, which can be in
+        // the definitions below.
+        let cursor = if placed.cursor > own.text.len() {
+            own.end_of_text(own.text.len(), paste.mode)
+        } else {
+            placed.cursor
+        };
         Some(Placed {
-            section: Self::new(own.into()),
+            section: own,
+            cursor,
             ..placed
         })
     }

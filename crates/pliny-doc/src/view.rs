@@ -504,7 +504,8 @@ pub(crate) mod tests {
         let mut in_image = 0;
         let mut added = 0;
         let mut link_starts = Vec::new();
-        for (event, range) in Parser::new_ext(draft, options).into_offset_iter() {
+        let draft = crate::markdown::with_line_feeds(draft);
+        for (event, range) in Parser::new_ext(&draft, options).into_offset_iter() {
             let formats = open
                 .iter()
                 .fold(Formats::default(), |formats, format| formats.with(*format));

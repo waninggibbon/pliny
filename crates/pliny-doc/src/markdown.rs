@@ -342,7 +342,9 @@ pub(crate) fn read(
         builder.properties(0..base);
     }
     // The parser would treat a scene break as the start of frontmatter anywhere in the draft.
-    let mut events = Parser::new_ext(&source, options()).into_offset_iter();
+    let parsed = with_line_feeds(&source);
+    let is_changed = matches!(parsed, Cow::Owned(_));
+    let mut events = Parser::new_ext(&parsed, options()).into_offset_iter();
     let mut definitions = Vec::new();
     if source.contains('[') {
         for (label, definition) in events.reference_definitions().iter() {
@@ -445,6 +447,14 @@ pub(crate) fn read(
                 });
             }
             Event::Start(Tag::Link { .. } | Tag::Image { .. }) => builder.reference = None,
+            Event::Text(shown)
+            | Event::Code(shown)
+            | Event::Html(shown)
+            | Event::InlineHtml(shown)
+                if is_changed && parsed.get(range.clone()) == Some(&**shown) =>
+            {
+                *shown = source.get(range.clone())?.to_string().into();
+            }
             _ => {}
         }
         builder.event(event, place);
@@ -566,8 +576,27 @@ pub(crate) fn defines(text: &str, label: &str) -> bool {
     #[cfg(test)]
     PARSED.with_borrow_mut(|parsed| parsed.push(text.len()));
     let base = frontmatter(text).map_or(0, |frontmatter| frontmatter.end);
-    let parser = Parser::new_ext(text.get(base..).unwrap_or(""), options());
+    let text = with_line_feeds(text.get(base..).unwrap_or(""));
+    let parser = Parser::new_ext(&text, options());
     parser.reference_definitions().get(label).is_some()
+}
+
+/// The same text with a line feed in place of each carriage return that isn't followed by one.
+/// The parser doesn't always take a lone carriage return for a line ending, as CommonMark does,
+/// and can drop the line after it: https://github.com/pulldown-cmark/pulldown-cmark/issues/1202
+/// and https://github.com/pulldown-cmark/pulldown-cmark/issues/1056. Both are one byte, so the
+/// parser's offsets still fit the text, but text it reports has line feeds in their place.
+pub(crate) fn with_line_feeds(text: &str) -> Cow<'_, str> {
+    let is_lone = |(index, character): &(usize, char)| {
+        *character == '\r' && byte(text, index + 1) != Some(b'\n')
+    };
+    if !text.char_indices().any(|place| is_lone(&place)) {
+        return Cow::Borrowed(text);
+    }
+    let characters = text
+        .char_indices()
+        .map(|place| if is_lone(&place) { '\n' } else { place.1 });
+    Cow::Owned(characters.collect())
 }
 
 fn options() -> Options {
@@ -596,7 +625,8 @@ pub(crate) fn frontmatter(text: &str) -> Option<Range<usize>> {
     #[cfg(test)]
     PARSED.with_borrow_mut(|parsed| parsed.push(text.len()));
     let options = options() | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
-    let (event, range) = Parser::new_ext(text, options).into_offset_iter().next()?;
+    let text = with_line_feeds(text);
+    let (event, range) = Parser::new_ext(&text, options).into_offset_iter().next()?;
     (matches!(event, Event::Start(Tag::MetadataBlock(_))) && range.start == 0).then_some(range)
 }
 

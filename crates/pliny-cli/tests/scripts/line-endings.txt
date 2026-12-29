@@ -114,3 +114,16 @@ one⟨U+000D⟩⟦⟧
 two
 > edit.backspace
 one⟦⟧two
+⟨script⟩
+text typed below a code fence that ends in a lone carriage return goes in the code
+
+```⟨U+000D⟩⟦⟧
+> edit.type "x"
+```⟨U+000D⟩x⟦⟧
+⟨script⟩
+Enter in code below a fence that ends in a lone carriage return starts a line of code
+
+```⟨U+000D⟩a⟦⟧
+> edit.new_line
+```⟨U+000D⟩a
+⟦⟧

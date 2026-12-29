@@ -686,3 +686,77 @@ one
 </div>
 
 [^1]: a⟦ note
+⟨script⟩
+Typing over a selection between lines that end in lone carriage returns replaces it
+
+⟨U+0009⟩;
+⟨U+000D⟩[⟦
+]⟧⟨U+000D⟩>
+> edit.type "x"
+⟨U+0009⟩;
+⟨U+000D⟩[x⟦⟧⟨U+000D⟩>
+⟨script⟩
+The same with a paste
+
+⟨U+0009⟩;
+⟨U+000D⟩[⟦
+]⟧⟨U+000D⟩>
+> edit.paste "x"
+⟨U+0009⟩;
+⟨U+000D⟩[x⟦⟧⟨U+000D⟩>
+⟨script⟩
+Backspace over a table cell that markdown leaves as a form feed and a bar does nothing
+
+⟦ ⟨U+000C⟩|⟧|b
+-|-
+> edit.backspace
+⟦⟧ ⟨U+000C⟩||b
+-|-
+⟨script⟩
+Typing over the end of an empty list item and the start of its text below joins them in faded mode
+
+- ⟦
+  ⟧ab
+> view.faded
+- ⟦
+  ⟧ab
+> edit.type "x"
+- x⟦⟧ab
+⟨script⟩
+The same in the second item of a list
+
+- one
+- ⟦
+  ⟧two
+> view.faded
+- one
+- ⟦
+  ⟧two
+> edit.type "x"
+- one
+- x⟦⟧two
+⟨script⟩
+The same with Windows line endings and a nested list
+
+*⟨U+0020⟩⟨cr⟩
+* ⟦⟨cr⟩
+ ⟧ + r⟨cr⟩
+2) *⟨cr⟩
+)⟨U+0020⟩⟨cr⟩
+> * `six`⟨cr⟩
+
+> view.faded
+*⟨U+0020⟩⟨cr⟩
+* ⟦⟨cr⟩
+ ⟧ + r⟨cr⟩
+2) *⟨cr⟩
+)⟨U+0020⟩⟨cr⟩
+> * `six`⟨cr⟩
+
+> edit.type "x"
+*⟨U+0020⟩⟨cr⟩
+* x⟦⟧ + r⟨cr⟩
+2) *⟨cr⟩
+)⟨U+0020⟩⟨cr⟩
+> * `six`⟨cr⟩
+

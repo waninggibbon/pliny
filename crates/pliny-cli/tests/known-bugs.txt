@@ -1861,3 +1861,19 @@ In faded mode, blocks pasted after a full-width space in italic or bold text lea
 # H⟦⟧
 
 *調*
+⟨script⟩
+Typing over a table cell that markdown leaves as a form feed and a bar keeps the bar, and the row below shows as text. The selection should go and the table should stay.
+
+⟦ ⟨U+000C⟩|⟧|b
+-|-
+> edit.type "z"
+z⟦⟧||b
+-|-
+⟨script⟩
+The same over only the bar.
+
+ ⟨U+000C⟩⟦|⟧|b
+-|-
+> edit.type "z"
+ ⟨U+000C⟩z⟦⟧||b
+-|-
