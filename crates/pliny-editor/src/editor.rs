@@ -143,6 +143,8 @@ pub struct Editor {
     pub(crate) should_show_cursor: bool,
     /// Where the page scrolls to when it shows the cursor, if that's not the head of the selection.
     pub(crate) shown_place: Option<Position>,
+    /// The task whose check box the mouse went down on. Letting go on the same box ticks it.
+    pub(crate) pressed_task: Option<Position>,
     /// How far down from the top something floats over the text. The cursor is kept below it, and
     /// the start of the draft can be scrolled down to it.
     pub(crate) top_inset: Pixels,
@@ -325,6 +327,7 @@ impl Editor {
             is_frame_current: false,
             should_show_cursor: false,
             shown_place: None,
+            pressed_task: None,
             top_inset: px(0.),
             is_at_row_end: false,
             column_x: None,

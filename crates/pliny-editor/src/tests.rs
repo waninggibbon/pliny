@@ -1411,6 +1411,14 @@ fn a_click_on_a_check_box_ticks_it_and_leaves_the_cursor() {
         page.release_mouse(on_box);
         if mode == ViewMode::Hidden {
             assert_eq!(marked(&mut page), "- [x] one\n- [x] t⟦⟧wo\n");
+            let beside = point(row.left() - tokens().indent + px(1.), row.center().y);
+            page.press_mouse(beside, 1);
+            page.release_mouse(beside);
+            assert_eq!(page.text(), "- [x] one\n- [x] two\n", "beside the box");
+            page.press_mouse(on_box, 1);
+            page.drag_mouse(row.center());
+            page.release_mouse(row.center());
+            assert_eq!(page.text(), "- [x] one\n- [x] two\n", "a drag from the box");
             page.press("cmd-z");
             assert_eq!(page.text(), "- [ ] one\n- [x] two\n");
         } else {

@@ -1,6 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
-use gpui::{Bounds, Pixels, Point, point, px, size};
+use gpui::{Bounds, Pixels, Point, SharedString, point, px, size};
 use pliny_doc::{Position, ScreenPosition};
 
 use crate::{
@@ -107,18 +107,35 @@ impl PlacedPiece {
         Bounds::new(point(left, top), size(tokens.indent, line_height))
     }
 
-    /// Where the item starts in the section, if a point is on the check box of a task.
+    /// Where a marker of some width is drawn, at the right of its space.
+    pub fn marker_glyph_bounds(
+        &self,
+        level: usize,
+        width: Pixels,
+        layout: &TextLayout,
+        tokens: &Tokens,
+    ) -> Bounds<Pixels> {
+        let space = self.marker_bounds(level, layout, tokens);
+        let left = space.right() - width - tokens.marker_gap;
+        Bounds::new(point(left, space.top()), size(width, space.size.height))
+    }
+
+    /// Where the item starts in the section, if a point is on the check box of a task. `width`
+    /// gives the width of a marker as it's drawn.
     pub fn task_at(
         &self,
         place: Point<Pixels>,
         layout: &TextLayout,
         tokens: &Tokens,
+        width: &dyn Fn(&SharedString) -> Pixels,
     ) -> Option<usize> {
-        let markers = self.surroundings.markers.iter();
-        let mut tasks = markers.filter_map(|marker| Some((marker.task?, marker.level)));
-        let task =
-            tasks.find(|(_, level)| self.marker_bounds(*level, layout, tokens).contains(&place));
-        task.map(|(task, _)| task)
+        let mut markers = self.surroundings.markers.iter();
+        let task = markers.find(|marker| {
+            let bounds =
+                self.marker_glyph_bounds(marker.level, width(&marker.text), layout, tokens);
+            marker.task.is_some() && bounds.contains(&place)
+        });
+        task.and_then(|marker| marker.task)
     }
 
     pub fn geometry<'a>(&self, layout: &'a TextLayout) -> Option<&'a Geometry> {

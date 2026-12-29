@@ -1,14 +1,15 @@
 use std::{ops::Range, time::Duration};
 
 use gpui::{
-    Action, Bounds, Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Task,
-    Window, point, px,
+    Action, Bounds, Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, Task, Window, point, px,
 };
 use pliny_doc::{BlockKind, Command, Position, ScreenPosition, Selection, View, ViewBlock};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     editor::Editor,
+    editor_element::shape_marker,
     frame::{Anchor, Frame},
 };
 
@@ -335,9 +336,11 @@ impl Editor {
     ) {
         window.focus(&self.focus, cx);
         self.finish_composition(cx);
-        if event.click_count <= 1 && !event.modifiers.shift && self.tick_task_at(event.position, cx)
-        {
-            return;
+        if event.click_count <= 1 && !event.modifiers.shift {
+            self.pressed_task = self.task_at(event.position, window);
+            if self.pressed_task.is_some() {
+                return;
+            }
         }
         let unit = match event.click_count {
             0 | 1 => Unit::Letter,
@@ -373,22 +376,24 @@ impl Editor {
         }
     }
 
-    /// Ticks or clears the check box at a point, as Notes does, without moving the cursor. Returns
-    /// whether there was one.
-    fn tick_task_at(&mut self, place: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let task = self.with_last_frame(|editor, frame| {
+    /// Where the task starts whose check box is drawn at a point, as last drawn.
+    fn task_at(&mut self, place: Point<Pixels>, window: &Window) -> Option<Position> {
+        let tokens = self.tokens.clone();
+        let width = |text: &SharedString| shape_marker(text, &tokens, window).width();
+        self.with_last_frame(|editor, frame| {
             let mut pieces = frame.pieces.iter();
             pieces.find_map(|piece| {
-                let offset = piece.task_at(place, &editor.layout, &editor.tokens)?;
+                let offset = piece.task_at(place, &editor.layout, &tokens, &width)?;
                 Some(Position {
                     section: piece.section,
                     offset,
                 })
             })
-        });
-        let Some(task) = task else {
-            return false;
-        };
+        })
+    }
+
+    /// Ticks or clears a check box without moving the cursor, as Notes does.
+    fn tick_task(&mut self, task: Position, cx: &mut Context<Self>) {
         self.act(cx, |editor, cx| {
             editor.change(
                 |document, viewpoint| pliny_doc::toggle_done(document, viewpoint, Some(task)),
@@ -396,7 +401,6 @@ impl Editor {
                 cx,
             )
         });
-        true
     }
 
     fn click(&mut self, place: Point<Pixels>, selects: bool, cx: &mut Context<Self>) {
@@ -507,7 +511,17 @@ impl Editor {
         self.move_selection(selection, false, cx);
     }
 
-    pub(crate) fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(task) = self.pressed_task.take()
+            && self.task_at(event.position, window) == Some(task)
+        {
+            self.tick_task(task, cx);
+        }
         if self.dragging.take().is_some() {
             cx.notify();
         }

@@ -3,8 +3,8 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, GlobalElementId, InspectorElementId, LayoutId, MouseMoveEvent,
-    Pixels, Point, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px,
-    relative, size,
+    Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window,
+    fill, font, point, px, relative, size,
 };
 use pliny_doc::{Position, ScreenPosition, View};
 
@@ -13,6 +13,7 @@ use crate::{
     editor::{Editor, Passage, PassageLook, Problem},
     frame::{Anchor, Frame, PlacedPiece},
     piece::{Piece, Surroundings, piece_around},
+    tokens::Tokens,
 };
 
 /// How often one frame may move the page to show the cursor or to keep the page's ends in place.
@@ -648,23 +649,19 @@ impl Editor {
             let line = Bounds::new(place, size(piece.width, tokens.line_width));
             window.paint_quad(fill(line, tokens.line));
         }
-        let text_size = tokens.text_size;
         for marker in &piece.surroundings.markers {
-            let bounds = piece.marker_bounds(marker.level, &self.layout, tokens);
-            let run = TextRun {
-                len: marker.text.len(),
-                font: font(tokens.reading_font.clone()),
-                color: tokens.marker,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let text_system = window.text_system().clone();
-            let shaped = text_system.shape_line(marker.text.clone(), text_size, &[run], None);
-            let left = bounds.right() - shaped.width() - tokens.marker_gap;
-            let place = point(left, bounds.top());
+            let shaped = shape_marker(&marker.text, tokens, window);
+            let bounds =
+                piece.marker_glyph_bounds(marker.level, shaped.width(), &self.layout, tokens);
             let line_height = bounds.size.height;
-            shaped.paint(place, line_height, TextAlign::Left, None, window, cx)?;
+            shaped.paint(
+                bounds.origin,
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            )?;
         }
         let mut bottom = piece.bottom();
         for picture in piece.surroundings.pictures.iter().rev() {
@@ -707,4 +704,18 @@ impl Editor {
             window.paint_quad(fill(cursor, tokens.cursor));
         }
     }
+}
+
+/// A list item's bullet, number or check box, as the page draws it.
+pub(crate) fn shape_marker(text: &SharedString, tokens: &Tokens, window: &Window) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: font(tokens.reading_font.clone()),
+        color: tokens.marker,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text_system = window.text_system().clone();
+    text_system.shape_line(text.clone(), tokens.text_size, &[run], None)
 }
