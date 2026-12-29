@@ -126,13 +126,13 @@ Steps 8 and 9 are built. The maintainer asked for the rest of the window at the 
 ### Milestone 2: everything a draft needs
 
 - the writing record, kept with no screen for it yet: every edit, when it was made, and whether it was typed, pasted or came from somewhere else. This comes first, because a draft can't get a record of what was written before
+- spellcheck, smart quotes and text replacement
+- find and replace
 - links, images, footnotes, scene breaks, code blocks and tasks, by command or by typing
 - tables that display properly, with cells you can edit
 - the Properties strip, and source blocks for anything Pliny doesn't understand
 - the selection bar and right-click menu
-- spellcheck, smart quotes and text replacement
 - pasting from Word, Google Docs and web pages
-- find and replace
 
 The selection bar is built, with bold and italic. The rest is left.
 
