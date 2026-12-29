@@ -13,6 +13,7 @@ mod blocks;
 mod command;
 mod copying;
 mod document;
+mod find;
 mod formatting;
 mod inline;
 mod markdown;
@@ -30,6 +31,7 @@ pub use command::{
     Viewpoint, choose_style, replace_parts,
 };
 pub use document::{Change, Document, Edit, EditError, Origin, Position, Selection};
+pub use find::{Found, Search};
 pub use markdown::{
     Alignment, BlockKind, Container, ContainerKind, Format, Formats, Link, RunKind,
 };

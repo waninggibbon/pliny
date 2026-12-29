@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
     BlockFormat, BlockKind, BlockList, Blocks, Command, Container, ContainerKind, Document, Format,
-    Formats, Link, Outcome, Position, Run, RunKind, Selection, Substitutions, View, ViewBlock,
-    ViewMode, Viewpoint,
+    Formats, Found, Link, Outcome, Position, Run, RunKind, Search, Selection, Substitutions, View,
+    ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -49,6 +49,25 @@ pub fn run(
     | Command::Cut = command
     {
         check_deletion(command, (start, from), outcome, &after, viewpoint)?;
+        return Ok(outcome);
+    }
+    if let Command::Replace(text) | Command::ReplaceAll(text) = command {
+        let before = Draft::new(&start, &from);
+        let replaced = match command {
+            Command::ReplaceAll(_) => from.search().find_all(&start, from.mode()),
+            _ => selected_match(from.search(), from.mode(), &before)
+                .into_iter()
+                .collect(),
+        };
+        check_replaced(
+            text,
+            &replaced,
+            from.search(),
+            from.mode(),
+            outcome,
+            &before,
+            &after,
+        )?;
         return Ok(outcome);
     }
     let is_enter = match command {
@@ -1091,6 +1110,16 @@ pub fn check(
     }
     match command {
         Command::Undo | Command::Redo => return Ok(()),
+        Command::FindNext
+        | Command::FindPrevious
+        | Command::Replace(_)
+        | Command::ReplaceAll(_) => {
+            ensure!(
+                has_same_text(before.document, after.document),
+                "finding changed the text"
+            );
+            return Ok(());
+        }
         Command::View(_) => {
             ensure!(
                 has_same_text(before.document, after.document),
@@ -2070,6 +2099,93 @@ fn has_same_text(first: &Document, second: &Document) -> bool {
 fn text(draft: &Draft<'_>, section: usize) -> Result<String> {
     let text = draft.document.section_text(section);
     text.context("the section is gone")
+}
+
+fn selected_match(search: &Search, mode: ViewMode, draft: &Draft<'_>) -> Option<Found> {
+    let selection = draft.selection;
+    search
+        .is_selected(draft.document, mode, selection)
+        .then(|| Found {
+            section: selection.start().section,
+            range: selection.start().offset..selection.end().offset,
+        })
+}
+
+/// Replacing puts the text in place of each match and changes nothing else that shows. In faded
+/// mode only letters and digits count, because what's typed there can move symbols. Afterwards a
+/// match is selected, or there's a cursor, or the selection stays.
+fn check_replaced(
+    text: &str,
+    replaced: &[Found],
+    search: &Search,
+    mode: ViewMode,
+    outcome: Outcome,
+    before: &Draft<'_>,
+    after: &Draft<'_>,
+) -> Result<()> {
+    if outcome != Outcome::Done {
+        ensure!(
+            has_same_text(before.document, after.document) && before.selection == after.selection,
+            "it said no, but it changed something"
+        );
+        return Ok(());
+    }
+    ensure!(
+        after.selection.is_cursor()
+            || after.selection == before.selection
+            || search.is_selected(after.document, mode, after.selection),
+        "it selected something that isn't a match"
+    );
+    let text = text.replace(['\r', '\n'], " ");
+    let kept = |shown: &str| -> String {
+        match mode {
+            ViewMode::Hidden => shown.into(),
+            ViewMode::Faded => shown.chars().filter(|it| it.is_alphanumeric()).collect(),
+        }
+    };
+    for section in 0..before.document.section_count() {
+        let old = view(before, section, mode)?;
+        let new = view(after, section, mode)?;
+        let mut expected = Vec::new();
+        for (index, block) in old.blocks().iter().enumerate() {
+            let mut shown = String::new();
+            let mut end = 0;
+            for found in replaced.iter().filter(|found| found.section == section) {
+                let start = old.screen_position(found.range.start);
+                let stop = old.screen_position(found.range.end);
+                if start.block != index {
+                    continue;
+                }
+                shown.push_str(
+                    block
+                        .text
+                        .get(end..start.offset)
+                        .context("a match is out of order")?,
+                );
+                shown.push_str(&text);
+                end = stop.offset;
+            }
+            shown.push_str(
+                block
+                    .text
+                    .get(end..)
+                    .context("a match is out of its block")?,
+            );
+            expected.push(shown);
+        }
+        let expected = expected.join("\n");
+        let actual: Vec<&str> = new
+            .blocks()
+            .iter()
+            .map(|block| block.text.as_str())
+            .collect();
+        let actual = actual.join("\n");
+        ensure!(
+            kept(&expected) == kept(&actual),
+            "replacing shows {actual:?} where it should show {expected:?}"
+        );
+    }
+    Ok(())
 }
 
 fn view(draft: &Draft<'_>, section: usize, mode: ViewMode) -> Result<View> {

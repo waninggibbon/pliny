@@ -263,6 +263,32 @@ impl ViewBlock {
         })
     }
 
+    /// The bytes of the source that show a stretch of the text, without hidden symbols at either
+    /// end. A piece that stands for other text, such as `&amp;`, comes whole. Returns `None` for
+    /// an empty stretch or one past the end.
+    pub(crate) fn source_range(&self, screen: &Range<usize>) -> Option<Range<usize>> {
+        if screen.is_empty() || screen.end > self.text.len() {
+            return None;
+        }
+        let mut shown = self.places.iter().filter(|place| !place.screen.is_empty());
+        let first = shown
+            .clone()
+            .find(|place| screen.start < place.screen.end)?;
+        let last = shown.find(|place| screen.end <= place.screen.end)?;
+        let is_same_length = |place: &Place| place.source.len() == place.screen.len();
+        let start = if is_same_length(first) {
+            first.source.start + screen.start.saturating_sub(first.screen.start)
+        } else {
+            first.source.start
+        };
+        let end = if is_same_length(last) {
+            last.source.start + screen.end.saturating_sub(last.screen.start)
+        } else {
+            last.source.end
+        };
+        Some(start..end)
+    }
+
     fn source_offset(&self, screen: usize) -> Option<usize> {
         if screen > self.text.len() {
             return None;

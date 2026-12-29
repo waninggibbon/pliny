@@ -1,0 +1,274 @@
+Find next selects the next match after the cursor, whatever its case and accents
+
+Une cafe, un ⟦⟧Café et un CAFÉ
+> test.search "café"
+Une cafe, un ⟦⟧Café et un CAFÉ
+> find.next
+Une cafe, un ⟦Café⟧ et un CAFÉ
+> find.next
+Une cafe, un Café et un ⟦CAFÉ⟧
+⟨script⟩
+Find next goes around to the first match after the last
+
+one two one ⟦⟧two
+> test.search "one"
+one two one ⟦⟧two
+> find.next
+⟦one⟧ two one two
+⟨script⟩
+Find previous selects the match before the selection, and goes around to the last
+
+one two ⟦one⟧ two one
+> test.search "one"
+one two ⟦one⟧ two one
+> find.previous
+⟦one⟧ two one two one
+> find.previous
+one two one two ⟦one⟧
+⟨script⟩
+Find next in another section
+
+⟦⟧one
+⟨section⟩
+two one
+> test.search "one"
+⟦⟧one
+⟨section⟩
+two one
+> find.next
+⟦one⟧
+⟨section⟩
+two one
+> find.next
+one
+⟨section⟩
+two ⟦one⟧
+⟨script⟩
+Without a match, the selection stays
+
+o⟦n⟧e two
+> test.search "three"
+o⟦n⟧e two
+> find.next
+o⟦n⟧e two
+> find.previous
+o⟦n⟧e two
+⟨script⟩
+In hidden mode a match goes across formatting that doesn't show
+
+⟦⟧A **bold** word
+> test.search "bold word"
+⟦⟧A **bold** word
+> find.next
+A **⟦bold** word⟧
+⟨script⟩
+In hidden mode symbols never match
+
+⟦⟧A **bold** word
+> test.search "**"
+⟦⟧A **bold** word
+> find.next
+⟦⟧A **bold** word
+⟨script⟩
+In faded mode the symbols match, and formatting doesn't join words
+
+⟦⟧A **bold** word
+> view.faded
+⟦⟧A **bold** word
+> test.search "**"
+⟦⟧A **bold** word
+> find.next
+A ⟦**⟧bold** word
+> test.search "bold word"
+A ⟦**⟧bold** word
+> find.next
+A ⟦**⟧bold** word
+⟨script⟩
+A match stays in its paragraph
+
+⟦⟧one two
+
+three
+> test.search "two three"
+⟦⟧one two
+
+three
+> find.next
+⟦⟧one two
+
+three
+⟨script⟩
+Replace puts the text in place of the selected match and selects the next one
+
+The cat saw ⟦a cat⟧ and a cat.
+> test.search "a cat"
+The cat saw ⟦a cat⟧ and a cat.
+> find.replace "a dog"
+The cat saw a dog and ⟦a cat⟧.
+> find.replace "a dog"
+The cat saw a dog and a dog⟦⟧.
+> edit.undo
+The cat saw a dog and ⟦a cat⟧.
+> edit.undo
+The cat saw ⟦a cat⟧ and a cat.
+⟨script⟩
+Replace only selects the next match if the selection isn't one
+
+⟦The⟧ cat saw a cat
+> test.search "cat"
+⟦The⟧ cat saw a cat
+> find.replace "dog"
+The ⟦cat⟧ saw a cat
+⟨script⟩
+Replace with nothing deletes the match
+
+One, two, ⟦three⟧
+> test.search "three"
+One, two, ⟦three⟧
+> find.replace ""
+One, two, ⟦⟧
+⟨script⟩
+Replace takes the formatting of the first letter of the match, as typing over it would
+
+A **⟦bold** word⟧ here
+> test.search "bold word"
+A **⟦bold** word⟧ here
+> find.replace "new"
+A **new⟦⟧** here
+⟨script⟩
+Replace All replaces every match in hidden mode as one undo step
+
+⟦⟧A cat, a *cat* and a **CAT**.
+> test.search "cat"
+⟦⟧A cat, a *cat* and a **CAT**.
+> find.replace_all "dog"
+A dog, a *dog* and a **dog⟦⟧**.
+> edit.undo
+⟦⟧A cat, a *cat* and a **CAT**.
+> edit.redo
+A dog, a *dog* and a **dog⟦⟧**.
+⟨script⟩
+Replace All in faded mode replaces what the source shows, as one undo step
+
+⟦⟧A cat, a *cat* and a **cat**.
+> view.faded
+⟦⟧A cat, a *cat* and a **cat**.
+> test.search "cat*"
+⟦⟧A cat, a *cat* and a **cat**.
+> find.replace_all "dog"
+A cat, a *dog and a **dog⟦⟧*.
+> edit.undo
+⟦⟧A cat, a *cat* and a **cat**.
+⟨script⟩
+Replace All across formatting in hidden mode
+
+⟦⟧A **bold** word and a *bold* word.
+> test.search "bold word"
+⟦⟧A **bold** word and a *bold* word.
+> find.replace_all "plain"
+A **plain** and a *plain⟦⟧*.
+> edit.undo
+⟦⟧A **bold** word and a *bold* word.
+⟨script⟩
+Replace All with Japanese, accents and emoji
+
+⟦⟧がっこうへ行く。Café 👍🏽 and cafe 👍
+> test.search "かっこう"
+⟦⟧がっこうへ行く。Café 👍🏽 and cafe 👍
+> find.replace_all "学校"
+学校⟦⟧へ行く。Café 👍🏽 and cafe 👍
+> test.search "CAFE"
+学校⟦⟧へ行く。Café 👍🏽 and cafe 👍
+> find.replace_all "thé"
+学校へ行く。thé 👍🏽 and thé⟦⟧ 👍
+> test.search "👍"
+学校へ行く。thé 👍🏽 and thé⟦⟧ 👍
+> find.replace_all "🎉"
+学校へ行く。thé 🎉 and thé 🎉⟦⟧
+> edit.undo
+学校へ行く。thé 👍🏽 and thé⟦⟧ 👍
+⟨script⟩
+Replace All with text that holds the search replaces each match once
+
+⟦⟧a b a
+> test.search "a"
+⟦⟧a b a
+> find.replace_all "aa"
+aa b aa⟦⟧
+⟨script⟩
+Replace All without a match changes nothing
+
+A ⟦cat⟧
+> test.search "dog"
+A ⟦cat⟧
+> find.replace_all "cat"
+A ⟦cat⟧
+⟨script⟩
+Replace All in code replaces the code that shows
+
+⟦⟧Some `code` here
+
+```
+more code
+```
+> test.search "code"
+⟦⟧Some `code` here
+
+```
+more code
+```
+> find.replace_all "text"
+Some `text` here
+
+```
+more text⟦⟧
+```
+⟨script⟩
+Replace All in frontmatter replaces what shows of it
+
+⟦⟧---
+title: cat
+---
+
+A cat
+> test.search "cat"
+⟦⟧---
+title: cat
+---
+
+A cat
+> find.replace_all "dog"
+---
+title: dog
+---
+
+A dog⟦⟧
+> edit.undo
+⟦⟧---
+title: cat
+---
+
+A cat
+⟨script⟩
+Replace All in a table and a list
+
+⟦⟧| one | cat |
+|-----|-----|
+| cat | two |
+
+- a cat
+  1. cat
+> test.search "cat"
+⟦⟧| one | cat |
+|-----|-----|
+| cat | two |
+
+- a cat
+  1. cat
+> find.replace_all "kitten"
+| one | kitten |
+|-----|-----|
+| kitten | two |
+
+- a kitten
+  1. kitten⟦⟧

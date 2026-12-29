@@ -1,7 +1,7 @@
 use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use crate::{
-    Change, Document, Edit, EditError, Format, Formats, Origin, Position, ScreenPosition,
+    Change, Document, Edit, EditError, Format, Formats, Origin, Position, ScreenPosition, Search,
     Selection, Substitutions, View, ViewMode,
     document::{EmptyLine, Place},
     formatting::{Edits, Replacement, Section, Typed},
@@ -48,6 +48,18 @@ pub enum Command {
     /// them have it already, it takes it off.
     Block(BlockFormat),
     View(ViewMode),
+    /// Selects the first match of the viewpoint's search after the selection, or else the first of
+    /// all.
+    FindNext,
+    /// Selects the last match of the search before the selection, or else the last of all.
+    FindPrevious,
+    /// Puts text in place of the selected match of the search, as typing over it would, and selects
+    /// the next match. If the selection isn't a match, it only selects the next one. Line breaks in
+    /// the text go in as spaces.
+    Replace(String),
+    /// Puts text in place of every match of the search, as one undo step, and leaves the cursor
+    /// after the last one.
+    ReplaceAll(String),
 }
 
 /// What a paragraph can be, or be in. It has at most one of a heading and a list, and can be in a
@@ -116,6 +128,7 @@ pub struct Viewpoint {
     formats: Option<Formats>,
     line: EmptyLine,
     substitutions: Arc<Substitutions>,
+    search: Arc<Search>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +162,14 @@ impl Command {
             "edit.paste" => {
                 return Ok(Self::Paste(text.ok_or(CommandError::NeedsText)?.into()));
             }
+            "find.replace" => {
+                return Ok(Self::Replace(text.ok_or(CommandError::NeedsText)?.into()));
+            }
+            "find.replace_all" => {
+                return Ok(Self::ReplaceAll(
+                    text.ok_or(CommandError::NeedsText)?.into(),
+                ));
+            }
             "edit.delete_to" => {
                 let offset = text.and_then(|text| text.parse().ok());
                 return Ok(Self::DeleteTo(offset.ok_or(CommandError::NeedsOffset)?));
@@ -180,6 +201,8 @@ impl Command {
             "block.paragraph" => Self::Block(BlockFormat::Paragraph),
             "view.hidden" => Self::View(ViewMode::Hidden),
             "view.faded" => Self::View(ViewMode::Faded),
+            "find.next" => Self::FindNext,
+            "find.previous" => Self::FindPrevious,
             _ => return Err(CommandError::Unknown),
         };
         match text {
@@ -220,6 +243,10 @@ impl Command {
             Self::Block(BlockFormat::Paragraph) => "block.paragraph",
             Self::View(ViewMode::Hidden) => "view.hidden",
             Self::View(ViewMode::Faded) => "view.faded",
+            Self::FindNext => "find.next",
+            Self::FindPrevious => "find.previous",
+            Self::Replace(_) => "find.replace",
+            Self::ReplaceAll(_) => "find.replace_all",
         }
     }
 
@@ -286,6 +313,11 @@ impl Command {
                 viewpoint.mode = *mode;
                 viewpoint.place(document, selection);
             }
+            Self::FindNext | Self::FindPrevious => {
+                find(document, viewpoint, *self == Self::FindNext);
+            }
+            Self::Replace(text) => return replace_found(document, viewpoint, text),
+            Self::ReplaceAll(text) => return replace_all(document, viewpoint, text),
         }
         Ok(Outcome::Done)
     }
@@ -386,6 +418,7 @@ impl Viewpoint {
             formats: None,
             line: EmptyLine::Blank,
             substitutions: Arc::default(),
+            search: Arc::default(),
         };
         viewpoint.place(document, selection);
         viewpoint
@@ -398,6 +431,15 @@ impl Viewpoint {
 
     pub fn substitutions(&self) -> &Arc<Substitutions> {
         &self.substitutions
+    }
+
+    /// What finding and replacing look for from now on.
+    pub fn set_search(&mut self, search: Arc<Search>) {
+        self.search = search;
+    }
+
+    pub fn search(&self) -> &Arc<Search> {
+        &self.search
     }
 
     pub fn selection(&self) -> Selection {
@@ -795,6 +837,119 @@ fn replace(
     let edit = InSections { first, rest, line };
     apply(document, viewpoint, start, edit, origin)?;
     Ok(Outcome::Done)
+}
+
+/// Selects the next or the previous match of the search, if there is one.
+fn find(document: &mut Document, viewpoint: &mut Viewpoint, is_next: bool) {
+    let (search, mode, selection) = (
+        Arc::clone(&viewpoint.search),
+        viewpoint.mode,
+        viewpoint.selection,
+    );
+    let found = if is_next {
+        search.next(document, mode, selection.end())
+    } else {
+        search.previous(document, mode, selection.start())
+    };
+    if let Some(found) = found {
+        document.end_run();
+        viewpoint.select(document, found.selection());
+    }
+}
+
+fn replace_found(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    text: &str,
+) -> Result<Outcome, EditError> {
+    let search = Arc::clone(&viewpoint.search);
+    if search.is_selected(document, viewpoint.mode, viewpoint.selection) {
+        document.end_run();
+        let outcome = replace_with(document, viewpoint, text)?;
+        document.end_run();
+        if outcome != Outcome::Done {
+            return Ok(outcome);
+        }
+    }
+    find(document, viewpoint, true);
+    Ok(Outcome::Done)
+}
+
+fn replace_all(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    text: &str,
+) -> Result<Outcome, EditError> {
+    let search = Arc::clone(&viewpoint.search);
+    let (mode, selection) = (viewpoint.mode, viewpoint.selection);
+    // Only the matches there are now get replaced. The text that goes in can make new ones with the
+    // text beside it.
+    let count = search.find_all(document, mode).len();
+    let start = document.steps_start();
+    let mut refused = None;
+    let mut replaced = 0;
+    let mut from = Position {
+        section: 0,
+        offset: 0,
+    };
+    let mut replace_each = || -> Result<(), EditError> {
+        for _ in 0..count {
+            let Some(found) = search.first_from(document, mode, from) else {
+                break;
+            };
+            viewpoint.select(document, found.selection());
+            match replace_with(document, viewpoint, text)? {
+                Outcome::Done => {
+                    replaced += 1;
+                    from = viewpoint.selection.head.max(found.start());
+                }
+                outcome => {
+                    refused = Some(outcome);
+                    viewpoint.select(document, Selection::cursor(found.end()));
+                    from = found.end();
+                }
+            }
+            document.end_run();
+        }
+        Ok(())
+    };
+    let result = replace_each();
+    let cursor = viewpoint.selection;
+    document.join_steps(start, selection);
+    result?;
+    match refused {
+        Some(outcome) if replaced == 0 => {
+            viewpoint.select(document, selection);
+            Ok(outcome)
+        }
+        _ => {
+            viewpoint.select(document, cursor);
+            Ok(Outcome::Done)
+        }
+    }
+}
+
+/// Puts text in place of the selection, as typing it would but as a command of its own.
+fn replace_with(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    text: &str,
+) -> Result<Outcome, EditError> {
+    let text = text.replace(['\r', '\n'], " ");
+    let typed = if text.is_empty() {
+        Typed::Nothing
+    } else {
+        Typed::Text(&text)
+    };
+    let range = (viewpoint.selection.start(), viewpoint.selection.end());
+    replace(
+        document,
+        viewpoint,
+        range,
+        viewpoint.mode,
+        typed,
+        Origin::Command,
+    )
 }
 
 fn edits_in(section: usize, edits: Edits) -> impl Iterator<Item = Edit> {

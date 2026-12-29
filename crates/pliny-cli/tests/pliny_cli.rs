@@ -15,8 +15,8 @@ use std::{
 };
 
 use pliny_doc::{
-    Command as Edit, Document, Outcome, Position, Quotes, Selection, Substitutions,
-    TextReplacement, ViewMode, Viewpoint,
+    Command as Edit, Document, Outcome, Position, Quotes, Search, Selection, Substitutions,
+    TextReplacement, View, ViewMode, Viewpoint,
 };
 
 const PASSING: &str = "typing
@@ -331,4 +331,52 @@ fn substitutions_undo_exactly_at_every_place_in_the_drafts() {
         }
     }
     assert!(substituted > 1000, "only {substituted} substitutions");
+}
+
+#[test]
+fn replacing_every_word_in_the_drafts_changes_them_and_undoes_exactly() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/drafts");
+    let shown = |document: &Document, mode| {
+        let view = View::new(document, 0, mode).unwrap();
+        let texts: Vec<String> = view
+            .blocks()
+            .iter()
+            .map(|block| block.text.clone())
+            .collect();
+        texts.join("\n")
+    };
+    let mut replaced = 0;
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "md") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        for mode in [ViewMode::Hidden, ViewMode::Faded] {
+            let mut document = Document::new([text.as_str()]);
+            let before = shown(&document, mode);
+            let mut words: Vec<&str> = before
+                .split(|character: char| !character.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .collect();
+            words.sort_unstable();
+            words.dedup();
+            for word in words {
+                let start = Selection::cursor(Position {
+                    section: 0,
+                    offset: 0,
+                });
+                let mut viewpoint = Viewpoint::new(&document, start, mode);
+                viewpoint.set_search(Arc::new(Search::new(word)));
+                let place = format!("{word:?} in {path:?} in {mode:?}");
+                let outcome = Edit::ReplaceAll("été 👍🏽".into()).run(&mut document, &mut viewpoint);
+                assert_eq!(outcome, Ok(Outcome::Done), "{place}");
+                assert_ne!(shown(&document, mode), before, "{place}");
+                document.undo().unwrap();
+                assert_eq!(document.file_text(0).unwrap(), text, "{place}");
+                replaced += 1;
+            }
+        }
+    }
+    assert!(replaced > 500, "only {replaced} words");
 }
