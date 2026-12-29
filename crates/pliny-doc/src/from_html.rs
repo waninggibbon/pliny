@@ -32,9 +32,13 @@ const DEEPEST_NESTING: usize = 8;
 const MOST_COLUMNS: usize = 64;
 
 /// HTML nested deeper than this, or longer, is pasted as its plain text. html5ever takes time in
-/// proportion to the depth for each element, so deeper HTML can keep it busy for minutes.
+/// proportion to the depth for each element, so deeper HTML can keep it busy for minutes. The
+/// depth is the one of the tree that html5ever builds, as [`adds_depth`] counts it.
 const DEEPEST_HTML: usize = 256;
 const LONGEST_HTML: usize = 16 << 20;
+
+/// How much HTML html5ever gets at once, in bytes.
+const CHUNK: usize = 1 << 10;
 
 /// A footnote's note is looked for in no more elements than this, so that links to a large part of
 /// a page can't make the search slow.
@@ -187,20 +191,26 @@ struct Converted {
 
 /// `work` counts the nodes, bytes of attributes and steps that the conversion takes.
 fn convert(html: &str, work: &Rc<Cell<usize>>) -> Option<Converted> {
-    if html.len() > LONGEST_HTML || is_too_deep(html) {
+    if html.len() > LONGEST_HTML {
         return None;
     }
     let most_work = most_work(html);
+    let is_too_deep = Rc::new(Cell::new(false));
     // html5ever is a parser from outside, so a page it can't handle mustn't end the app.
     let document = panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut parser = parse_document(Sink::new(work.clone(), most_work), ParseOpts::default());
-        for chunk in chunks(html, 1 << 10) {
+        let sink = Sink::new(work.clone(), most_work, is_too_deep.clone());
+        let mut parser = parse_document(sink, ParseOpts::default());
+        let is_stopped = || work.get() > most_work || is_too_deep.get();
+        // html5ever can't be stopped inside a chunk, and looks through every open element for
+        // each tag, so a chunk is short enough that the tags in one can't open many more.
+        for chunk in chunks(html, CHUNK) {
             parser.process(StrTendril::from_slice(chunk));
-            if work.get() > most_work {
+            if is_stopped() {
                 return None;
             }
         }
-        Some(parser.finish())
+        let document = parser.finish();
+        (!is_stopped()).then_some(document)
     }));
     let document = match document {
         Ok(document) => document?,
@@ -271,47 +281,13 @@ fn chunks(text: &str, length: usize) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Whether elements may nest deeper than [`DEEPEST_HTML`]. This counts tags without parsing, so
-/// it leaves out the ones that a browser closes by itself, such as `<p>` and `<li>`.
-fn is_too_deep(html: &str) -> bool {
-    let mut depth = 0_usize;
-    let mut rest = html;
-    while let Some(start) = rest.find('<') {
-        rest = rest.get(start + 1..).unwrap_or("");
-        let is_closing = rest.starts_with('/');
-        let name: String = rest
-            .trim_start_matches('/')
-            .chars()
-            .take_while(|character| character.is_ascii_alphanumeric())
-            .map(|character| character.to_ascii_lowercase())
-            .collect();
-        if name.is_empty() {
-            continue;
-        }
-        let tag_end = rest.find('>').unwrap_or(rest.len());
-        let is_self_closing = rest.get(..tag_end).is_some_and(|tag| tag.ends_with('/'));
-        if is_closing {
-            depth = depth.saturating_sub(1);
-        } else if !is_self_closing && !CLOSE_THEMSELVES.contains(&name.as_str()) {
-            depth += 1;
-            if depth > DEEPEST_HTML {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-const CLOSE_THEMSELVES: &[&str] = &[
-    "area", "base", "br", "col", "colgroup", "dd", "dt", "embed", "hr", "img", "input", "li",
-    "link", "meta", "option", "optgroup", "p", "param", "rb", "rp", "rt", "source", "tbody", "td",
-    "tfoot", "th", "thead", "tr", "track", "wbr",
-];
-
 /// An element, a text or the document, as html5ever builds it.
 struct Node {
     parent: RefCell<Option<Weak<Node>>>,
     children: RefCell<Vec<Rc<Node>>>,
+    /// How many of the elements around it and itself add to the depth. A template's content has
+    /// the depth of its template.
+    depth: Cell<usize>,
     data: NodeData,
 }
 
@@ -331,6 +307,7 @@ impl Node {
         Rc::new(Self {
             parent: RefCell::new(None),
             children: RefCell::new(Vec::new()),
+            depth: Cell::new(0),
             data,
         })
     }
@@ -394,17 +371,58 @@ impl Node {
     }
 }
 
+impl Node {
+    /// Takes out the nodes that this one holds, which are its children and a template's content.
+    fn take_held(&mut self, held: &mut Vec<Rc<Node>>) {
+        held.append(self.children.get_mut());
+        if let NodeData::Element { template, .. } = &mut self.data {
+            held.extend(template.take());
+        }
+    }
+}
+
 impl Drop for Node {
     // Dropping a deep tree one node inside another would use up the stack.
     fn drop(&mut self) {
-        let mut stack = mem::take(self.children.get_mut());
+        let mut stack = Vec::new();
+        self.take_held(&mut stack);
         while let Some(node) = stack.pop() {
             if let Ok(mut node) = Rc::try_unwrap(node) {
-                stack.append(node.children.get_mut());
+                node.take_held(&mut stack);
             }
         }
     }
 }
+
+/// Whether an element under `parent` adds to the depth that [`DEEPEST_HTML`] limits. The ones that
+/// a browser closes by itself don't, so a list in a list is one deeper and not two. That goes only
+/// for an item in its list, a part of a table in its table and a paragraph outside a paragraph,
+/// because html5ever nests them in each other without end elsewhere, such as `<dd>` in `<li>`.
+fn adds_depth(node: &Node, parent: &Node) -> bool {
+    if !node.is_element() {
+        return false;
+    }
+    let Some(name) = node.name() else {
+        return true;
+    };
+    let is_in = |parents: &[&str]| parent.name().is_some_and(|name| parents.contains(&name));
+    match name {
+        "html" | "body" => false,
+        "li" => !is_in(&["ul", "ol", "menu", "dir"]),
+        "dt" | "dd" => !is_in(&["dl"]),
+        "thead" | "tbody" | "tfoot" | "colgroup" => !is_in(&["table"]),
+        "tr" => !is_in(&["table", "thead", "tbody", "tfoot"]),
+        "td" | "th" => !is_in(&["tr"]),
+        "p" => is_in(&["p"]),
+        _ => !VOID.contains(&name),
+    }
+}
+
+/// Elements that hold nothing.
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
 
 fn is_same(one: &Rc<Node>, other: &Rc<Node>) -> bool {
     Rc::ptr_eq(one, other)
@@ -418,33 +436,71 @@ fn add_work(work: &Cell<usize>, amount: usize) {
     work.set(work.get().saturating_add(amount));
 }
 
-/// Builds the tree until it takes more than `most_work`, and then lets html5ever finish the chunk
-/// it's reading without keeping what it makes.
+/// Builds the tree until it takes more than `most_work` or is deeper than [`DEEPEST_HTML`], and
+/// then lets html5ever finish the chunk it's reading without keeping what it makes.
 struct Sink {
     document: Rc<Node>,
     nameless: QualName,
     work: Rc<Cell<usize>>,
     most_work: usize,
+    is_too_deep: Rc<Cell<bool>>,
 }
 
 impl Sink {
-    fn new(work: Rc<Cell<usize>>, most_work: usize) -> Self {
+    fn new(work: Rc<Cell<usize>>, most_work: usize, is_too_deep: Rc<Cell<bool>>) -> Self {
         Self {
             document: Node::new(NodeData::Document),
             nameless: QualName::new(None, ns!(), local_name!("")),
             work,
             most_work,
+            is_too_deep,
         }
     }
 
     fn is_full(&self) -> bool {
-        self.work.get() > self.most_work
+        self.work.get() > self.most_work || self.is_too_deep.get()
     }
 
-    fn append_child(parent: &Rc<Node>, child: Rc<Node>) {
+    fn append_child(&self, parent: &Rc<Node>, child: Rc<Node>) {
         Self::detach(&child);
         *child.parent.borrow_mut() = Some(Rc::downgrade(parent));
-        parent.children.borrow_mut().push(child);
+        parent.children.borrow_mut().push(child.clone());
+        self.set_depth(child, parent.clone());
+    }
+
+    /// Sets the depth of a node that's now under `parent`, and of everything in it. html5ever
+    /// moves elements with what's in them when tags are closed in the wrong order.
+    fn set_depth(&self, node: Rc<Node>, parent: Rc<Node>) {
+        let mut stack = vec![(node, parent)];
+        while let Some((node, parent)) = stack.pop() {
+            let depth = parent.depth.get() + usize::from(adds_depth(&node, &parent));
+            // What's in it has the right depth already, because that was set when it went in.
+            if depth == node.depth.get() {
+                continue;
+            }
+            node.depth.set(depth);
+            if depth > DEEPEST_HTML {
+                self.is_too_deep.set(true);
+                return;
+            }
+            if let NodeData::Element {
+                template: Some(content),
+                ..
+            } = &node.data
+            {
+                content.depth.set(depth);
+                let children = content.children.borrow();
+                add_work(&self.work, children.len());
+                stack.extend(
+                    children
+                        .iter()
+                        .map(|child| (child.clone(), content.clone())),
+                );
+            }
+            let children = node.children.borrow();
+            add_work(&self.work, children.len());
+            stack.extend(children.iter().map(|child| (child.clone(), node.clone())));
+        }
     }
 
     fn detach(node: &Rc<Node>) {
@@ -518,7 +574,7 @@ impl TreeSink for Sink {
             return;
         }
         match child {
-            NodeOrText::AppendNode(node) => Self::append_child(parent, node),
+            NodeOrText::AppendNode(node) => self.append_child(parent, node),
             NodeOrText::AppendText(text) => {
                 if let Some(last) = parent.children.borrow().last()
                     && let NodeData::Text(content) = &last.data
@@ -527,7 +583,7 @@ impl TreeSink for Sink {
                     return;
                 }
                 add_work(&self.work, NODE_WORK);
-                Self::append_child(parent, Node::new(NodeData::Text(RefCell::new(text))));
+                self.append_child(parent, Node::new(NodeData::Text(RefCell::new(text))));
             }
         }
     }
@@ -597,7 +653,9 @@ impl TreeSink for Sink {
         };
         add_work(&self.work, children.len() - index);
         *node.parent.borrow_mut() = Some(Rc::downgrade(&parent));
-        children.insert(index, node);
+        children.insert(index, node.clone());
+        drop(children);
+        self.set_depth(node, parent);
     }
 
     fn add_attrs_if_missing(&self, target: &Rc<Node>, added: Vec<Attribute>) {
@@ -621,7 +679,13 @@ impl TreeSink for Sink {
         for child in &children {
             *child.parent.borrow_mut() = Some(Rc::downgrade(new_parent));
         }
-        new_parent.children.borrow_mut().extend(children);
+        new_parent
+            .children
+            .borrow_mut()
+            .extend(children.iter().cloned());
+        for child in children {
+            self.set_depth(child, new_parent.clone());
+        }
     }
 }
 
@@ -1918,9 +1982,10 @@ impl<'a> Converter<'a> {
             }
             match name {
                 Some("li") => items.push(self.item(&child, &context)),
-                Some(name @ ("ul" | "ol")) => {
-                    let list = self.list(&child, name == "ol", &context);
-                    add_to_last_item(&mut items, list);
+                Some("ul" | "ol") => {
+                    let mut inside = Blocks::default();
+                    self.walk(&child, &context, &mut inside);
+                    add_to_last_item(&mut items, inside.finish());
                 }
                 _ => {
                     let mut inside = Blocks::default();
@@ -3413,6 +3478,48 @@ mod tests {
                 }
             });
         thread.unwrap().join().unwrap();
+    }
+
+    /// Tags that html5ever nests deeper each time they come, though some have end tags or are
+    /// ones that a browser closes by itself.
+    const NESTS_WITHOUT_END: [&str; 11] = [
+        "<ul></span>",
+        "<ol></b>",
+        "<blockquote></i>",
+        "<div></q>",
+        "<table><tr><td></span>",
+        "<template></span>",
+        "<b><i><div></b>",
+        "<li><dd>",
+        "<optgroup>",
+        "<rb>",
+        "<math><mi><p>",
+    ];
+
+    #[test]
+    fn html_that_nests_without_end_is_pasted_as_plain_text_on_a_small_stack() {
+        let thread = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                for tags in NESTS_WITHOUT_END {
+                    for count in [300, 4_000, 100_000] {
+                        let html = format!("{}x", tags.repeat(count));
+                        let pasted = paste_from_html(&html, "plain", "");
+                        assert_eq!(pasted.text, "plain", "{count} of {tags}");
+                    }
+                }
+            });
+        thread.unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn html_that_nests_without_end_stops_being_read_early() {
+        for tags in NESTS_WITHOUT_END {
+            let html = tags.repeat((1 << 20) / tags.len());
+            let work = work(&html);
+            let most = (DEEPEST_HTML * 5 + CHUNK) * NODE_WORK;
+            assert!(work <= most, "{tags} took {work}");
+        }
     }
 
     /// The fixtures with some bytes changed, cut out or repeated, and random tags in them.
