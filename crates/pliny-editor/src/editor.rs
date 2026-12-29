@@ -37,6 +37,8 @@ actions!(
         /// Copies the selection and deletes it.
         Cut,
         Paste,
+        /// Pastes the plain text, without the formatting that another app copied.
+        PasteAndMatchStyle,
         SelectAll,
         /// Hides the symbols, or shows them faded.
         SwitchView,
@@ -213,6 +215,7 @@ pub fn bind_keys(cx: &mut App) {
         bind("cmd-x", Cut),
         bind("cmd-c", Copy),
         bind("cmd-v", Paste),
+        bind("cmd-alt-shift-v", PasteAndMatchStyle),
         bind("cmd-a", SelectAll),
         run("cmd-b", Command::Format(Format::Bold)),
         run("cmd-i", Command::Format(Format::Italic)),
@@ -785,6 +788,19 @@ impl Editor {
     }
 
     fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_plain_text(cx);
+    }
+
+    fn on_paste_and_match_style(
+        &mut self,
+        _: &PasteAndMatchStyle,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paste_plain_text(cx);
+    }
+
+    fn paste_plain_text(&mut self, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         if let Some(text) = text.filter(|text| !text.is_empty()) {
             self.run(&Command::Paste(text), cx);
@@ -1356,6 +1372,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(Self::on_paste_and_match_style))
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_switch_view))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

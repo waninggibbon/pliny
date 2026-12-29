@@ -16,15 +16,19 @@ use pliny_core::{
     SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Document, FormatState, Formats, Found, Outline, ParagraphStyle, Part, Position, Prose, Search,
-    SelectedStyle, Selection, ViewMode, Viewpoint, Words,
+    Command, Document, FormatState, Formats, Found, FromHtml, Outline, ParagraphStyle, Part,
+    Position, Prose, Search, SelectedStyle, Selection, ViewMode, Viewpoint, Words, paste_from_html,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Passage, PassageLook, Tokens};
 
 use crate::{
     bars::WordCount,
+    clipboard::{self, Formatted},
     spelling::{self, DraftSpelling, Misspelling, Spelling},
 };
+
+/// HTML up to this long becomes markdown in a few milliseconds, so it's pasted right away.
+const QUICK_HTML: usize = 32 << 10;
 
 /// One open draft with its text, and everything that keeps the text safe. It goes on by itself
 /// whether or not it's on screen.
@@ -73,6 +77,10 @@ pub(crate) struct OpenDraft {
     passing_problem: Option<SharedString>,
     /// Why the last answer to a conflict didn't work.
     conflict_problem: Option<Problem>,
+    /// Turns the latest formatted paste into markdown, after the pastes before it. Its number
+    /// tells it apart from those.
+    pasting: Option<(u64, Task<()>)>,
+    pastes: u64,
 }
 
 /// What the find bar looks for in the draft, and where it found it.
@@ -207,6 +215,8 @@ impl OpenDraft {
             closing: None,
             passing_problem: None,
             conflict_problem: None,
+            pasting: None,
+            pastes: 0,
         };
         this.read_text(cx);
         this
@@ -871,6 +881,81 @@ impl OpenDraft {
             }
         }
         cx.emit(DraftEvent::Edited(*event));
+    }
+
+    /// Pastes what another app copied, as markdown made from its formatting if there is some.
+    /// Large HTML becomes markdown away from the thread that draws the window, and each paste
+    /// still comes after the ones before it.
+    pub fn paste(
+        &mut self,
+        plain_text: String,
+        formatted: Option<Formatted>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_quick = self.pasting.is_none()
+            && match &formatted {
+                None => true,
+                Some(Formatted::Html(html)) => html.len() <= QUICK_HTML,
+                Some(Formatted::Rtf(_)) => false,
+            };
+        let section_text = {
+            let editor = self.editor.read(cx);
+            let section = editor.viewpoint().selection().head.section;
+            editor.document().section_text(section).unwrap_or_default()
+        };
+        let convert = move || match formatted.and_then(clipboard::html_of) {
+            Some(html) => paste_from_html(&html, &plain_text, &section_text),
+            None => FromHtml {
+                text: plain_text,
+                pictures_left_out: 0,
+            },
+        };
+        if is_quick {
+            self.paste_markdown(convert(), cx);
+            return;
+        }
+        let before = self.pasting.take().map(|(_, task)| task);
+        self.pastes += 1;
+        let paste = self.pastes;
+        let converting = cx.background_spawn(async move { convert() });
+        let task = cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let pasted = converting.await;
+            log(this.update(cx, |this, cx| {
+                let is_last = this
+                    .pasting
+                    .as_ref()
+                    .is_some_and(|(last, _)| *last == paste);
+                if let Some((_, this_task)) = this.pasting.take_if(|_| is_last) {
+                    this_task.detach();
+                }
+                this.paste_markdown(pasted, cx);
+            }));
+        });
+        self.pasting = Some((paste, task));
+    }
+
+    fn paste_markdown(&mut self, pasted: FromHtml, cx: &mut Context<Self>) {
+        if !pasted.text.is_empty() {
+            let command = Command::Paste(pasted.text);
+            self.editor
+                .update(cx, |editor, cx| editor.run(&command, cx));
+        }
+        let message = match pasted.pictures_left_out {
+            0 => return,
+            1 => "Pliny left out a picture, because it isn't on the web".to_string(),
+            count => format!("Pliny left out {count} pictures, because they aren't on the web"),
+        };
+        // The editor's events about the paste come first, and would take the message away.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            log(this.update(cx, |this, cx| {
+                this.passing_problem = Some(message.into());
+                cx.notify();
+            }));
+        });
     }
 
     fn on_editor_problem(

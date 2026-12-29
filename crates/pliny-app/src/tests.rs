@@ -30,7 +30,7 @@ use gpui::{
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, ProjectSettings, Settings, WindowPlace};
 use pliny_doc::{Command, Position, Quotes, Selection, Substitutions, TextReplacement, ViewMode};
-use pliny_editor::{PassageLook, Tokens, register_font};
+use pliny_editor::{PassageLook, PasteAndMatchStyle, Tokens, register_font};
 use pliny_theme::{
     Appearance, Column, Face, FontFile, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
     planets::HORIZON_HEIGHT, tokens::fonts,
@@ -40,6 +40,7 @@ use tempfile::TempDir;
 use crate::{
     Folders, MacFiles,
     bars::{WindowTokens, WordCount},
+    clipboard::{Clipboard, Formatted},
     draft_window::{DraftWindow, System, file_name, untitled},
     find_bar::found_words,
     launch::{
@@ -308,6 +309,20 @@ impl SystemSubstitutions for FakeSubstitutions {
     }
 }
 
+/// The formatted copy that another app left beside the plain text on the clipboard.
+#[derive(Default)]
+struct FakeClipboard {
+    formatted: RefCell<Option<(String, Formatted)>>,
+}
+
+impl Clipboard for FakeClipboard {
+    fn formatted(&self, plain_text: &str) -> Option<Formatted> {
+        let formatted = self.formatted.borrow();
+        let (plain, formatted) = formatted.as_ref()?;
+        (plain == plain_text).then(|| formatted.clone())
+    }
+}
+
 /// Does what waits for the next frame of each window, which tests don't draw by themselves.
 fn next_frame(app: &TestAppContext) {
     app.update(|cx| {
@@ -324,6 +339,7 @@ fn next_frame(app: &TestAppContext) {
 struct Mac {
     folder: TempDir,
     files: Arc<Files>,
+    clipboard: Rc<FakeClipboard>,
     spelling: Rc<FakeSpelling>,
     substitutions: Rc<FakeSubstitutions>,
     app: Option<TestAppContext>,
@@ -343,6 +359,7 @@ impl Mac {
         Self {
             folder,
             files,
+            clipboard: Rc::default(),
             spelling: Rc::default(),
             substitutions: Rc::default(),
             app: None,
@@ -351,6 +368,7 @@ impl Mac {
 
     fn system(&self) -> System {
         System {
+            clipboard: self.clipboard.clone(),
             spelling: self.spelling.clone(),
             substitutions: self.substitutions.clone(),
         }
@@ -2761,6 +2779,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Edit: Cut cmd-x",
         "Edit: Copy cmd-c",
         "Edit: Paste cmd-v",
+        "Edit: Paste and Match Style alt-cmd-shift-v",
         "Edit: Select All cmd-a",
         "Edit: Find, Find… cmd-f",
         "Edit: Find, Find and Replace… alt-cmd-f",
@@ -7925,4 +7944,97 @@ fn the_bar_finds_japanese_accents_and_emoji_from_an_input_method() {
     mac.press("backspace");
     assert_eq!(mac.find_field(), "");
     assert_eq!(mac.found(), Vec::<String>::new());
+}
+
+impl Mac {
+    /// Another app copies some text with its formatting as HTML.
+    fn copy_html(&self, plain_text: &str, html: &str) {
+        let item = ClipboardItem::new_string(plain_text.into());
+        self.app().write_to_clipboard(item);
+        let formatted = Formatted::Html(html.into());
+        *self.clipboard.formatted.borrow_mut() = Some((plain_text.into(), formatted));
+    }
+
+    /// Presses keys and stops before anything that they leave for later.
+    fn press_only(&self, keys: &'static str) {
+        let mut app = self.app().clone();
+        for key in keys.split(' ') {
+            app.dispatch_keystroke(self.window().into(), Keystroke::parse(key).unwrap());
+        }
+    }
+}
+
+#[test]
+fn cmd_v_pastes_formatted_text_from_another_app_as_markdown() {
+    let mac = Mac::with_draft("A ⟦⟧ loaf\n");
+    let html = "<meta charset='utf-8'><span style=\"font-weight:700\">round</span> <i>rye</i>";
+    mac.copy_html("round rye", html);
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "A **round** *rye⟦⟧* loaf\n");
+    mac.press("cmd-z");
+    assert_eq!(mac.marked(), "A ⟦⟧ loaf\n");
+}
+
+#[test]
+fn paste_and_match_style_pastes_the_plain_text() {
+    let mac = Mac::with_draft("A ⟦⟧ loaf\n");
+    mac.copy_html("round *rye*", "<b>round</b> *rye*");
+    mac.press("alt-cmd-shift-v");
+    assert_eq!(mac.marked(), "A round *rye⟦⟧* loaf\n");
+    mac.press("cmd-z");
+    mac.window_context().dispatch_action(PasteAndMatchStyle);
+    assert_eq!(mac.marked(), "A round *rye⟦⟧* loaf\n");
+}
+
+#[test]
+fn a_large_paste_becomes_markdown_away_from_the_window() {
+    let mac = Mac::with_draft("Start⟦⟧\n");
+    let paragraph = "<p>Some <b>bold</b> words and <a href=\"https://example.com\">a link</a>.</p>";
+    let html = paragraph.repeat(1_000);
+    mac.copy_html("Some bold words and a link.", &html);
+    mac.press_only("cmd-v");
+    assert_eq!(mac.text(), "Start\n");
+    mac.copy_html("end", "<i>end</i>");
+    mac.press_only("cmd-v");
+    mac.act(|window, _, cx| {
+        let editor = window.editor(cx);
+        editor.update(cx, |editor, cx| editor.run(&Command::Type("!".into()), cx));
+    });
+    assert_eq!(mac.text(), "Start!\n");
+    mac.app().run_until_parked();
+    let pasted = "Some **bold** words and [a link](https://example.com).";
+    let expected = format!("Start!{}*end*\n", vec![pasted; 1_000].join("\n\n"));
+    assert_eq!(mac.text(), expected);
+    mac.press("cmd-z");
+    assert_eq!(
+        mac.text(),
+        format!("Start!{}\n", vec![pasted; 1_000].join("\n\n"))
+    );
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "Start!\n");
+}
+
+#[test]
+fn pictures_that_arent_on_the_web_are_left_out_with_a_message() {
+    let mac = Mac::with_draft("⟦⟧\n");
+    let html = "<p>A loaf <img src=\"data:image/png;base64,AAAA\" alt=\"\"></p>";
+    mac.copy_html("A loaf ", html);
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "A loaf⟦⟧\n");
+    assert_eq!(
+        mac.problem(),
+        "Pliny left out a picture, because it isn't on the web"
+    );
+    mac.type_text("!");
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn the_find_field_pastes_formatted_text_as_plain_text() {
+    let mac = Mac::with_draft("A ⟦⟧ loaf\n");
+    mac.press("cmd-f");
+    mac.copy_html("rye", "<b>rye</b>");
+    mac.press("cmd-v");
+    assert_eq!(mac.find_field(), "rye");
+    assert_eq!(mac.marked(), "A ⟦⟧ loaf\n");
 }

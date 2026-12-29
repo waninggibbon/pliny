@@ -268,6 +268,17 @@ In hidden mode, Enter at the end of fenced code that ends with two empty lines t
 - **In faded mode, nothing in the source outside the paste changes,** apart from the symbols of formatting that the paste splits, which end and start again. The exceptions are where only other symbols can give the right blocks, and where text pasted in the same formatting would end that, such as a part of a bold word pasted back into it. Then it does what hidden mode does.
 - **A paste is an undo step of its own, and its edits are always labelled as a paste.** If markdown can't write it in that place, nothing changes and the command says so. It never leaves out a part.
 
+**Formatted text from another app becomes markdown first.** Cmd-V takes the HTML that Word, Google Docs and browsers put on the clipboard, or the RTF from Pages and TextEdit, which AppKit turns into HTML. `pliny-doc` makes markdown of it and pastes that with `edit.paste`, so everything above applies. Edit > Paste and Match Style, Cmd-Option-Shift-V, pastes the plain text instead. The conversion is in `pliny-doc` because it's about markdown and needs no system, so the phone can use it too. It reads the HTML with `html5ever`, Servo's parser, which reads broken HTML as browsers do.
+
+- **What carries over:** paragraphs, line breaks, headings, bold, italic, strikethrough, inline code and code, links, bulleted, numbered and nested lists, check boxes, quotes, tables, scene breaks for rules, and footnotes from Word, Google Docs and pages whose notes link back to their references. Bold, italic and strikethrough count when styles give them, as Google Docs and Pages write them. Word's lists are paragraphs with their own styles, and become lists. Two lists in a row get other markers, because markdown would join them.
+- **What's left out:** fonts, sizes and colors, scripts and styles, Word's comments and deleted text, the bold that Google Docs puts around everything, spaces that are only for layout, and empty paragraphs. Symbols in the text get backslashes so they stay text. A picture stays only if its address is on the web. Others are left out with their description kept as text, and the window says how many, because a draft can't keep pictures yet.
+- **A cell gets one line,** with its paragraphs and items joined by spaces, and a table of one cell is its content. Lists and quotes nest at most eight deep, tables have at most 64 columns, and HTML nested more than 256 deep or longer than 16 MB is pasted as its plain text. These keep a small paste from making a huge one, and html5ever from taking minutes.
+- **The plain text wins** where the HTML has no formatting but the plain text has markdown symbols, or the HTML shows source as a code editor does. That's a copy from a markdown or code editor, which colors the symbols.
+- **Spaces at the ends are kept** where the copy was part of a paragraph, outside any block, so a word pasted after another stays apart from it.
+- Pasted footnotes get the first free numbers, as `insert.footnote` does.
+- HTML longer than 32 KB, and all RTF, becomes markdown away from the thread that draws the window. A 50,000-word page takes about 15 ms in a release build. Each paste still lands after the ones before it, as one undo step. Text typed while it converts goes in first.
+- Pliny's own copies have only plain text, because GPUI clears the clipboard before it writes.
+
 **Copied text is markdown that stands on its own.** The clipboard gets one string, with line feeds between its lines, so other apps get readable text and a paste in Pliny keeps the formatting.
 
 - In one block it's only the text: part of a bold phrase as bold, part of a link with its address, and text that would start a list or heading on its own with a backslash.
@@ -420,7 +431,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 | --- | --- |
 | Spellcheck | System checker on Mac. After v1, the system checker on Windows, and `spellbook` on Linux with an English dictionary included |
 | Smart quotes, text replacement | System settings on Mac. After v1, our own rules on Linux and Windows. Saved in the file, with a switch to turn them off per project |
-| Pasting formatted text | Our own clipboard layer for HTML and RTF, converted to markdown |
+| Pasting formatted text | Our own clipboard layer for HTML and RTF, converted to markdown, as [the document](#the-document) says |
 | Right-click menu, find and replace | Ours |
 | Checks for repeated words, sentence length and filler | Ours. The Harper grammar checker doesn't cover these the way the scope describes |
 
@@ -496,6 +507,7 @@ A script starts with a title and a blank line. Another command can follow the te
 | `> test.copied "**one**"` | nothing changes. This is what a copy of the selection gives |
 | `> test.pause` | the writer pauses |
 | `> test.refused` | nothing changes. The command before it, a deletion, some formatting or a paste, said that it can't be done |
+| `> test.paste_html "<b>one</b>"` | a paste of what another app copied with this HTML, as Cmd-V does |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
 | `> test.quotes "“”‘’"` | from now on, typing in prose puts in these quotes for straight ones: double and then single, each opening and then closing. Quotes longer than a character go between `\|`, as in `"« \| »\|‹ \| ›"` |
 | `> test.replacement "omw→On my way!"` | from now on, the text after the arrow takes the place of the shortcut before it, once a word or a line ends after that in prose, whatever its capitals |
@@ -503,6 +515,8 @@ A script starts with a title and a blank line. Another command can follow the te
 - **Only a dotted name after `> ` is a command,** with or without quoted text after it. Any other `>` line is a markdown quote in the draft. A quote that looks exactly like a command is written with a character code, such as `⟨U+003E⟩ edit.undo`. An unknown command is an error.
 - **Script brackets in a draft need character codes too.**
 - **The line break before a command, a section break or a script break belongs to the script.** A draft that ends in a line break shows an empty line there.
+
+**Pastes from other apps have fixtures.** `crates/pliny-doc/tests/html` has small HTML files made to look like what Word for Mac, Google Docs, Pages, a blog and Wikipedia put on the clipboard, each beside the markdown it has to give. They have none of the maintainer's writing. A test also feeds the converter random bytes and changed copies of them, and checks that it finishes soon with a text of bounded length.
 
 **Every edit has to work at every place in a fixed set of drafts.** They're in `crates/pliny-cli/tests/drafts`. Each is a few lines long and has one or two features beside plain paragraphs, or something the editor itself leaves behind, such as an empty list item. A folder there is one draft of several sections. `pliny-cli sweep` goes through all of it in both view modes:
 
