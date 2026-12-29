@@ -121,6 +121,41 @@ pub(crate) struct InlineLink {
     formats: Formats,
 }
 
+impl InlineLink {
+    /// A link written as `[text](address)`. Returns `None` for an address that markdown can't
+    /// write there.
+    pub fn to(address: &str) -> Option<Self> {
+        let is_writable = !address.is_empty()
+            && !address.contains(|character: char| {
+                matches!(character, '<' | '>' | '\\') || character.is_control()
+            });
+        if !is_writable {
+            return None;
+        }
+        let needs_brackets = address.contains(|character: char| {
+            character.is_whitespace() || matches!(character, '(' | ')')
+        });
+        let destination = if needs_brackets {
+            format!("<{address}>")
+        } else {
+            address.to_string()
+        };
+        Some(Self {
+            link: Link {
+                address: address.to_string(),
+                title: String::new(),
+            },
+            open: "[".into(),
+            close: format!("]({destination})"),
+            label: String::new(),
+            is_address: false,
+            reference: None,
+            source: 0..0,
+            formats: Formats::default(),
+        })
+    }
+}
+
 /// A place between two spans, and what is open there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stop {

@@ -1,0 +1,353 @@
+The code block command starts empty code on an empty line
+
+One
+
+⟦⟧
+> insert.code_block
+One
+
+```
+⟦⟧```
+> edit.type "let a = 1;"
+One
+
+```
+let a = 1;⟦⟧
+```
+> edit.undo
+One
+
+```
+⟦⟧```
+> edit.undo
+One
+
+⟦⟧
+> edit.redo
+One
+
+```
+⟦⟧```
+⟨script⟩
+The code block command splits a paragraph at the cursor
+
+One⟦⟧ two
+> insert.code_block
+One
+
+```
+⟦⟧```
+
+ two
+⟨script⟩
+The code block command puts the selected text in the code, without its formatting
+
+One **t⟦wo** three
+
+Fo⟧ur
+> insert.code_block
+One **t**
+
+```
+wo three
+
+Fo⟦⟧
+```
+
+ur
+> edit.undo
+One **t⟦wo** three
+
+Fo⟧ur
+⟨script⟩
+Selected backticks get a longer fence
+
+⟦One ``` two⟧
+> insert.code_block
+````
+One ``` two⟦⟧
+````
+⟨script⟩
+The code block command works in faded mode too, with the cursor in the code
+
+One⟦⟧
+> view.faded
+One⟦⟧
+> insert.code_block
+One
+
+```
+⟦⟧
+```
+> edit.type "a"
+One
+
+```
+a⟦⟧
+```
+⟨script⟩
+Enter after three backticks on a paragraph of their own starts code
+
+One
+
+⟦⟧
+> edit.type "```"
+One
+
+\```⟦⟧
+> edit.new_line
+One
+
+```
+⟦⟧```
+> edit.type "a"
+One
+
+```
+a⟦⟧
+```
+⟨script⟩
+The language after the backticks stays with the code
+
+⟦⟧
+> edit.type "```rust"
+\```rust⟦⟧
+> edit.new_line
+```rust
+⟦⟧```
+⟨script⟩
+One undo after Enter brings the backticks back as text
+
+⟦⟧
+> edit.type "```"
+\```⟦⟧
+> edit.new_line
+```
+⟦⟧```
+> edit.undo
+\```
+
+⟦⟧
+⟨script⟩
+Backticks and Enter in a quote start code in the quote
+
+> One
+>
+> ⟦⟧
+> edit.type "```"
+> One
+>
+> ``\`⟦⟧
+> edit.new_line
+> One
+>
+> ```
+> ⟦⟧```
+⟨script⟩
+Backticks and a word with a space after them stay text
+
+⟦⟧
+> edit.type "``` one two"
+\``` one two⟦⟧
+> edit.new_line
+\``` one two
+
+⟦⟧
+⟨script⟩
+Enter in code adds a line, and Tab types a tab
+
+```
+on⟦⟧e
+```
+> edit.new_line
+```
+on
+⟦⟧e
+```
+> edit.indent
+```
+on
+⟨U+0009⟩⟦⟧e
+```
+⟨script⟩
+Enter on the second empty line at the end of code leaves the code
+
+One
+
+```
+two⟦⟧
+```
+> edit.new_line
+One
+
+```
+two
+⟦⟧
+```
+> edit.new_line
+One
+
+```
+two
+
+⟦⟧
+```
+> edit.new_line
+One
+
+```
+two
+```
+
+⟦⟧
+> edit.type "a"
+One
+
+```
+two
+```
+
+a⟦⟧
+> edit.undo
+One
+
+```
+two
+```
+
+⟦⟧
+> edit.undo
+One
+
+```
+two
+
+⟦⟧
+```
+⟨script⟩
+Leaving code keeps the text below apart from it
+
+```
+one
+
+
+⟦⟧```
+Two
+> edit.new_line
+```
+one
+```
+
+⟦⟧
+Two
+⟨script⟩
+Leaving code in a quote stays in the quote
+
+> ```
+> one
+>
+>
+> ⟦⟧```
+> edit.new_line
+> ```
+> one
+> ```
+>
+>⟨U+0020⟩⟦⟧
+> edit.type "a"
+> ```
+> one
+> ```
+>
+> a⟦⟧
+⟨script⟩
+Enter on one empty line at the end of code adds a line
+
+```
+one
+
+⟦⟧```
+> edit.new_line
+```
+one
+
+⟦⟧
+```
+⟨script⟩
+Code that's only indented isn't left by Enter
+
+    one
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩⟦⟧
+> edit.new_line
+    one
+   ⟨U+0020⟩
+   ⟨U+0020⟩
+⟦⟧
+⟨script⟩
+Backspace in empty code takes the code out
+
+One
+
+```
+⟦⟧```
+> edit.backspace
+One
+
+⟦⟧
+> edit.type "a"
+One
+
+a⟦⟧
+> edit.undo
+One
+
+⟦⟧
+> edit.undo
+One
+
+```
+⟦⟧```
+⟨script⟩
+Backspace in empty code in a list item leaves an empty item
+
+- One
+- ```
+  ⟦⟧```
+> edit.backspace
+- One
+-⟨U+0020⟩⟦⟧
+⟨script⟩
+Backspace at the start of code with text in it does nothing
+
+One
+
+```
+⟦⟧two
+```
+> edit.backspace
+One
+```
+⟦⟧two
+```
+⟨script⟩
+In faded mode Enter in code only adds a line
+
+```
+one
+
+
+⟦⟧```
+> view.faded
+```
+one
+
+
+⟦⟧```
+> edit.new_line
+```
+one
+
+
+
+⟦⟧```

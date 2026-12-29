@@ -6,8 +6,8 @@ use std::{
 use anyhow::{Error, Result, bail, ensure};
 use fastrand::Rng;
 use pliny_doc::{
-    BlockFormat, BlockKind, Command, Document, Format, Origin, Outcome, Position, Selection, View,
-    ViewMode, Viewpoint,
+    BlockFormat, BlockKind, Command, Document, Format, Insertion, Origin, Outcome, Position,
+    Selection, View, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -443,13 +443,20 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
         58..62 => RandomCommand::Run(Command::Format(rng.choice(Format::ALL)?)),
         62..66 => {
             let heading = BlockFormat::Heading(rng.u8(1..=6));
-            RandomCommand::Run(Command::Block(rng.choice([
-                heading,
-                BlockFormat::BulletedList,
-                BlockFormat::NumberedList,
-                BlockFormat::Quote,
-                BlockFormat::Paragraph,
-            ])?))
+            RandomCommand::Run(rng.choice([
+                Command::Block(heading),
+                Command::Block(BlockFormat::BulletedList),
+                Command::Block(BlockFormat::NumberedList),
+                Command::Block(BlockFormat::TaskList),
+                Command::Block(BlockFormat::Quote),
+                Command::Block(BlockFormat::Paragraph),
+                Command::ToggleDone,
+                Command::Insert(Insertion::SceneBreak),
+                Command::Insert(Insertion::CodeBlock),
+                Command::Insert(Insertion::Footnote),
+                Command::Link("a.md".into()),
+                Command::Unlink,
+            ])?)
         }
         66..69 => RandomCommand::Run(Command::View(rng.choice([
             ViewMode::Hidden,

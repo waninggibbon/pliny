@@ -762,7 +762,11 @@ impl fmt::Display for Action {
             Self::Run(command) => {
                 formatter.write_str(command.name())?;
                 match command {
-                    Command::Type(text) | Command::Paste(text) => write_quoted(formatter, text),
+                    Command::Type(text)
+                    | Command::Paste(text)
+                    | Command::Link(text)
+                    | Command::Replace(text)
+                    | Command::ReplaceAll(text) => write_quoted(formatter, text),
                     Command::DeleteTo(offset) => write!(formatter, " \"{offset}\""),
                     _ => Ok(()),
                 }

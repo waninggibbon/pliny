@@ -1,10 +1,11 @@
 use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use crate::{
-    Change, Document, Edit, EditError, Format, Formats, Found, Origin, Position, ScreenPosition,
-    Search, Selection, Substitutions, View, ViewMode,
+    BlockKind, Change, ContainerKind, Document, Edit, EditError, Format, Formats, Found, Link,
+    Origin, Position, RunKind, ScreenPosition, Search, Selection, Substitutions, View, ViewMode,
     document::{EmptyLine, Place},
     formatting::{Edits, Replacement, Section, Typed},
+    inline::InlineLink,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,9 +45,19 @@ pub enum Command {
     /// Turns a format on for all of the selection, or off if all of it has the format already.
     /// With nothing selected, it applies to what the writer types next.
     Format(Format),
+    /// Makes the selection a link to an address, or gives the link at the cursor that address.
+    /// With nothing selected and no link there, it puts in the address as a link.
+    Link(String),
+    /// Takes the links off the selection, or off the link at the cursor.
+    Unlink,
     /// Gives the paragraph with the cursor, or each one in the selection, a block format. If all of
     /// them have it already, it takes it off.
     Block(BlockFormat),
+    /// Puts something in, as pasting its markdown would.
+    Insert(Insertion),
+    /// Ticks the check box of every task with the cursor or in the selection, or clears them all if
+    /// they're all ticked. Only the character in each box changes.
+    ToggleDone,
     View(ViewMode),
     /// Selects the first match of the viewpoint's search after the selection, or else the first of
     /// all.
@@ -62,6 +73,19 @@ pub enum Command {
     ReplaceAll(String),
 }
 
+/// What [`Command::Insert`] puts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Insertion {
+    /// The cursor goes to the start of the text after it, if the scene break splits a paragraph.
+    SceneBreak,
+    /// The selected text, as the view shows it, goes in the code. The cursor goes to the end of
+    /// the code.
+    CodeBlock,
+    /// A reference with the first number that no footnote of the section has, after the selection,
+    /// and its note at the end of the section. The cursor goes in the note.
+    Footnote,
+}
+
 /// What a paragraph can be, or be in. It has at most one of a heading and a list, and can be in a
 /// quote either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +94,9 @@ pub enum BlockFormat {
     Heading(u8),
     BulletedList,
     NumberedList,
+    /// Bulleted list items with check boxes. An item of either kind keeps its marker and gets a
+    /// box.
+    TaskList,
     Quote,
     /// No heading or list. This leaves quotes alone.
     Paragraph,
@@ -102,6 +129,7 @@ pub struct FormatState {
     /// Whether [`Command::Block`] would take the list off.
     pub is_bulleted_list: bool,
     pub is_numbered_list: bool,
+    pub is_task_list: bool,
     pub style: SelectedStyle,
 }
 
@@ -115,7 +143,8 @@ pub enum Outcome {
     /// Nothing changed, because markdown has no way to write what would be left without the
     /// selection.
     CannotDelete,
-    /// Nothing changed, because markdown has no way to write the pasted text in that place.
+    /// Nothing changed, because markdown has no way to write the pasted or inserted text in that
+    /// place.
     CannotPaste,
 }
 
@@ -162,6 +191,10 @@ impl Command {
             "edit.paste" => {
                 return Ok(Self::Paste(text.ok_or(CommandError::NeedsText)?.into()));
             }
+            "format.link" => {
+                let text = text.filter(|text| !text.is_empty());
+                return Ok(Self::Link(text.ok_or(CommandError::NeedsText)?.into()));
+            }
             "find.replace" => {
                 return Ok(Self::Replace(text.ok_or(CommandError::NeedsText)?.into()));
             }
@@ -189,6 +222,7 @@ impl Command {
             "format.italic" => Self::Format(Format::Italic),
             "format.strikethrough" => Self::Format(Format::Strikethrough),
             "format.code" => Self::Format(Format::Code),
+            "format.unlink" => Self::Unlink,
             "block.heading_1" => Self::Block(BlockFormat::Heading(1)),
             "block.heading_2" => Self::Block(BlockFormat::Heading(2)),
             "block.heading_3" => Self::Block(BlockFormat::Heading(3)),
@@ -197,6 +231,11 @@ impl Command {
             "block.heading_6" => Self::Block(BlockFormat::Heading(6)),
             "block.bulleted_list" => Self::Block(BlockFormat::BulletedList),
             "block.numbered_list" => Self::Block(BlockFormat::NumberedList),
+            "block.task_list" => Self::Block(BlockFormat::TaskList),
+            "block.toggle_done" => Self::ToggleDone,
+            "insert.scene_break" => Self::Insert(Insertion::SceneBreak),
+            "insert.code_block" => Self::Insert(Insertion::CodeBlock),
+            "insert.footnote" => Self::Insert(Insertion::Footnote),
             "block.quote" => Self::Block(BlockFormat::Quote),
             "block.paragraph" => Self::Block(BlockFormat::Paragraph),
             "view.hidden" => Self::View(ViewMode::Hidden),
@@ -231,6 +270,8 @@ impl Command {
             Self::Format(Format::Italic) => "format.italic",
             Self::Format(Format::Strikethrough) => "format.strikethrough",
             Self::Format(Format::Code) => "format.code",
+            Self::Link(_) => "format.link",
+            Self::Unlink => "format.unlink",
             Self::Block(BlockFormat::Heading(0 | 1)) => "block.heading_1",
             Self::Block(BlockFormat::Heading(2)) => "block.heading_2",
             Self::Block(BlockFormat::Heading(3)) => "block.heading_3",
@@ -239,6 +280,11 @@ impl Command {
             Self::Block(BlockFormat::Heading(_)) => "block.heading_6",
             Self::Block(BlockFormat::BulletedList) => "block.bulleted_list",
             Self::Block(BlockFormat::NumberedList) => "block.numbered_list",
+            Self::Block(BlockFormat::TaskList) => "block.task_list",
+            Self::ToggleDone => "block.toggle_done",
+            Self::Insert(Insertion::SceneBreak) => "insert.scene_break",
+            Self::Insert(Insertion::CodeBlock) => "insert.code_block",
+            Self::Insert(Insertion::Footnote) => "insert.footnote",
             Self::Block(BlockFormat::Quote) => "block.quote",
             Self::Block(BlockFormat::Paragraph) => "block.paragraph",
             Self::View(ViewMode::Hidden) => "view.hidden",
@@ -275,11 +321,24 @@ impl Command {
                 return Ok(outcome);
             }
             Self::Type(_) | Self::NewLine => {
+                if let Some(symbols) = symbols_for_enter(document, viewpoint)? {
+                    return start_block_with_enter(document, viewpoint, &symbols);
+                }
+                if leave_code(document, viewpoint)? {
+                    return Ok(Outcome::Done);
+                }
                 return end_line_after_word(document, viewpoint, false);
             }
             Self::LineBreak => return end_line_after_word(document, viewpoint, true),
-            Self::Paste(text) => return paste(document, viewpoint, text),
+            Self::Paste(text) => {
+                return paste(document, viewpoint, text, Origin::Paste, |_, cursor| {
+                    Some(cursor)
+                });
+            }
             Self::Backspace | Self::Delete => {
+                if *self == Self::Backspace && remove_empty_code(document, viewpoint)? {
+                    return Ok(Outcome::Done);
+                }
                 let outcome = if selection.is_cursor() {
                     delete_beside(document, viewpoint, *self == Self::Backspace)?
                 } else {
@@ -292,6 +351,10 @@ impl Command {
             }
             Self::DeleteWordBefore | Self::DeleteWordAfter | Self::DeleteTo(_) | Self::Cut => {
                 document.end_run();
+                if *self == Self::DeleteWordBefore && remove_empty_code(document, viewpoint)? {
+                    document.end_run();
+                    return Ok(Outcome::Done);
+                }
                 let outcome = self.delete_more(document, viewpoint);
                 document.end_run();
                 return outcome;
@@ -308,7 +371,25 @@ impl Command {
                 viewpoint.follow(document, &changes);
             }
             Self::Format(format) => return toggle_format(document, viewpoint, *format),
+            Self::Link(address) => return set_link(document, viewpoint, Some(address)),
+            Self::Unlink => return set_link(document, viewpoint, None),
             Self::Block(format) => return set_blocks(document, viewpoint, *format, None),
+            Self::ToggleDone => {
+                document.end_run();
+                return toggle_done(document, viewpoint, None);
+            }
+            Self::Insert(Insertion::SceneBreak) => {
+                document.end_run();
+                return insert_scene_break(document, viewpoint);
+            }
+            Self::Insert(Insertion::CodeBlock) => {
+                document.end_run();
+                return insert_code_block(document, viewpoint);
+            }
+            Self::Insert(Insertion::Footnote) => {
+                document.end_run();
+                return insert_footnote(document, viewpoint);
+            }
             Self::View(mode) => {
                 viewpoint.mode = *mode;
                 viewpoint.place(document, selection);
@@ -486,6 +567,17 @@ impl Viewpoint {
         Ok(Some(parts.collect::<Vec<_>>().join("\n\n")))
     }
 
+    /// The link at the cursor, or the first one in the selection.
+    pub fn link(&self, document: &Document) -> Result<Option<Link>, EditError> {
+        document.check_selection(self.selection)?;
+        let ends = (self.selection.start(), self.selection.end());
+        let sections = sections_in(document, ends)?;
+        let mut links = sections
+            .iter()
+            .filter_map(|(_, section, range)| section.first_link(range));
+        Ok(links.next())
+    }
+
     /// Reads the whole section or sections, which takes a while in a long draft.
     pub fn format_state(&self, document: &Document) -> Result<FormatState, EditError> {
         document.check_selection(self.selection)?;
@@ -509,6 +601,7 @@ impl Viewpoint {
             formats,
             is_bulleted_list: have_block_format(&chosen, BlockFormat::BulletedList) == Some(true),
             is_numbered_list: have_block_format(&chosen, BlockFormat::NumberedList) == Some(true),
+            is_task_list: have_block_format(&chosen, BlockFormat::TaskList) == Some(true),
             style: selected_style(&chosen),
         })
     }
@@ -746,10 +839,14 @@ fn replace_selection(
     replace(document, viewpoint, range, viewpoint.mode, typed, origin)
 }
 
+/// Unless it's a paste, `place_cursor` gets what the section shows after it and the cursor, and
+/// gives where the cursor goes instead, or `None` if what went in isn't what the command makes.
 fn paste(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
     text: &str,
+    origin: Origin,
+    place_cursor: impl Fn(&View, usize) -> Option<usize>,
 ) -> Result<Outcome, EditError> {
     document.end_run();
     if text.is_empty() {
@@ -761,9 +858,17 @@ fn paste(
     let range = offsets_in_section(document, (start, end), start.section)?;
     let mut section = section_with(document, viewpoint, start)?;
     section.is_selected_beyond = start.section != end.section;
-    let Some(pasted) = section.paste(range.clone(), text, ending, mode, formats) else {
+    let Some(mut pasted) = section.paste(range.clone(), text, ending, mode, formats) else {
         return Ok(Outcome::CannotPaste);
     };
+    if origin != Origin::Paste {
+        let after = section.with_edits(&pasted.edits);
+        let placed = place_cursor(&View::of(after.parsed(), mode), pasted.cursor);
+        let Some(cursor) = placed else {
+            return Ok(Outcome::CannotPaste);
+        };
+        pasted.cursor = cursor;
+    }
     let mut rest = Vec::new();
     for index in start.section.saturating_add(1)..=end.section {
         let range = offsets_in_section(document, (start, end), index)?;
@@ -789,9 +894,504 @@ fn paste(
         first: pasted,
         rest,
     };
-    apply(document, viewpoint, start, edit, Origin::Paste)?;
+    apply(document, viewpoint, start, edit, origin)?;
     document.end_run();
     Ok(Outcome::Done)
+}
+
+/// In hidden mode, a paragraph that's only `---`, `***` or `___`, or ```` ``` ```` and a language,
+/// becomes a scene break or a code block when Enter is pressed at its end. Returns the markdown
+/// that the paragraph's text turns into.
+fn symbols_for_enter(
+    document: &Document,
+    viewpoint: &Viewpoint,
+) -> Result<Option<String>, EditError> {
+    let selection = viewpoint.selection;
+    if viewpoint.mode != ViewMode::Hidden || !selection.is_cursor() {
+        return Ok(None);
+    }
+    let cursor = selection.head;
+    let view = View::new(document, cursor.section, ViewMode::Hidden)
+        .ok_or(EditError::NoSuchPosition(cursor))?;
+    let place = view.screen_position(cursor.offset);
+    let Some(block) = view.blocks().get(place.block) else {
+        return Ok(None);
+    };
+    let is_plain = block.runs.iter().all(|run| {
+        matches!(run.kind, RunKind::Prose | RunKind::Symbol)
+            && run.link.is_none()
+            && run.formats == Formats::default()
+    });
+    let in_table = block
+        .containers
+        .iter()
+        .any(|container| container.kind == ContainerKind::Table);
+    if block.kind != BlockKind::Paragraph
+        || !is_plain
+        || in_table
+        || place.offset != block.text.len()
+    {
+        return Ok(None);
+    }
+    let text = block.text.as_str();
+    // Dashes on the first line could open frontmatter once more dashes come below.
+    if text == "---"
+        && view
+            .blocks()
+            .iter()
+            .take(place.block)
+            .all(|block| block.kind == BlockKind::Blank)
+    {
+        return Ok(Some("***".into()));
+    }
+    if matches!(text, "---" | "***" | "___") {
+        return Ok(Some(text.into()));
+    }
+    let language = text.strip_prefix("```");
+    let is_language = |language: &str| {
+        !language.contains(|character: char| character.is_whitespace() || character == '`')
+    };
+    Ok(language
+        .filter(|language| is_language(language))
+        .map(|language| format!("```{language}\n```")))
+}
+
+/// Starts a line as Enter does, and then puts the block that the symbols before it stand for in
+/// place of the two lines, as a substitution that undo takes back alone.
+fn start_block_with_enter(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    symbols: &str,
+) -> Result<Outcome, EditError> {
+    let cursor = viewpoint.selection.head;
+    let outcome = end_line(document, viewpoint, false)?;
+    let typed = viewpoint.selection;
+    if outcome != Outcome::Done || typed.head.section != cursor.section {
+        return Ok(outcome);
+    }
+    let section = section_with(document, viewpoint, typed.head)?;
+    let index = section.block_at(cursor.offset);
+    let Some(start) = section.blocks.get(index).map(|block| block.content.start) else {
+        return Ok(outcome);
+    };
+    let ending = document.line_ending(typed.head)?;
+    let range = start..typed.head.offset;
+    let Some(started) = section.paste(range, symbols, ending, ViewMode::Hidden, None) else {
+        return Ok(outcome);
+    };
+    let after = section.with_edits(&started.edits);
+    let started_block = after.blocks.get(after.block_at(started.cursor));
+    let is_started = started_block
+        .is_some_and(|block| matches!(block.kind, BlockKind::SceneBreak | BlockKind::Code { .. }));
+    if !is_started {
+        return Ok(outcome);
+    }
+    let finished = Selection::cursor(Position {
+        offset: started.cursor,
+        ..typed.head
+    });
+    document.apply(Change {
+        edits: edits_in(typed.head.section, started.edits).collect(),
+        origin: Origin::Substitution,
+        selection_before: typed,
+        selection_after: finished,
+    })?;
+    viewpoint.select(document, finished);
+    Ok(outcome)
+}
+
+/// The fenced code block with the cursor in hidden mode, with its block in the view and the place
+/// of the cursor in its text.
+fn code_at_cursor(
+    document: &Document,
+    viewpoint: &Viewpoint,
+) -> Result<Option<(Section, usize, View, ScreenPosition)>, EditError> {
+    let selection = viewpoint.selection;
+    if viewpoint.mode != ViewMode::Hidden || !selection.is_cursor() {
+        return Ok(None);
+    }
+    let cursor = selection.head;
+    let section = section_with(document, viewpoint, cursor)?;
+    let view = View::of(section.parsed(), ViewMode::Hidden);
+    let place = view.screen_position(cursor.offset);
+    let index = section.block_at(cursor.offset);
+    let is_fenced = section.blocks.get(index).is_some_and(|block| {
+        matches!(block.kind, BlockKind::Code { .. }) && section.fence(block).is_some()
+    });
+    let is_code = view
+        .blocks()
+        .get(place.block)
+        .is_some_and(|block| matches!(block.kind, BlockKind::Code { .. }));
+    Ok((is_fenced && is_code).then_some((section, index, view, place)))
+}
+
+/// Enter at the end of fenced code that ends with two empty lines takes them out, and starts an
+/// empty line below the code, as many editors do on the third Enter. Returns whether it did.
+fn leave_code(document: &mut Document, viewpoint: &mut Viewpoint) -> Result<bool, EditError> {
+    let Some((section, index, view, place)) = code_at_cursor(document, viewpoint)? else {
+        return Ok(false);
+    };
+    let Some(shown) = view.blocks().get(place.block) else {
+        return Ok(false);
+    };
+    let Some(block) = section.blocks.get(index) else {
+        return Ok(false);
+    };
+    let close = section.fence(block).and_then(|fence| fence.close);
+    let Some(close) =
+        close.filter(|_| place.offset == shown.text.len() && shown.text.ends_with("\n\n"))
+    else {
+        return Ok(false);
+    };
+    let before_close = section.text.get(..close).unwrap_or("");
+    let last_end = before_close.rfind('\n').unwrap_or(close);
+    let last_end = if before_close
+        .get(..last_end)
+        .is_some_and(|text| text.ends_with('\r'))
+    {
+        last_end - 1
+    } else {
+        last_end
+    };
+    let last_line = ScreenPosition {
+        offset: shown.text.len() - 2,
+        ..place
+    };
+    let Some(start) = view.source_offset(last_line) else {
+        return Ok(false);
+    };
+    let cursor = viewpoint.selection.head;
+    let ending = document.line_ending(cursor)?;
+    let line = [
+        ending,
+        &section.blank_line(&block.containers),
+        ending,
+        &section.indentation(&block.containers),
+    ]
+    .concat();
+    let end = block.source.end;
+    let after = Selection::cursor(Position {
+        offset: end - (last_end - start) + line.len(),
+        ..cursor
+    });
+    document.end_run();
+    document.apply_between(
+        Change {
+            edits: vec![
+                Edit {
+                    section: cursor.section,
+                    range: start..last_end,
+                    text: String::new(),
+                },
+                Edit {
+                    section: cursor.section,
+                    range: end..end,
+                    text: line,
+                },
+            ],
+            origin: Origin::Command,
+            selection_before: viewpoint.selection,
+            selection_after: after,
+        },
+        viewpoint.line,
+        EmptyLine::Blank,
+    )?;
+    viewpoint.select(document, after);
+    document.end_run();
+    Ok(true)
+}
+
+/// Backspace in empty fenced code takes the code out, and leaves an empty line in its place.
+/// Returns whether it did.
+fn remove_empty_code(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+) -> Result<bool, EditError> {
+    let Some((section, index, view, place)) = code_at_cursor(document, viewpoint)? else {
+        return Ok(false);
+    };
+    let is_empty = view
+        .blocks()
+        .get(place.block)
+        .is_some_and(|block| block.text.is_empty());
+    let Some(block) = section.blocks.get(index).filter(|_| is_empty) else {
+        return Ok(false);
+    };
+    // Markdown ends an item whose first two lines are empty, so what's below would leave it.
+    let item = block.containers.iter().rev().find(|container| {
+        matches!(
+            container.kind,
+            ContainerKind::Item { .. } | ContainerKind::Footnote { .. }
+        )
+    });
+    let below = section.blocks.iter().skip(index + 1);
+    let mut below = below.filter(|below| below.kind != BlockKind::Blank);
+    let is_item_below = item.is_some_and(|item| {
+        block.source.start <= item.source.start
+            && below
+                .next()
+                .is_some_and(|below| below.containers.contains(item))
+    });
+    if is_item_below {
+        return Ok(false);
+    }
+    let Some(fence) = section.fence(block) else {
+        return Ok(false);
+    };
+    let cursor = viewpoint.selection.head;
+    let start = fence.start;
+    let range = start..block.source.end;
+    let after = Selection::cursor(Position {
+        offset: start,
+        ..cursor
+    });
+    document.apply_between(
+        Change {
+            edits: vec![Edit {
+                section: cursor.section,
+                range,
+                text: String::new(),
+            }],
+            origin: Origin::Deleting,
+            selection_before: viewpoint.selection,
+            selection_after: after,
+        },
+        viewpoint.line,
+        EmptyLine::Blank,
+    )?;
+    viewpoint.select(document, after);
+    Ok(true)
+}
+
+fn insert_scene_break(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+) -> Result<Outcome, EditError> {
+    if !holds_blocks(document, viewpoint)? {
+        return Ok(Outcome::CannotPaste);
+    }
+    let end = viewpoint.selection.end();
+    let view =
+        View::new(document, end.section, viewpoint.mode).ok_or(EditError::NoSuchPosition(end))?;
+    let place = view.screen_position(end.offset);
+    let block = view.blocks().get(place.block);
+    let has_text_after = block.is_some_and(|block| block.text.len() > place.offset);
+    paste(
+        document,
+        viewpoint,
+        "***",
+        Origin::Command,
+        |view, cursor| {
+            let place = view.screen_position(cursor);
+            let blocks = view.blocks();
+            let is_break = blocks
+                .get(place.block)
+                .is_some_and(|block| block.kind == BlockKind::SceneBreak);
+            if !is_break {
+                return None;
+            }
+            if !has_text_after {
+                return Some(cursor);
+            }
+            let below = blocks.iter().enumerate().skip(place.block + 1);
+            let mut below = below.filter(|(_, block)| block.kind != BlockKind::Blank);
+            let next = below.next().map(|(index, _)| ScreenPosition {
+                block: index,
+                offset: 0,
+            });
+            Some(
+                next.and_then(|next| view.source_offset(next))
+                    .unwrap_or(cursor),
+            )
+        },
+    )
+}
+
+/// Whether the selection can be replaced with blocks of their own, which it can't in code, raw
+/// source, frontmatter or a table.
+fn holds_blocks(document: &Document, viewpoint: &Viewpoint) -> Result<bool, EditError> {
+    let (start, end) = (viewpoint.selection.start(), viewpoint.selection.end());
+    for position in [start, end] {
+        let section = section(document, position)?;
+        let block = section.blocks.get(section.block_at(position.offset));
+        let is_table = block.is_some_and(|block| {
+            let mut containers = block.containers.iter();
+            containers.any(|container| container.kind == ContainerKind::Table)
+        });
+        if is_table || block.is_some_and(|block| !block.holds_formatting()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn insert_footnote(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+) -> Result<Outcome, EditError> {
+    document.end_run();
+    let end = viewpoint.selection.end();
+    let (mode, formats) = (viewpoint.mode, viewpoint.formats);
+    let section = section_with(document, viewpoint, end)?;
+    let text = &section.text;
+    let label = (1..)
+        .map(|number: u32| number.to_string())
+        .find(|label| !text.contains(&format!("[^{label}]")))
+        .unwrap_or_default();
+    let ending = document.line_ending(end)?;
+    let blank = match text.len() - text.trim_end_matches(['\r', '\n']).len() {
+        0 => [ending, ending].concat(),
+        1 => ending.to_string(),
+        _ => String::new(),
+    };
+    let note = format!("{blank}[^{label}]: ");
+    let at_end = text.len()..text.len();
+    let noted = section.with_edits(&vec![(at_end.clone(), note.clone())]);
+    let range = end.offset..end.offset;
+    let reference = format!("[^{label}]");
+    let Some(pasted) = noted.paste(range, &reference, ending, mode, formats) else {
+        return Ok(Outcome::CannotPaste);
+    };
+    let is_before_note = pasted
+        .edits
+        .iter()
+        .all(|(range, _)| range.end <= text.len());
+    let after = noted.with_edits(&pasted.edits);
+    let place = after.text.len();
+    let is_footnote = after.blocks.iter().any(|block| {
+        block.containers.iter().any(|container| {
+            container.kind
+                == ContainerKind::Footnote {
+                    label: label.clone(),
+                }
+                && container.source.end == place
+        })
+    });
+    let is_reference = |block: &crate::markdown::Block| {
+        block.spans.iter().any(|span| {
+            span.kind == RunKind::FootnoteReference
+                && span.link.is_none()
+                && after.text.get(span.source.clone()) == Some(reference.as_str())
+        })
+    };
+    let references = after
+        .blocks
+        .iter()
+        .filter(|block| is_reference(block))
+        .count();
+    let footnote = ContainerKind::Footnote {
+        label: label.clone(),
+    };
+    let shown = |section: &Section| -> String {
+        let view = View::of(section.parsed(), ViewMode::Hidden);
+        let blocks = view.blocks();
+        let blocks = blocks.iter().filter(|block| {
+            block.kind != BlockKind::Blank
+                && !block
+                    .containers
+                    .iter()
+                    .any(|container| container.kind == footnote)
+        });
+        let texts: Vec<&str> = blocks.map(|block| block.text.as_str()).collect();
+        texts.join("\n")
+    };
+    let (old, new) = (shown(&section), shown(&after));
+    let differs = old
+        .bytes()
+        .zip(new.bytes())
+        .position(|(old, new)| old != new)
+        .unwrap_or(old.len());
+    let is_text_kept = new.get(differs..differs + label.len()) == Some(label.as_str())
+        && new.get(..differs).zip(new.get(differs + label.len()..))
+            == old.get(..differs).zip(old.get(differs..));
+    if !is_before_note || !is_footnote || references != 1 || !is_text_kept {
+        return Ok(Outcome::CannotPaste);
+    }
+    let mut edits = pasted.edits;
+    edits.push((at_end, note));
+    let cursor = Position {
+        section: end.section,
+        offset: place,
+    };
+    let selection = viewpoint.selection;
+    document.apply_between(
+        Change {
+            edits: edits_in(end.section, edits).collect(),
+            origin: Origin::Command,
+            selection_before: selection,
+            selection_after: Selection::cursor(cursor),
+        },
+        viewpoint.line,
+        EmptyLine::Blank,
+    )?;
+    viewpoint.select(document, Selection::cursor(cursor));
+    document.end_run();
+    Ok(Outcome::Done)
+}
+
+fn insert_code_block(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+) -> Result<Outcome, EditError> {
+    if !holds_blocks(document, viewpoint)? {
+        return Ok(Outcome::CannotPaste);
+    }
+    let (start, end) = (viewpoint.selection.start(), viewpoint.selection.end());
+    let mut lines = Vec::new();
+    for (index, _, range) in sections_in(document, (start, end))? {
+        let view =
+            View::new(document, index, viewpoint.mode).ok_or(EditError::NoSuchPosition(start))?;
+        let (first, last) = (
+            view.screen_position(range.start),
+            view.screen_position(range.end),
+        );
+        let blocks = view.blocks().range(first.block..last.block + 1);
+        for (block, at) in blocks.into_iter().flatten().zip(first.block..) {
+            let from = if at == first.block { first.offset } else { 0 };
+            let to = if at == last.block {
+                last.offset
+            } else {
+                block.text.len()
+            };
+            let text = block.text.get(from..to.max(from)).unwrap_or("");
+            lines.push(text.replace('\u{fffc}', ""));
+        }
+    }
+    let code = lines.join("\n");
+    let longest = code.split(|character| character != '`').map(str::len).max();
+    let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
+    // In faded mode a letter typed before the closing fence would go on its line.
+    let text = if code.is_empty() && viewpoint.mode == ViewMode::Faded {
+        format!("{fence}\n\n{fence}")
+    } else if code.is_empty() {
+        format!("{fence}\n{fence}")
+    } else {
+        format!("{fence}\n{code}\n{fence}")
+    };
+    paste(
+        document,
+        viewpoint,
+        &text,
+        Origin::Command,
+        |view, cursor| {
+            let place = view.screen_position(cursor);
+            let blocks = view.blocks().iter().enumerate().take(place.block + 1);
+            let code = blocks
+                .rev()
+                .find(|(_, block)| matches!(block.kind, BlockKind::Code { .. }));
+            let (index, block) = code?;
+            let mut runs = block.runs.iter().rev();
+            let literal = runs.find(|run| run.kind == RunKind::Literal);
+            let after_fence = block.text.find('\n').map_or(0, |line_break| line_break + 1);
+            match literal {
+                Some(run) => Some(run.source.end),
+                None => view.source_offset(ScreenPosition {
+                    block: index,
+                    offset: after_fence,
+                }),
+            }
+        },
+    )
 }
 
 /// The text goes in the first section. Sections in between end up empty but stay.
@@ -1428,6 +2028,168 @@ fn toggle_format(
     })?;
     viewpoint.select(document, selection_after);
     document.finish_selection(viewpoint.selection);
+    Ok(Outcome::Done)
+}
+
+fn set_link(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    address: Option<&str>,
+) -> Result<Outcome, EditError> {
+    document.end_run();
+    let selection = viewpoint.selection;
+    let (mut start, mut end) = (selection.start(), selection.end());
+    let mut edits = Vec::new();
+    if selection.is_cursor() {
+        let section = section(document, start)?;
+        let Some((index, atoms, _)) = section.link_at(start.offset) else {
+            let Some(address) = address else {
+                return Ok(Outcome::CannotFormat);
+            };
+            return insert_link(document, viewpoint, address);
+        };
+        let inline = section
+            .inline(&(index..index + 1))
+            .ok_or(EditError::NoSuchPosition(start))?;
+        let Some((link_edits, range)) = section.link_atoms(index, &inline, atoms, address) else {
+            return Ok(Outcome::CannotFormat);
+        };
+        edits.extend(edits_in(start.section, link_edits));
+        start.offset = range.end;
+        end.offset = range.end;
+    } else {
+        for (index, section, range) in sections_in(document, (start, end))? {
+            let Some((section_edits, range)) = section.set_link(&range, address) else {
+                if address.is_some() {
+                    return Ok(Outcome::CannotFormat);
+                }
+                continue;
+            };
+            edits.extend(edits_in(index, section_edits));
+            if index == start.section {
+                start.offset = range.start;
+            }
+            if index == end.section {
+                end.offset = range.end;
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Ok(Outcome::CannotFormat);
+    }
+    let selection_after = with_ends(selection, start, end);
+    document.apply(Change {
+        edits,
+        origin: Origin::Command,
+        selection_before: selection,
+        selection_after,
+    })?;
+    viewpoint.select(document, selection_after);
+    document.finish_selection(viewpoint.selection);
+    Ok(Outcome::Done)
+}
+
+/// Puts an address in at the cursor as a link to itself.
+fn insert_link(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    address: &str,
+) -> Result<Outcome, EditError> {
+    let Some(link) = InlineLink::to(address) else {
+        return Ok(Outcome::CannotFormat);
+    };
+    let label: String = address
+        .chars()
+        .map(|character| {
+            if matches!(
+                character,
+                '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '!' | '#'
+            ) {
+                format!("\\{character}")
+            } else {
+                character.to_string()
+            }
+        })
+        .collect();
+    let markdown = format!("{}{label}{}", link.open, link.close);
+    paste(
+        document,
+        viewpoint,
+        &markdown,
+        Origin::Command,
+        |view, cursor| {
+            let place = view.screen_position(cursor);
+            let block = view.blocks().get(place.block)?;
+            let run = block
+                .runs
+                .iter()
+                .find(|run| run.screen.end == place.offset)?;
+            let link = block.links.get(run.link?)?;
+            (link.address == address && run.kind != RunKind::Literal).then_some(cursor)
+        },
+    )
+}
+
+/// Ticks or clears the check boxes of the tasks at a place, or else at the cursor or in the
+/// selection. The selection stays where it is.
+pub fn toggle_done(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    place: Option<Position>,
+) -> Result<Outcome, EditError> {
+    let selection = viewpoint.selection;
+    let (start, end) = match place {
+        Some(place) => (place, place),
+        None => (selection.start(), selection.end()),
+    };
+    document.check_selection(Selection {
+        anchor: start,
+        head: end,
+    })?;
+    let mut tasks = Vec::new();
+    for (index, section, range) in sections_in(document, (start, end))? {
+        let blocks = if start == end {
+            vec![section.block_at(range.start)]
+        } else {
+            section.touched_blocks(&range, index == start.section)
+        };
+        let found = section.tasks_of(&blocks).into_iter();
+        tasks.extend(found.map(|(item, is_done)| (index, section.box_of(&item), is_done)));
+    }
+    if tasks.is_empty() {
+        return Ok(Outcome::CannotFormat);
+    }
+    let is_done = !tasks.iter().all(|(_, _, is_done)| *is_done);
+    let tick = if is_done { "x" } else { " " };
+    let edits: Vec<Edit> = tasks
+        .into_iter()
+        .filter(|(_, _, was_done)| *was_done != is_done)
+        .filter_map(|(section, range, _)| {
+            Some(Edit {
+                section,
+                range: range?,
+                text: tick.into(),
+            })
+        })
+        .collect();
+    if edits.is_empty() {
+        return Ok(Outcome::CannotFormat);
+    }
+    document.end_run();
+    document.apply_between(
+        Change {
+            edits,
+            origin: Origin::Command,
+            selection_before: selection,
+            selection_after: selection,
+        },
+        viewpoint.line,
+        viewpoint.line,
+    )?;
+    let formats = viewpoint.formats;
+    viewpoint.select(document, selection);
+    viewpoint.formats = formats;
+    document.end_run();
     Ok(Outcome::Done)
 }
 

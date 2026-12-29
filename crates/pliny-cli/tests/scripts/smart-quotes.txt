@@ -468,7 +468,7 @@ While a code block is typed, its quotes and shortcuts stay as they are, in faded
 ```
 x = "y" omw ⟦⟧
 ⟨script⟩
-In hidden mode, typed dashes and fences are text, so what follows them is prose
+In hidden mode, typed dashes are a scene break and not frontmatter, so what follows them is prose
 
 ⟦⟧
 > test.quotes "“”‘’"
@@ -476,12 +476,9 @@ In hidden mode, typed dashes and fences are text, so what follows them is prose
 > edit.type "---"
 \---⟦⟧
 > edit.new_line
-\---
-
-⟦⟧
+***⟦⟧
 > edit.type "title: "x""
-\---
-
+***
 title: “x”⟦⟧
 ⟨script⟩
 After Chinese or Japanese, a quote closes only where one is open

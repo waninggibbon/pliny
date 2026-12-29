@@ -50,6 +50,14 @@ struct Gap {
     lines: Range<usize>,
 }
 
+/// What symbols typed at the start of a paragraph begin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Started {
+    Block(BlockFormat),
+    /// A check box, and whether it's ticked.
+    Task(bool),
+}
+
 /// An atom of a plan, and its index in the draft if it was there.
 type Placed = (Option<usize>, Atom);
 
@@ -394,6 +402,48 @@ impl<'a, 'b> Arrangement<'a, 'b> {
         for index in self.chosen {
             if !self.containers(*index).iter().any(is_item) {
                 self.start_item(*index, is_numbered);
+            }
+        }
+        self.count_items();
+    }
+
+    /// Gives the innermost item of each paragraph a check box, or makes a bulleted item with one of
+    /// a paragraph that isn't in a list. An item that has a box keeps it.
+    fn make_tasks(&mut self, is_done: bool) {
+        for index in self.chosen {
+            if self.kinds.get(*index) == Some(&BlockKind::Blank)
+                && self.containers(*index).iter().any(is_item)
+            {
+                self.leave_lists(*index);
+            }
+        }
+        let mut boxed: Vec<(Container, Container)> = Vec::new();
+        for index in self.chosen {
+            let own = self.containers(*index);
+            let Some(item) = own.iter().rfind(|own| is_item(own)) else {
+                self.start_item(*index, false);
+                let containers = self.containers.get_mut(*index);
+                if let Some(ContainerKind::Item { done, .. }) = containers
+                    .and_then(|containers| containers.last_mut())
+                    .map(|item| &mut item.kind)
+                {
+                    *done = Some(is_done);
+                }
+                continue;
+            };
+            let mut new = item.clone();
+            if let ContainerKind::Item { done, .. } = &mut new.kind
+                && done.is_none()
+            {
+                *done = Some(is_done);
+                boxed.push((item.clone(), new));
+            }
+        }
+        for containers in &mut self.containers {
+            for container in containers.iter_mut() {
+                if let Some((_, new)) = boxed.iter().find(|(old, _)| old == container) {
+                    *container = new.clone();
+                }
             }
         }
         self.count_items();
@@ -985,10 +1035,57 @@ impl Section {
                 }
                 BlockFormat::BulletedList => is_in_list(false),
                 BlockFormat::NumberedList => is_in_list(true),
+                BlockFormat::TaskList => {
+                    !is_empty_line
+                        && item.is_some_and(|item| {
+                            matches!(item.kind, ContainerKind::Item { done: Some(_), .. })
+                        })
+                }
                 BlockFormat::Quote => containers.any(is_quote),
                 BlockFormat::Paragraph => false,
             }
         })
+    }
+
+    /// The innermost list items with check boxes that some blocks are in, each once, with whether
+    /// they're ticked.
+    pub fn tasks_of(&self, blocks: &[usize]) -> Vec<(Container, bool)> {
+        let mut tasks: Vec<(Container, bool)> = Vec::new();
+        for index in blocks {
+            let Some(block) = self.blocks.get(*index) else {
+                continue;
+            };
+            let task = block
+                .containers
+                .iter()
+                .rev()
+                .find_map(|own| match own.kind {
+                    ContainerKind::Item {
+                        done: Some(is_done),
+                        ..
+                    } => Some((own.clone(), is_done)),
+                    _ => None,
+                });
+            if let Some(task) = task.filter(|task| !tasks.contains(task)) {
+                tasks.push(task);
+            }
+        }
+        tasks
+    }
+
+    /// The character between the brackets of an item's check box.
+    pub fn box_of(&self, item: &Container) -> Option<Range<usize>> {
+        let source = self.text.get(item.source.start..)?;
+        let digits = source.len()
+            - source
+                .trim_start_matches(|it: char| it.is_ascii_digit())
+                .len();
+        let open = markdown::skip_spaces(&self.text, item.source.start + digits + 1);
+        let inside = open + 1..open + 2;
+        let is_box = self.text.get(open..open + 1) == Some("[")
+            && matches!(self.text.get(inside.clone()), Some(" " | "x" | "X"))
+            && self.text.get(open + 2..open + 3) == Some("]");
+        is_box.then_some(inside)
     }
 
     pub fn style(&self, index: usize) -> Option<ParagraphStyle> {
@@ -1015,6 +1112,7 @@ impl Section {
         match format {
             BlockFormat::BulletedList if is_on => arrangement.make_list(false),
             BlockFormat::NumberedList if is_on => arrangement.make_list(true),
+            BlockFormat::TaskList if is_on => arrangement.make_tasks(false),
             BlockFormat::Quote if is_on => arrangement.add_quote(symbol.is_some()),
             BlockFormat::Quote => arrangement.leave_quotes(),
             _ => {
@@ -1026,6 +1124,20 @@ impl Section {
             }
         }
         arrangement.write(symbol.unwrap_or(0))
+    }
+
+    /// Gives some paragraphs check boxes, after a typed box that is `symbol` characters long.
+    ///
+    /// Returns `None` if markdown can't say it.
+    fn start_tasks(
+        &self,
+        paragraphs: &[usize],
+        is_done: bool,
+        symbol: usize,
+    ) -> Option<BlockChange<'_>> {
+        let mut arrangement = Arrangement::new(self, paragraphs);
+        arrangement.make_tasks(is_done);
+        arrangement.write(symbol)
     }
 
     /// Moves the list items that some blocks are in a level in or out. An item inside another one
@@ -1469,9 +1581,12 @@ impl Section {
     /// The block format that a space typed at a place gives the paragraph there, because the only
     /// thing before it is a symbol for that. Also returns how long the symbol is, with the indents in
     /// front of it.
-    fn typed_symbol(&self, offset: usize) -> Option<(BlockFormat, usize)> {
+    fn typed_symbol(&self, offset: usize) -> Option<(Started, usize)> {
         let index = self.block_at(offset);
         let block = self.blocks.get(index)?;
+        if let Some(typed) = self.typed_box(index, offset) {
+            return Some(typed);
+        }
         if block.kind != BlockKind::Paragraph || !block.containers.iter().all(is_quote) {
             return None;
         }
@@ -1497,7 +1612,41 @@ impl Section {
             "######" => BlockFormat::Heading(6),
             _ => return None,
         };
-        Some((format, indents + before.len()))
+        Some((Started::Block(format), indents + before.len()))
+    }
+
+    /// A check box typed at the start of a paragraph, or of a list item that has none.
+    fn typed_box(&self, index: usize, offset: usize) -> Option<(Started, usize)> {
+        let block = self.blocks.get(index)?;
+        if block.kind != BlockKind::Paragraph {
+            return None;
+        }
+        let item = block.containers.iter().rfind(|own| is_item(own));
+        let is_open = item.is_none_or(|item| {
+            matches!(item.kind, ContainerKind::Item { done: None, .. })
+                && self.starts_at(index, item)
+        });
+        if !is_open
+            || block
+                .containers
+                .iter()
+                .any(|own| own.kind == ContainerKind::Table)
+        {
+            return None;
+        }
+        let inline = self.inline(&(index..index + 1))?;
+        let before = inline.atoms.get(..inline.index_at(offset))?;
+        let is_text = |atom: &Atom| !atom.is_code() && atom.link.is_none() && !atom.is_hidden;
+        if before.len() > 3 || !before.iter().all(is_text) {
+            return None;
+        }
+        let symbol: String = before.iter().map(|atom| atom.shown.as_str()).collect();
+        let is_done = match symbol.as_str() {
+            "[]" | "[ ]" => false,
+            "[x]" | "[X]" => true,
+            _ => return None,
+        };
+        Some((Started::Task(is_done), before.len()))
     }
 
     /// What a space typed at a place turns the symbol before it into, once it's there as text. Also
@@ -1505,15 +1654,21 @@ impl Section {
     ///
     /// If there's only a symbol on the paragraph's first line, the other lines stay a paragraph.
     pub fn start_block(&self, offset: usize, typed: &Replacement) -> Option<(Edits, usize)> {
-        let (format, length) = self.typed_symbol(offset)?;
+        let (started, length) = self.typed_symbol(offset)?;
         let after = self.with_edits(&typed.edits);
         let index = after.paragraph_at(typed.cursor)?;
-        let indent = after.indent(index).filter(|_| format == BlockFormat::Quote);
+        let is_quote = started == Started::Block(BlockFormat::Quote);
+        let indent = after.indent(index).filter(|_| is_quote);
         let indent = indent
             .and_then(|indent| after.text.get(indent))
             .unwrap_or("");
         let start = |section: &Self, symbol: usize| {
-            let change = section.change_blocks(&[index], format, true, Some(symbol))?;
+            let change = match started {
+                Started::Block(format) => {
+                    section.change_blocks(&[index], format, true, Some(symbol))?
+                }
+                Started::Task(is_done) => section.start_tasks(&[index], is_done, symbol)?,
+            };
             let cursor = change.place(section.blocks.get(index)?.source.start);
             (!change.edits.is_empty()).then_some((change.edits, cursor))
         };

@@ -194,6 +194,7 @@ impl OpenDraft {
                 formats: Formats::default(),
                 is_bulleted_list: false,
                 is_numbered_list: false,
+                is_task_list: false,
                 style: SelectedStyle::Shared(ParagraphStyle::Text),
             },
             reading: None,

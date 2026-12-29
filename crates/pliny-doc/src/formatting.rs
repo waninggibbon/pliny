@@ -9,13 +9,13 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    Change, Container, ContainerKind, ViewMode,
+    Change, Container, ContainerKind, Link, ViewMode,
     blocks::{
         Fence, Frame, Layout, Plan, Symbols, can_join, footnotes, has_marker, is_cell, is_cut,
         starts_in, table_in,
     },
     document::EmptyLine,
-    inline::{self, Atom, AtomKind, Inline, Stop},
+    inline::{self, Atom, AtomKind, Inline, InlineLink, Stop},
     markdown::{self, Block, BlockKind, Format, Formats, NodeKind, RunKind, Shown, Span},
     parsed::Parsed,
     pasting::Pasted,
@@ -157,6 +157,10 @@ impl Deref for Section {
 }
 
 impl Section {
+    pub fn parsed(&self) -> &Arc<Parsed> {
+        &self.parsed
+    }
+
     pub fn new(text: String) -> Self {
         Self::of(Parsed::new(text))
     }
@@ -2901,6 +2905,145 @@ impl Section {
     /// Turns a format on or off for a range, and returns where the range is afterwards.
     ///
     /// Returns `None` if markdown can't say it.
+    /// The block and the atoms of the link that a cursor is in or touches, with its address.
+    pub fn link_at(&self, offset: usize) -> Option<(usize, Range<usize>, Link)> {
+        let index = self.block_at(offset);
+        let block = self.blocks.get(index)?;
+        if !block.holds_formatting() {
+            return None;
+        }
+        let inline = self.inline(&(index..index + 1))?;
+        let at = inline.index_at(offset);
+        let before = at
+            .checked_sub(1)
+            .and_then(|before| inline.atoms.get(before));
+        let after = inline.atoms.get(at);
+        let link = [before, after]
+            .into_iter()
+            .flatten()
+            .find_map(|atom| atom.link)?;
+        let found = inline.links.get(link)?;
+        if found.is_address {
+            return None;
+        }
+        let is_in = |atom: &Atom| atom.link == Some(link);
+        let start = inline.atoms.iter().position(is_in)?;
+        let end = inline.atoms.iter().rposition(is_in)? + 1;
+        Some((index, start..end, found.link.clone()))
+    }
+
+    /// The address of the first link in a range, or of the one a cursor touches.
+    pub fn first_link(&self, range: &Range<usize>) -> Option<Link> {
+        if range.is_empty() {
+            return self.link_at(range.start).map(|(_, _, link)| link);
+        }
+        self.formatted_blocks(range).find_map(|(_, inline, atoms)| {
+            let mut selected = inline.atoms.get(atoms)?.iter();
+            let link = selected.find_map(|atom| atom.link)?;
+            let link = inline.links.get(link)?;
+            (!link.is_address).then(|| link.link.clone())
+        })
+    }
+
+    /// Makes the selected text a link to an address, or takes the links off it without one. Spaces
+    /// at either end stay outside. Also returns where the text is afterwards.
+    ///
+    /// Returns `None` if markdown can't say it, or if nothing would change.
+    pub fn set_link(
+        &self,
+        range: &Range<usize>,
+        address: Option<&str>,
+    ) -> Option<(Edits, Range<usize>)> {
+        let mut edits: Edits = Vec::new();
+        let mut start = range.start;
+        let mut end = None;
+        let blocks: Vec<_> = self.formatted_blocks(range).collect();
+        let first = self.blocks_in(range).start;
+        let last = self.block_at(range.end);
+        for (index, draft, atoms) in blocks {
+            let Some((block_edits, written)) = self.link_atoms(index, &draft, atoms, address)
+            else {
+                if address.is_some() {
+                    return None;
+                }
+                continue;
+            };
+            let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
+            let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
+            let moved = |offset: usize| (offset + added).saturating_sub(removed);
+            if index == first {
+                start = moved(written.start);
+            }
+            if index == last {
+                end = Some(moved(written.end));
+            }
+            edits.extend(block_edits);
+        }
+        if edits.is_empty() {
+            return None;
+        }
+        let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
+        let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
+        let end = end.unwrap_or((range.end + added).saturating_sub(removed));
+        Some((edits, start..end))
+    }
+
+    /// Gives some atoms of a block a link, or takes theirs off. Also returns where they are
+    /// afterwards, before the edits of other blocks.
+    pub fn link_atoms(
+        &self,
+        index: usize,
+        draft: &Inline,
+        atoms: Range<usize>,
+        address: Option<&str>,
+    ) -> Option<(Edits, Range<usize>)> {
+        let selected = draft.atoms.get(atoms.clone())?;
+        let first = selected.iter().position(|atom| !atom.is_space())?;
+        let last = selected.iter().rposition(|atom| !atom.is_space())?;
+        let atoms = atoms.start + first..atoms.start + last + 1;
+        let selected = draft.atoms.get(atoms.clone())?;
+        let mut wanted = draft.clone();
+        let link = match address {
+            Some(address) => {
+                if selected.iter().any(|atom| atom.literal.is_some()) {
+                    return None;
+                }
+                wanted.links.push(InlineLink::to(address)?);
+                Some(wanted.links.len() - 1)
+            }
+            None => None,
+        };
+        let is_same = selected.iter().all(|atom| {
+            let own = atom.link.and_then(|own| draft.links.get(own));
+            match (own, address) {
+                (Some(own), Some(address)) => !own.is_address && own.link.address == address,
+                (own, None) => own.is_none_or(|own| own.is_address),
+                (None, Some(_)) => false,
+            }
+        });
+        if is_same {
+            return None;
+        }
+        for atom in wanted.atoms.get_mut(atoms.clone())? {
+            let is_address = atom
+                .link
+                .and_then(|own| draft.links.get(own))
+                .is_some_and(|own| own.is_address);
+            if !is_address {
+                atom.link = link;
+            }
+        }
+        let plan = self.plan_to_format(index..index + 1, wanted, atoms.clone())?;
+        let frame = self.frame(&Layout::new(&plan), Symbols::Left, &[], &[]);
+        let needs_leeway = Cell::new(false);
+        let rewrite = self.rewrite_in(&plan, &frame, Leeway::None, &needs_leeway);
+        let gaps = rewrite.gaps(&self.text, &(0..0), 0);
+        let (attempt, _) = self.rewrite(&rewrite, &gaps, true)?;
+        let start = attempt.atoms.get(atoms.start)?.start;
+        let end = attempt.atoms.get(atoms.end.checked_sub(1)?)?.end;
+        Some((rewrite.edits(&self.text, &attempt.written)?, start..end))
+    }
+
     pub fn set_format(
         &self,
         range: &Range<usize>,

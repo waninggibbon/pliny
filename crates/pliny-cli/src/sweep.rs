@@ -359,6 +359,7 @@ fn block_commands() -> impl Iterator<Item = Command> {
         BlockFormat::Heading(2),
         BlockFormat::BulletedList,
         BlockFormat::NumberedList,
+        BlockFormat::TaskList,
         BlockFormat::Quote,
         BlockFormat::Paragraph,
     ];

@@ -1,0 +1,257 @@
+The task list command gives the paragraph with the cursor a check box
+
+One⟦⟧
+
+Two
+> block.task_list
+- [ ] One⟦⟧
+
+Two
+> edit.undo
+One⟦⟧
+
+Two
+> edit.redo
+- [ ] One⟦⟧
+
+Two
+⟨script⟩
+The task list command gives each selected paragraph a check box
+
+⟦One
+
+Two⟧
+> block.task_list
+- [ ] ⟦One
+- [ ] Two⟧
+> edit.undo
+⟦One
+
+Two⟧
+⟨script⟩
+A list item gets a check box and keeps its marker
+
+- One⟦⟧
+- Two
+
+1. Three
+> block.task_list
+- [ ] One⟦⟧
+- Two
+
+1. Three
+> edit.undo
+- One⟦⟧
+- Two
+
+1. Three
+⟨script⟩
+A numbered item gets a check box after its number
+
+1. One⟦⟧
+> block.task_list
+1. [ ] One⟦⟧
+⟨script⟩
+A nested item gets a check box and the item around it doesn't
+
+- One
+  - Two⟦⟧
+> block.task_list
+- One
+  - [ ] Two⟦⟧
+⟨script⟩
+A task in a quote stays in the quote
+
+> One⟦⟧
+> block.task_list
+> - [ ] One⟦⟧
+⟨script⟩
+The task list command on tasks takes them out of the list
+
+- [ ] One⟦⟧
+- [x] Two
+> block.task_list
+One⟦⟧
+
+- [x] Two
+> edit.undo
+- [ ] One⟦⟧
+- [x] Two
+⟨script⟩
+The task list command on an empty line starts an empty task
+
+One
+
+⟦⟧
+> block.task_list
+One
+
+- [ ]⟨U+0020⟩⟦⟧
+> edit.type "a"
+One
+
+- [ ] a⟦⟧
+⟨script⟩
+The task list command works in faded mode too
+
+One⟦⟧
+> view.faded
+One⟦⟧
+> block.task_list
+- [ ] One⟦⟧
+> edit.undo
+One⟦⟧
+⟨script⟩
+Typing a box and a space in a list item makes it a task
+
+⟦⟧
+> edit.type "- [ ] "
+- [ ]⟨U+0020⟩⟦⟧
+> edit.type "a"
+- [ ] a⟦⟧
+⟨script⟩
+One undo brings a typed box back as text
+
+⟦⟧
+> edit.type "- [ ] "
+- [ ]⟨U+0020⟩⟦⟧
+> edit.undo
+- \[ \]⟨U+0020⟩⟦⟧
+> edit.undo
+-⟨U+0020⟩⟦⟧
+⟨script⟩
+Typing a ticked box makes a task that's done
+
+- ⟦⟧
+> edit.type "[x] a"
+- [x] a⟦⟧
+⟨script⟩
+Typing a box at the start of a paragraph makes it a task
+
+⟦⟧
+> edit.type "[] a"
+- [ ] a⟦⟧
+⟨script⟩
+Typing a box before text makes that text a task
+
+⟦⟧One
+> edit.type "[ ] "
+- [ ] ⟦⟧One
+⟨script⟩
+A box typed after text stays text
+
+One ⟦⟧
+> edit.type "[ ] "
+One [ ]⟨U+0020⟩⟦⟧
+⟨script⟩
+A box typed in a task stays text
+
+- [ ] ⟦⟧
+> edit.type "[ ] "
+- [ ] [ ]⟨U+0020⟩⟦⟧
+⟨script⟩
+In faded mode a typed box stays as it is
+
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "- [ ] a"
+- [ ] a⟦⟧
+⟨script⟩
+Toggling ticks the box of the task with the cursor
+
+- [ ] One⟦⟧
+- [ ] Two
+> block.toggle_done
+- [x] One⟦⟧
+- [ ] Two
+> edit.undo
+- [ ] One⟦⟧
+- [ ] Two
+> edit.redo
+- [x] One⟦⟧
+- [ ] Two
+⟨script⟩
+Toggling a ticked box clears it
+
+- [X] One⟦⟧
+> block.toggle_done
+- [ ] One⟦⟧
+⟨script⟩
+Toggling ticks every selected task unless all of them are ticked
+
+- [ ] O⟦ne
+- [x] Two
+- [ ] Th⟧ree
+- [ ] Four
+> block.toggle_done
+- [x] O⟦ne
+- [x] Two
+- [x] Th⟧ree
+- [ ] Four
+> block.toggle_done
+- [ ] O⟦ne
+- [ ] Two
+- [ ] Th⟧ree
+- [ ] Four
+> edit.undo
+- [x] O⟦ne
+- [x] Two
+- [x] Th⟧ree
+- [ ] Four
+⟨script⟩
+Toggling in a paragraph of a task ticks it
+
+- [ ] One
+
+  Two⟦⟧
+> block.toggle_done
+- [x] One
+
+  Two⟦⟧
+⟨script⟩
+Toggling in a nested item that isn't a task ticks the task around it
+
+- [ ] One
+  - Two⟦⟧
+> block.toggle_done
+- [x] One
+  - Two⟦⟧
+⟨script⟩
+Toggling where there's no task changes nothing and says so
+
+One⟦⟧
+> block.toggle_done
+One⟦⟧
+> test.refused
+One⟦⟧
+⟨script⟩
+Toggling works in faded mode too
+
+- [ ] On⟦⟧e
+> view.faded
+- [ ] On⟦⟧e
+> block.toggle_done
+- [x] On⟦⟧e
+> edit.undo
+- [ ] On⟦⟧e
+⟨script⟩
+Toggling an empty task ticks it
+
+- [ ]⟨U+0020⟩⟦⟧
+> block.toggle_done
+- [x]⟨U+0020⟩⟦⟧
+⟨script⟩
+Toggling tasks in two sections ticks both
+
+- [ ] O⟦ne
+⟨section⟩
+- [ ] Tw⟧o
+> block.toggle_done
+- [x] O⟦ne
+⟨section⟩
+- [x] Tw⟧o
+> edit.undo
+- [ ] O⟦ne
+⟨section⟩
+- [ ] Tw⟧o

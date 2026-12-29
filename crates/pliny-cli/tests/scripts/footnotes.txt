@@ -1,0 +1,175 @@
+The footnote command puts a reference at the cursor and its note at the end
+
+One⟦⟧ two.
+
+Three.
+> insert.footnote
+One[^1] two.
+
+Three.
+
+[^1]:⟨U+0020⟩⟦⟧
+> edit.type "A note."
+One[^1] two.
+
+Three.
+
+[^1]: A note.⟦⟧
+> edit.undo
+One[^1] two.
+
+Three.
+
+[^1]:⟨U+0020⟩⟦⟧
+> edit.undo
+One⟦⟧ two.
+
+Three.
+> edit.redo
+One[^1] two.
+
+Three.
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A new footnote gets the first number that isn't used
+
+One[^1] two⟦⟧
+
+[^1]: A note.
+> insert.footnote
+One[^1] two[^2]
+
+[^1]: A note.
+
+[^2]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A number that other text uses is left out
+
+One[^1] two[^3]⟦⟧
+
+[^1]: A note.
+
+[^3]: Another.
+> insert.footnote
+One[^1] two[^3][^2]
+
+[^1]: A note.
+
+[^3]: Another.
+
+[^2]:⟨U+0020⟩⟦⟧
+⟨script⟩
+With a selection the reference goes after it
+
+One ⟦two⟧ three
+> insert.footnote
+One two[^1] three
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A reference in bold text stays bold
+
+**One⟦⟧** two
+> insert.footnote
+**One[^1]** two
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A reference in code goes after the code
+
+`One⟦⟧` two
+> insert.footnote
+`One`[^1] two
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A reference in a link goes after the link
+
+[One⟦⟧](a.md) two
+> insert.footnote
+[One](a.md)[^1] two
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A footnote in a list item has its note at the end too
+
+- One⟦⟧
+- Two
+> insert.footnote
+- One[^1]
+- Two
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+The note of a footnote in a later section is at the end of that section
+
+One
+⟨section⟩
+Two⟦⟧
+> insert.footnote
+One
+⟨section⟩
+Two[^1]
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A draft without a line ending at its end gets a blank line before the note
+
+One⟦⟧
+> insert.footnote
+One[^1]
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A draft with blank lines at its end gets no more
+
+One⟦⟧
+
+
+> insert.footnote
+One[^1]
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+The footnote command works in faded mode too
+
+One⟦⟧
+> view.faded
+One⟦⟧
+> insert.footnote
+One[^1]
+
+[^1]:⟨U+0020⟩⟦⟧
+> edit.type "a"
+One[^1]
+
+[^1]: a⟦⟧
+> edit.undo
+One[^1]
+
+[^1]:⟨U+0020⟩⟦⟧
+> edit.undo
+One⟦⟧
+⟨script⟩
+The text of a note can be edited like any other
+
+One[^1]
+
+[^1]: A n⟦⟧ote.
+> edit.type "ice "
+One[^1]
+
+[^1]: A nice ⟦⟧ote.
+> edit.new_line
+One[^1]
+
+[^1]: A nice⟨U+0020⟩
+
+    ⟦⟧ote.
+> edit.type "More."
+One[^1]
+
+[^1]: A nice⟨U+0020⟩
+
+    More.⟦⟧ote.

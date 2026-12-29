@@ -1,0 +1,151 @@
+The link command makes the selection a link
+
+One ⟦two⟧ three
+> format.link "https://example.com"
+One [⟦two⟧](https://example.com) three
+> edit.undo
+One ⟦two⟧ three
+> edit.redo
+One [⟦two⟧](https://example.com) three
+⟨script⟩
+Spaces at the ends of the selection stay outside the link
+
+One⟦ two ⟧three
+> format.link "a.md"
+One [⟦two⟧](a.md) three
+⟨script⟩
+The link command gives the link at the cursor another address
+
+One [t⟦⟧wo](a.md) three
+> format.link "b.md"
+One [two⟦⟧](b.md) three
+> edit.undo
+One [t⟦⟧wo](a.md) three
+⟨script⟩
+A cursor right after a link edits that link
+
+One [two](a.md)⟦⟧ three
+> format.link "b.md"
+One [two⟦⟧](b.md) three
+⟨script⟩
+A link with its address in a definition gets one of its own
+
+One [two][x]⟦⟧ three
+
+[x]: a.md
+> format.link "b.md"
+One [two⟦⟧](b.md) three
+
+[x]: a.md
+⟨script⟩
+An address with a space goes between angle brackets
+
+One ⟦two⟧
+> format.link "my notes.md"
+One [⟦two⟧](<my notes.md>)
+⟨script⟩
+An address that markdown can't write is refused
+
+One ⟦two⟧
+> format.link "a<b"
+One ⟦two⟧
+> test.refused
+One ⟦two⟧
+⟨script⟩
+With nothing selected outside a link, the address goes in as a link
+
+One ⟦⟧three
+> format.link "https://example.com/a_b"
+One [https://example.com/a\_b⟦⟧](https://example.com/a_b)three
+> edit.undo
+One ⟦⟧three
+⟨script⟩
+Part of a link gets its own address, and the rest keeps the old one
+
+[One t⟦wo⟧ three](a.md)
+> format.link "b.md"
+[One t](a.md)[⟦wo⟧](b.md)[ three](a.md)
+⟨script⟩
+A link over formatting keeps the formatting
+
+One **t⟦wo** thr⟧ee
+> format.link "a.md"
+One **t**[**⟦wo** thr⟧](a.md)ee
+⟨script⟩
+A selection over two paragraphs makes a link in each
+
+On⟦e
+
+Tw⟧o
+> format.link "a.md"
+On[⟦e](a.md)
+
+[Tw⟧](a.md)o
+⟨script⟩
+Japanese can be a link
+
+日本⟦語の⟧文
+> format.link "a.md"
+日本[⟦語の⟧](a.md)文
+⟨script⟩
+The link command works in faded mode too
+
+One ⟦two⟧ three
+> view.faded
+One ⟦two⟧ three
+> format.link "a.md"
+One [⟦two⟧](a.md) three
+> edit.undo
+One ⟦two⟧ three
+⟨script⟩
+Removing a link at the cursor keeps its text
+
+One [t⟦⟧wo](a.md) three
+> format.unlink
+One two⟦⟧ three
+> edit.undo
+One [t⟦⟧wo](a.md) three
+⟨script⟩
+Removing links from a selection takes off only the selected part
+
+[One t⟦wo⟧ three](a.md)
+> format.unlink
+[One t](a.md)⟦wo⟧[ three](a.md)
+⟨script⟩
+Removing links over several takes off all of them
+
+⟦[One](a.md) two [three](b.md)⟧
+> format.unlink
+⟦One two three⟧
+⟨script⟩
+Removing a link where there's none changes nothing and says so
+
+One⟦⟧
+> format.unlink
+One⟦⟧
+> test.refused
+One⟦⟧
+⟨script⟩
+An address in angle brackets is text that shows as a link, and stays
+
+One <https://example.com>⟦⟧
+> format.unlink
+One <https://example.com>⟦⟧
+> test.refused
+One <https://example.com>⟦⟧
+⟨script⟩
+Removing a link works in faded mode too
+
+One [two](a.md)⟦⟧
+> view.faded
+One [two](a.md)⟦⟧
+> format.unlink
+One two⟦⟧
+⟨script⟩
+Typing a link in hidden mode makes one
+
+One ⟦⟧
+> edit.type "[two](a.md)"
+One [two](a.md)⟦⟧
+> edit.type " three"
+One [two](a.md) three⟦⟧
