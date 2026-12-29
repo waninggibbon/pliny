@@ -4262,7 +4262,6 @@ dependencies = [
  "fastrand",
  "html5ever",
  "icu_normalizer",
- "log",
  "pulldown-cmark",
  "ropey",
  "unicode-segmentation",

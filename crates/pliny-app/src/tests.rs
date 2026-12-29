@@ -29,7 +29,9 @@ use gpui::{
 };
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, ProjectSettings, Settings, WindowPlace};
-use pliny_doc::{Command, Position, Quotes, Selection, Substitutions, TextReplacement, ViewMode};
+use pliny_doc::{
+    Command, Fallback, Position, Quotes, Selection, Substitutions, TextReplacement, ViewMode,
+};
 use pliny_editor::{PassageLook, PasteAndMatchStyle, Tokens, register_font};
 use pliny_theme::{
     Appearance, Column, Face, FontFile, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
@@ -47,7 +49,7 @@ use crate::{
         CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
     },
     link_field::{RemoveLink, ShowLink},
-    open_draft::OpenDraft,
+    open_draft::{OpenDraft, fallback_message},
     planets::{self, Horizon, Pictures},
     settings::{
         LargerText, SetAppearance, SetColumn, SetLineSpacing, SetPlanet, SetReadingFont, SetSide,
@@ -8083,6 +8085,46 @@ fn pictures_that_arent_on_the_web_are_left_out_with_a_message() {
     );
     mac.type_text("!");
     assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn a_paste_that_loses_its_formatting_says_why() {
+    let open: String = (0..250).map(|number| format!("<b id={number}>")).collect();
+    let pages = [
+        (
+            "a".repeat((16 << 20) + 1),
+            "Pliny pasted plain text, because the copy is too long to keep its formatting",
+        ),
+        (
+            "<ul></span>".repeat(4_000),
+            "Pliny pasted plain text, because the copy's formatting is nested too deep",
+        ),
+        (
+            format!("<p>{open}</p>{}", "<p>x</p>".repeat(2_000)),
+            "Pliny pasted plain text, because the copy's formatting is too tangled",
+        ),
+    ];
+    for (html, message) in pages {
+        let mac = Mac::with_draft("⟦⟧\n");
+        mac.copy_html("plain", &html);
+        mac.press("cmd-v");
+        assert_eq!(mac.marked(), "plain⟦⟧\n");
+        assert_eq!(mac.problem(), message);
+        mac.type_text("!");
+        assert_eq!(mac.problem(), "");
+    }
+    assert_eq!(
+        fallback_message(Fallback::Unreadable, false),
+        "Pliny pasted plain text, because it couldn't read the copy's formatting"
+    );
+    let mac = Mac::with_draft("⟦⟧\n");
+    mac.copy_html("", &"<div>".repeat(300));
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "⟦⟧\n");
+    assert_eq!(
+        mac.problem(),
+        "Pliny pasted nothing, because the copy's formatting is nested too deep"
+    );
 }
 
 #[test]

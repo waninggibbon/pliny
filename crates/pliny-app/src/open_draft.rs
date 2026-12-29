@@ -16,9 +16,9 @@ use pliny_core::{
     SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Command, Document, FormatState, Formats, Found, FromHtml, Outline, ParagraphStyle, Part,
-    PastedHtml, Position, Prose, Search, SelectedStyle, Selection, ViewMode, Viewpoint, Words,
-    read_pasted_html,
+    Command, Document, Fallback, FormatState, Formats, Found, FromHtml, Outline, ParagraphStyle,
+    Part, PastedHtml, Position, Prose, Search, SelectedStyle, Selection, ViewMode, Viewpoint,
+    Words, read_pasted_html,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Passage, PassageLook, Tokens};
 
@@ -84,6 +84,28 @@ pub(crate) struct OpenDraft {
     pastes: u64,
     /// Where each paste that's still becoming markdown goes, in the order they were asked for.
     paste_places: VecDeque<PastePlace>,
+}
+
+fn pictures_message(left_out: usize) -> Option<String> {
+    match left_out {
+        0 => None,
+        1 => Some("Pliny left out a picture, because it isn't on the web".into()),
+        count => Some(format!(
+            "Pliny left out {count} pictures, because they aren't on the web"
+        )),
+    }
+}
+
+/// What the window says about a paste of formatted text that went in as its plain text.
+pub(crate) fn fallback_message(fallback: Fallback, is_empty: bool) -> String {
+    let pasted = if is_empty { "nothing" } else { "plain text" };
+    let reason = match fallback {
+        Fallback::TooLong => "the copy is too long to keep its formatting",
+        Fallback::TooDeep => "the copy's formatting is nested too deep",
+        Fallback::TooMuchWork => "the copy's formatting is too tangled",
+        Fallback::Unreadable => "it couldn't read the copy's formatting",
+    };
+    format!("Pliny pasted {pasted}, because {reason}")
 }
 
 /// The selection when a paste was asked for, in the text it was asked for in.
@@ -975,7 +997,12 @@ impl OpenDraft {
         let FromHtml {
             text,
             pictures_left_out,
+            fallback,
         } = pasted.labeled(&section_text.unwrap_or_default());
+        let message = match fallback {
+            Some(fallback) => Some(fallback_message(fallback, text.is_empty())),
+            None => pictures_message(pictures_left_out),
+        };
         if !text.is_empty() {
             let command = Command::Paste(text);
             let is_elsewhere = selection != writers_selection;
@@ -999,15 +1026,12 @@ impl OpenDraft {
                 later.document = after.without_history();
             }
         }
-        self.say_pictures_left_out(pictures_left_out, cx);
+        if let Some(message) = message {
+            self.say_after_paste(message, cx);
+        }
     }
 
-    fn say_pictures_left_out(&mut self, count: usize, cx: &mut Context<Self>) {
-        let message = match count {
-            0 => return,
-            1 => "Pliny left out a picture, because it isn't on the web".to_string(),
-            count => format!("Pliny left out {count} pictures, because they aren't on the web"),
-        };
+    fn say_after_paste(&mut self, message: String, cx: &mut Context<Self>) {
         // The editor's events about the paste come first, and would take the message away.
         let this = cx.weak_entity();
         cx.defer(move |cx| {

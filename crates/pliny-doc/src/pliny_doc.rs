@@ -33,7 +33,7 @@ pub use command::{
 };
 pub use document::{Change, Document, Edit, EditError, Origin, Position, Selection};
 pub use find::{Found, Search};
-pub use from_html::{FromHtml, PastedHtml, paste_from_html, read_pasted_html};
+pub use from_html::{Fallback, FromHtml, PastedHtml, paste_from_html, read_pasted_html};
 pub use markdown::{
     Alignment, BlockKind, Container, ContainerKind, Format, Formats, Link, RunKind,
 };

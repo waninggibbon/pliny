@@ -63,6 +63,22 @@ pub struct FromHtml {
     /// The pictures that are left out because they aren't on the web, such as ones that came with
     /// the copy itself.
     pub pictures_left_out: usize,
+    /// Why the text is the plain text and has none of the formatting, if the HTML couldn't
+    /// become markdown.
+    pub fallback: Option<Fallback>,
+}
+
+/// Why HTML from another app didn't become markdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fallback {
+    /// It's longer than 16 MB.
+    TooLong,
+    /// Its elements nest more than 256 deep.
+    TooDeep,
+    /// Its tree would take far more room than the HTML does.
+    TooMuchWork,
+    /// html5ever panicked.
+    Unreadable,
 }
 
 /// Formatted text from another app as markdown, with labels for its footnotes still to choose.
@@ -71,6 +87,7 @@ pub struct PastedHtml {
     text: String,
     has_notes: bool,
     pictures_left_out: usize,
+    fallback: Option<Fallback>,
 }
 
 /// The markdown for a paste of the HTML that another app put on the clipboard with some plain
@@ -78,23 +95,26 @@ pub struct PastedHtml {
 /// kept as they are or in a monospace font and no formatting, or where the HTML has nothing in
 /// it. This takes time in proportion to the HTML.
 pub fn read_pasted_html(html: &str, plain_text: &str) -> PastedHtml {
-    let plain = |pictures_left_out| PastedHtml {
+    let plain = |pictures_left_out, fallback| PastedHtml {
         text: plain_text.into(),
         has_notes: false,
         pictures_left_out,
+        fallback,
     };
-    let Some(converted) = convert(html, &Rc::default()) else {
-        return plain(0);
+    let converted = match convert(html, &Rc::default()) {
+        Ok(converted) => converted,
+        Err(fallback) => return plain(0, Some(fallback)),
     };
     let has_plain_text = !plain_text.trim().is_empty();
     let is_source = !converted.has_formatting && has_plain_text && converted.is_source;
     if converted.text.is_empty() || is_source {
-        return plain(converted.pictures_left_out);
+        return plain(converted.pictures_left_out, None);
     }
     PastedHtml {
         text: converted.text,
         has_notes: converted.has_notes,
         pictures_left_out: converted.pictures_left_out,
+        fallback: None,
     }
 }
 
@@ -105,6 +125,7 @@ impl PastedHtml {
             text,
             has_notes: false,
             pictures_left_out: 0,
+            fallback: None,
         }
     }
 
@@ -124,6 +145,7 @@ impl PastedHtml {
         FromHtml {
             text,
             pictures_left_out: self.pictures_left_out,
+            fallback: self.fallback,
         }
     }
 }
@@ -190,35 +212,34 @@ struct Converted {
 }
 
 /// `work` counts the nodes, bytes of attributes and steps that the conversion takes.
-fn convert(html: &str, work: &Rc<Cell<usize>>) -> Option<Converted> {
+fn convert(html: &str, work: &Rc<Cell<usize>>) -> Result<Converted, Fallback> {
     if html.len() > LONGEST_HTML {
-        return None;
+        return Err(Fallback::TooLong);
     }
     let most_work = most_work(html);
     let is_too_deep = Rc::new(Cell::new(false));
-    // html5ever is a parser from outside, so a page it can't handle mustn't end the app.
-    let document = panic::catch_unwind(AssertUnwindSafe(|| {
+    let document = without_panic(|| {
         let sink = Sink::new(work.clone(), most_work, is_too_deep.clone());
         let mut parser = parse_document(sink, ParseOpts::default());
-        let is_stopped = || work.get() > most_work || is_too_deep.get();
+        let stopped = || {
+            if is_too_deep.get() {
+                Err(Fallback::TooDeep)
+            } else if work.get() > most_work {
+                Err(Fallback::TooMuchWork)
+            } else {
+                Ok(())
+            }
+        };
         // html5ever can't be stopped inside a chunk, and looks through every open element for
         // each tag, so a chunk is short enough that the tags in one can't open many more.
         for chunk in chunks(html, CHUNK) {
             parser.process(StrTendril::from_slice(chunk));
-            if is_stopped() {
-                return None;
-            }
+            stopped()?;
         }
         let document = parser.finish();
-        (!is_stopped()).then_some(document)
-    }));
-    let document = match document {
-        Ok(document) => document?,
-        Err(_) => {
-            log::error!("html5ever panicked while it read a paste");
-            return None;
-        }
-    };
+        stopped()?;
+        Ok(document)
+    })?;
     let mut converter = Converter::new(&document, work);
     let mut blocks = Blocks::default();
     converter.walk_children(&document, &Context::default(), &mut blocks);
@@ -250,13 +271,18 @@ fn convert(html: &str, work: &Rc<Cell<usize>>) -> Option<Converted> {
         note.trim_end().to_string()
     }));
     parts.retain(|part| !part.is_empty());
-    Some(Converted {
+    Ok(Converted {
         text: parts.join("\n\n"),
         pictures_left_out: converter.pictures_left_out,
         has_formatting,
         has_notes: !notes.is_empty(),
         is_source: converter.is_source,
     })
+}
+
+/// html5ever is a parser from outside, so a page that makes it panic mustn't end the app.
+fn without_panic<T>(read: impl FnOnce() -> Result<T, Fallback>) -> Result<T, Fallback> {
+    panic::catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(Fallback::Unreadable))
 }
 
 fn most_work(html: &str) -> usize {
@@ -3063,6 +3089,7 @@ mod tests {
             FromHtml {
                 text: "![web](https://e.com/a.png) data mail ![late](http://e.com/late.png)".into(),
                 pictures_left_out: 3,
+                fallback: None,
             }
         );
     }
@@ -3076,6 +3103,7 @@ mod tests {
             FromHtml {
                 text: String::new(),
                 pictures_left_out: 1,
+                fallback: None,
             }
         );
     }
@@ -3299,7 +3327,7 @@ mod tests {
     /// How much work a paste of some HTML takes, in nodes, bytes of attributes and steps.
     fn work(html: &str) -> usize {
         let work = Rc::default();
-        convert(html, &work);
+        let _fallback = convert(html, &work).err();
         work.get()
     }
 
@@ -3520,6 +3548,28 @@ mod tests {
             let most = (DEEPEST_HTML * 5 + CHUNK) * NODE_WORK;
             assert!(work <= most, "{tags} took {work}");
         }
+    }
+
+    #[test]
+    fn a_paste_of_the_plain_text_says_why() {
+        let open: String = (0..250).map(|number| format!("<b id={number}>")).collect();
+        let pages = [
+            ("a".repeat(LONGEST_HTML + 1), Some(Fallback::TooLong)),
+            ("<div>".repeat(DEEPEST_HTML + 1), Some(Fallback::TooDeep)),
+            (
+                format!("<p>{open}</p>{}", "<p>x</p>".repeat(2_000)),
+                Some(Fallback::TooMuchWork),
+            ),
+            ("<p>x</p>".into(), None),
+            (String::new(), None),
+        ];
+        for (html, fallback) in pages {
+            let pasted = paste_from_html(&html, "plain", "");
+            assert_eq!(pasted.fallback, fallback, "{} bytes", html.len());
+            assert_eq!(pasted.text == "plain", html != "<p>x</p>");
+        }
+        let read = || -> Result<(), Fallback> { panic!("a parser that can't read this") };
+        assert_eq!(without_panic(read), Err(Fallback::Unreadable));
     }
 
     /// The fixtures with some bytes changed, cut out or repeated, and random tags in them.
