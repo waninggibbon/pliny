@@ -3021,7 +3021,10 @@ impl Section {
                 if selected.iter().any(|atom| atom.literal.is_some()) {
                     return None;
                 }
-                wanted.links.push(InlineLink::to(address)?);
+                let mut own = selected.iter().filter_map(|atom| atom.link);
+                let own = own.find_map(|own| draft.links.get(own).filter(|own| !own.is_address));
+                let title = own.map_or("", |own| own.link.title.as_str());
+                wanted.links.push(InlineLink::to(address, title)?);
                 Some(wanted.links.len() - 1)
             }
             None => None,

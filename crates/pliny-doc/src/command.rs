@@ -2134,7 +2134,7 @@ fn insert_link(
     viewpoint: &mut Viewpoint,
     address: &str,
 ) -> Result<Outcome, EditError> {
-    let Some(link) = InlineLink::to(address) else {
+    let Some(link) = InlineLink::to(address, "") else {
         return Ok(Outcome::CannotFormat);
     };
     let label: String = address

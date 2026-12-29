@@ -44,10 +44,36 @@ One ⟦two⟧
 > format.link "my notes.md"
 One [⟦two⟧](<my notes.md>)
 ⟨script⟩
-An address that markdown can't write is refused
+An address with symbols that markdown gives a meaning has them escaped
 
 One ⟦two⟧
 > format.link "a<b"
+One [⟦two⟧](a\<b)
+⟨script⟩
+A Windows path keeps its backslashes, and goes between brackets for its space
+
+One ⟦two⟧
+> format.link "C:\Users\me\a b.md"
+One [⟦two⟧](<C:\\Users\\me\\a b.md>)
+⟨script⟩
+A quote mark in an address is escaped so it doesn't start a title
+
+One ⟦two⟧
+> format.link "x⟨U+0022⟩y"
+One [⟦two⟧](x\"y)
+⟨script⟩
+A new address keeps the link's title
+
+a [⟦b⟧](x "T") c
+> format.link "y"
+a [⟦b⟧](y "T") c
+> edit.undo
+a [⟦b⟧](x "T") c
+⟨script⟩
+An address with a control character is refused
+
+One ⟦two⟧
+> format.link "a⟨U+0007⟩b"
 One ⟦two⟧
 > test.refused
 One ⟦two⟧
