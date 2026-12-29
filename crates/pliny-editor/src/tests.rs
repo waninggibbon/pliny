@@ -906,6 +906,38 @@ fn underlines_wrap_with_their_passage() {
 }
 
 #[test]
+fn a_wavy_line_shows_under_its_passage_and_is_found_under_the_mouse() {
+    Page::each(|page| {
+        let words = "kettle clicked";
+        let start = page.text().find(words).unwrap();
+        let wavy = Passage {
+            section: 0,
+            range: start..start + words.len(),
+            look: PassageLook::Wavy,
+        };
+        let mut passages = sample::passages();
+        passages.push(wavy.clone());
+        page.update(|editor, cx| editor.set_passages(passages, cx));
+
+        let color = tokens().wavy_line;
+        let (lines, scale) = page.cx.update(|window, _| {
+            let lines = window.painted_underlines().into_iter();
+            let lines: Vec<_> = lines.filter(|line| line.color == color).collect();
+            (lines, window.scale_factor())
+        });
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].wavy.as_bool());
+        let line = lines[0].bounds.map(|side| px(side.0 / scale));
+        let on_it = point(line.center().x, line.top());
+        let found = page.update(|editor, _| editor.passage_at(on_it));
+        assert_eq!(found, Some(wavy));
+        let beside = point(line.right() + px(40.), line.top());
+        let found = page.update(|editor, _| editor.passage_at(beside));
+        assert_eq!(found, None);
+    });
+}
+
+#[test]
 fn unfinished_text_shows_but_is_not_in_the_draft() {
     Page::each(|page| {
         for place in ["tide", "looked up", "ask next", "hinges |", "Rain moved"] {

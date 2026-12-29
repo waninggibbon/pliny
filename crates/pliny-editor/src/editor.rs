@@ -92,6 +92,7 @@ pub struct Passage {
 pub enum PassageLook {
     Tint,
     Underline,
+    Wavy,
 }
 
 /// Where the writer is in a draft.
