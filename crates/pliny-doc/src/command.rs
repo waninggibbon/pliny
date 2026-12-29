@@ -1370,8 +1370,10 @@ fn insert_code_block(
     let (start, end) = (viewpoint.selection.start(), viewpoint.selection.end());
     let mut lines = Vec::new();
     for (index, _, range) in sections_in(document, (start, end))? {
+        // Hidden mode shows an image as one character, and links and footnotes without their
+        // addresses, so the code takes the markdown that faded mode shows.
         let view =
-            View::new(document, index, viewpoint.mode).ok_or(EditError::NoSuchPosition(start))?;
+            View::new(document, index, ViewMode::Faded).ok_or(EditError::NoSuchPosition(start))?;
         let (first, last) = (
             view.screen_position(range.start),
             view.screen_position(range.end),
@@ -1385,10 +1387,11 @@ fn insert_code_block(
                 block.text.len()
             };
             let text = block.text.get(from..to.max(from)).unwrap_or("");
-            lines.push(text.replace('\u{fffc}', ""));
+            lines.push(text.to_string());
         }
     }
     let code = lines.join("\n");
+    let code = code.trim_end_matches('\n');
     let longest = code.split(|character| character != '`').map(str::len).max();
     let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
     // In faded mode a letter typed before the closing fence would go on its line.

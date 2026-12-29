@@ -233,7 +233,7 @@ An indented empty line below a list item is part of that item, so text typed the
 | `format.unlink` | Takes the links off the selection, or off the link at the cursor, and keeps their text. An address between `<` and `>` stays a link |
 | `insert.footnote` | Puts a reference after the selection, with the first number that no footnote in the section has, and its note at the end of the section. The cursor goes in the note |
 | `insert.scene_break` | Puts `***` in place of the selection, as a paste of it would. If that splits a paragraph, the cursor goes to the start of the text after it |
-| `insert.code_block` | Puts code in place of the selection, as a paste would. The code holds the selected text as it shows, without its formatting, and the cursor goes to its end |
+| `insert.code_block` | Puts code in place of the selection, as a paste would. The code holds the selected markdown as faded mode shows it, so images, addresses and footnote references stay, without empty lines at its end. The cursor goes to the end of the code |
 
 A link, a footnote or a block that markdown can't write there, such as in code or a table, changes nothing and says so.
 

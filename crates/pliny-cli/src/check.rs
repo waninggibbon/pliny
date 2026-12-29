@@ -90,7 +90,7 @@ pub fn run(
             &Draft::new(&document, &pasting),
         )?;
         if let Command::Insert(insertion) = command {
-            check_inserted(*insertion, from.mode(), &before, &after)?;
+            check_inserted(*insertion, &before, &after)?;
         }
         return Ok(outcome);
     }
@@ -1178,7 +1178,7 @@ pub fn check(
         Command::ToggleDone => return check_toggled(before, after),
         Command::Link(address) => return check_linked(Some(address), before, after),
         Command::Unlink => return check_linked(None, before, after),
-        Command::Insert(insertion) => return check_inserted(*insertion, mode, before, after),
+        Command::Insert(insertion) => return check_inserted(*insertion, before, after),
         Command::Indent | Command::Outdent => {
             return check_indents(*command == Command::Indent, mode, before, after);
         }
@@ -1634,12 +1634,7 @@ fn check_started_by_enter(typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
 
 /// A scene break and a code block go in as a paste of their markdown does, and the code holds what
 /// was selected. A footnote adds its reference and its note, and no other letters change.
-fn check_inserted(
-    insertion: Insertion,
-    mode: ViewMode,
-    before: &Draft<'_>,
-    after: &Draft<'_>,
-) -> Result<()> {
+fn check_inserted(insertion: Insertion, before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
     let cursor = after.selection.head;
     let new = view(after, cursor.section, ViewMode::Hidden)?;
     let (_, at_cursor) = block_at(&new, cursor.offset)?;
@@ -1650,7 +1645,7 @@ fn check_inserted(
                 let (start, end) = (draft.selection.start(), draft.selection.end());
                 let mut letters = String::new();
                 for section in start.section..=end.section {
-                    let view = view(draft, section, mode)?;
+                    let view = view(draft, section, ViewMode::Faded)?;
                     let range = match (section == start.section, section == end.section) {
                         (true, true) => start.offset..end.offset,
                         (true, false) => start.offset..usize::MAX,
@@ -1666,7 +1661,7 @@ fn check_inserted(
                         }
                     }
                 }
-                Ok(letters.replace('\u{fffc}', ""))
+                Ok(letters)
             };
             let code: String = at_cursor
                 .text
