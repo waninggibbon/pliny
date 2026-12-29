@@ -229,11 +229,11 @@ An indented empty line below a list item is part of that item, so text typed the
 
 | Command | What it does |
 | --- | --- |
-| `format.link`, with the address | Makes the selection a link, without the spaces at its ends. Part of a link gets the new address, and the rest keeps the old one. With nothing selected, it gives the link at the cursor the address, or puts the address in as a link to itself. Over a definition, the link gets an address of its own |
+| `format.link`, with the address | Makes the selection a link, without the spaces at its ends. Over several paragraphs, the ones that already go there or have no text stay as they are. Part of a link gets the new address, and the rest keeps the old one. With nothing selected, it gives the link at the cursor the address, or puts the address in as a link to itself. Over a definition, the link gets an address of its own |
 | `format.unlink` | Takes the links off the selection, or off the link at the cursor, and keeps their text. An address between `<` and `>` stays a link |
 | `insert.footnote` | Puts a reference after the selection, with the first number that no footnote in the section has, and its note at the end of the section. The cursor goes in the note |
-| `insert.scene_break` | Puts `***` in place of the selection, as a paste of it would. If that splits a paragraph, the cursor goes to the start of the text after it |
-| `insert.code_block` | Puts code in place of the selection, as a paste would. The code holds the selected markdown as faded mode shows it, so images, addresses and footnote references stay, without empty lines at its end. The cursor goes to the end of the code |
+| `insert.scene_break` | Puts `***` in place of the selection, as a paste of it would, or `---` in a list item whose symbol is a star. If that splits a paragraph, the cursor goes to the start of the text after it |
+| `insert.code_block` | Puts code in place of the selection, as a paste would. The code holds the selected markdown as faded mode shows it, so images, addresses and footnote references stay, without empty lines at its end. The cursor goes to the end of the code. In faded mode, symbols beside the selection can start a list or quote once it's gone, or make something else of the code. Then nothing changes |
 
 A link, a footnote or a block that markdown can't write there, such as in code or a table, changes nothing and says so.
 
