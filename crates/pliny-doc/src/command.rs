@@ -875,10 +875,11 @@ fn substitute(
         return Ok(());
     };
     let mut characters = typed.chars();
-    // A dead key can commit a quote and the letter after it at once, as `'t`.
-    let key = match (characters.next(), characters.next()) {
-        (Some(_), None) => start..end.offset,
-        (Some(quote @ ('"' | '\'')), Some(_)) => start..start + quote.len_utf8(),
+    // A dead key can commit a quote and the letter after it at once, as `'t`. Longer text comes
+    // from dictation or an input method, and stays as it is, as a paste does.
+    let key = match (characters.next(), characters.next(), characters.next()) {
+        (Some(_), None, _) => start..end.offset,
+        (Some(quote @ ('"' | '\'')), Some(_), None) => start..start + quote.len_utf8(),
         _ => return Ok(()),
     };
     let parsed = document

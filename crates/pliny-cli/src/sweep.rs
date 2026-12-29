@@ -1037,6 +1037,7 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
     for step in steps {
         match &step.action {
             Action::Run(command) => moves.push(Move::Run(command.clone())),
+            Action::TypeAtOnce(text) => moves.push(Move::Run(Command::Type(text.clone()))),
             Action::Select => {
                 let selection = document_selection(&document, step.after.file_selection)?;
                 moves.push(Move::Select(selection));

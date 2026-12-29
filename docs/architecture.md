@@ -471,6 +471,7 @@ A script starts with a title and a blank line. Another command can follow the te
 | `⟨U+200D⟩` | any character, by its code |
 | `> edit.type "hello"` | five separate key presses |
 | `> edit.paste "one⟨U+000A⟩two"` | a paste of two lines |
+| `> test.type_at_once "'t"` | one key press that types all of the text, as a dead key or dictation does |
 | `> test.select` | the same text follows, with what the writer selects now. In hidden mode, more can end up selected, and the text after the next command shows it |
 | `> test.copied "**one**"` | nothing changes. This is what a copy of the selection gives |
 | `> test.pause` | the writer pauses |

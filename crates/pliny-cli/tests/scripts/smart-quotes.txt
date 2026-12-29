@@ -637,3 +637,29 @@ A quote on the line below a link definition curls, in faded mode
 > edit.type ""y""
 [c]: x
 “y”⟦⟧
+⟨script⟩
+A dead key types a quote and a letter at once, and the quote curls
+
+don⟦⟧
+> test.quotes "“”‘’"
+don⟦⟧
+> test.type_at_once "'t"
+don’t⟦⟧
+> edit.type " "
+don’t ⟦⟧
+> test.type_at_once ""a"
+don’t “a⟦⟧
+> edit.undo
+don’t "a⟦⟧
+⟨script⟩
+Longer text typed at once keeps its quotes, as a paste does
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> test.type_at_once ""Hello," she said"
+"Hello," she said⟦⟧
+> edit.type " "
+"Hello," she said ⟦⟧
+> test.type_at_once "'tis"
+"Hello," she said 'tis⟦⟧

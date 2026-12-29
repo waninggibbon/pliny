@@ -62,6 +62,8 @@ pub enum Action {
     /// Turns the text into the one that follows. When a section keeps its number of lines, each
     /// line that differs is a separate edit. Otherwise the section gets one edit.
     Change(Origin),
+    /// Types all of a text with one command, as a dead key or dictation does.
+    TypeAtOnce(String),
     /// Types these quotes in place of straight ones in prose from now on.
     Quotes(Quotes),
     /// Puts text in place of a shortcut in prose from now on, once a word ends after it.
@@ -277,6 +279,10 @@ impl Action {
             "test.copied" => {
                 return Ok(Self::Copied(text.context("it needs the copied text")?));
             }
+            "test.type_at_once" => {
+                let text = text.filter(|text| !text.is_empty());
+                return Ok(Self::TypeAtOnce(text.context("it needs the typed text")?));
+            }
             "test.change" => {
                 return Ok(Self::Change(match text.as_deref() {
                     Some("command") => Origin::Command,
@@ -337,7 +343,7 @@ impl Action {
     ) -> Result<Outcome> {
         // A command's checks can take longer than the limit on a slow machine, so `run_limited`
         // times each command they run and nothing times the checks as a whole.
-        let _running = (!matches!(self, Self::Run(_)))
+        let _running = (!matches!(self, Self::Run(_) | Self::TypeAtOnce(_)))
             .then(|| Running::start(Started::new(self.clone(), document, viewpoint)));
         let run = |command: &Command, document: &mut Document, viewpoint: &mut Viewpoint| {
             if is_checked {
@@ -373,6 +379,9 @@ impl Action {
                 return Ok(outcome);
             }
             Self::Run(command) => return run(command, document, viewpoint),
+            Self::TypeAtOnce(text) => {
+                return run(&Command::Type(text.clone()), document, viewpoint);
+            }
             Self::Select => {
                 ensure!(
                     after.file_texts == file_texts(document),
@@ -772,6 +781,10 @@ impl fmt::Display for Action {
                 };
                 write!(formatter, "test.change \"{origin}\"")
             }
+            Self::TypeAtOnce(text) => {
+                formatter.write_str("test.type_at_once")?;
+                write_quoted(formatter, text)
+            }
             Self::Quotes(quotes) => {
                 formatter.write_str("test.quotes")?;
                 let Quotes {
@@ -950,6 +963,8 @@ mod tests {
             ("test.pause \"a\"", "doesn't take text"),
             ("edit.type \"⟦\"", "can't hold"),
             ("edit.type \"⟨cr⟩\"", "can't hold"),
+            ("test.type_at_once", "it needs"),
+            ("test.type_at_once \"\"", "it needs"),
             ("test.change", "it needs"),
             ("test.change \"typing\"", "it needs"),
             ("test.change \"command\"", "needs a different text"),
