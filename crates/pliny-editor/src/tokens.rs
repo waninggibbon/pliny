@@ -22,6 +22,10 @@ pub struct Tokens {
     pub passage_tint: Hsla,
     pub passage_line: Hsla,
     pub wavy_line: Hsla,
+    pub grey_tint: Hsla,
+    /// Behind text whose colors are turned around.
+    pub inverted: Hsla,
+    pub inverted_text: Hsla,
 
     pub reading_font: SharedString,
     pub code_font: SharedString,
@@ -81,6 +85,9 @@ impl Tokens {
             passage_tint: color(planet.tint),
             passage_line: color(planet.line),
             wavy_line: color(spelling),
+            grey_tint: color(greys.line),
+            inverted: color(greys.text),
+            inverted_text: color(greys.page),
             reading_font: reading.face.font().family.into(),
             code_font: fonts::CODE.into(),
             reference_font: fonts::INTERFACE.into(),

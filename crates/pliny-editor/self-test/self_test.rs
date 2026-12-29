@@ -15,7 +15,7 @@
 //! NOT TESTED.
 //!
 //! Arguments choose a part of it: `hidden` or `faded`, `input` or `typing`, and `short`,
-//! `mixed`, `long` or `sections`.
+//! `mixed`, `find`, `long` or `sections`.
 
 #![cfg_attr(test, allow(clippy::disallowed_macros))]
 

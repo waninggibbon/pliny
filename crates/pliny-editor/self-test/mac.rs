@@ -1,5 +1,6 @@
 use std::{
     process,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -9,8 +10,10 @@ use gpui::{
     profiler::{FrameEvent, FrameTimingCollector, set_trace_enabled},
     px, size,
 };
-use pliny_doc::{Command, Document, Outcome, Position, Selection, View, ViewMode, Viewpoint};
-use pliny_editor::{Editor, Tokens};
+use pliny_doc::{
+    Command, Document, Outcome, Position, Search, Selection, View, ViewMode, Viewpoint,
+};
+use pliny_editor::{Editor, Passage, PassageLook, Tokens};
 use pliny_theme::{Reading, Shade, Theme};
 
 use crate::{native, sample};
@@ -43,15 +46,19 @@ struct Draft {
     middle: &'static str,
     /// How soon 95% of typed letters have to appear.
     limit: Duration,
+    /// What the find bar looks for while the letters are typed. Its matches show, and are found
+    /// again away from the window's thread after each letter, as in the app.
+    search: Option<&'static str>,
 }
 
-const DRAFTS: [Draft; 4] = [
+const DRAFTS: [Draft; 5] = [
     Draft {
         name: "short",
         words: 10_000,
         sections: 1,
         middle: "",
         limit: Duration::from_millis(8),
+        search: None,
     },
     Draft {
         name: "mixed",
@@ -59,6 +66,15 @@ const DRAFTS: [Draft; 4] = [
         sections: 1,
         middle: MIXED,
         limit: Duration::from_millis(8),
+        search: None,
+    },
+    Draft {
+        name: "find",
+        words: 10_000,
+        sections: 1,
+        middle: "",
+        limit: Duration::from_millis(8),
+        search: Some("the"),
     },
     Draft {
         name: "long",
@@ -66,6 +82,7 @@ const DRAFTS: [Draft; 4] = [
         sections: 1,
         middle: "",
         limit: Duration::from_millis(16),
+        search: None,
     },
     Draft {
         name: "sections",
@@ -73,6 +90,7 @@ const DRAFTS: [Draft; 4] = [
         sections: 40,
         middle: "",
         limit: Duration::from_millis(16),
+        search: None,
     },
 ];
 
@@ -322,6 +340,35 @@ impl TestWindow {
             .update(&mut self.cx, |editor, _, cx| editor.select(cursor, cx))
     }
 
+    /// Shows the matches of a search, grey, and the one at the cursor inverted.
+    async fn find(&mut self, search: &Arc<Search>) -> anyhow::Result<()> {
+        let (document, mode) = self.window.update(&mut self.cx, |editor, _, _| {
+            (
+                editor.document().without_history(),
+                editor.viewpoint().mode(),
+            )
+        })?;
+        let found = self.cx.background_spawn({
+            let search = search.clone();
+            async move { search.find_all(&document, mode) }
+        });
+        let found = found.await;
+        self.window.update(&mut self.cx, |editor, _, cx| {
+            let cursor = editor.viewpoint().selection().head;
+            let current = found.iter().position(|found| found.start() >= cursor);
+            let passages = found.into_iter().enumerate().map(|(index, found)| Passage {
+                section: found.section,
+                range: found.range,
+                look: if Some(index) == current {
+                    PassageLook::Inverted
+                } else {
+                    PassageLook::Grey
+                },
+            });
+            editor.set_passages(passages.collect(), cx);
+        })
+    }
+
     fn run(&mut self, command: &Command) -> anyhow::Result<()> {
         self.window
             .update(&mut self.cx, |editor, _, cx| editor.run(command, cx))
@@ -344,6 +391,10 @@ async fn typing(mode: ViewMode, draft: &Draft, cx: &mut AsyncApp) -> anyhow::Res
     };
     let viewpoint = Viewpoint::new(&document, Selection::cursor(start), mode);
     let mut test = TestWindow::open(document.clone(), &viewpoint, cx).await?;
+    let search = draft.search.map(|search| Arc::new(Search::new(search)));
+    if let Some(search) = &search {
+        test.find(search).await?;
+    }
 
     let mut handed_over = Vec::new();
     let mut presented = Vec::new();
@@ -370,6 +421,9 @@ async fn typing(mode: ViewMode, draft: &Draft, cx: &mut AsyncApp) -> anyhow::Res
         worked.push(work);
         drew.push(draw.1 - draw.0);
         typed.push(character);
+        if let Some(search) = &search {
+            test.find(search).await?;
+        }
         cx.background_executor().timer(pause(index)).await;
     }
     ensure!(

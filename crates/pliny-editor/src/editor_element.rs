@@ -411,9 +411,12 @@ impl Editor {
         let mut underlines = Vec::new();
         let mut selected_until = None;
         for piece in &frame.pieces {
+            let mut inverted = Vec::new();
             for (look, part) in self.passage_boxes(piece) {
                 match look {
                     PassageLook::Tint => window.paint_quad(fill(part, tokens.passage_tint)),
+                    PassageLook::Grey => window.paint_quad(fill(part, tokens.grey_tint)),
+                    PassageLook::Inverted => inverted.push(part),
                     PassageLook::Underline | PassageLook::Wavy => {
                         underlines.push((piece, look, part));
                     }
@@ -431,8 +434,12 @@ impl Editor {
                     window.paint_quad(fill(part, tokens.selection));
                 }
             }
+            for part in inverted {
+                window.paint_quad(fill(part, tokens.inverted));
+            }
             self.paint_surroundings(piece, window, cx)?;
-            self.layout.paint(piece.slot, window)?;
+            let inverted = self.inverted_letters(piece);
+            self.layout.paint(piece.slot, &inverted, window)?;
         }
         for (piece, look, part) in underlines {
             let line_height = piece.piece.kind.line_height(&tokens);
@@ -540,6 +547,34 @@ impl Editor {
             boxes.extend(parts.into_iter().map(|part| (passage.look, part)));
         }
         boxes
+    }
+
+    /// The stretches of the piece's leaves that inverted passages cover, by the index of the leaf.
+    fn inverted_letters(&mut self, piece: &PlacedPiece) -> Vec<(usize, Range<usize>)> {
+        let Some(view) = self.view(piece.section) else {
+            return Vec::new();
+        };
+        let mut letters = Vec::new();
+        for index in self.passages_in(piece) {
+            let Some(passage) = self.passages.get(index) else {
+                continue;
+            };
+            if passage.look != PassageLook::Inverted {
+                continue;
+            }
+            let start = piece.shift(view.screen_position(passage.range.start));
+            let end = piece.shift(view.screen_position(passage.range.end));
+            for (leaf_index, leaf) in piece.piece.leaves.iter().enumerate() {
+                let block = piece.blocks.start + leaf.block;
+                let leaf_end = leaf.start + leaf.text.len();
+                let from = (start.block, start.offset).max((block, leaf.start));
+                let to = (end.block, end.offset).min((block, leaf_end));
+                if from < to && from.0 == block && to.0 == block {
+                    letters.push((leaf_index, from.1 - leaf.start..to.1 - leaf.start));
+                }
+            }
+        }
+        letters
     }
 
     /// Where the part of a piece between two places in the document is.

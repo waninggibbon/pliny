@@ -8,7 +8,7 @@ use gpui::{
 };
 use pliny_doc::{
     BlockFormat, Command, Document, EditError, Format, Outcome, ParagraphStyle, Position,
-    ScreenPosition, Selection, Substitutions, View, ViewMode, Viewpoint,
+    ScreenPosition, Search, Selection, Substitutions, View, ViewMode, Viewpoint,
 };
 
 use crate::{
@@ -93,6 +93,9 @@ pub enum PassageLook {
     Tint,
     Underline,
     Wavy,
+    Grey,
+    /// The text's own color behind it, and the page's for its letters.
+    Inverted,
 }
 
 /// Where the writer is in a draft.
@@ -467,6 +470,18 @@ impl Editor {
             replacing.viewpoint.set_substitutions(substitutions.clone());
         }
         self.viewpoint.set_substitutions(substitutions);
+    }
+
+    /// What finding and replacing look for from now on.
+    pub fn set_search(&mut self, search: Arc<Search>) {
+        if let Some(replacing) = self
+            .composition
+            .as_mut()
+            .and_then(|it| it.replacing.as_mut())
+        {
+            replacing.viewpoint.set_search(search.clone());
+        }
+        self.viewpoint.set_search(search);
     }
 
     /// Changes how the draft looks. The cursor, undo and unfinished text from an input method stay
