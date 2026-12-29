@@ -7650,6 +7650,31 @@ fn matches_found_in_older_text_are_dropped_when_they_arrive() {
 }
 
 #[test]
+fn a_change_to_the_text_keeps_the_cursor_from_going_where_the_search_started() {
+    let mac = Mac::with_draft("one two⟦⟧ three\n");
+    mac.press("cmd-f");
+    let draft = mac.read(|window, _| window.draft.clone());
+    mac.act(|_, _, cx| {
+        draft.update(cx, |draft, cx| {
+            let from = draft.editor().read(cx).viewpoint().selection().start();
+            draft.find("four", Some(from), cx);
+            draft.editor().clone().update(cx, |editor, cx| {
+                editor.select(
+                    Selection::cursor(Position {
+                        section: 0,
+                        offset: 0,
+                    }),
+                    cx,
+                );
+                editor.run(&Command::Type("x".into()), cx);
+            });
+        });
+    });
+    assert_eq!(mac.found_count(), "No matches");
+    assert_eq!(mac.marked(), "x⟦⟧one two three\n");
+}
+
+#[test]
 fn the_buttons_say_their_shortcuts() {
     let mac = Mac::with_draft("⟦⟧one one\n");
     mac.press("cmd-f");

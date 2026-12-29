@@ -90,6 +90,7 @@ struct Finding {
     found: Vec<Found>,
     found_version: u64,
     /// Where the first match is chosen from, once the search that the writer is typing finds it.
+    /// It's a place in the text that was searched, so a change to the text clears it.
     selects_from: Option<Position>,
     /// The next change to the text or the search cancels it.
     searching: Option<Task<()>>,
@@ -381,6 +382,7 @@ impl OpenDraft {
         self.show_word_count(cx);
         self.read_formats(cx);
         self.check_spelling(cx);
+        self.finding.selects_from = None;
         self.search(cx);
     }
 
