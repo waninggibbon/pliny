@@ -877,16 +877,16 @@ fn substitute(
     let mut characters = typed.chars();
     // A dead key can commit a quote and the letter after it at once, as `'t`. Longer text comes
     // from dictation or an input method, and stays as it is, as a paste does.
-    let key = match (characters.next(), characters.next(), characters.next()) {
-        (Some(_), None, _) => start..end.offset,
-        (Some(quote @ ('"' | '\'')), Some(_), None) => start..start + quote.len_utf8(),
+    let (key, range) = match (characters.next(), characters.next(), characters.next()) {
+        (Some(key), None, _) => (key, start..end.offset),
+        (Some(quote @ ('"' | '\'')), Some(_), None) => (quote, start..start + quote.len_utf8()),
         _ => return Ok(()),
     };
     let parsed = document
         .parsed(end.section)
         .ok_or(EditError::NoSuchPosition(end))?;
-    let planned = substitutions.plan(&parsed.text, &parsed.blocks, key.clone());
-    let mut edits = replacement_edits(document, viewpoint, end, planned.replacement, key.start)?;
+    let planned = substitutions.plan(&parsed.text, &parsed.blocks, range.clone(), key);
+    let mut edits = replacement_edits(document, viewpoint, end, planned.replacement, range.start)?;
     edits.extend(
         planned
             .quote

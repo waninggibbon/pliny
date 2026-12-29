@@ -63,16 +63,18 @@ impl Substitutions {
     }
 
     /// What changes after a key typed one character at these bytes of a section, if they're
-    /// prose.
+    /// prose. Nothing does if the bytes hold anything but that character, so a substitution only
+    /// changes what the writer just typed.
     pub(crate) fn plan(
         &self,
         text: &str,
         blocks: &BlockList<Block>,
         typed: Range<usize>,
+        key: char,
     ) -> Planned<'_> {
-        let Some(key) = text.get(typed.clone()).and_then(only_character) else {
+        if text.get(typed.clone()).and_then(only_character) != Some(key) {
             return Planned::default();
-        };
+        }
         let is_quote = matches!(key, '"' | '\'');
         let ends_word = key.is_whitespace() || WORD_ENDS.contains(&key);
         if !is_quote && !ends_word {
@@ -491,4 +493,47 @@ fn opens(before: Option<char>, quotes: &Quotes) -> bool {
         .iter()
         .any(|quote| quote.ends_with(before));
     before.is_whitespace() || OPENERS.contains(&before) || is_opening_quote
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Document;
+
+    fn english() -> Substitutions {
+        let quote = |quote: &str| quote.to_string();
+        Substitutions {
+            quotes: Some(Quotes {
+                double_open: quote("“"),
+                double_close: quote("”"),
+                single_open: quote("‘"),
+                single_close: quote("’"),
+            }),
+            replacements: vec![TextReplacement {
+                shortcut: "omw".into(),
+                text: "On my way!".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn plans_nothing_where_the_text_is_not_the_typed_key() {
+        let substitutions = english();
+        let document = Document::new(["\"omw 👍🏽 é\n"]);
+        let parsed = document.parsed(0).unwrap();
+        let plan =
+            |typed: Range<usize>, key| substitutions.plan(&parsed.text, &parsed.blocks, typed, key);
+        assert_eq!(plan(0..1, '"').quote, Some((0..1, "“")));
+        assert_eq!(plan(0..1, ' '), Planned::default());
+        assert_eq!(plan(0..1, '\''), Planned::default());
+        assert_eq!(
+            plan(4..5, ' ').replacement,
+            Some((1..4, "On my way!".to_string()))
+        );
+        assert_eq!(plan(4..5, '.'), Planned::default());
+        assert_eq!(plan(4..5, '"'), Planned::default());
+        for off_a_character in [5..6, 6..8, 14..15, 0..2, 0..99, 99..100] {
+            assert_eq!(plan(off_a_character, ' '), Planned::default());
+        }
+    }
 }
