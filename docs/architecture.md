@@ -200,7 +200,7 @@ In faded mode, Shift+Enter only adds a line ending. In hidden mode it does this:
 | --- | --- |
 | Heading | Makes a heading, and takes a list item out of its lists. Lines of one paragraph become one line, with a space between |
 | List | Makes an item, without the heading if it was one. Several paragraphs become one list without blank lines. An item right below or above a list of the same kind joins it. In a list of the other kind, the whole list at that level changes |
-| Task list | Gives the innermost item a check box, and keeps its marker. A paragraph that isn't in a list becomes a bulleted item with one. Taking it off takes the text out of all its lists, as for the other lists |
+| Task list | Gives the innermost item a check box, and keeps its marker. A paragraph that isn't in a list becomes a bulleted item with one. Taking it off takes the text out of all its lists, as for the other lists. A bulleted task doesn't count as a bulleted list, and the bulleted list command takes off only its box |
 | Quote | Puts one quote around everything selected. In a list, that's the outermost items with all that's in them. Taking it off takes off the innermost quote. From the middle of a quote, that splits the quote in two |
 | Paragraph | Takes off the heading, or takes the text out of all its lists. It leaves quotes alone |
 

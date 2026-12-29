@@ -387,6 +387,23 @@ impl<'a, 'b> Arrangement<'a, 'b> {
     }
 
     fn make_list(&mut self, is_numbered: bool) {
+        let is_bulleted_task = |own: &[Container]| {
+            own.iter().rfind(|own| is_item(own)).is_some_and(|item| {
+                matches!(
+                    item.kind,
+                    ContainerKind::Item {
+                        number: None,
+                        done: Some(_)
+                    }
+                )
+            })
+        };
+        let tasks: Vec<usize> = self
+            .chosen
+            .iter()
+            .copied()
+            .filter(|index| !is_numbered && is_bulleted_task(self.containers(*index)))
+            .collect();
         for index in self.chosen {
             let own = self.containers(*index);
             let depth = own.iter().rposition(is_item);
@@ -404,7 +421,33 @@ impl<'a, 'b> Arrangement<'a, 'b> {
                 self.start_item(*index, is_numbered);
             }
         }
+        self.take_off_boxes(&tasks);
         self.count_items();
+    }
+
+    /// Takes the check box off the innermost item of each of some paragraphs.
+    fn take_off_boxes(&mut self, paragraphs: &[usize]) {
+        let mut unboxed: Vec<(Container, Container)> = Vec::new();
+        for index in paragraphs {
+            let own = self.containers(*index);
+            let Some(item) = own.iter().rfind(|own| is_item(own)) else {
+                continue;
+            };
+            let mut new = item.clone();
+            if let ContainerKind::Item { done, .. } = &mut new.kind
+                && done.is_some()
+            {
+                *done = None;
+                unboxed.push((item.clone(), new));
+            }
+        }
+        for containers in &mut self.containers {
+            for container in containers.iter_mut() {
+                if let Some((_, new)) = unboxed.iter().find(|(old, _)| old == container) {
+                    *container = new.clone();
+                }
+            }
+        }
     }
 
     /// Gives the innermost item of each paragraph a check box, or makes a bulleted item with one of
@@ -1033,7 +1076,12 @@ impl Section {
                 BlockFormat::Heading(level) => {
                     block.kind == BlockKind::Heading(level) && item.is_none()
                 }
-                BlockFormat::BulletedList => is_in_list(false),
+                BlockFormat::BulletedList => {
+                    is_in_list(false)
+                        && !item.is_some_and(|item| {
+                            matches!(item.kind, ContainerKind::Item { done: Some(_), .. })
+                        })
+                }
                 BlockFormat::NumberedList => is_in_list(true),
                 BlockFormat::TaskList => {
                     !is_empty_line

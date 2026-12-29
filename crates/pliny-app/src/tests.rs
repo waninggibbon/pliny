@@ -3458,6 +3458,11 @@ fn a_click_on_a_tool_leaves_the_text_as_a_shortcut_does() {
         assert_eq!(mac.tools(), "Text");
     }
 
+    let mac = Mac::with_draft("- [x] on⟦⟧e");
+    mac.click("toolbar Bulleted list");
+    assert_eq!(mac.marked(), "- on⟦⟧e");
+    assert_eq!(mac.tools(), "Text, Bulleted list");
+
     let mac = Mac::with_draft("one⟦⟧");
     mac.click("toolbar Bold");
     mac.type_text(" two");

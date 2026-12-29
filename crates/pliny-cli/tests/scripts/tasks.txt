@@ -255,3 +255,39 @@ Toggling tasks in two sections ticks both
 - [ ] O⟦ne
 ⟨section⟩
 - [ ] Tw⟧o
+⟨script⟩
+The bulleted list command on a task takes off only the box, and keeps the bullet
+
+- [x] One⟦⟧
+- [ ] Two
+> block.bulleted_list
+- One⟦⟧
+- [ ] Two
+> edit.undo
+- [x] One⟦⟧
+- [ ] Two
+> block.bulleted_list
+- One⟦⟧
+- [ ] Two
+> block.bulleted_list
+One⟦⟧
+
+- [ ] Two
+⟨script⟩
+The bulleted list command over tasks and plain items takes off every box in faded mode too
+
+- [ ] On⟦e
+- Two
+- [x] Thr⟧ee
+> view.faded
+- [ ] On⟦e
+- Two
+- [x] Thr⟧ee
+> block.bulleted_list
+- On⟦e
+- Two
+- Thr⟧ee
+> edit.undo
+- [ ] On⟦e
+- Two
+- [x] Thr⟧ee

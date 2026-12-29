@@ -146,7 +146,7 @@ impl Tool {
             Self::Format(format) => Some(state.formats.contains(format)),
             Self::List(BlockFormat::NumberedList) => Some(state.is_numbered_list),
             Self::List(BlockFormat::TaskList) => Some(state.is_task_list),
-            Self::List(_) => Some(state.is_bulleted_list && !state.is_task_list),
+            Self::List(_) => Some(state.is_bulleted_list),
             Self::Link | Self::Undo | Self::Redo => None,
         }
     }

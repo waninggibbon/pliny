@@ -2264,12 +2264,16 @@ fn has_block_format(block: &ViewBlock, format: BlockFormat) -> bool {
     };
     match format {
         BlockFormat::Heading(level) => block.kind == BlockKind::Heading(level) && items.is_empty(),
-        BlockFormat::BulletedList => is_in_list(false),
+        BlockFormat::BulletedList => is_in_list(false) && !is_task(block),
         BlockFormat::NumberedList => is_in_list(true),
-        BlockFormat::TaskList => check_boxes(block).last().is_some_and(Option::is_some),
+        BlockFormat::TaskList => is_task(block),
         BlockFormat::Quote => quote_count(block) > 0,
         BlockFormat::Paragraph => false,
     }
+}
+
+fn is_task(block: &ViewBlock) -> bool {
+    check_boxes(block).last().is_some_and(Option::is_some)
 }
 
 impl Asked<'_> {
@@ -2289,6 +2293,15 @@ impl Asked<'_> {
             (BlockChange::Off, BlockFormat::Quote) => quotes.0 > quotes.1,
             (_, BlockFormat::Paragraph) | (BlockChange::Off, _) => {
                 is_plain() && quotes.0 == quotes.1
+            }
+            // Another list becomes bulleted with its check boxes. A bulleted task loses its box.
+            (BlockChange::On, BlockFormat::BulletedList) => {
+                let is_bulleted = |block| {
+                    has_block_format(block, BlockFormat::BulletedList)
+                        || is_task(block) && !has_block_format(block, BlockFormat::NumberedList)
+                };
+                let was_bulleted_task = is_task(old) && is_bulleted(old);
+                is_bulleted(new) && !(was_bulleted_task && is_task(new)) && quotes.0 == quotes.1
             }
             (BlockChange::On, format) => has_block_format(new, format) && quotes.0 == quotes.1,
         }
@@ -2399,13 +2412,22 @@ impl Asked<'_> {
                 "what's nested in an item that left its list didn't move out with it"
             );
             let (boxes, boxes_after) = (check_boxes(block), check_boxes(block_after));
+            let is_on = self.change != BlockChange::Off;
+            let changes_box = |is_wanted: &dyn Fn(&Option<bool>, &Option<bool>) -> bool| {
+                is_on
+                    && boxes.len() == boxes_after.len()
+                    && iter::zip(&boxes, &boxes_after)
+                        .all(|(old, new)| old == new || is_wanted(old, new))
+            };
             let gets_box = self.format == BlockFormat::TaskList
-                && self.change != BlockChange::Off
-                && boxes.len() == boxes_after.len()
-                && iter::zip(&boxes, &boxes_after)
-                    .all(|(old, new)| old == new || old.is_none() && new.is_some());
+                && changes_box(&|old, new| old.is_none() && new.is_some());
+            let loses_box = self.format == BlockFormat::BulletedList
+                && changes_box(&|old, new| old.is_some() && new.is_none());
             ensure!(
-                boxes.ends_with(&boxes_after) || boxes.len() < boxes_after.len() || gets_box,
+                boxes.ends_with(&boxes_after)
+                    || boxes.len() < boxes_after.len()
+                    || gets_box
+                    || loses_box,
                 "a check box changed"
             );
             ensure!(
@@ -4934,7 +4956,8 @@ mod tests {
             "- one\n- t⟦⟧wo\n  - three\n> block.paragraph\n- one\n\nt⟦⟧wo\n\n- three",
             "- one\n- t⟦⟧wo\n> block.numbered_list\n1. one\n2. t⟦⟧wo",
             "- [x] o⟦⟧ne\n- [ ] two\n> block.numbered_list\n1. [x] o⟦⟧ne\n2. [ ] two",
-            "- [x] o⟦⟧ne\n  - [ ] two\n> block.bulleted_list\no⟦⟧ne\n\n- [ ] two",
+            "- [x] o⟦⟧ne\n  - [ ] two\n> block.bulleted_list\n- o⟦⟧ne\n  - [ ] two",
+            "- o⟦⟧ne\n  - [ ] two\n> block.bulleted_list\no⟦⟧ne\n\n- [ ] two",
             "⟦one\n\n**⟧two**\n> block.heading_1\n# ⟦one\n\n**⟧two**",
             "# o⟦ne\n\n#\n\n# tw⟧o\n> block.heading_1\no⟦ne\n\n\n\ntw⟧o",
             "o⟦ne\n\ntw⟧o\n> block.quote\n> o⟦ne\n>\n> tw⟧o",
