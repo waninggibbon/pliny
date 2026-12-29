@@ -2902,9 +2902,6 @@ impl Section {
             })
     }
 
-    /// Turns a format on or off for a range, and returns where the range is afterwards.
-    ///
-    /// Returns `None` if markdown can't say it.
     /// The block and the atoms of the link that a cursor is in or touches, with its address.
     pub fn link_at(&self, offset: usize) -> Option<(usize, Range<usize>, Link)> {
         let index = self.block_at(offset);
@@ -3060,6 +3057,9 @@ impl Section {
         Some((rewrite.edits(&self.text, &attempt.written)?, start..end))
     }
 
+    /// Turns a format on or off for a range, and returns where the range is afterwards.
+    ///
+    /// Returns `None` if markdown can't say it.
     pub fn set_format(
         &self,
         range: &Range<usize>,
