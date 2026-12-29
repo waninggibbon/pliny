@@ -12,6 +12,10 @@ use crate::{
 /// An em space at the start of a paragraph. Markdown reads it as text.
 const INDENT: &str = "\u{2003}";
 
+/// More markdown than any block symbol or check box takes to write, with escapes and the symbols
+/// of formatting around it, after the indents.
+const LONGEST_TYPED_SYMBOL: usize = 64;
+
 /// The edits that give some paragraphs another block format.
 pub(crate) struct BlockChange<'a> {
     before: &'a str,
@@ -1632,13 +1636,24 @@ impl Section {
     fn typed_symbol(&self, offset: usize) -> Option<(Started, usize)> {
         let index = self.block_at(offset);
         let block = self.blocks.get(index)?;
-        if let Some(typed) = self.typed_box(index, offset) {
-            return Some(typed);
+        let before = self.text.get(block.content.start..offset)?;
+        let mut before = before;
+        while let Some(rest) = before
+            .strip_prefix(INDENT)
+            .or_else(|| before.strip_prefix("&emsp;"))
+        {
+            before = rest;
         }
-        if block.kind != BlockKind::Paragraph || !block.containers.iter().all(is_quote) {
+        if block.kind != BlockKind::Paragraph || before.len() > LONGEST_TYPED_SYMBOL {
             return None;
         }
         let inline = self.inline(&(index..index + 1))?;
+        if let Some(typed) = self.typed_box(index, &inline, offset) {
+            return Some(typed);
+        }
+        if !block.containers.iter().all(is_quote) {
+            return None;
+        }
         let before = inline.atoms.get(..inline.index_at(offset))?;
         let indents = before.iter().take_while(|atom| atom.shown == INDENT);
         let indents = indents.count();
@@ -1664,11 +1679,8 @@ impl Section {
     }
 
     /// A check box typed at the start of a paragraph, or of a list item that has none.
-    fn typed_box(&self, index: usize, offset: usize) -> Option<(Started, usize)> {
+    fn typed_box(&self, index: usize, inline: &Inline, offset: usize) -> Option<(Started, usize)> {
         let block = self.blocks.get(index)?;
-        if block.kind != BlockKind::Paragraph {
-            return None;
-        }
         let item = block.containers.iter().rfind(|own| is_item(own));
         let is_open = item.is_none_or(|item| {
             matches!(item.kind, ContainerKind::Item { done: None, .. })
@@ -1682,7 +1694,6 @@ impl Section {
         {
             return None;
         }
-        let inline = self.inline(&(index..index + 1))?;
         let before = inline.atoms.get(..inline.index_at(offset))?;
         let is_text = |atom: &Atom| !atom.is_code() && atom.link.is_none() && !atom.is_hidden;
         if before.len() > 3 || !before.iter().all(is_text) {
