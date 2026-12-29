@@ -6,6 +6,7 @@ use crate::{
     Document,
     block_list::{BlockList, Group, Placed},
     markdown::{self, Block, BlockKind, Container, Formats, Link, RunKind, Shown},
+    parsed::Parsed,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -69,7 +70,10 @@ struct Place {
 impl View {
     /// Returns `None` if the section doesn't exist.
     pub fn new(document: &Document, section: usize, mode: ViewMode) -> Option<Self> {
-        let parsed = document.parsed(section)?;
+        Some(Self::of(&document.parsed(section)?, mode))
+    }
+
+    pub(crate) fn of(parsed: &Arc<Parsed>, mode: ViewMode) -> Self {
         let groups = parsed.blocks.groups().map(|(start, group)| {
             let shown = match mode {
                 ViewMode::Hidden => &group.about.hidden,
@@ -90,9 +94,9 @@ impl View {
             });
             (start, Arc::clone(shown))
         });
-        Some(Self {
+        Self {
             blocks: groups.collect(),
-        })
+        }
     }
 
     /// There is always at least one block.
@@ -245,7 +249,9 @@ impl ViewBlock {
         words.map(|(start, word)| start..start + word.len())
     }
 
-    fn screen_offset(&self, source: usize) -> usize {
+    /// Where a byte offset in the section is in the block's text. An offset inside something that
+    /// stands for other text gives the end of it, and one outside the block gives the nearest end.
+    pub fn screen_offset(&self, source: usize) -> usize {
         let place = self
             .places
             .iter()

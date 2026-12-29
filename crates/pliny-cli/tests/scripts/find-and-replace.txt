@@ -173,7 +173,7 @@ A **plain** and a *plain⟦⟧*.
 Replace All with Japanese, accents and emoji
 
 ⟦⟧がっこうへ行く。Café 👍🏽 and cafe 👍
-> test.search "かっこう"
+> test.search "がっこう"
 ⟦⟧がっこうへ行く。Café 👍🏽 and cafe 👍
 > find.replace_all "学校"
 学校⟦⟧へ行く。Café 👍🏽 and cafe 👍
@@ -272,3 +272,110 @@ Replace All in a table and a list
 
 - a kitten
   1. kitten⟦⟧
+⟨script⟩
+Replace All leaves Korean syllables that only start the same
+
+⟦⟧각 가 각
+> test.search "가"
+⟦⟧각 가 각
+> find.replace_all "나"
+각 나⟦⟧ 각
+> edit.undo
+⟦⟧각 가 각
+⟨script⟩
+Replace All tells kana apart by their voicing marks
+
+⟦⟧かがかぱは
+> test.search "か"
+⟦⟧かがかぱは
+> find.replace_all "き"
+きがき⟦⟧ぱは
+> test.search "は"
+きがき⟦⟧ぱは
+> find.replace_all "ひ"
+きがきぱひ⟦⟧
+⟨script⟩
+Replace All leaves footnote labels alone
+
+⟦⟧A note[^1] and 1 more
+
+[^1]: The note 1.
+> test.search "1"
+⟦⟧A note[^1] and 1 more
+
+[^1]: The note 1.
+> find.replace_all "2"
+A note[^1] and 2 more
+
+[^1]: The note 2⟦⟧.
+⟨script⟩
+Replace All leaves footnote labels alone in faded mode
+
+⟦⟧A note[^1] and 1 more
+
+[^1]: The note.
+> view.faded
+⟦⟧A note[^1] and 1 more
+
+[^1]: The note.
+> test.search "1"
+⟦⟧A note[^1] and 1 more
+
+[^1]: The note.
+> find.replace_all "2"
+A note[^1] and 2⟦⟧ more
+
+[^1]: The note.
+⟨script⟩
+Replace All keeps a reference link a link
+
+⟦⟧[cat]: https://cat.com
+
+see [cat]
+> test.search "cat"
+⟦⟧[cat]: https://cat.com
+
+see [cat]
+> find.replace_all "dog"
+[cat]: https://dog.com
+
+see [dog⟦⟧][cat]
+⟨script⟩
+Replace in a table where the cells touch in faded mode
+
+⟦⟧| a | b |
+|-|-|
+> view.faded
+⟦⟧| a | b |
+|-|-|
+> test.search "| b"
+⟦⟧| a | b |
+|-|-|
+> find.next
+| a ⟦| b⟧ |
+|-|-|
+> find.replace "c"
+| a c⟦⟧ |
+|-|-|
+⟨script⟩
+Replace in table rows that start with the search
+
+⟦⟧|a|b|
+|-|-|
+|ex|ex|
+> view.faded
+⟦⟧|a|b|
+|-|-|
+|ex|ex|
+> test.search "|ex"
+⟦⟧|a|b|
+|-|-|
+|ex|ex|
+> find.next
+|a|b|
+|-|-|
+⟦|ex⟧|ex|
+> find.replace "y"
+|a|b|
+|-|-|
+y⟦|ex⟧|

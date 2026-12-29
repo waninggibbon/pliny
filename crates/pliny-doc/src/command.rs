@@ -1,8 +1,8 @@
 use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use crate::{
-    Change, Document, Edit, EditError, Format, Formats, Origin, Position, ScreenPosition, Search,
-    Selection, Substitutions, View, ViewMode,
+    Change, Document, Edit, EditError, Format, Formats, Found, Origin, Position, ScreenPosition,
+    Search, Selection, Substitutions, View, ViewMode,
     document::{EmptyLine, Place},
     formatting::{Edits, Replacement, Section, Typed},
 };
@@ -875,6 +875,9 @@ fn replace_found(
     Ok(Outcome::Done)
 }
 
+/// Replaces every match as one undo step. The replacements of a section are worked out together
+/// from its text before any of them, and go in as one change, so a long draft is parsed once. Where
+/// that doesn't show what replacing them one by one should, the section is done one by one.
 fn replace_all(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
@@ -882,51 +885,204 @@ fn replace_all(
 ) -> Result<Outcome, EditError> {
     let search = Arc::clone(&viewpoint.search);
     let (mode, selection) = (viewpoint.mode, viewpoint.selection);
-    // Only the matches there are now get replaced. The text that goes in can make new ones with the
-    // text beside it.
-    let count = search.find_all(document, mode).len();
+    let found = search.find_all(document, mode);
     let start = document.steps_start();
-    let mut refused = None;
-    let mut replaced = 0;
-    let mut from = Position {
-        section: 0,
-        offset: 0,
-    };
+    let mut done = AllReplaced::default();
     let mut replace_each = || -> Result<(), EditError> {
-        for _ in 0..count {
-            let Some(found) = search.first_from(document, mode, from) else {
-                break;
-            };
-            viewpoint.select(document, found.selection());
-            match replace_with(document, viewpoint, text)? {
-                Outcome::Done => {
-                    replaced += 1;
-                    from = viewpoint.selection.head.max(found.start());
-                }
-                outcome => {
-                    refused = Some(outcome);
-                    viewpoint.select(document, Selection::cursor(found.end()));
-                    from = found.end();
-                }
+        let mut found = found.as_slice();
+        while let Some(first) = found.first() {
+            let count = found.partition_point(|other| other.section == first.section);
+            let (in_section, rest) = found.split_at(count);
+            found = rest;
+            if !replace_together(document, viewpoint, in_section, text, &mut done)? {
+                replace_one_by_one(document, viewpoint, in_section, text, &mut done)?;
             }
-            document.end_run();
         }
         Ok(())
     };
     let result = replace_each();
-    let cursor = viewpoint.selection;
     document.join_steps(start, selection);
     result?;
-    match refused {
-        Some(outcome) if replaced == 0 => {
+    match (done.refused, done.cursor) {
+        (_, Some(cursor)) => viewpoint.select(document, Selection::cursor(cursor)),
+        (Some(outcome), None) => {
             viewpoint.select(document, selection);
-            Ok(outcome)
+            return Ok(outcome);
         }
-        _ => {
-            viewpoint.select(document, cursor);
-            Ok(Outcome::Done)
-        }
+        (None, None) => viewpoint.select(document, selection),
     }
+    Ok(Outcome::Done)
+}
+
+#[derive(Default)]
+struct AllReplaced {
+    /// After the last replacement.
+    cursor: Option<Position>,
+    refused: Option<Outcome>,
+}
+
+/// Replaces the matches in one section with one change, unless their edits touch each other or the
+/// change wouldn't show the text with every match replaced. Returns whether it did.
+fn replace_together(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    found: &[Found],
+    text: &str,
+    done: &mut AllReplaced,
+) -> Result<bool, EditError> {
+    let Some(first) = found.first() else {
+        return Ok(true);
+    };
+    let index = first.section;
+    let text = text.replace(['\r', '\n'], " ");
+    let typed = if text.is_empty() {
+        Typed::Nothing
+    } else {
+        Typed::Text(&text)
+    };
+    let (mode, formats) = (viewpoint.mode, viewpoint.formats);
+    let section = section_with(document, viewpoint, first.start())?;
+    let mut edits: Edits = Vec::new();
+    let mut cursor = None;
+    let mut refused = None;
+    let mut moved: isize = 0;
+    for found in found {
+        let old = section.text.get(found.range.clone()).unwrap_or("");
+        let replacement = if formats.is_none() && is_plain_swap(old, &text) {
+            Replacement {
+                edits: vec![(found.range.clone(), text.clone())],
+                cursor: found.range.start + text.len(),
+                substitution: None,
+                formats: None,
+            }
+        } else {
+            section.replace(found.range.clone(), typed, mode, formats)
+        };
+        if replacement.substitution.is_some() {
+            return Ok(false);
+        }
+        if replacement.edits.is_empty() {
+            if section.shows_text(&found.range, mode) && matches!(typed, Typed::Nothing) {
+                refused = Some(Outcome::CannotDelete);
+            }
+            continue;
+        }
+        let last_end = edits.last().map_or(0, |(range, _)| range.end);
+        let touches = replacement
+            .edits
+            .first()
+            .is_some_and(|(range, _)| range.start < last_end);
+        if touches {
+            return Ok(false);
+        }
+        cursor = moved
+            .checked_add_unsigned(replacement.cursor)
+            .and_then(|offset| usize::try_from(offset).ok());
+        for (range, new) in &replacement.edits {
+            let longer = new.len().cast_signed() - range.len().cast_signed();
+            moved = moved.saturating_add(longer);
+        }
+        edits.extend(replacement.edits);
+    }
+    let parsed = document
+        .parsed(index)
+        .ok_or(EditError::NoSuchPosition(first.start()))?;
+    let after = parsed.with_text(section.text_with(&edits));
+    let expected = viewpoint
+        .search
+        .shown_after(&View::of(&parsed, mode), &text);
+    let shown = View::of(&after, mode);
+    let shown = shown.blocks().iter().map(|block| block.text.as_str());
+    if !shown.eq(expected.iter().map(String::as_str)) {
+        return Ok(false);
+    }
+    done.refused = done.refused.or(refused);
+    let Some(offset) = cursor else {
+        return Ok(true);
+    };
+    let cursor = Position {
+        section: index,
+        offset,
+    };
+    let change = Change {
+        edits: edits_in(index, edits).collect(),
+        origin: Origin::Command,
+        selection_before: viewpoint.selection,
+        selection_after: Selection::cursor(cursor),
+    };
+    document.apply(change)?;
+    viewpoint.select(document, Selection::cursor(cursor));
+    done.cursor = Some(cursor);
+    Ok(true)
+}
+
+/// Whether typing one text over the other would only swap them, which is quick to know. Markdown's
+/// symbols are all ASCII punctuation, and whether one opens or closes depends on whether the
+/// characters beside it are letters, spaces or punctuation.
+fn is_plain_swap(old: &str, new: &str) -> bool {
+    #[derive(PartialEq)]
+    enum Kind {
+        Letter,
+        Space,
+        Punctuation,
+    }
+    let kind = |character: Option<char>| {
+        character.map(|character| {
+            if character.is_alphanumeric() {
+                Kind::Letter
+            } else if character.is_whitespace() {
+                Kind::Space
+            } else {
+                Kind::Punctuation
+            }
+        })
+    };
+    let is_plain = |text: &str| {
+        !text.is_empty()
+            && !text.contains(|character: char| {
+                character.is_ascii_punctuation() || character.is_control()
+            })
+    };
+    is_plain(old)
+        && is_plain(new)
+        && kind(old.chars().next()) == kind(new.chars().next())
+        && kind(old.chars().next_back()) == kind(new.chars().next_back())
+}
+
+/// Replaces the matches in one section one after another. Only as many as there are now get
+/// replaced, because the text that goes in can make new ones with the text beside it.
+fn replace_one_by_one(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    found: &[Found],
+    text: &str,
+    done: &mut AllReplaced,
+) -> Result<(), EditError> {
+    let search = Arc::clone(&viewpoint.search);
+    let mode = viewpoint.mode;
+    let Some(mut from) = found.first().map(Found::start) else {
+        return Ok(());
+    };
+    for _ in found {
+        let next = search.first_from(document, mode, from);
+        let Some(found) = next.filter(|next| next.section == from.section) else {
+            break;
+        };
+        viewpoint.select(document, found.selection());
+        match replace_with(document, viewpoint, text)? {
+            Outcome::Done => {
+                from = viewpoint.selection.head.max(found.start());
+                done.cursor = Some(viewpoint.selection.head);
+            }
+            outcome => {
+                done.refused = Some(outcome);
+                viewpoint.select(document, Selection::cursor(found.end()));
+                from = found.end();
+            }
+        }
+        document.end_run();
+    }
+    Ok(())
 }
 
 /// Puts text in place of the selection, as typing it would but as a command of its own.

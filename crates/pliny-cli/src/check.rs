@@ -2147,23 +2147,24 @@ fn check_replaced(
         let old = view(before, section, mode)?;
         let new = view(after, section, mode)?;
         let mut expected = Vec::new();
-        for (index, block) in old.blocks().iter().enumerate() {
+        for block in old.blocks() {
             let mut shown = String::new();
             let mut end = 0;
-            for found in replaced.iter().filter(|found| found.section == section) {
-                let start = old.screen_position(found.range.start);
-                let stop = old.screen_position(found.range.end);
-                if start.block != index {
-                    continue;
-                }
+            let holds = |found: &&Found| {
+                found.section == section
+                    && block.source.start <= found.range.start
+                    && found.range.end <= block.source.end
+            };
+            for found in replaced.iter().filter(holds) {
+                let start = block.screen_offset(found.range.start);
                 shown.push_str(
                     block
                         .text
-                        .get(end..start.offset)
+                        .get(end..start)
                         .context("a match is out of order")?,
                 );
                 shown.push_str(&text);
-                end = stop.offset;
+                end = block.screen_offset(found.range.end);
             }
             shown.push_str(
                 block

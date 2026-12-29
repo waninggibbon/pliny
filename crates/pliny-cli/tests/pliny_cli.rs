@@ -367,7 +367,11 @@ fn replacing_every_word_in_the_drafts_changes_them_and_undoes_exactly() {
                     offset: 0,
                 });
                 let mut viewpoint = Viewpoint::new(&document, start, mode);
-                viewpoint.set_search(Arc::new(Search::new(word)));
+                let search = Search::new(word);
+                if search.find_all(&document, mode).is_empty() {
+                    continue;
+                }
+                viewpoint.set_search(Arc::new(search));
                 let place = format!("{word:?} in {path:?} in {mode:?}");
                 let outcome = Edit::ReplaceAll("été 👍🏽".into()).run(&mut document, &mut viewpoint);
                 assert_eq!(outcome, Ok(Outcome::Done), "{place}");
@@ -379,4 +383,58 @@ fn replacing_every_word_in_the_drafts_changes_them_and_undoes_exactly() {
         }
     }
     assert!(replaced > 500, "only {replaced} words");
+}
+
+/// A draft of at least this many words, with headings, lists, emphasis and links.
+fn invented(words: usize) -> String {
+    const SENTENCES: [&str; 5] = [
+        "The kettle clicked off before anyone in the workshop looked up from the bench.",
+        "She had *meant* to label the drawers, but the **brass hinges** went in with the screws.",
+        "Rain moved along the gutter and the radio lost its station for a minute or two.",
+        "Nobody asked where the [spare lamp](https://example.com/lamp) had gone.",
+        "He wrote the measurement on his wrist, then washed his hands and had to take it again.",
+    ];
+    let mut draft = String::new();
+    let mut count = 0;
+    for paragraph in 0.. {
+        if count >= words {
+            break;
+        }
+        if paragraph % 12 == 0 {
+            draft += "## Another afternoon\n\n";
+        }
+        let sentences = SENTENCES.iter().cycle().skip(paragraph % 5).take(5);
+        let text = sentences.copied().collect::<Vec<_>>().join(" ");
+        count += text.split(' ').count();
+        draft += &text;
+        draft += "\n\n";
+        if paragraph % 9 == 8 {
+            draft += "- oil the runners\n- find the short screwdriver\n  - ask next door\n\n";
+        }
+    }
+    draft
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a debug build is too slow to time")]
+fn replacing_every_match_in_a_long_draft_is_quick() {
+    let text = invented(10_000);
+    for (search, text_in, limit) in [("e", "E", 50), ("the", "a", 50)] {
+        let mut document = Document::new([text.as_str()]);
+        let start = Selection::cursor(Position {
+            section: 0,
+            offset: 0,
+        });
+        let mut viewpoint = Viewpoint::new(&document, start, ViewMode::Hidden);
+        viewpoint.set_search(Arc::new(Search::new(search)));
+        let started = std::time::Instant::now();
+        let outcome = Edit::ReplaceAll(text_in.into()).run(&mut document, &mut viewpoint);
+        let took = started.elapsed();
+        assert_eq!(outcome, Ok(Outcome::Done));
+        println!("{search:?} took {took:?}");
+        assert!(
+            took.as_millis() < limit,
+            "replacing every {search:?} took {took:?}"
+        );
+    }
 }

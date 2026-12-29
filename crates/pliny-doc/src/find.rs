@@ -5,7 +5,7 @@ use icu_normalizer::properties::{
 };
 use unicode_segmentation::GraphemeCursor;
 
-use crate::{Document, Position, Selection, View, ViewBlock, ViewMode};
+use crate::{BlockKind, Document, Position, Run, RunKind, Selection, View, ViewBlock, ViewMode};
 
 /// What the writer looks for in a draft. It matches the text that a view mode shows, whatever the
 /// case of its letters and whatever accents they have, as the Mac's find bar does. A match never
@@ -134,13 +134,9 @@ impl Search {
         let Some(view) = View::new(document, start.section, mode) else {
             return false;
         };
-        let index = view
-            .blocks()
-            .partition_point(|block| block.source.end < start.offset);
-        view.blocks().get(index).is_some_and(|block| {
-            let ranges = self.in_block(block);
-            ranges.contains(&(start.offset..end.offset))
-        })
+        let holds_start = |block: &&ViewBlock| block.source.contains(&start.offset);
+        let mut blocks = view.blocks().iter().filter(holds_start);
+        blocks.any(|block| self.in_block(block).contains(&(start.offset..end.offset)))
     }
 
     fn first_in_section(
@@ -183,6 +179,29 @@ impl Search {
 
     /// The source of each match in a block, in order.
     fn in_block(&self, block: &ViewBlock) -> Vec<Range<usize>> {
+        let found = self.shown_in_block(block).into_iter();
+        found.map(|(_, source)| source).collect()
+    }
+
+    /// What each block shows once every match in it shows `text` instead.
+    pub(crate) fn shown_after(&self, view: &View, text: &str) -> Vec<String> {
+        let blocks = view.blocks().iter();
+        let shown = blocks.map(|block| {
+            let mut shown = String::new();
+            let mut end = 0;
+            for (screen, _) in self.shown_in_block(block) {
+                shown.push_str(block.text.get(end..screen.start).unwrap_or(""));
+                shown.push_str(text);
+                end = screen.end;
+            }
+            shown.push_str(block.text.get(end..).unwrap_or(""));
+            shown
+        });
+        shown.collect()
+    }
+
+    /// Each match in a block, in order, as a stretch of its text and of the source.
+    fn shown_in_block(&self, block: &ViewBlock) -> Vec<(Range<usize>, Range<usize>)> {
         if self.folded.is_empty() {
             return Vec::new();
         }
@@ -197,15 +216,50 @@ impl Search {
             };
             let screen = whole_characters(text, screen);
             let overlaps = found.last().is_some_and(|last| screen.start < last.end);
-            if !overlaps {
+            if !overlaps && !stands_for_structure(block, &screen) {
                 found.push(screen);
             }
         }
+        let found = found.into_iter();
         found
-            .into_iter()
-            .filter_map(|screen| block.source_range(&screen))
+            .filter_map(|screen| Some((screen.clone(), block.source_range(&screen)?)))
             .collect()
     }
+}
+
+/// Whether a stretch of a block's text shows a footnote's label, a hidden image or the label of a
+/// reference link's definition. Changing those would cut the footnote or the link off from what
+/// it points to.
+fn stands_for_structure(block: &ViewBlock, screen: &Range<usize>) -> bool {
+    let overlaps = |other: &Range<usize>| screen.start < other.end && other.start < screen.end;
+    let is_structure = |run: &&Run| match &run.kind {
+        RunKind::FootnoteReference => true,
+        RunKind::Image { .. } => run.screen.len() != run.source.len(),
+        RunKind::Symbol => block
+            .text
+            .get(run.screen.clone())
+            .is_some_and(|symbols| symbols.starts_with("[^")),
+        RunKind::Prose | RunKind::Literal => false,
+    };
+    let mut runs = block.runs.iter().filter(is_structure);
+    if runs.any(|run| overlaps(&run.screen)) {
+        return true;
+    }
+    block.kind == BlockKind::Source && definition_labels(&block.text).any(|label| overlaps(&label))
+}
+
+/// The labels in brackets at the start of lines like `[label]: https://example.com`.
+fn definition_labels(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    text.split_inclusive('\n').filter_map(move |line| {
+        let line_start = start;
+        start += line.len();
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let rest = line.get(indent..)?;
+        let close = rest.starts_with('[').then(|| rest.find("]:"))??;
+        let label = line_start + indent;
+        Some(label..label + close + 1)
+    })
 }
 
 /// Text without case or accents, with the place in the shown text where each byte of it came from.
@@ -218,14 +272,31 @@ struct Folded {
 
 impl Folded {
     fn push(&mut self, text: &str) {
+        let marks = CanonicalCombiningClassMapBorrowed::new();
+        let mut drops_marks = false;
         for (offset, character) in text.char_indices() {
             let place = offset..offset + character.len_utf8();
             if character.is_ascii() {
                 self.push_character(character.to_ascii_lowercase(), &place);
-                continue;
-            }
-            for lower in character.to_lowercase() {
-                self.push_without_marks(lower, &place);
+                drops_marks = true;
+            } else if marks.get_u8(character) != 0 {
+                if !drops_marks {
+                    self.push_character(character, &place);
+                }
+            } else if let Some(letters) = spelled_out(character) {
+                letters
+                    .chars()
+                    .for_each(|letter| self.push_character(letter, &place));
+                drops_marks = true;
+            } else {
+                drops_marks = has_droppable_accents(character);
+                for lower in character.to_lowercase() {
+                    if drops_marks {
+                        self.push_without_marks(lower, &place);
+                    } else {
+                        self.push_character(lower, &place);
+                    }
+                }
             }
         }
     }
@@ -257,6 +328,37 @@ impl Folded {
         let last = self.from.get(folded.end.checked_sub(1)?)?;
         Some(first.start..last.end)
     }
+}
+
+/// Whether a letter is from a script whose accents the Mac ignores when it finds text. In others,
+/// such as Korean and Japanese, the marks make other letters.
+fn has_droppable_accents(character: char) -> bool {
+    matches!(
+        character,
+        '\u{80}'..='\u{24f}'
+            | '\u{370}'..='\u{52f}'
+            | '\u{1c80}'..='\u{1c8f}'
+            | '\u{1e00}'..='\u{1fff}'
+            | '\u{2c60}'..='\u{2c7f}'
+            | '\u{2de0}'..='\u{2dff}'
+            | '\u{a640}'..='\u{a69f}'
+            | '\u{a720}'..='\u{a7ff}'
+            | '\u{ab30}'..='\u{ab6f}'
+    )
+}
+
+/// The letters that the Mac matches a sharp s or a ligature with, in lowercase.
+fn spelled_out(character: char) -> Option<&'static str> {
+    Some(match character {
+        'ß' | 'ẞ' => "ss",
+        'ﬀ' => "ff",
+        'ﬁ' => "fi",
+        'ﬂ' => "fl",
+        'ﬃ' => "ffi",
+        'ﬄ' => "ffl",
+        'ﬅ' | 'ﬆ' => "st",
+        _ => return None,
+    })
 }
 
 /// Grows a stretch of text so that it doesn't cut a character that's drawn as one, such as an
@@ -348,9 +450,65 @@ mod tests {
     fn finds_japanese_and_emoji_without_cutting_characters() {
         let draft = "日本語のテキストとがっこう。👍🏽 and 👍";
         assert_eq!(found(draft, "テキスト", ViewMode::Hidden), ["テキスト"]);
-        assert_eq!(found(draft, "かっこう", ViewMode::Hidden), ["がっこう"]);
+        assert_eq!(
+            found(draft, "かっこう", ViewMode::Hidden),
+            Vec::<&str>::new()
+        );
+        assert_eq!(found(draft, "がっこう", ViewMode::Hidden), ["がっこう"]);
         assert_eq!(found(draft, "👍", ViewMode::Hidden), ["👍🏽", "👍"]);
         assert_eq!(found(draft, "🏽", ViewMode::Hidden), ["👍🏽"]);
+    }
+
+    #[test]
+    fn keeps_korean_syllables_and_kana_voicing_whole() {
+        let draft = "각 가, か が か\u{3099} ぱ は";
+        assert_eq!(found(draft, "가", ViewMode::Hidden), ["가"]);
+        assert_eq!(found(draft, "각", ViewMode::Hidden), ["각"]);
+        assert_eq!(found(draft, "か", ViewMode::Hidden), ["か", "か\u{3099}"]);
+        assert_eq!(found(draft, "が", ViewMode::Hidden), ["が"]);
+        assert_eq!(found(draft, "は", ViewMode::Hidden), ["は"]);
+        assert_eq!(found(draft, "ぱ", ViewMode::Hidden), ["ぱ"]);
+    }
+
+    #[test]
+    fn folds_sharp_s_and_ligatures_as_the_mac_does() {
+        let draft = "Straße, STRASSE, the ﬁsh, eﬃcient. İstanbul";
+        assert_eq!(
+            found(draft, "strasse", ViewMode::Hidden),
+            ["Straße", "STRASSE"]
+        );
+        assert_eq!(
+            found(draft, "straße", ViewMode::Hidden),
+            ["Straße", "STRASSE"]
+        );
+        assert_eq!(found(draft, "fish", ViewMode::Hidden), ["ﬁsh"]);
+        assert_eq!(found(draft, "efficient", ViewMode::Hidden), ["eﬃcient"]);
+        assert_eq!(found(draft, "istanbul", ViewMode::Hidden), ["İstanbul"]);
+    }
+
+    #[test]
+    fn places_that_stand_for_structure_never_match() {
+        let draft = "[cat]: https://cat.com\n\nsee [cat], ![cat](c.png) and a note[^1] &amp; 1\n\n[^1]: The note.\n";
+        assert_eq!(found(draft, "1", ViewMode::Hidden), ["1"]);
+        assert_eq!(found(draft, "1", ViewMode::Faded), ["1"]);
+        assert_eq!(found(draft, "cat", ViewMode::Hidden), ["cat", "cat"]);
+        assert_eq!(found(draft, "&", ViewMode::Hidden), ["&amp;"]);
+    }
+
+    #[test]
+    fn a_match_is_selected_where_two_blocks_touch() {
+        let selected = |draft: &str, search: &str, mode| {
+            let document = Document::new([draft]);
+            let search = Search::new(search);
+            let found = search.find_all(&document, mode);
+            !found.is_empty()
+                && found
+                    .iter()
+                    .all(|found| search.is_selected(&document, mode, found.selection()))
+        };
+        assert!(selected("| a | b |\n|-|-|\n", "| b", ViewMode::Faded));
+        assert!(selected("|a|b|\n|-|-|\n|ex|ex|\n", "ex", ViewMode::Hidden));
+        assert!(selected("|a|b|\n|-|-|\n|ex|ex|\n", "|ex", ViewMode::Faded));
     }
 
     #[test]
