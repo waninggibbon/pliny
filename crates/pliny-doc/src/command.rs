@@ -1228,11 +1228,7 @@ fn insert_scene_break(
     let place = view.screen_position(end.offset);
     let block = view.blocks().get(place.block);
     let has_text_after = block.is_some_and(|block| block.text.len() > place.offset);
-    let kinds = |block: &ViewBlock| -> Vec<ContainerKind> {
-        let containers = block.containers.iter();
-        containers.map(|container| container.kind.clone()).collect()
-    };
-    let containers = block.map(kinds);
+    let containers = block.map(container_kinds);
     let attempts = if viewpoint.selection.is_cursor() {
         &["***", "---"][..]
     } else {
@@ -1241,7 +1237,7 @@ fn insert_scene_break(
     // After a `*` or `-` list symbol, a break of the same symbol reads as one break across the
     // whole line, which ends the list.
     for symbols in attempts {
-        let is_in_place = |block: &ViewBlock| Some(kinds(block)) == containers;
+        let is_in_place = |block: &ViewBlock| Some(container_kinds(block)) == containers;
         let outcome =
             insert_break_with(document, viewpoint, symbols, has_text_after, &is_in_place)?;
         if outcome != Outcome::CannotPaste {
@@ -1249,6 +1245,11 @@ fn insert_scene_break(
         }
     }
     insert_break_with(document, viewpoint, "***", has_text_after, &|_| true)
+}
+
+fn container_kinds(block: &ViewBlock) -> Vec<ContainerKind> {
+    let containers = block.containers.iter();
+    containers.map(|container| container.kind.clone()).collect()
 }
 
 fn insert_break_with(
@@ -1545,6 +1546,12 @@ fn insert_code_block(
         Some(end) => (format!("{text}\n"), end),
         None => (text, end),
     };
+    let before = View::new(document, start.section, viewpoint.mode)
+        .ok_or(EditError::NoSuchPosition(start))?;
+    let own = before
+        .blocks()
+        .get(before.screen_position(start.offset).block);
+    let outer: Vec<ContainerKind> = own.map_or_else(Vec::new, container_kinds);
     paste_over(
         document,
         viewpoint,
@@ -1554,10 +1561,23 @@ fn insert_code_block(
         |view, cursor| {
             let place = view.screen_position(cursor);
             let blocks = view.blocks().iter().enumerate().take(place.block + 1);
-            let code = blocks
+            let found = blocks
                 .rev()
                 .find(|(_, block)| matches!(block.kind, BlockKind::Code { .. }));
-            let (index, block) = code?;
+            let (index, block) = found?;
+            // Without the selection, symbols beside it can start a list or a quote, and the
+            // code would go in that.
+            if !outer.starts_with(&container_kinds(block)) {
+                return None;
+            }
+            // The code that the paste leaves can hold more: indentation that's deeper than
+            // its place, or the text below it if its fences are read as something else.
+            let literal = block.runs.iter().filter(|run| run.kind == RunKind::Literal);
+            let held = literal.filter_map(|run| block.text.get(run.screen.clone()));
+            let held: String = held.flat_map(|text| text.split(['\r', '\n'])).collect();
+            if held != code.replace('\n', "") {
+                return None;
+            }
             let mut runs = block.runs.iter().rev();
             let literal = runs.find(|run| run.kind == RunKind::Literal);
             let after_fence = block.text.find('\n').map_or(0, |line_break| line_break + 1);

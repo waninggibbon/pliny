@@ -1910,24 +1910,6 @@ Cutting the spaces after a character code and before an underscore, and pasting 
 > edit.cut
 &⟦⟧
 ⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
--  ⟦⟧a
-> test.select
--  ⟦a⟧
-> insert.code_block
-- ```
-   a⟦⟧
-   ```
-⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
--  ⟦a⟧
-> insert.code_block
-- ```
-   a⟦⟧
-   ```
-⟨script⟩
 A scene break over a selection beside a heading's underline or a list symbol doesn't give what a paste of its markdown gives. It should.
 
 ⟦⟧a---
@@ -1940,146 +1922,6 @@ A scene break over a selection beside a heading's underline or a list symbol doe
 
 ⟦⟧---
 ⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
-[^1]:-⟦⟧ a
-> test.select
-[^1]:-⟦ a⟧
-> insert.code_block
-[^1]:- ```
-        a⟦⟧
-       ```
-⟨script⟩
-Code made of a selection right before a dash or plus in faded mode makes that symbol a list item around the code. The symbol should stay text, below the code.
-
--
-    >⟦⟧a-⟨U+0020⟩
-> view.faded
--
-    >⟦⟧a-⟨U+0020⟩
-> test.select
--
-    >⟦a⟧-⟨U+0020⟩
-> insert.code_block
--
-    >- ```
-  >    a⟦⟧
-  >    ```
-⟨script⟩
-Code made of a selection right before a dash or plus in faded mode makes that symbol a list item around the code. The symbol should stay text, below the code.
-
--
-    >⟦⟧>-⟨U+0020⟩
-> view.faded
--
-    >⟦⟧>-⟨U+0020⟩
-> test.select
--
-    >⟦>⟧-⟨U+0020⟩
-> insert.code_block
--
-    >- ```
-  >    >⟦⟧
-  >    ```
-⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
-1.  ⟦a⟧
-> insert.code_block
-1. ```
-    a⟦⟧
-    ```
-⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
-1.  ⟦⟧a
-> test.select
-1.  ⟦a⟧
-> insert.code_block
-1. ```
-    a⟦⟧
-    ```
-⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
-[^1]:- ⟦a⟧
-> insert.code_block
-[^1]:- ```
-       a⟦⟧
-       ```
-⟨script⟩
-Code made of a selection right before a dash or plus in faded mode makes that symbol a list item around the code. The symbol should stay text, below the code.
-
-[^1]:⟦⟧a-
-> view.faded
-[^1]:⟦⟧a-
-> test.select
-[^1]:⟦a⟧-
-> insert.code_block
-[^1]: - ```
-        a⟦⟧
-        ```
-⟨script⟩
-Code made of a selection right before a dash or plus in faded mode makes that symbol a list item around the code. The symbol should stay text, below the code.
-
-[^1]:⟦⟧--
-> view.faded
-[^1]:⟦⟧--
-> test.select
-[^1]:⟦-⟧-
-> insert.code_block
-[^1]: - ```
-        -⟦⟧
-        ```
-⟨script⟩
-Code made of a selection between lines of indented code in faded mode is indented too, so it becomes part of the indented code. It should be fenced code of its own.
-
-    a
-⟦⟧-
-    a
-> view.faded
-    a
-⟦⟧-
-    a
-> test.select
-    a
-⟦-⟧
-    a
-> insert.code_block
-    a
-    ```
-    -
-    ```
-    a⟦⟧
-⟨script⟩
-Code made of a selection between lines of indented code in faded mode is indented too, so it becomes part of the indented code. It should be fenced code of its own.
-
-    a
-⟦⟧a
-    a
-> view.faded
-    a
-⟦⟧a
-    a
-> test.select
-    a
-⟦a⟧
-    a
-> insert.code_block
-    a
-    ```
-    a
-    ```
-    a⟦⟧
-⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
-⟦[^1]:-⟧
-> insert.code_block
-[^1]: - ```
-        [^1]:-⟦⟧
-        ```
-⟨script⟩
 A scene break over a selection beside a heading's underline or a list symbol doesn't give what a paste of its markdown gives. It should.
 
 ⟦* ⟧a
@@ -2087,38 +1929,6 @@ A scene break over a selection beside a heading's underline or a list symbol doe
 ***
 
 * ⟦⟧a
-⟨script⟩
-Code made of a selection right before a dash or plus in faded mode makes that symbol a list item around the code. The symbol should stay text, below the code.
-
- ⟦⟧+> *⟨U+0020⟩
-> view.faded
- ⟦⟧+> *⟨U+0020⟩
-> test.select
- ⟦+⟧> *⟨U+0020⟩
-> insert.code_block
- > * ```
->    +⟦⟧
->    ```
-⟨script⟩
-Code made of a selection of a blank line in raw HTML in faded mode doesn't give what a paste of its markdown gives. It should.
-
-<div
-⟦⟧
-f
-> view.faded
-<div
-⟦⟧
-f
-> test.select
-<div
-⟦
-⟧f
-> insert.code_block
-<div
-```
-
-```
-f⟦⟧
 ⟨script⟩
 A scene break over a selection beside a heading's underline or a list symbol doesn't give what a paste of its markdown gives. It should.
 
@@ -2133,28 +1943,6 @@ A scene break over a selection beside a heading's underline or a list symbol doe
 ***
 
 ⟦⟧---
-⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
-[^1]:-⟦⟧a
-> view.faded
-[^1]:-⟦⟧a
-> test.select
-[^1]:-⟦a⟧
-> insert.code_block
-[^1]: - ```
-        a⟦⟧
-        ```
-⟨script⟩
-Code made of a selection in a list item whose text starts after more than one space, or in an item at the start of a footnote, gets a space at the start of its lines. The code should hold only what was selected.
-
-[^1]:- ⟦⟧a
-> test.select
-[^1]:- ⟦a⟧
-> insert.code_block
-[^1]:- ```
-       a⟦⟧
-       ```
 ⟨script⟩
 Pasting a list over a table that starts with italic text, up to the start of the next section, leaves what's typed after the paste plain, and the check doesn't accept that, because without the paste it would be italic. Plain is right where the paste ends in a list of its own, so the check should accept it.
 
