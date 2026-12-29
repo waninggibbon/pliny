@@ -130,6 +130,7 @@ impl Editor {
                     self.frame = Some(frame);
                     self.is_frame_current = true;
                     self.should_show_cursor = false;
+                    self.shown_place = None;
                     return;
                 }
                 Err(anchor) => self.anchor = anchor,
@@ -335,7 +336,7 @@ impl Editor {
             };
         }
         if shift == px(0.) && self.should_show_cursor {
-            let head = self.chosen.head;
+            let head = self.shown_place.unwrap_or(self.chosen.head);
             let Some(cursor) = self.cursor_place(head, frame) else {
                 return Some(Anchor {
                     position: self.piece_start(head)?,

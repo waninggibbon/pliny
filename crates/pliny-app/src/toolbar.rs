@@ -934,6 +934,23 @@ pub(crate) fn beside_selection(
         editor,
         distance: tokens.selection_bar_distance,
         margin: tokens.floating_margin,
+        is_always_shown: false,
+    })
+}
+
+/// Puts something beside the selected text or the cursor, or at the top of the page if there's no
+/// room for it there.
+pub(crate) fn always_beside_selection(
+    bar: AnyElement,
+    editor: Entity<Editor>,
+    tokens: &WindowTokens,
+) -> Deferred {
+    deferred(SelectionBar {
+        bar,
+        editor,
+        distance: tokens.selection_bar_distance,
+        margin: tokens.floating_margin,
+        is_always_shown: true,
     })
 }
 
@@ -944,6 +961,8 @@ struct SelectionBar {
     editor: Entity<Editor>,
     distance: Pixels,
     margin: Pixels,
+    /// Whether it goes at the top of the page when there's no room beside the selection.
+    is_always_shown: bool,
 }
 
 /// Where a bar goes that doesn't cover the rows of selected text: above them, or else below. There
@@ -1018,6 +1037,8 @@ impl Element for SelectionBar {
             .bar
             .layout_as_root(AvailableSpace::min_size(), window, cx);
         let place = place_beside(&rows, size, page, self.distance, self.margin);
+        let top_centre = point(page.center().x - size.width / 2., page.top() + self.margin);
+        let place = place.or(self.is_always_shown.then_some(top_centre));
         if let Some(place) = place {
             self.bar.prepaint_at(place, window, cx);
         }

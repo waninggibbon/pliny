@@ -11,7 +11,7 @@ use crate::{
     controls::{self, floating, with_focus, with_pointer},
     draft_window::DraftWindow,
     text_field::TextField,
-    toolbar::beside_selection,
+    toolbar::always_beside_selection,
 };
 
 const KEY_CONTEXT: &str = "LinkField";
@@ -87,6 +87,8 @@ impl DraftWindow {
             field.set_text(address.as_deref().unwrap_or_default(), cx);
         });
         self.link.is_open = true;
+        self.editor(cx)
+            .update(cx, |editor, cx| editor.show_selection_start(cx));
         window.focus(&field.focus_handle(cx), cx);
         cx.notify();
     }
@@ -186,7 +188,7 @@ impl DraftWindow {
             controls::MENU_PRIORITY - 1,
             cx.listener(|this, _, window, cx| this.close_link(&CloseLink, window, cx)),
         );
-        let field = beside_selection(bar.into_any_element(), self.editor(cx), tokens)
+        let field = always_beside_selection(bar.into_any_element(), self.editor(cx), tokens)
             .with_priority(controls::MENU_PRIORITY);
         Some([close, field])
     }

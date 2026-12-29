@@ -3682,6 +3682,34 @@ fn the_link_field_makes_edits_and_removes_links() {
 }
 
 #[test]
+fn the_link_field_shows_when_the_selection_fills_the_page_or_is_out_of_sight() {
+    let long = "One paragraph that goes on for a while. ".repeat(20) + "\n\n";
+    let draft = format!("⟦⟧{}", long.repeat(30));
+    let inside = |mac: &Mac| {
+        let field = mac.place_of("link field").unwrap();
+        let window = Bounds::new(Point::default(), mac.window_bounds().size);
+        assert_eq!(field.intersect(&window), field);
+    };
+
+    let mac = Mac::with_draft(&draft);
+    mac.press("cmd-a cmd-k");
+    inside(&mac);
+    mac.type_text("a.md");
+    mac.press("enter");
+    assert!(mac.text().starts_with("[One paragraph"));
+
+    let mac = Mac::with_draft(&draft);
+    mac.scroll(-4000.);
+    mac.press("cmd-k");
+    inside(&mac);
+    let editor = mac.read(|window, cx| window.editor(cx));
+    let cursor = mac
+        .app()
+        .update(|cx| editor.update(cx, |editor, _| editor.cursor_box()));
+    assert!(cursor.is_some(), "the cursor is in sight");
+}
+
+#[test]
 fn the_selection_bar_has_a_link_button() {
     let mac = Mac::with_draft("⟦one⟧ two");
     mac.wait(SELECTION_PAUSE);

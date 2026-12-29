@@ -137,6 +137,8 @@ pub struct Editor {
     /// Whether the text is still what the frame shows.
     pub(crate) is_frame_current: bool,
     pub(crate) should_show_cursor: bool,
+    /// Where the page scrolls to when it shows the cursor, if that's not the head of the selection.
+    pub(crate) shown_place: Option<Position>,
     /// How far down from the top something floats over the text. The cursor is kept below it, and
     /// the start of the draft can be scrolled down to it.
     pub(crate) top_inset: Pixels,
@@ -318,6 +320,7 @@ impl Editor {
             frame: None,
             is_frame_current: false,
             should_show_cursor: false,
+            shown_place: None,
             top_inset: px(0.),
             is_at_row_end: false,
             column_x: None,
@@ -901,6 +904,7 @@ impl Editor {
         self.document.end_run();
         self.is_at_row_end = is_at_row_end;
         self.should_show_cursor = true;
+        self.shown_place = None;
         cx.emit(EditorEvent::CursorMoved);
         cx.notify();
     }
@@ -1117,6 +1121,15 @@ impl Editor {
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.is_frame_current = false;
         self.should_show_cursor = true;
+        self.shown_place = None;
+        cx.notify();
+    }
+
+    /// Scrolls the start of the selection into sight, as the next frame is drawn.
+    pub fn show_selection_start(&mut self, cx: &mut Context<Self>) {
+        self.is_frame_current = false;
+        self.should_show_cursor = true;
+        self.shown_place = Some(self.chosen.start());
         cx.notify();
     }
 
