@@ -209,8 +209,21 @@ impl Search {
         folded.push(&block.text);
         let text = &block.text;
         let mut found: Vec<Range<usize>> = Vec::new();
-        for (start, matched) in folded.text.match_indices(self.folded.as_str()) {
-            let end = start + matched.len();
+        let mut searched = 0;
+        while let Some(rest) = folded.text.get(searched..)
+            && let Some(start) = rest.find(self.folded.as_str())
+        {
+            let start = searched + start;
+            let end = start + self.folded.len();
+            if folded.splits_character(start) || folded.splits_character(end) {
+                let first = folded
+                    .text
+                    .get(start..)
+                    .and_then(|rest| rest.chars().next());
+                searched = start + first.map_or(1, char::len_utf8);
+                continue;
+            }
+            searched = end;
             let Some(screen) = folded.shown(start..end) else {
                 continue;
             };
@@ -320,6 +333,16 @@ impl Folded {
         self.text.push(character);
         let bytes = character.len_utf8();
         self.from.extend((0..bytes).map(|_| place.clone()));
+    }
+
+    /// Whether a place in this text is inside the letters that one character of the shown text
+    /// became, such as between the two of a sharp s. A match that starts or ends there would take
+    /// letters that the search doesn't have.
+    fn splits_character(&self, offset: usize) -> bool {
+        let before = offset
+            .checked_sub(1)
+            .and_then(|before| self.from.get(before));
+        before.is_some_and(|before| self.from.get(offset) == Some(before))
     }
 
     /// The characters of the shown text that a stretch of this one is from.
@@ -484,6 +507,20 @@ mod tests {
         assert_eq!(found(draft, "fish", ViewMode::Hidden), ["ﬁsh"]);
         assert_eq!(found(draft, "efficient", ViewMode::Hidden), ["eﬃcient"]);
         assert_eq!(found(draft, "istanbul", ViewMode::Hidden), ["İstanbul"]);
+    }
+
+    #[test]
+    fn part_of_a_letter_that_is_spelled_out_never_matches() {
+        let none = Vec::<&str>::new();
+        assert_eq!(found("Straße", "se", ViewMode::Hidden), none);
+        assert_eq!(found("Straße", "as", ViewMode::Hidden), none);
+        assert_eq!(found("ﬁsh", "is", ViewMode::Hidden), none);
+        assert_eq!(found("eﬃcient", "ef", ViewMode::Hidden), none);
+        assert_eq!(found("Straße", "ss", ViewMode::Hidden), ["ß"]);
+        assert_eq!(found("GROẞ", "ss", ViewMode::Hidden), ["ẞ"]);
+        assert_eq!(found("ﬁsh", "fi", ViewMode::Hidden), ["ﬁ"]);
+        assert_eq!(found("sß", "ss", ViewMode::Hidden), ["ß"]);
+        assert_eq!(found("ßs", "ss", ViewMode::Hidden), ["ß"]);
     }
 
     #[test]

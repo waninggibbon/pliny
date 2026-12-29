@@ -379,3 +379,27 @@ Replace in table rows that start with the search
 |a|b|
 |-|-|
 y⟦|ex⟧|
+⟨script⟩
+Replace leaves a sharp s alone when the search is half of it
+
+⟦⟧Straße
+> test.search "se"
+⟦⟧Straße
+> find.replace "ze"
+⟦⟧Straße
+⟨script⟩
+Replace All leaves a sharp s alone when the search is half of it
+
+⟦⟧Straße, Strasse
+> test.search "se"
+⟦⟧Straße, Strasse
+> find.replace_all "ze"
+Straße, Strasze⟦⟧
+⟨script⟩
+Replace All puts the text in place of a whole sharp s
+
+⟦⟧Straße
+> test.search "ss"
+⟦⟧Straße
+> find.replace_all "z"
+Straz⟦⟧e
