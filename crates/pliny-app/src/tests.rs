@@ -8128,6 +8128,28 @@ fn a_paste_that_loses_its_formatting_says_why() {
 }
 
 #[test]
+fn a_formatted_copy_goes_in_code_as_its_plain_text() {
+    let mac = Mac::with_draft("```\nx = ⟦⟧\n```\n");
+    mac.copy_html("a[0] * b", "<code>a[0] * b</code>");
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "```\nx = a[0] * b⟦⟧\n```\n");
+    mac.press("cmd-z");
+    let picture = "<p>a[1] <img src=\"data:image/png;base64,AAAA\" alt=\"\"></p>";
+    mac.copy_html("a[1] ", picture);
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "```\nx = a[1] ⟦⟧\n```\n");
+    assert_eq!(mac.problem(), "");
+
+    let mac = Mac::with_draft("Call `f(⟦⟧)` and\n");
+    let html = "<p>a[0] <b>b</b></p>".repeat(2_000);
+    mac.copy_html("a[0] b", &html);
+    mac.press_only("cmd-v");
+    assert_eq!(mac.text(), "Call `f()` and\n");
+    mac.app().run_until_parked();
+    assert_eq!(mac.marked(), "Call `f(a[0] b⟦⟧)` and\n");
+}
+
+#[test]
 fn the_find_field_pastes_formatted_text_as_plain_text() {
     let mac = Mac::with_draft("A ⟦⟧ loaf\n");
     mac.press("cmd-f");

@@ -244,3 +244,96 @@ temp = 230
 Done.⟦⟧
 > edit.undo
 ⟦⟧
+⟨script⟩
+a formatted copy pasted in code goes in as its plain text
+
+```
+x = ⟦⟧
+```
+> test.paste_html "a[0] * b→<code>a[0] * b</code>"
+```
+x = a[0] * b⟦⟧
+```
+> edit.undo
+```
+x = ⟦⟧
+```
+⟨script⟩
+the same in faded mode
+
+```
+x = ⟦⟧
+```
+> view.faded
+```
+x = ⟦⟧
+```
+> test.paste_html "a[0] * b→<code>a[0] * b</code>"
+```
+x = a[0] * b⟦⟧
+```
+⟨script⟩
+copied code pasted in code brings no fence
+
+```
+let x = 1;
+⟦⟧
+```
+> test.paste_html "let y = *x;⟨U+000A⟩let z = 3;→<pre>let y = *x;⟨U+000A⟩let z = 3;</pre>"
+```
+let x = 1;
+let y = *x;
+let z = 3;⟦⟧
+```
+⟨script⟩
+a formatted copy pasted in inline code
+
+Call `f(⟦⟧)` now
+> test.paste_html "a[0]→<b>a[0]</b>"
+Call `f(a[0]⟦⟧)` now
+> edit.undo
+Call `f(⟦⟧)` now
+⟨script⟩
+a formatted copy pasted in frontmatter
+
+---
+title: ⟦⟧
+---
+
+Text
+> test.paste_html "Rye [draft]→<b>Rye [draft]</b>"
+---
+title: Rye [draft]⟦⟧
+---
+
+Text
+⟨script⟩
+a formatted copy pasted in raw source
+
+<div class="note⟦⟧">
+
+Text
+> test.paste_html " wide_and_tall→<i> wide_and_tall</i>"
+<div class="note wide_and_tall⟦⟧">
+
+Text
+⟨script⟩
+a formatted copy pasted over a selection in prose keeps its formatting
+
+A ⟦plain⟧ loaf
+> test.paste_html "round rye→<b>round</b> rye"
+A **round** rye⟦⟧ loaf
+> edit.undo
+A ⟦plain⟧ loaf
+⟨script⟩
+a formatted copy pasted in the text of a link joins the link
+
+See [the ⟦⟧ page](https://example.com) now
+> test.paste_html "bold [x]→<b>bold [x]</b>"
+See [the **bold \[x\]⟦⟧** page](https://example.com) now
+⟨script⟩
+a copied link pasted in the text of a link splits that one
+
+See [the ⟦⟧ page](https://example.com) now
+> test.paste_html "other→<a href='https://example.org'>other</a>"
+See [the ](https://example.com)[other⟦⟧](https://example.org)[ page](https://example.com) now

@@ -604,6 +604,31 @@ impl Editor {
         self.run_now(command, cx);
     }
 
+    /// Pastes what another app copied with formatting: its plain text where that goes in as it is,
+    /// such as in code, and elsewhere the markdown made of the formatting. Returns whether the
+    /// plain text went in.
+    pub fn paste_copy(
+        &mut self,
+        markdown: String,
+        plain_text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.finish_composition(cx);
+        let is_plain = markdown != plain_text
+            && match pliny_doc::pastes_plain_text(&self.document, &self.viewpoint, &plain_text) {
+                Ok(is_plain) => is_plain,
+                Err(error) => {
+                    cx.emit(Problem::CannotEdit(error));
+                    return false;
+                }
+            };
+        let text = if is_plain { plain_text } else { markdown };
+        if !text.is_empty() {
+            self.run_now(&Command::Paste(text), cx);
+        }
+        is_plain
+    }
+
     /// Returns whether the text changed.
     pub(crate) fn run_now(&mut self, command: &Command, cx: &mut Context<Self>) -> bool {
         self.act(cx, |editor, cx| editor.run_quietly(command, cx))

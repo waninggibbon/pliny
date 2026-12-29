@@ -857,6 +857,27 @@ fn paste(
     paste_over(document, viewpoint, range, text, origin, place_cursor)
 }
 
+/// Whether a copy from another app goes in at the selection as its plain text, and not as the
+/// markdown made of its formatting. That's where a paste of the plain text goes in as it is: in
+/// code, frontmatter and raw source, where symbols and backslashes would stay as they are. A copy
+/// without plain text never does.
+pub fn pastes_plain_text(
+    document: &Document,
+    viewpoint: &Viewpoint,
+    plain_text: &str,
+) -> Result<bool, EditError> {
+    if plain_text.trim().is_empty() {
+        return Ok(false);
+    }
+    let (start, end) = (viewpoint.selection.start(), viewpoint.selection.end());
+    let (mode, formats) = (viewpoint.mode, viewpoint.formats);
+    let ending = document.line_ending(start)?;
+    let range = offsets_in_section(document, (start, end), start.section)?;
+    let mut section = section_with(document, viewpoint, start)?;
+    section.is_selected_beyond = start.section != end.section;
+    Ok(section.pastes_as_source(range, plain_text, ending, mode, formats))
+}
+
 /// Pastes over a range that can be wider than the selection, which undo still gives back.
 fn paste_over(
     document: &mut Document,

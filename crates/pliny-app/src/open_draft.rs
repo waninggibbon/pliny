@@ -108,6 +108,13 @@ pub(crate) fn fallback_message(fallback: Fallback, is_empty: bool) -> String {
     format!("Pliny pasted {pasted}, because {reason}")
 }
 
+/// What a paste puts in the draft.
+struct Copied {
+    pasted: PastedHtml,
+    /// The plain text of a copy that came with formatting, which is what goes in code.
+    plain_text: Option<String>,
+}
+
 /// The selection when a paste was asked for, in the text it was asked for in.
 struct PastePlace {
     paste: u64,
@@ -932,8 +939,14 @@ impl OpenDraft {
                 Some(Formatted::Rtf(rtf)) => rtf.len() <= QUICK_PASTE,
             };
         let read = move || match formatted.and_then(clipboard::html_of) {
-            Some(html) => read_pasted_html(&html, &plain_text),
-            None => PastedHtml::plain(plain_text),
+            Some(html) => Copied {
+                pasted: read_pasted_html(&html, &plain_text),
+                plain_text: Some(plain_text),
+            },
+            None => Copied {
+                pasted: PastedHtml::plain(plain_text),
+                plain_text: None,
+            },
         };
         if is_quick {
             self.land_paste(read(), None, cx);
@@ -953,7 +966,7 @@ impl OpenDraft {
             if let Some(before) = before {
                 before.await;
             }
-            let pasted = reading.await;
+            let copied = reading.await;
             log(this.update(cx, |this, cx| {
                 let is_last = this
                     .pasting
@@ -962,14 +975,15 @@ impl OpenDraft {
                 if let Some((_, this_task)) = this.pasting.take_if(|_| is_last) {
                     this_task.detach();
                 }
-                this.land_paste(pasted, Some(paste), cx);
+                this.land_paste(copied, Some(paste), cx);
             }));
         });
         self.pasting = Some((paste, task));
     }
 
-    /// Pastes markdown where the paste with this number was asked for, or at the selection.
-    fn land_paste(&mut self, pasted: PastedHtml, paste: Option<u64>, cx: &mut Context<Self>) {
+    /// Pastes a copy where the paste with this number was asked for, or at the selection.
+    fn land_paste(&mut self, copied: Copied, paste: Option<u64>, cx: &mut Context<Self>) {
+        let Copied { pasted, plain_text } = copied;
         let place = paste.and_then(|paste| {
             let index = self
                 .paste_places
@@ -999,25 +1013,34 @@ impl OpenDraft {
             pictures_left_out,
             fallback,
         } = pasted.labeled(&section_text.unwrap_or_default());
-        let message = match fallback {
+        let mut message = match fallback {
             Some(fallback) => Some(fallback_message(fallback, text.is_empty())),
             None => pictures_message(pictures_left_out),
         };
         if !text.is_empty() {
-            let command = Command::Paste(text);
             let is_elsewhere = selection != writers_selection;
-            self.editor.update(cx, |editor, cx| {
+            let is_plain = self.editor.update(cx, |editor, cx| {
                 if is_elsewhere {
                     editor.select(selection, cx);
                 }
-                editor.run(&command, cx);
+                let is_plain = match plain_text {
+                    Some(plain_text) => editor.paste_copy(text, plain_text, cx),
+                    None => {
+                        editor.run(&Command::Paste(text), cx);
+                        false
+                    }
+                };
                 let after = editor.document();
                 if is_elsewhere
                     && let Some(writers_selection) = after.follow(&before, writers_selection, false)
                 {
                     editor.select(writers_selection, cx);
                 }
+                is_plain
             });
+            if is_plain && fallback.is_none() {
+                message = None;
+            }
             let after = self.editor.read(cx).document().without_history();
             for later in &mut self.paste_places {
                 later.selection = after

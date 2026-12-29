@@ -1063,11 +1063,10 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
                 let selection = document_selection(&document, step.after.file_selection)?;
                 moves.push(Move::Select(selection));
             }
-            Action::PasteHtml(html) => {
+            Action::PasteHtml { plain_text, html } => {
                 let (document, viewpoint) = previous.open()?;
-                moves.push(Move::Run(Command::Paste(pasted_html(
-                    html, &document, &viewpoint,
-                ))));
+                let text = pasted_html(html, plain_text, &document, &viewpoint)?;
+                moves.push(Move::Run(Command::Paste(text)));
             }
             Action::Pause | Action::Refused | Action::Copied(_) | Action::Change(_) => {}
             Action::Quotes(_) | Action::Replacement(_) | Action::Search(_) => {

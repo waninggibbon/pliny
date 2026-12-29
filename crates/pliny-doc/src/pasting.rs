@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 use crate::{
     Container, ContainerKind, ViewMode,
@@ -20,9 +20,22 @@ struct Paste<'a> {
     around: Formats,
     /// Whether it takes the place of a whole list, so that items keep their own markers.
     is_new_list: bool,
+    /// With this, a paste only finds out whether the text goes in as it is, in code, frontmatter
+    /// or raw source. It sets this if so, and gives up early if not.
+    is_source: Option<&'a Cell<bool>>,
 }
 
 impl Paste<'_> {
+    fn asks_only_for_source(self) -> bool {
+        self.is_source.is_some()
+    }
+
+    fn goes_in_as_source(self) {
+        if let Some(is_source) = self.is_source {
+            is_source.set(true);
+        }
+    }
+
     fn in_hidden_mode(self) -> Self {
         Self {
             mode: ViewMode::Hidden,
@@ -666,6 +679,34 @@ impl Section {
         mode: ViewMode,
         formats: Option<Formats>,
     ) -> Option<Replacement> {
+        self.paste_noting(range, text, ending, mode, formats, None)
+    }
+
+    /// Whether a paste of this text in place of a range goes in as it is, because that's in code,
+    /// frontmatter or raw source. Inline code counts where the text becomes part of it. This goes
+    /// the way a paste does up to where the text would become anything else.
+    pub fn pastes_as_source(
+        &self,
+        range: Range<usize>,
+        text: &str,
+        ending: &str,
+        mode: ViewMode,
+        formats: Option<Formats>,
+    ) -> bool {
+        let is_source = Cell::new(false);
+        let pasted = self.paste_noting(range, text, ending, mode, formats, Some(&is_source));
+        pasted.is_some() && is_source.get()
+    }
+
+    fn paste_noting(
+        &self,
+        range: Range<usize>,
+        text: &str,
+        ending: &str,
+        mode: ViewMode,
+        formats: Option<Formats>,
+        is_source: Option<&Cell<bool>>,
+    ) -> Option<Replacement> {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let text = &text.replace("\r\n", "\n").replace('\r', "\n");
         let around = self.formats_of_letter(&range, mode, formats);
@@ -676,6 +717,7 @@ impl Section {
             formats,
             around,
             is_new_list: false,
+            is_source,
         };
         let (pasted, is_own_block) = self.paste_over(&range, paste)?;
         let around = if is_own_block {
@@ -903,11 +945,12 @@ impl Section {
             && formats.contains(Format::Code)
             && let Some(text) = self.in_code(range, paste.text, edges)
         {
+            paste.goes_in_as_source();
             let pasted = Pasted::plain(&text, ending);
             let typed = Typed::Pasted(&pasted);
             return Some(self.replace(range.clone(), typed, mode, paste.formats));
         }
-        if can_join(block) && edges.contains(&Edge::Paragraph) {
+        if paste.asks_only_for_source() || can_join(block) && edges.contains(&Edge::Paragraph) {
             return None;
         }
         let pasted = if is_cell(block) {
@@ -1007,6 +1050,9 @@ impl Section {
         let write =
             |typed: Typed<'_>, mode| self.replace(range.clone(), typed, mode, paste.formats);
         if is_cell(block) || block.kind == BlockKind::TableRule && range.is_empty() {
+            if paste.asks_only_for_source() {
+                return None;
+            }
             let edges = self.edges_beside(range, text)?;
             let text = with_escaped_pipes(&one_line(text, edges, true));
             let pasted = Pasted::inline(&text, true, "", ending, &self.text)?;
@@ -1040,6 +1086,7 @@ impl Section {
         if self.is_in_code(range, paste.formats, mode, is_line)
             && let Some(text) = self.in_code(range, text, edges)
         {
+            paste.goes_in_as_source();
             // The symbols around the code may have to change.
             let mode = if text.contains('`') {
                 ViewMode::Hidden
@@ -1047,6 +1094,9 @@ impl Section {
                 mode
             };
             return Some(write(Typed::Pasted(&Pasted::plain(&text, ending)), mode));
+        }
+        if paste.asks_only_for_source() {
+            return None;
         }
         let is_joined = can_join(block) && range.is_empty() && !edges.contains(&Edge::Paragraph);
         let paragraph = paragraph.filter(|_| is_joined)?;
@@ -1125,6 +1175,7 @@ impl Section {
         if is_above || range.is_empty() && self.is_after_fence(range.start) {
             return None;
         }
+        paste.goes_in_as_source();
         let pasted = Pasted::plain(paste.text, paste.ending);
         let typed = Typed::Pasted(&pasted);
         if paste.mode == ViewMode::Hidden {
@@ -1383,7 +1434,10 @@ impl Section {
                 && !self.starts_item(index, item)
                 && below.is_some_and(|below| below.containers.contains(item))
         };
-        if brings_items && innermost.is_some_and(|own| is_item(own) && !holds_more(own)) {
+        if brings_items
+            && !paste.asks_only_for_source()
+            && innermost.is_some_and(|own| is_item(own) && !holds_more(own))
+        {
             let items = self.paste_among_items(offset, side, &blocks, paste);
             if items.is_some() {
                 return items;
@@ -1400,6 +1454,9 @@ impl Section {
             };
             let section = self.with_edits(&line.edits);
             return section.paste_at_cursor(line.cursor, items);
+        }
+        if paste.asks_only_for_source() {
+            return None;
         }
         if innermost.is_some_and(|innermost| innermost.kind == ContainerKind::Quote) {
             blocks = blocks.without_quotes();
