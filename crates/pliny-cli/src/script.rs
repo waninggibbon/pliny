@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
     Change, Command, Document, Edit, EditError, Origin, Outcome, Position, Quotes, Search,
-    Selection, TextReplacement, View, ViewMode, Viewpoint,
+    Selection, TextReplacement, View, ViewMode, Viewpoint, paste_from_html, pastes_plain_text,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -70,10 +70,18 @@ pub enum Action {
     Replacement(TextReplacement),
     /// Looks for this text from now on, as the find bar does.
     Search(String),
+    /// Pastes what another app copied as this HTML and plain text, as Cmd-V does.
+    PasteHtml {
+        plain_text: String,
+        html: String,
+    },
 }
 
 /// What separates a shortcut from its text in `test.replacement`.
 const REPLACED_BY: char = '→';
+
+/// What separates the plain text of a copy from its HTML in `test.paste_html`.
+const COPIED_WITH: char = '→';
 
 /// What separates the quotes in `test.quotes`, where one is longer than a character.
 const QUOTES_APART: &str = "|";
@@ -331,6 +339,14 @@ impl Action {
             "test.search" => {
                 return Ok(Self::Search(text.context("it needs the text to look for")?));
             }
+            "test.paste_html" => {
+                let text = text.context("it needs the HTML")?;
+                let (plain_text, html) = text.split_once(COPIED_WITH).unwrap_or(("", &text));
+                return Ok(Self::PasteHtml {
+                    plain_text: plain_text.into(),
+                    html: html.into(),
+                });
+            }
             _ => return Ok(Self::Run(Command::from_name(name, text.as_deref())?)),
         };
         ensure!(text.is_none(), "this command doesn't take text");
@@ -348,8 +364,11 @@ impl Action {
     ) -> Result<Outcome> {
         // A command's checks can take longer than the limit on a slow machine, so `run_limited`
         // times each command they run and nothing times the checks as a whole.
-        let _running = (!matches!(self, Self::Run(_) | Self::TypeAtOnce(_)))
-            .then(|| Running::start(Started::new(self.clone(), document, viewpoint)));
+        let _running = (!matches!(
+            self,
+            Self::Run(_) | Self::TypeAtOnce(_) | Self::PasteHtml { .. }
+        ))
+        .then(|| Running::start(Started::new(self.clone(), document, viewpoint)));
         let run = |command: &Command, document: &mut Document, viewpoint: &mut Viewpoint| {
             if is_checked {
                 check::run(command, document, viewpoint)
@@ -386,6 +405,13 @@ impl Action {
             Self::Run(command) => return run(command, document, viewpoint),
             Self::TypeAtOnce(text) => {
                 return run(&Command::Type(text.clone()), document, viewpoint);
+            }
+            Self::PasteHtml { plain_text, html } => {
+                let text = {
+                    let _running = Running::start(Started::new(self.clone(), document, viewpoint));
+                    pasted_html(html, plain_text, document, viewpoint)?
+                };
+                return run(&Command::Paste(text), document, viewpoint);
             }
             Self::Select => {
                 ensure!(
@@ -634,6 +660,21 @@ fn byte_order_mark_length(document: &Document, section: usize) -> Result<usize> 
         .with_context(|| format!("there is no section {section}"))
 }
 
+/// The text that a paste of another app's copy puts at the selection.
+pub fn pasted_html(
+    html: &str,
+    plain_text: &str,
+    document: &Document,
+    viewpoint: &Viewpoint,
+) -> Result<String> {
+    if pastes_plain_text(document, viewpoint, plain_text)? {
+        return Ok(plain_text.into());
+    }
+    let section = viewpoint.selection().head.section;
+    let section_text = document.section_text(section).unwrap_or_default();
+    Ok(paste_from_html(html, plain_text, &section_text).text)
+}
+
 pub fn document_selection(document: &Document, file_selection: Selection) -> Result<Selection> {
     let convert = |position: Position| {
         let skipped = byte_order_mark_length(document, position.section)?;
@@ -816,6 +857,14 @@ impl fmt::Display for Action {
             Self::Search(text) => {
                 formatter.write_str("test.search")?;
                 write_quoted(formatter, text)
+            }
+            Self::PasteHtml { plain_text, html } => {
+                formatter.write_str("test.paste_html")?;
+                if plain_text.is_empty() {
+                    write_quoted(formatter, html)
+                } else {
+                    write_quoted(formatter, &format!("{plain_text}{COPIED_WITH}{html}"))
+                }
             }
         }
     }

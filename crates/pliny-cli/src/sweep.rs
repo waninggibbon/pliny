@@ -17,7 +17,7 @@ use pliny_doc::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::script::{self, Action, Script, State, Step, document_selection};
+use crate::script::{self, Action, Script, State, Step, document_selection, pasted_html};
 
 const LETTER: &str = "x";
 
@@ -1054,6 +1054,7 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
     });
     let view = mode.filter(|mode| *mode != ViewMode::Hidden);
     let mut moves = Vec::from_iter(view.map(|mode| Move::Run(Command::View(mode))));
+    let mut previous = before;
     for step in steps {
         match &step.action {
             Action::Run(command) => moves.push(Move::Run(command.clone())),
@@ -1061,6 +1062,11 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
             Action::Select => {
                 let selection = document_selection(&document, step.after.file_selection)?;
                 moves.push(Move::Select(selection));
+            }
+            Action::PasteHtml { plain_text, html } => {
+                let (document, viewpoint) = previous.open()?;
+                let text = pasted_html(html, plain_text, &document, &viewpoint)?;
+                moves.push(Move::Run(Command::Paste(text)));
             }
             Action::Pause | Action::Refused | Action::Copied(_) | Action::Change(_) => {}
             Action::Quotes(_) | Action::Replacement(_) | Action::Search(_) => {
@@ -1070,6 +1076,7 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
                 )
             }
         }
+        previous = &step.after;
     }
     Ok((start, moves))
 }

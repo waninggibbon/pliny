@@ -29,8 +29,10 @@ use gpui::{
 };
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, ProjectSettings, Settings, WindowPlace};
-use pliny_doc::{Command, Position, Quotes, Selection, Substitutions, TextReplacement, ViewMode};
-use pliny_editor::{PassageLook, Tokens, register_font};
+use pliny_doc::{
+    Command, Fallback, Position, Quotes, Selection, Substitutions, TextReplacement, ViewMode,
+};
+use pliny_editor::{PassageLook, PasteAndMatchStyle, Tokens, register_font};
 use pliny_theme::{
     Appearance, Column, Face, FontFile, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
     planets::HORIZON_HEIGHT, tokens::fonts,
@@ -40,13 +42,14 @@ use tempfile::TempDir;
 use crate::{
     Folders, MacFiles,
     bars::{WindowTokens, WordCount},
+    clipboard::{Clipboard, Formatted},
     draft_window::{DraftWindow, System, file_name, untitled},
     find_bar::found_words,
     launch::{
         CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
     },
     link_field::{RemoveLink, ShowLink},
-    open_draft::OpenDraft,
+    open_draft::{OpenDraft, fallback_message},
     planets::{self, Horizon, Pictures},
     settings::{
         LargerText, SetAppearance, SetColumn, SetLineSpacing, SetPlanet, SetReadingFont, SetSide,
@@ -308,6 +311,20 @@ impl SystemSubstitutions for FakeSubstitutions {
     }
 }
 
+/// The formatted copy that another app left beside the plain text on the clipboard.
+#[derive(Default)]
+struct FakeClipboard {
+    formatted: RefCell<Option<(String, Formatted)>>,
+}
+
+impl Clipboard for FakeClipboard {
+    fn formatted(&self, plain_text: &str) -> Option<Formatted> {
+        let formatted = self.formatted.borrow();
+        let (plain, formatted) = formatted.as_ref()?;
+        (plain == plain_text).then(|| formatted.clone())
+    }
+}
+
 /// Does what waits for the next frame of each window, which tests don't draw by themselves.
 fn next_frame(app: &TestAppContext) {
     app.update(|cx| {
@@ -324,6 +341,7 @@ fn next_frame(app: &TestAppContext) {
 struct Mac {
     folder: TempDir,
     files: Arc<Files>,
+    clipboard: Rc<FakeClipboard>,
     spelling: Rc<FakeSpelling>,
     substitutions: Rc<FakeSubstitutions>,
     app: Option<TestAppContext>,
@@ -343,6 +361,7 @@ impl Mac {
         Self {
             folder,
             files,
+            clipboard: Rc::default(),
             spelling: Rc::default(),
             substitutions: Rc::default(),
             app: None,
@@ -351,6 +370,7 @@ impl Mac {
 
     fn system(&self) -> System {
         System {
+            clipboard: self.clipboard.clone(),
             spelling: self.spelling.clone(),
             substitutions: self.substitutions.clone(),
         }
@@ -2761,6 +2781,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Edit: Cut cmd-x",
         "Edit: Copy cmd-c",
         "Edit: Paste cmd-v",
+        "Edit: Paste and Match Style alt-cmd-shift-v",
         "Edit: Select All cmd-a",
         "Edit: Find, Find… cmd-f",
         "Edit: Find, Find and Replace… alt-cmd-f",
@@ -7925,4 +7946,308 @@ fn the_bar_finds_japanese_accents_and_emoji_from_an_input_method() {
     mac.press("backspace");
     assert_eq!(mac.find_field(), "");
     assert_eq!(mac.found(), Vec::<String>::new());
+}
+
+impl Mac {
+    /// Another app copies some text with its formatting as HTML.
+    fn copy_html(&self, plain_text: &str, html: &str) {
+        let item = ClipboardItem::new_string(plain_text.into());
+        self.app().write_to_clipboard(item);
+        let formatted = Formatted::Html(html.into());
+        *self.clipboard.formatted.borrow_mut() = Some((plain_text.into(), formatted));
+    }
+
+    /// Another app copies some text with its formatting as RTF.
+    fn copy_rtf(&self, plain_text: &str, rtf: &[u8]) {
+        let item = ClipboardItem::new_string(plain_text.into());
+        self.app().write_to_clipboard(item);
+        let formatted = Formatted::Rtf(rtf.into());
+        *self.clipboard.formatted.borrow_mut() = Some((plain_text.into(), formatted));
+    }
+
+    /// Runs a command in the editor without waiting for what it leaves for later.
+    fn run_in_editor(&self, command: Command) {
+        self.act(|window, _, cx| {
+            let editor = window.editor(cx);
+            editor.update(cx, |editor, cx| editor.run(&command, cx));
+        });
+    }
+
+    /// Presses keys and stops before anything that they leave for later.
+    fn press_only(&self, keys: &'static str) {
+        let mut app = self.app().clone();
+        for key in keys.split(' ') {
+            app.dispatch_keystroke(self.window().into(), Keystroke::parse(key).unwrap());
+        }
+    }
+}
+
+#[test]
+fn cmd_v_pastes_formatted_text_from_another_app_as_markdown() {
+    let mac = Mac::with_draft("A ⟦⟧ loaf\n");
+    let html = "<meta charset='utf-8'><span style=\"font-weight:700\">round</span> <i>rye</i>";
+    mac.copy_html("round rye", html);
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "A **round** *rye⟦⟧* loaf\n");
+    mac.press("cmd-z");
+    assert_eq!(mac.marked(), "A ⟦⟧ loaf\n");
+}
+
+#[test]
+fn paste_and_match_style_pastes_the_plain_text() {
+    let mac = Mac::with_draft("A ⟦⟧ loaf\n");
+    mac.copy_html("round *rye*", "<b>round</b> *rye*");
+    mac.press("alt-cmd-shift-v");
+    assert_eq!(mac.marked(), "A round *rye⟦⟧* loaf\n");
+    mac.press("cmd-z");
+    mac.window_context().dispatch_action(PasteAndMatchStyle);
+    assert_eq!(mac.marked(), "A round *rye⟦⟧* loaf\n");
+}
+
+#[test]
+fn a_large_paste_becomes_markdown_away_from_the_window() {
+    let mac = Mac::with_draft("Start⟦⟧\n");
+    let paragraph = "<p>Some <b>bold</b> words and <a href=\"https://example.com\">a link</a>.</p>";
+    let html = paragraph.repeat(1_000);
+    mac.copy_html("Some bold words and a link.", &html);
+    mac.press_only("cmd-v");
+    assert_eq!(mac.text(), "Start\n");
+    mac.copy_html("end", "<i>end</i>");
+    mac.press_only("cmd-v");
+    mac.run_in_editor(Command::Type("!".into()));
+    assert_eq!(mac.text(), "Start!\n");
+    mac.app().run_until_parked();
+    let pasted = vec!["Some **bold** words and [a link](https://example.com)."; 1_000].join("\n\n");
+    assert_eq!(mac.marked(), format!("Start{pasted}*end*!⟦⟧\n"));
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), format!("Start{pasted}!\n"));
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "Start!\n");
+}
+
+#[test]
+fn a_large_paste_lands_where_cmd_v_was_pressed() {
+    let mac = Mac::with_draft("One⟦⟧ two\n");
+    let html = "<p>A <b>bold</b> word.</p>".repeat(2_000);
+    mac.copy_html("A bold word.", &html);
+    mac.press_only("cmd-v");
+    mac.act(|window, _, cx| {
+        let editor = window.editor(cx);
+        let end = Selection::cursor(Position {
+            section: 0,
+            offset: "One two".len(),
+        });
+        editor.update(cx, |editor, cx| editor.select(end, cx));
+    });
+    mac.run_in_editor(Command::Type("!".into()));
+    mac.app().run_until_parked();
+    let pasted = vec!["A **bold** word."; 2_000].join("\n\n");
+    assert_eq!(mac.marked(), format!("One{pasted} two!⟦⟧\n"));
+}
+
+impl Mac {
+    /// Presses Cmd-V on a copy that's long enough to become markdown away from the window, and
+    /// returns that markdown.
+    fn start_large_paste(&self) -> String {
+        let html = "<p>A <b>bold</b> word.</p>".repeat(2_000);
+        self.copy_html("A bold word.", &html);
+        self.press_only("cmd-v");
+        vec!["A **bold** word."; 2_000].join("\n\n")
+    }
+
+    fn put_cursor_at(&self, offset: usize) {
+        self.act(|window, _, cx| {
+            let cursor = Selection::cursor(Position { section: 0, offset });
+            window
+                .editor(cx)
+                .update(cx, |editor, cx| editor.select(cursor, cx));
+        });
+    }
+
+    fn type_at(&self, offset: usize, text: &str) {
+        self.put_cursor_at(offset);
+        self.run_in_editor(Command::Type(text.into()));
+    }
+
+    fn reload(&self, text: &'static str) {
+        self.act(|window, _, cx| {
+            let editor = window.editor(cx);
+            editor.update(cx, |editor, cx| editor.reload(0, text, cx).unwrap());
+        });
+    }
+}
+
+#[test]
+fn a_large_paste_keeps_its_place_when_text_is_typed_on_both_sides() {
+    let mac = Mac::with_draft("one two⟦⟧ three\n");
+    let pasted = mac.start_large_paste();
+    mac.type_at(0, "X");
+    mac.type_at("Xone two three".len(), "Y");
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), format!("Xone two{pasted} threeY\n"));
+}
+
+#[test]
+fn a_large_paste_keeps_its_place_when_the_text_before_it_is_typed_again() {
+    let mac = Mac::with_draft("ab⟦⟧ab\n");
+    let pasted = mac.start_large_paste();
+    mac.type_at(0, "ab");
+    mac.app().run_until_parked();
+    assert_eq!(mac.marked(), format!("ab⟦⟧ab{pasted}ab\n"));
+}
+
+#[test]
+fn a_large_paste_keeps_its_place_through_undo_redo_and_replacing() {
+    let mac = Mac::with_draft("⟦⟧one two two three\n");
+    mac.run_in_editor(Command::Type("So ".into()));
+    mac.put_cursor_at("So one two".len());
+    let pasted = mac.start_large_paste();
+    mac.run_in_editor(Command::Undo);
+    assert_eq!(mac.text(), "one two two three\n");
+    mac.run_in_editor(Command::Redo);
+    mac.run_in_editor(Command::Undo);
+    mac.act(|window, _, cx| {
+        let parts = [(4..7, "2".to_string()), (8..11, "2".to_string())];
+        let editor = window.editor(cx);
+        editor.update(cx, |editor, cx| editor.replace_parts(0, &parts, cx));
+    });
+    assert_eq!(mac.text(), "one 2 2 three\n");
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), format!("one 2{pasted} 2 three\n"));
+}
+
+#[test]
+fn a_large_paste_is_dropped_if_another_app_changes_the_text_at_its_place() {
+    let mac = Mac::with_draft("one two⟦⟧ three\n");
+    let pasted = mac.start_large_paste();
+    mac.reload("one two three\nand more\n");
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), format!("one two{pasted} three\nand more\n"));
+
+    let mac = Mac::with_draft("one two⟦⟧ three\n");
+    mac.start_large_paste();
+    mac.reload("other text\n");
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), "other text\n");
+    assert_eq!(
+        mac.problem(),
+        "Pliny didn't paste, because another app changed the text there"
+    );
+}
+
+#[test]
+fn a_large_paste_gives_its_notes_labels_when_it_lands() {
+    let mac = Mac::with_draft("Text⟦⟧\n");
+    let html = format!(
+        "{}<p>Noted<sup><a id=r href=#n>1</a></sup></p><p id=n>A note <a href=#r>^</a></p>",
+        "<p>Words.</p>".repeat(4_000)
+    );
+    mac.copy_html("Words.", &html);
+    mac.press_only("cmd-v");
+    mac.run_in_editor(Command::Type("[^1]".into()));
+    mac.app().run_until_parked();
+    let words = vec!["Words."; 4_000].join("\n\n");
+    assert_eq!(
+        mac.text(),
+        format!("Text{words}\n\nNoted[^2]\n\n[^2]: A note\n\n[^1]\n")
+    );
+}
+
+#[test]
+fn a_short_rtf_paste_lands_at_once() {
+    let mac = Mac::with_draft("A ⟦⟧ loaf\n");
+    let rtf = br"{\rtf1\ansi{\fonttbl\f0 Helvetica;}\f0 \b round\b0  rye\par}";
+    mac.copy_rtf("round rye", rtf);
+    mac.press_only("cmd-v");
+    assert_eq!(mac.marked(), "A **round** rye⟦⟧ loaf\n");
+}
+
+#[test]
+fn pictures_that_arent_on_the_web_are_left_out_with_a_message() {
+    let mac = Mac::with_draft("⟦⟧\n");
+    let html = "<p>A loaf <img src=\"data:image/png;base64,AAAA\" alt=\"\"></p>";
+    mac.copy_html("A loaf ", html);
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "A loaf⟦⟧\n");
+    assert_eq!(
+        mac.problem(),
+        "Pliny left out a picture, because it isn't on the web"
+    );
+    mac.type_text("!");
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn a_paste_that_loses_its_formatting_says_why() {
+    let open: String = (0..250).map(|number| format!("<b id={number}>")).collect();
+    let pages = [
+        (
+            "a".repeat((16 << 20) + 1),
+            "Pliny pasted plain text, because the copy is too long to keep its formatting",
+        ),
+        (
+            "<ul></span>".repeat(4_000),
+            "Pliny pasted plain text, because the copy's formatting is nested too deep",
+        ),
+        (
+            format!("<p>{open}</p>{}", "<p>x</p>".repeat(2_000)),
+            "Pliny pasted plain text, because the copy's formatting is too tangled",
+        ),
+    ];
+    for (html, message) in pages {
+        let mac = Mac::with_draft("⟦⟧\n");
+        mac.copy_html("plain", &html);
+        mac.press("cmd-v");
+        assert_eq!(mac.marked(), "plain⟦⟧\n");
+        assert_eq!(mac.problem(), message);
+        mac.type_text("!");
+        assert_eq!(mac.problem(), "");
+    }
+    assert_eq!(
+        fallback_message(Fallback::Unreadable, false),
+        "Pliny pasted plain text, because it couldn't read the copy's formatting"
+    );
+    let mac = Mac::with_draft("⟦⟧\n");
+    mac.copy_html("", &"<div>".repeat(300));
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "⟦⟧\n");
+    assert_eq!(
+        mac.problem(),
+        "Pliny pasted nothing, because the copy's formatting is nested too deep"
+    );
+}
+
+#[test]
+fn a_formatted_copy_goes_in_code_as_its_plain_text() {
+    let mac = Mac::with_draft("```\nx = ⟦⟧\n```\n");
+    mac.copy_html("a[0] * b", "<code>a[0] * b</code>");
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "```\nx = a[0] * b⟦⟧\n```\n");
+    mac.press("cmd-z");
+    let picture = "<p>a[1] <img src=\"data:image/png;base64,AAAA\" alt=\"\"></p>";
+    mac.copy_html("a[1] ", picture);
+    mac.press("cmd-v");
+    assert_eq!(mac.marked(), "```\nx = a[1] ⟦⟧\n```\n");
+    assert_eq!(mac.problem(), "");
+
+    let mac = Mac::with_draft("Call `f(⟦⟧)` and\n");
+    let html = "<p>a[0] <b>b</b></p>".repeat(2_000);
+    mac.copy_html("a[0] b", &html);
+    mac.press_only("cmd-v");
+    assert_eq!(mac.text(), "Call `f()` and\n");
+    mac.app().run_until_parked();
+    assert_eq!(mac.marked(), "Call `f(a[0] b⟦⟧)` and\n");
+}
+
+#[test]
+fn the_find_field_pastes_formatted_text_as_plain_text() {
+    let mac = Mac::with_draft("A ⟦⟧ loaf\n");
+    mac.press("cmd-f");
+    mac.copy_html("rye", "<b>rye</b>");
+    mac.press("cmd-v");
+    assert_eq!(mac.find_field(), "rye");
+    mac.copy_html("loaf", "<i>loaf</i>");
+    mac.press("alt-cmd-shift-v");
+    assert_eq!(mac.find_field(), "ryeloaf");
+    assert_eq!(mac.marked(), "A ⟦⟧ loaf\n");
 }

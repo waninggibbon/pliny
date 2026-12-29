@@ -10,6 +10,8 @@
 #[cfg(target_os = "macos")]
 mod bars;
 #[cfg(target_os = "macos")]
+mod clipboard;
+#[cfg(target_os = "macos")]
 mod controls;
 #[cfg(target_os = "macos")]
 mod draft_window;

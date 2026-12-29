@@ -20,11 +20,12 @@ use pliny_core::{
     Problem, ProjectSettings, Recovered, Settings, WindowPlace, find_project_settings,
 };
 use pliny_doc::{Substitutions, ViewMode};
-use pliny_editor::{Editor, EditorEvent, SwitchView, Tokens};
+use pliny_editor::{Editor, EditorEvent, Paste, PasteAndMatchStyle, SwitchView, Tokens};
 use pliny_theme::Shade;
 
 use crate::{
     bars::{self, ConflictButtons, WindowTokens},
+    clipboard::Clipboard,
     controls::{Icon, IconButton, MENU_PRIORITY, backdrop, shortcut},
     find_bar::FindBar,
     focus_mode::{self, FocusMode},
@@ -200,6 +201,7 @@ enum Answer {
 /// What the app takes from the system it runs on.
 #[derive(Clone)]
 pub(crate) struct System {
+    pub clipboard: Rc<dyn Clipboard>,
     pub spelling: Rc<dyn Spelling>,
     pub substitutions: Rc<dyn SystemSubstitutions>,
 }
@@ -462,6 +464,25 @@ impl DraftWindow {
             self.view_options.is_changing_symbols = true;
             editor.update(cx, |editor, cx| editor.set_mode(mode, cx));
         }
+    }
+
+    /// Pastes in the draft, with the formatting that another app copied if `keeps_formatting`.
+    /// A field such as the find bar's pastes for itself.
+    fn paste(&mut self, keeps_formatting: bool, window: &Window, cx: &mut Context<Self>) {
+        if !self.is_in_editor(window, cx) {
+            return;
+        }
+        cx.stop_propagation();
+        let plain_text = cx.read_from_clipboard().and_then(|item| item.text());
+        let plain_text = plain_text.unwrap_or_default();
+        let formatted = keeps_formatting
+            .then(|| self.system.clipboard.formatted(&plain_text))
+            .flatten();
+        if plain_text.is_empty() && formatted.is_none() {
+            return;
+        }
+        self.draft
+            .update(cx, |draft, cx| draft.paste(plain_text, formatted, cx));
     }
 
     fn switch_symbols(&mut self, _: &SwitchView, _: &mut Window, cx: &mut Context<Self>) {
@@ -2185,5 +2206,11 @@ impl Render for DraftWindow {
         let content = self.with_link_keys(content, cx);
         self.with_option_keys(content, cx)
             .capture_action(cx.listener(Self::switch_symbols))
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                this.paste(true, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &PasteAndMatchStyle, window, cx| {
+                this.paste(false, window, cx);
+            }))
     }
 }

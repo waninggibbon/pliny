@@ -21,12 +21,15 @@ use pliny_core::{
     find_last_tabs, find_recoverable, find_settings,
 };
 use pliny_doc::{BlockFormat, Command, Format};
-use pliny_editor::{Copy, Cut, Paste, RunCommand, SelectAll, SwitchView, register_font};
+use pliny_editor::{
+    Copy, Cut, Paste, PasteAndMatchStyle, RunCommand, SelectAll, SwitchView, register_font,
+};
 use pliny_theme::{Appearance, FontFile, Planet, Reading, Shade, Side, Theme, tokens::fonts};
 
 use crate::{
     MacFiles,
     bars::{self, WindowTokens},
+    clipboard::MacClipboard,
     draft_window::System,
     draft_window::{DraftWindow, Start, display_name},
     find_bar::{self, FindNext, FindPrevious, ShowFind, ShowFindAndReplace},
@@ -113,6 +116,7 @@ pub fn launch(folders: Folders, cx: &mut App) {
         move || load_fonts(&*files, &app_folder)
     };
     let system = System {
+        clipboard: Rc::new(MacClipboard),
         spelling: Rc::new(MacSpelling),
         substitutions: Rc::new(MacSubstitutions),
     };
@@ -544,6 +548,7 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
                 MenuItem::os_action("Cut", Cut, OsAction::Cut),
                 MenuItem::os_action("Copy", Copy, OsAction::Copy),
                 MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::action("Paste and Match Style", PasteAndMatchStyle),
                 MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::submenu(menu(

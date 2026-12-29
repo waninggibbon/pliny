@@ -25,8 +25,8 @@ mod tests;
 mod tokens;
 
 pub use editor::{
-    Copy, Cut, Editor, EditorEvent, EditorPlace, KEY_CONTEXT, Passage, PassageLook, Paste, Problem,
-    Reach, RunCommand, SelectAll, SwitchView, bind_keys,
+    Copy, Cut, Editor, EditorEvent, EditorPlace, KEY_CONTEXT, Passage, PassageLook, Paste,
+    PasteAndMatchStyle, Problem, Reach, RunCommand, SelectAll, SwitchView, bind_keys,
 };
 #[cfg(target_os = "macos")]
 pub use mac_fonts::register_font;

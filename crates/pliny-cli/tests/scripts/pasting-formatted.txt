@@ -1,0 +1,339 @@
+pasting formatted words in a sentence
+
+A ⟦⟧ loaf
+> test.paste_html "<meta charset='utf-8'><span style='font-weight:700'>round</span> <i>rye</i>"
+A **round** *rye⟦⟧* loaf
+> edit.undo
+A ⟦⟧ loaf
+⟨script⟩
+the same in faded mode
+
+A ⟦⟧ loaf
+> view.faded
+A ⟦⟧ loaf
+> test.paste_html "<meta charset='utf-8'><span style='font-weight:700'>round</span> <i>rye</i>"
+A **round** *rye*⟦⟧ loaf
+> edit.undo
+A ⟦⟧ loaf
+⟨script⟩
+pasting the end of one paragraph, an empty one and another in the middle of a paragraph
+
+The dough⟦⟧ was ready.
+> test.paste_html "<span style='font-size:12.0pt'>&nbsp;rose.</span><p class=MsoNormal><o:p>&nbsp;</o:p></p><p class=MsoNormal>Then <b>it</b><o:p></o:p></p>"
+The dough rose.
+
+Then **it⟦⟧** was ready.
+> edit.undo
+The dough⟦⟧ was ready.
+⟨script⟩
+the same in faded mode
+
+The dough⟦⟧ was ready.
+> view.faded
+The dough⟦⟧ was ready.
+> test.paste_html "<span style='font-size:12.0pt'>&nbsp;rose.</span><p class=MsoNormal><o:p>&nbsp;</o:p></p><p class=MsoNormal>Then <b>it</b><o:p></o:p></p>"
+The dough rose.
+
+Then **it**⟦⟧ was ready.
+> edit.undo
+The dough⟦⟧ was ready.
+⟨script⟩
+pasting a list from a document in a list item
+
+- flour⟦⟧
+- salt
+> test.paste_html "<b id='docs-internal-guid-1' style='font-weight:normal'><ul><li><p role='presentation'><span>water</span></p></li><ul><li><p><span style='font-style:italic'>warm</span></p></li></ul><li><p>yeast</p></li></ul></b>"
+- flour
+- water
+  - *warm*
+- yeast⟦⟧
+- salt
+> edit.undo
+- flour⟦⟧
+- salt
+⟨script⟩
+the same in faded mode
+
+- flour⟦⟧
+- salt
+> view.faded
+- flour⟦⟧
+- salt
+> test.paste_html "<b id='docs-internal-guid-1' style='font-weight:normal'><ul><li><p role='presentation'><span>water</span></p></li><ul><li><p><span style='font-style:italic'>warm</span></p></li></ul><li><p>yeast</p></li></ul></b>"
+- flour
+- water
+  - *warm*
+- yeast⟦⟧
+- salt
+> edit.undo
+- flour⟦⟧
+- salt
+⟨script⟩
+pasting paragraphs in a heading joins the first to it
+
+# Bread ⟦⟧
+
+After
+> test.paste_html "<p>for <i>everyone</i></p><p>Every day.</p>"
+# Bread for *everyone*
+
+Every day.⟦⟧
+
+After
+> edit.undo
+# Bread ⟦⟧
+
+After
+⟨script⟩
+the same in faded mode
+
+# Bread ⟦⟧
+
+After
+> view.faded
+# Bread ⟦⟧
+
+After
+> test.paste_html "<p>for <i>everyone</i></p><p>Every day.</p>"
+# Bread for *everyone*
+
+Every day.⟦⟧
+
+After
+> edit.undo
+# Bread ⟦⟧
+
+After
+⟨script⟩
+pasting paragraphs in a table cell puts them on one line
+
+| Flour | Grams |
+| --- | --- |
+| Rye⟦⟧ | 100 |
+> test.paste_html "<meta charset='utf-8'><span> and </span><b>spelt</b><p>mixed | sifted</p>"
+| Flour | Grams |
+| --- | --- |
+| Rye and **spelt** mixed \| sifted⟦⟧ | 100 |
+> edit.undo
+| Flour | Grams |
+| --- | --- |
+| Rye⟦⟧ | 100 |
+⟨script⟩
+the same in faded mode
+
+| Flour | Grams |
+| --- | --- |
+| Rye⟦⟧ | 100 |
+> view.faded
+| Flour | Grams |
+| --- | --- |
+| Rye⟦⟧ | 100 |
+> test.paste_html "<meta charset='utf-8'><span> and </span><b>spelt</b><p>mixed | sifted</p>"
+| Flour | Grams |
+| --- | --- |
+| Rye and **spelt** mixed \| sifted⟦⟧ | 100 |
+> edit.undo
+| Flour | Grams |
+| --- | --- |
+| Rye⟦⟧ | 100 |
+⟨script⟩
+pasting paragraphs and a list in a quote
+
+> Knead⟦⟧
+> test.paste_html "<meta charset='utf-8'><span style='color:#222'> well.</span><p>Then:</p><ol><li>rest</li><li>shape</li></ol>"
+> Knead well.
+>
+> Then:
+>
+> 1. rest
+> 2. shape⟦⟧
+> edit.undo
+> Knead⟦⟧
+⟨script⟩
+the same in faded mode
+
+> Knead⟦⟧
+> view.faded
+> Knead⟦⟧
+> test.paste_html "<meta charset='utf-8'><span style='color:#222'> well.</span><p>Then:</p><ol><li>rest</li><li>shape</li></ol>"
+> Knead well.
+>
+> Then:
+>
+> 1. rest
+> 2. shape⟦⟧
+> edit.undo
+> Knead⟦⟧
+⟨script⟩
+pasting a footnote in a draft that has one gives it another label
+
+Salt[^1] and ⟦⟧
+
+[^1]: Fine.
+> test.paste_html "<p>water<sup id='ref'><a href='#note'>1</a></sup></p><ol><li id='note'>Cold. <a href='#ref'>↩</a></li></ol>"
+Salt[^1] and water[^2]
+
+[^2]: Cold.⟦⟧
+
+[^1]: Fine.
+> edit.undo
+Salt[^1] and ⟦⟧
+
+[^1]: Fine.
+⟨script⟩
+the same in faded mode
+
+Salt[^1] and ⟦⟧
+
+[^1]: Fine.
+> view.faded
+Salt[^1] and ⟦⟧
+
+[^1]: Fine.
+> test.paste_html "<p>water<sup id='ref'><a href='#note'>1</a></sup></p><ol><li id='note'>Cold. <a href='#ref'>↩</a></li></ol>"
+Salt[^1] and water[^2]
+
+[^2]: Cold.⟦⟧
+
+[^1]: Fine.
+> edit.undo
+Salt[^1] and ⟦⟧
+
+[^1]: Fine.
+⟨script⟩
+markdown symbols in the text of the HTML stay text
+
+⟦⟧
+> test.paste_html "<p>Use *stars* and # signs</p><p>1. not a list</p>"
+Use \*stars\* and # signs
+
+1\. not a list⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+the same in faded mode
+
+⟦⟧
+> view.faded
+⟦⟧
+> test.paste_html "<p>Use *stars* and # signs</p><p>1. not a list</p>"
+Use \*stars\* and # signs
+
+1\. not a list⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+a page with a picture, code, a table and a scene break in an empty draft
+
+⟦⟧
+> test.paste_html "<h2>Bake</h2><img src='https://example.com/loaf.png' alt='A loaf'><pre>temp = 230</pre><table><tr><th>Day</th><th>Feeds</th></tr><tr><td>1</td><td>2</td></tr></table><hr><p>Done.</p>"
+## Bake
+
+![A loaf](https://example.com/loaf.png)
+
+```
+temp = 230
+```
+
+| Day | Feeds |
+| --- | --- |
+| 1 | 2 |
+
+***
+
+Done.⟦⟧
+> edit.undo
+⟦⟧
+⟨script⟩
+a formatted copy pasted in code goes in as its plain text
+
+```
+x = ⟦⟧
+```
+> test.paste_html "a[0] * b→<code>a[0] * b</code>"
+```
+x = a[0] * b⟦⟧
+```
+> edit.undo
+```
+x = ⟦⟧
+```
+⟨script⟩
+the same in faded mode
+
+```
+x = ⟦⟧
+```
+> view.faded
+```
+x = ⟦⟧
+```
+> test.paste_html "a[0] * b→<code>a[0] * b</code>"
+```
+x = a[0] * b⟦⟧
+```
+⟨script⟩
+copied code pasted in code brings no fence
+
+```
+let x = 1;
+⟦⟧
+```
+> test.paste_html "let y = *x;⟨U+000A⟩let z = 3;→<pre>let y = *x;⟨U+000A⟩let z = 3;</pre>"
+```
+let x = 1;
+let y = *x;
+let z = 3;⟦⟧
+```
+⟨script⟩
+a formatted copy pasted in inline code
+
+Call `f(⟦⟧)` now
+> test.paste_html "a[0]→<b>a[0]</b>"
+Call `f(a[0]⟦⟧)` now
+> edit.undo
+Call `f(⟦⟧)` now
+⟨script⟩
+a formatted copy pasted in frontmatter
+
+---
+title: ⟦⟧
+---
+
+Text
+> test.paste_html "Rye [draft]→<b>Rye [draft]</b>"
+---
+title: Rye [draft]⟦⟧
+---
+
+Text
+⟨script⟩
+a formatted copy pasted in raw source
+
+<div class="note⟦⟧">
+
+Text
+> test.paste_html " wide_and_tall→<i> wide_and_tall</i>"
+<div class="note wide_and_tall⟦⟧">
+
+Text
+⟨script⟩
+a formatted copy pasted over a selection in prose keeps its formatting
+
+A ⟦plain⟧ loaf
+> test.paste_html "round rye→<b>round</b> rye"
+A **round** rye⟦⟧ loaf
+> edit.undo
+A ⟦plain⟧ loaf
+⟨script⟩
+a formatted copy pasted in the text of a link joins the link
+
+See [the ⟦⟧ page](https://example.com) now
+> test.paste_html "bold [x]→<b>bold [x]</b>"
+See [the **bold \[x\]⟦⟧** page](https://example.com) now
+⟨script⟩
+a copied link pasted in the text of a link splits that one
+
+See [the ⟦⟧ page](https://example.com) now
+> test.paste_html "other→<a href='https://example.org'>other</a>"
+See [the ](https://example.com)[other⟦⟧](https://example.org)[ page](https://example.com) now

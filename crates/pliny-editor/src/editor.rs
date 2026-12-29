@@ -7,7 +7,7 @@ use gpui::{
     Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div, point, px,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, EditError, Format, Insertion, Outcome, ParagraphStyle,
+    BlockFormat, Command, Document, EditError, Format, Insertion, Mark, Outcome, ParagraphStyle,
     Position, ScreenPosition, Search, Selection, Substitutions, View, ViewMode, Viewpoint,
 };
 
@@ -37,6 +37,8 @@ actions!(
         /// Copies the selection and deletes it.
         Cut,
         Paste,
+        /// Pastes the plain text, without the formatting that another app copied.
+        PasteAndMatchStyle,
         SelectAll,
         /// Hides the symbols, or shows them faded.
         SwitchView,
@@ -213,6 +215,7 @@ pub fn bind_keys(cx: &mut App) {
         bind("cmd-x", Cut),
         bind("cmd-c", Copy),
         bind("cmd-v", Paste),
+        bind("cmd-alt-shift-v", PasteAndMatchStyle),
         bind("cmd-a", SelectAll),
         run("cmd-b", Command::Format(Format::Bold)),
         run("cmd-i", Command::Format(Format::Italic)),
@@ -601,6 +604,50 @@ impl Editor {
         self.run_now(command, cx);
     }
 
+    /// Keeps a selection with its text through every change to the draft, as
+    /// [`Document::mark`] does. `document().marked` gives where it is now.
+    pub fn mark(&mut self, selection: Selection) -> Mark {
+        self.draft_mut().mark(selection)
+    }
+
+    pub fn forget_mark(&mut self, mark: Mark) {
+        self.draft_mut().forget_mark(mark);
+    }
+
+    /// The draft, without any text from an input method that isn't finished.
+    fn draft_mut(&mut self) -> &mut Document {
+        let composition = self.composition.as_mut();
+        match composition.and_then(|composition| composition.replacing.as_mut()) {
+            Some(replacing) => &mut replacing.document,
+            None => &mut self.document,
+        }
+    }
+
+    /// Pastes what another app copied with formatting: its plain text where that goes in as it is,
+    /// such as in code, and elsewhere the markdown made of the formatting. Returns whether the
+    /// plain text went in.
+    pub fn paste_copy(
+        &mut self,
+        markdown: String,
+        plain_text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.finish_composition(cx);
+        let is_plain = markdown != plain_text
+            && match pliny_doc::pastes_plain_text(&self.document, &self.viewpoint, &plain_text) {
+                Ok(is_plain) => is_plain,
+                Err(error) => {
+                    cx.emit(Problem::CannotEdit(error));
+                    return false;
+                }
+            };
+        let text = if is_plain { plain_text } else { markdown };
+        if !text.is_empty() {
+            self.run_now(&Command::Paste(text), cx);
+        }
+        is_plain
+    }
+
     /// Returns whether the text changed.
     pub(crate) fn run_now(&mut self, command: &Command, cx: &mut Context<Self>) -> bool {
         self.act(cx, |editor, cx| editor.run_quietly(command, cx))
@@ -785,6 +832,19 @@ impl Editor {
     }
 
     fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_plain_text(cx);
+    }
+
+    fn on_paste_and_match_style(
+        &mut self,
+        _: &PasteAndMatchStyle,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paste_plain_text(cx);
+    }
+
+    fn paste_plain_text(&mut self, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         if let Some(text) = text.filter(|text| !text.is_empty()) {
             self.run(&Command::Paste(text), cx);
@@ -1356,6 +1416,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(Self::on_paste_and_match_style))
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_switch_view))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

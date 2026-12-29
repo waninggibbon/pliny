@@ -29,8 +29,8 @@ futures-util.workspace = true
 image.workspace = true
 libc.workspace = true
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["block2", "NSSpellChecker"] }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSDictionary", "NSError", "NSFileManager", "NSLocale", "NSOrthography", "NSPathUtilities", "NSRange", "NSString", "NSTextCheckingResult", "NSURL"] }
+objc2-app-kit = { workspace = true, features = ["block2", "NSAttributedString", "NSPasteboard", "NSSpellChecker"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSLocale", "NSOrthography", "NSPathUtilities", "NSRange", "NSString", "NSTextCheckingResult", "NSURL"] }
 pliny-doc.workspace = true
 
 [dev-dependencies]

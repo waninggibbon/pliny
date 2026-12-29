@@ -16,15 +16,20 @@ use pliny_core::{
     SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Document, FormatState, Formats, Found, Outline, ParagraphStyle, Part, Position, Prose, Search,
-    SelectedStyle, Selection, ViewMode, Viewpoint, Words,
+    Command, Document, Fallback, FormatState, Formats, Found, FromHtml, Mark, Outline,
+    ParagraphStyle, Part, PastedHtml, Position, Prose, Search, SelectedStyle, Selection, ViewMode,
+    Viewpoint, Words, read_pasted_html,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Passage, PassageLook, Tokens};
 
 use crate::{
     bars::WordCount,
+    clipboard::{self, Formatted},
     spelling::{self, DraftSpelling, Misspelling, Spelling},
 };
+
+/// HTML or RTF up to this long becomes markdown in a few milliseconds, so it's pasted right away.
+const QUICK_PASTE: usize = 32 << 10;
 
 /// One open draft with its text, and everything that keeps the text safe. It goes on by itself
 /// whether or not it's on screen.
@@ -73,6 +78,51 @@ pub(crate) struct OpenDraft {
     passing_problem: Option<SharedString>,
     /// Why the last answer to a conflict didn't work.
     conflict_problem: Option<Problem>,
+    /// Turns the latest formatted paste into markdown, after the pastes before it. Its number
+    /// tells it apart from those.
+    pasting: Option<(u64, Task<()>)>,
+    pastes: u64,
+    /// Where each paste that's still becoming markdown goes, in the order they were asked for.
+    paste_places: VecDeque<PastePlace>,
+}
+
+fn pictures_message(left_out: usize) -> Option<String> {
+    match left_out {
+        0 => None,
+        1 => Some("Pliny left out a picture, because it isn't on the web".into()),
+        count => Some(format!(
+            "Pliny left out {count} pictures, because they aren't on the web"
+        )),
+    }
+}
+
+/// What the window says about a paste of formatted text that went in as its plain text.
+pub(crate) fn fallback_message(fallback: Fallback, is_empty: bool) -> String {
+    let pasted = if is_empty { "nothing" } else { "plain text" };
+    let reason = match fallback {
+        Fallback::TooLong => "the copy is too long to keep its formatting",
+        Fallback::TooDeep => "the copy's formatting is nested too deep",
+        Fallback::TooMuchWork => "the copy's formatting is too tangled",
+        Fallback::Unreadable => "it couldn't read the copy's formatting",
+    };
+    format!("Pliny pasted {pasted}, because {reason}")
+}
+
+/// What a paste puts in the draft.
+struct Copied {
+    pasted: PastedHtml,
+    /// The plain text of a copy that came with formatting, which is what goes in code.
+    plain_text: Option<String>,
+}
+
+/// What the window says when a paste that took a while has no place to go any more.
+const LOST_PLACE: &str = "Pliny didn't paste, because another app changed the text there";
+
+/// Where a paste that's still becoming markdown goes: the selection when it was asked for, which
+/// the draft keeps with its text.
+struct PastePlace {
+    paste: u64,
+    mark: Mark,
 }
 
 /// What the find bar looks for in the draft, and where it found it.
@@ -207,6 +257,9 @@ impl OpenDraft {
             closing: None,
             passing_problem: None,
             conflict_problem: None,
+            pasting: None,
+            pastes: 0,
+            paste_places: VecDeque::new(),
         };
         this.read_text(cx);
         this
@@ -871,6 +924,165 @@ impl OpenDraft {
             }
         }
         cx.emit(DraftEvent::Edited(*event));
+    }
+
+    /// Pastes what another app copied, as markdown made from its formatting if there is some.
+    /// Large HTML becomes markdown away from the thread that draws the window. It then goes where
+    /// the selection was, with what's typed meanwhile after it, and after the pastes before it.
+    pub fn paste(
+        &mut self,
+        plain_text: String,
+        formatted: Option<Formatted>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_quick = self.pasting.is_none()
+            && match &formatted {
+                None => true,
+                Some(Formatted::Html(html)) => html.len() <= QUICK_PASTE,
+                Some(Formatted::Rtf(rtf)) => rtf.len() <= QUICK_PASTE,
+            };
+        let read = move || match formatted.and_then(clipboard::html_of) {
+            Some(html) => Copied {
+                pasted: read_pasted_html(&html, &plain_text),
+                plain_text: Some(plain_text),
+            },
+            None => Copied {
+                pasted: PastedHtml::plain(plain_text),
+                plain_text: None,
+            },
+        };
+        if is_quick {
+            self.land_paste(read(), None, cx);
+            return;
+        }
+        let before = self.pasting.take().map(|(_, task)| task);
+        self.pastes += 1;
+        let paste = self.pastes;
+        let mark = self.editor.update(cx, |editor, _| {
+            let selection = editor.viewpoint().selection();
+            editor.mark(selection)
+        });
+        self.paste_places.push_back(PastePlace { paste, mark });
+        let reading = cx.background_spawn(async move { read() });
+        let task = cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let copied = reading.await;
+            log(this.update(cx, |this, cx| {
+                let is_last = this
+                    .pasting
+                    .as_ref()
+                    .is_some_and(|(last, _)| *last == paste);
+                if let Some((_, this_task)) = this.pasting.take_if(|_| is_last) {
+                    this_task.detach();
+                }
+                this.land_paste(copied, Some(paste), cx);
+            }));
+        });
+        self.pasting = Some((paste, task));
+    }
+
+    /// Pastes a copy where the paste with this number was asked for, or at the selection.
+    fn land_paste(&mut self, copied: Copied, paste: Option<u64>, cx: &mut Context<Self>) {
+        let Copied { pasted, plain_text } = copied;
+        let place = paste.and_then(|paste| {
+            let index = self
+                .paste_places
+                .iter()
+                .position(|place| place.paste == paste)?;
+            self.paste_places.remove(index)
+        });
+        let writers_selection = self.editor.read(cx).viewpoint().selection();
+        let selection = match place {
+            None => writers_selection,
+            Some(place) => {
+                let marked = self.editor.update(cx, |editor, _| {
+                    let marked = editor.document().marked(place.mark);
+                    editor.forget_mark(place.mark);
+                    marked
+                });
+                let Some(selection) = marked else {
+                    self.say_after_paste(LOST_PLACE.into(), cx);
+                    return;
+                };
+                selection
+            }
+        };
+        let section_text = if pasted.has_notes() {
+            let document = self.editor.read(cx).document();
+            document.section_text(selection.head.section)
+        } else {
+            None
+        };
+        let FromHtml {
+            text,
+            pictures_left_out,
+            fallback,
+        } = pasted.labeled(&section_text.unwrap_or_default());
+        let mut message = match fallback {
+            Some(fallback) => Some(fallback_message(fallback, text.is_empty())),
+            None => pictures_message(pictures_left_out),
+        };
+        if !text.is_empty() {
+            let is_elsewhere = selection != writers_selection;
+            let later = &mut self.paste_places;
+            let is_plain = self.editor.update(cx, |editor, cx| {
+                let is_beside = |other: Selection| {
+                    other.start() <= selection.end() && selection.start() <= other.end()
+                };
+                let mut later: Vec<&mut PastePlace> = later
+                    .iter_mut()
+                    .filter(|place| editor.document().marked(place.mark).is_some_and(is_beside))
+                    .collect();
+                let writers_mark = is_elsewhere.then(|| editor.mark(writers_selection));
+                if is_elsewhere {
+                    editor.select(selection, cx);
+                }
+                let before = editor.viewpoint().selection();
+                let is_plain = match plain_text {
+                    Some(plain_text) => editor.paste_copy(text, plain_text, cx),
+                    None => {
+                        editor.run(&Command::Paste(text), cx);
+                        false
+                    }
+                };
+                let after = editor.viewpoint().selection();
+                let has_pasted = after != before;
+                // A mark stays before text that's added at it, but the pastes that were asked
+                // for later come after this one.
+                for place in later.iter_mut().filter(|_| has_pasted) {
+                    editor.forget_mark(place.mark);
+                    place.mark = editor.mark(Selection::cursor(after.end()));
+                }
+                if let Some(mark) = writers_mark {
+                    let marked = editor.document().marked(mark);
+                    editor.forget_mark(mark);
+                    let stays_after = has_pasted && is_beside(writers_selection);
+                    if let Some(writers_selection) = marked.filter(|_| !stays_after) {
+                        editor.select(writers_selection, cx);
+                    }
+                }
+                is_plain
+            });
+            if is_plain && fallback.is_none() {
+                message = None;
+            }
+        }
+        if let Some(message) = message {
+            self.say_after_paste(message, cx);
+        }
+    }
+
+    fn say_after_paste(&mut self, message: String, cx: &mut Context<Self>) {
+        // The editor's events about the paste come first, and would take the message away.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            log(this.update(cx, |this, cx| {
+                this.passing_problem = Some(message.into());
+                cx.notify();
+            }));
+        });
     }
 
     fn on_editor_problem(
