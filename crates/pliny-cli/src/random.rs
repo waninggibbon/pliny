@@ -359,11 +359,19 @@ fn generate(text: Text, seed: u64) -> Result<(Draft, Vec<RandomCommand>)> {
     // The document stores a long text in several parts, so some drafts need to be long. Most
     // are short, and so are the first ones, to keep a printed script readable.
     let most_pieces = if seed % 50 == 49 { 600 } else { 8 };
-    let has_windows_line_endings = text != Text::Hard && rng.u8(..) < 30;
+    let line_ending = if text == Text::Hard {
+        "\n"
+    } else {
+        match rng.u8(..) {
+            0..30 => "\r\n",
+            30..45 => "\r",
+            _ => "\n",
+        }
+    };
     let sections: Vec<Section> = (0..rng.usize(1..=3))
         .map(|_| {
             let has_byte_order_mark = rng.u8(..) < 50;
-            let mut text = text.draft(rng, most_pieces, has_windows_line_endings);
+            let mut text = text.draft(rng, most_pieces, line_ending);
             if !has_byte_order_mark {
                 // Opening a file takes this character at the start as its byte order mark.
                 text = text.trim_start_matches('\u{feff}').into();
@@ -468,14 +476,17 @@ fn random_command(rng: &mut Rng, text: Text, model: &Model) -> Option<RandomComm
         }
         _ => {
             let mut after = draft.clone();
-            let has_windows_line_endings = text != Text::Hard
-                && draft
-                    .sections
-                    .iter()
-                    .any(|section| section.text.contains("\r\n"));
+            let has = |line_ending: &str| {
+                let mut sections = draft.sections.iter();
+                text != Text::Hard && sections.any(|section| section.text.contains(line_ending))
+            };
+            let line_ending = ["\r\n", "\r"]
+                .into_iter()
+                .find(|line_ending| has(line_ending))
+                .unwrap_or("\n");
             for _ in 0..rng.usize(1..=3) {
                 let selected = text.selection(rng, &after, mode)?;
-                after = after.replace(selected, &text.draft(rng, 2, has_windows_line_endings))?;
+                after = after.replace(selected, &text.draft(rng, 2, line_ending))?;
             }
             after.selected = text.selection(rng, &after, mode)?;
             let origin = rng.choice([
@@ -509,7 +520,7 @@ fn on_screen(document: &Document, position: Position) -> Option<Position> {
 }
 
 impl Text {
-    fn draft(self, rng: &mut Rng, most_pieces: usize, has_windows_line_endings: bool) -> String {
+    fn draft(self, rng: &mut Rng, most_pieces: usize, line_ending: &str) -> String {
         let words = match self {
             Self::Hard => return hard_text(rng, most_pieces, true),
             Self::Prose => PROSE,
@@ -523,8 +534,8 @@ impl Text {
         if draft.contains("[^1]") {
             draft.push_str("[^1]: a note\n");
         }
-        if has_windows_line_endings {
-            draft = draft.replace('\n', "\r\n");
+        if line_ending != "\n" {
+            draft = draft.replace('\n', line_ending);
         }
         if rng.bool() {
             draft.trim_end().into()
