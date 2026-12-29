@@ -180,8 +180,7 @@ Dashes typed in a list item make a scene break in it
 - \---⟦⟧
 > edit.new_line
 - One
-
----⟦⟧
+- ***⟦⟧
 ⟨script⟩
 Dashes after text stay text
 
@@ -220,3 +219,25 @@ One
 ---
 
 ⟦⟧
+⟨script⟩
+Backspace right after the Enter that makes a scene break brings back the dashes, as undo does
+
+\---⟦⟧
+> edit.new_line
+***⟦⟧
+> edit.backspace
+\---
+
+⟦⟧
+⟨script⟩
+Dashes and Enter in a list item make a scene break in the item, which doesn't make a heading of the item above
+
+- One
+- \---⟦⟧
+> edit.new_line
+- One
+- ***⟦⟧
+> edit.backspace
+- One
+- \---
+-⟨U+0020⟩⟦⟧

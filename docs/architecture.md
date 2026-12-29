@@ -134,7 +134,7 @@ Rules that hidden mode needs:
 | Code, frontmatter, raw source | Adds a line ending. At the end of fenced code that ends with two empty lines, leaves the code, as described under the commands for code |
 
 - **Markdown has no empty paragraphs.** While one is empty, it's an empty line with a blank line, or an end of the draft, on either side. Typing in it needs no other change. An empty list item can't have a blank line below it, because markdown would take the text there out of the item. So the blank line goes in along with the first text you type.
-- **Backspace right after Enter or Shift+Enter takes it back exactly,** and so does one undo.
+- **Backspace right after Enter or Shift+Enter takes it back exactly,** and so does one undo. After an Enter that makes a scene break or code of the symbols above it, or leaves code, Backspace does what the first undo does.
 - **Over a selection,** both delete it and then do what they do at that place, in one undo step. In a table they only delete.
 - Enter inside bold text, inline code or a link ends it there and starts it again in the new paragraph.
 - After Enter past the symbols that end some bold text, which only faded mode can tell from before them, what you type is plain.
@@ -237,7 +237,7 @@ An indented empty line below a list item is part of that item, so text typed the
 
 A link, a footnote or a block that markdown can't write there, such as in code or a table, changes nothing and says so.
 
-In hidden mode, Enter at the end of a paragraph that's only `---`, `***` or `___` makes it a scene break, and one that's only ```` ``` ```` and a word makes it code in that language, with the cursor in it. `---` on the first line becomes `***`, because more dashes below would make frontmatter of it. One undo brings the symbols back as text. In faded mode the symbols are what they are.
+In hidden mode, Enter at the end of a paragraph that's only `---`, `***` or `___` makes it a scene break, and one that's only ```` ``` ```` and a word makes it code in that language, with the cursor in it. `---` on the first line or in a list item becomes `***`, because more dashes below would make frontmatter of it, and in an item it would make a heading of the item above. One undo brings the symbols back as text. In faded mode the symbols are what they are.
 
 In hidden mode, Enter at the end of fenced code that ends with two empty lines takes them out and starts an empty line below the code, as other editors do after a third Enter. Backspace in empty fenced code takes the code out and leaves an empty line, unless what's below in the same list item would leave the item.
 

@@ -351,3 +351,69 @@ one
 
 
 ⟦⟧```
+⟨script⟩
+Backspace right after Enter in empty code takes back the Enter, as undo does, and doesn't take out the code
+
+```py⟦⟧
+> edit.new_line
+```py
+⟦⟧
+> edit.backspace
+```py⟦⟧
+⟨script⟩
+Backspace right after the Enter that leaves code brings back its empty lines, as undo does
+
+```
+a
+
+
+⟦⟧```
+> edit.new_line
+```
+a
+```
+
+⟦⟧
+> edit.backspace
+```
+a
+
+
+⟦⟧```
+⟨script⟩
+Backspace right after the Enter that leaves code in a quote brings back its empty lines
+
+> ```
+> a
+>
+>
+> ⟦⟧```
+> edit.new_line
+> ```
+> a
+> ```
+>
+>⟨U+0020⟩⟦⟧
+> edit.backspace
+> ```
+> a
+>
+>
+> ⟦⟧```
+⟨script⟩
+Backspace right after the Enter that starts code takes back only the code, as undo does
+
+One
+
+\```py⟦⟧
+> edit.new_line
+One
+
+```py
+⟦⟧```
+> edit.backspace
+One
+
+\```py
+
+⟦⟧

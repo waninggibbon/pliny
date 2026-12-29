@@ -1604,8 +1604,9 @@ fn check_started_by_enter(typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
         .iter()
         .take(index)
         .all(|block| block.kind == BlockKind::Blank || block.source == symbols.source);
+    let is_in_item = !items(symbols).is_empty();
     let markdown = match symbols.text.as_str() {
-        "---" if is_first => "***".to_string(),
+        "---" if is_first || is_in_item => "***".to_string(),
         text @ ("---" | "***" | "___") => text.to_string(),
         text => {
             let language = text

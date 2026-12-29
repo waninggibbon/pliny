@@ -934,14 +934,18 @@ fn symbols_for_enter(
         return Ok(None);
     }
     let text = block.text.as_str();
-    // Dashes on the first line could open frontmatter once more dashes come below.
-    if text == "---"
-        && view
-            .blocks()
-            .iter()
-            .take(place.block)
-            .all(|block| block.kind == BlockKind::Blank)
-    {
+    // Dashes on the first line could open frontmatter once more dashes come below, and in a list
+    // item they would make a heading of the item above.
+    let is_first = view
+        .blocks()
+        .iter()
+        .take(place.block)
+        .all(|block| block.kind == BlockKind::Blank);
+    let is_in_item = block
+        .containers
+        .iter()
+        .any(|container| matches!(container.kind, ContainerKind::Item { .. }));
+    if text == "---" && (is_first || is_in_item) {
         return Ok(Some("***".into()));
     }
     if matches!(text, "---" | "***" | "___") {
@@ -990,6 +994,7 @@ fn start_block_with_enter(
         offset: started.cursor,
         ..typed.head
     });
+    let line = viewpoint.line;
     document.apply(Change {
         edits: edits_in(typed.head.section, started.edits).collect(),
         origin: Origin::Substitution,
@@ -997,6 +1002,10 @@ fn start_block_with_enter(
         selection_after: finished,
     })?;
     viewpoint.select(document, finished);
+    document.finish_taken_back(Place {
+        position: typed.head,
+        line,
+    });
     Ok(outcome)
 }
 
@@ -1061,6 +1070,7 @@ fn leave_code(document: &mut Document, viewpoint: &mut Viewpoint) -> Result<bool
         return Ok(false);
     };
     let cursor = viewpoint.selection.head;
+    let line_before = viewpoint.line;
     let ending = document.line_ending(cursor)?;
     let line = [
         ending,
@@ -1096,8 +1106,13 @@ fn leave_code(document: &mut Document, viewpoint: &mut Viewpoint) -> Result<bool
         viewpoint.line,
         EmptyLine::Blank,
     )?;
+    let place = Place {
+        position: cursor,
+        line: line_before,
+    };
     viewpoint.select(document, after);
     document.end_run();
+    document.finish_taken_back(place);
     Ok(true)
 }
 
@@ -1107,6 +1122,9 @@ fn remove_empty_code(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
 ) -> Result<bool, EditError> {
+    if document.line_before(viewpoint.selection.head).is_some() {
+        return Ok(false);
+    }
     let Some((section, index, view, place)) = code_at_cursor(document, viewpoint)? else {
         return Ok(false);
     };
