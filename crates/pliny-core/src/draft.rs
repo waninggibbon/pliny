@@ -403,6 +403,30 @@ impl Draft {
         self.requests.push_back(Request::CloseWithoutSaving);
     }
 
+    /// Work that keeps the draft from reading or writing its file while that file, or a folder
+    /// it's in, gets another name. Give it to `rename`, and the result to `finish` as always.
+    /// Until then `next_work` has nothing, so no save goes to the old path and none is lost.
+    ///
+    /// There's none for a draft without a file, or while other work is running or something that
+    /// was asked still waits. Try again after the next `finish`.
+    pub fn hold_for_rename(&mut self, document: &Document) -> Option<Work> {
+        if !self.is_free() || self.file.is_none() {
+            return None;
+        }
+        let text = document.file_text(0)?;
+        let is_unsaved = self.is_unsaved(&text);
+        if !is_unsaved {
+            self.settle();
+        }
+        self.is_working = true;
+        Some(self.work(text.into(), is_unsaved, None, Task::Follow(None)))
+    }
+
+    /// Whether no work is running and nothing that was asked waits for its turn.
+    pub fn is_free(&self) -> bool {
+        !self.is_working && self.requests.is_empty() && self.given.is_none()
+    }
+
     /// When to call `next_work` again if there was nothing to do.
     pub fn next_due(&self) -> Option<Instant> {
         if self.is_working {
@@ -587,6 +611,10 @@ impl Draft {
         self.is_working = false;
         self.cleanup_failed = finished.tried_cleanup && !finished.recovery_files.is_empty();
         self.recovery_files = finished.recovery_files;
+        let has_moved = matches!(finished.result, Ok(Outcome::Moved(_)));
+        let is_recording_missing = matches!(finished.recording, Some(Err(_)));
+        let has_old_copies = !self.recorded_meanwhile.is_empty()
+            || is_recording_missing && !self.recovery_files.is_empty();
         self.recovery_files.append(&mut self.recorded_meanwhile);
         self.uncopied = finished.uncopied;
         let is_recorded = matches!(finished.recording, Some(Ok(())));
@@ -619,6 +647,11 @@ impl Draft {
                     self.settle();
                 }
             }
+            Ok(Outcome::Moved(path)) => {
+                if let Some(file) = &mut self.file {
+                    file.path = path;
+                }
+            }
             Ok(Outcome::Found { contents, copying }) => {
                 let copying = copying.filter(|_| !has_changed_since);
                 event = self.compare(contents, copying, now, document);
@@ -633,6 +666,10 @@ impl Draft {
         }
         if is_recorded && !has_changed_since {
             self.first_unrecorded = None;
+        }
+        if has_moved && has_old_copies {
+            // The newest copy would recover the text to a path where there's no file any more.
+            self.first_unrecorded.get_or_insert(now);
         }
         self.answer(finished.request, problem, event, now)
     }
@@ -865,6 +902,8 @@ enum Task {
         can_replace: bool,
     },
     Check,
+    /// Waits for a rename, and then has the path that the draft's file got, if it got another.
+    Follow(Option<PathBuf>),
     /// Of the document's text, and of what takes its place.
     KeepCopies {
         outgoing: Option<Reason>,
@@ -910,15 +949,38 @@ enum Outcome {
     },
     /// There are copies of everything that goes.
     Copied,
+    /// The file has this path now, and the same contents.
+    Moved(PathBuf),
 }
 
 impl Work {
     /// A draft that's saved as another file gets one under each path.
     const MOST_RECOVERY_COPIES: u64 = 2;
 
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn path(&self) -> Option<&Path> {
+        Some(&self.file.as_ref()?.path)
+    }
+
+    /// Ends work from `Draft::hold_for_rename`. `path` is what the draft's file is called now, or
+    /// nothing if it's called what it was. With another path, the recovery copies get that one
+    /// too.
+    pub(crate) fn follow(mut self, files: &dyn FileAccess, path: Option<PathBuf>) -> Finished {
+        if let (Some(path), Some(file)) = (path, &mut self.file) {
+            file.path = path.clone();
+            self.task = Task::Follow(Some(path));
+        }
+        self.run(files)
+    }
+
     /// Reads and writes. This can take long, so it belongs on a background thread.
     pub fn run(mut self, files: &dyn FileAccess) -> Finished {
-        if self.first_unrecorded.is_some() {
+        let has_moved = matches!(self.task, Task::Follow(Some(_)));
+        let has_old_path = has_moved && self.is_unsaved && !self.recovery_files.is_empty();
+        if self.first_unrecorded.is_some() || has_old_path {
             self.record(files);
         }
         if !matches!(self.task, Task::Record | Task::CleanUp) {
@@ -944,6 +1006,7 @@ impl Work {
         let tried_cleanup = match (&result, &self.request) {
             (Ok(Outcome::Saved { .. }), _) => true,
             (Ok(Outcome::Copied), Some(Request::CloseWithoutSaving)) => true,
+            (Ok(Outcome::Moved(_)), _) => !self.is_unsaved,
             _ => matches!(self.task, Task::CleanUp),
         };
         let mut recovery_files = self.recovery_files;
@@ -968,7 +1031,8 @@ impl Work {
 
     fn run_task(&mut self, files: &dyn FileAccess) -> Result<Outcome, Problem> {
         match &self.task {
-            Task::Record | Task::CleanUp => Ok(Outcome::Nothing),
+            Task::Record | Task::CleanUp | Task::Follow(None) => Ok(Outcome::Nothing),
+            Task::Follow(Some(path)) => Ok(Outcome::Moved(path.clone())),
             Task::Save => self.save(files),
             Task::SaveAs { path, can_replace } => {
                 let (path, can_replace) = (path.clone(), *can_replace);

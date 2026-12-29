@@ -325,11 +325,36 @@ impl ProjectSettings {
 /// under a name that comes from the folder's path.
 fn project_store<'a>(files: &dyn FileAccess, project: &'a Path) -> Result<Store<'a>, FileError> {
     Ok(if files.is_in_git_repository(project)? {
-        let name = fingerprint(write_path(project).as_bytes());
-        Store::InAppFolder(format!("projects/{name:016x}/"))
+        store_outside(project)
     } else {
         Store::Project(project)
     })
+}
+
+fn store_outside(project: &Path) -> Store<'static> {
+    let name = fingerprint(write_path(project).as_bytes());
+    Store::InAppFolder(format!("projects/{name:016x}/"))
+}
+
+/// Gives the settings of the project that was in `from` to the one in `to`, after the folder got
+/// that path. Settings in the folder itself went with it, so this is only for a git repository.
+/// A crash leaves them under the old path, the new one or both.
+pub(crate) fn follow_rename(
+    files: &dyn FileAccess,
+    from: &Path,
+    to: &Path,
+) -> Result<(), FileError> {
+    if !files.is_in_git_repository(to)? {
+        return Ok(());
+    }
+    let old = store_outside(from);
+    // Settings that can't be read stay where they are, as they do when newer ones are saved.
+    let (found, _) = PROJECT_FILES.newest(&old, files, ProjectSettings::read);
+    let Some(settings) = found else {
+        return Ok(());
+    };
+    settings.save(files, to)?;
+    PROJECT_FILES.remove(&old, files, ProjectSettings::read)
 }
 
 #[cfg(test)]

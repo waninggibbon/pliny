@@ -14,6 +14,7 @@ mod folder;
 mod last_tabs;
 mod numbered;
 mod recovery;
+mod rename;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -25,7 +26,8 @@ pub use files::{EntryKind, FileAccess, FileError, FileVersion, FolderEntry};
 pub use folder::{DraftGroup, DraftList, ListedDraft, MARKDOWN_ENDINGS, count_words, list_drafts};
 pub use last_tabs::{DraftPlace, LastTab, LastTabs, find_last_tabs};
 pub use numbered::SavedFileProblem;
-pub use recovery::{FileSince, Recoverable, Recovered, find_recoverable};
+pub use recovery::{FileSince, Recoverable, Recovered, find_recoverable, moved_path};
+pub use rename::{NameProblem, Renamed, name_to_edit, new_name, rename};
 pub use settings::{
     FoundSettings, ProjectSettings, Settings, WindowPlace, find_project_settings, find_settings,
 };
