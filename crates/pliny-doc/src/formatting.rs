@@ -390,8 +390,12 @@ impl Section {
     ) -> Replacement {
         if mode == ViewMode::Faded {
             let place = range.start;
+            // A selection past the end of the line takes the line break, and what's typed is meant
+            // to join the next line.
+            let is_on_line = range.end <= markdown::line_end(&self.text, place);
             let mut replacement = self.replace_in_source(range, typed, formats);
             if !typed.is_blank()
+                && is_on_line
                 && self.is_right_above_rest_of_item(place)
                 && self.takes_in_next_line(place, &replacement)
             {
@@ -763,15 +767,22 @@ impl Section {
             .find(|text| self.is_readable_after(&range, text, &shown));
         match place {
             Some(text) => self.replace_plainly(range, Typed::Text(&text), formats),
-            None if blocks.len() > 1 => self.replace_in_steps(&range, blocks, typed, formats),
-            // No text goes in place of the selection, so it stays.
-            None if shown.is_empty() => Replacement {
-                edits: Edits::new(),
-                cursor: range.start,
-                substitution: None,
-                formats,
-            },
-            None => self.replace_plainly(range, typed, formats),
+            None => {
+                let in_steps = (blocks.len() > 1)
+                    .then(|| self.replace_in_steps(&range, blocks, typed, formats))
+                    .flatten();
+                match in_steps {
+                    Some(replacement) => replacement,
+                    // No text goes in place of the selection, so it stays.
+                    None if shown.is_empty() => Replacement {
+                        edits: Edits::new(),
+                        cursor: range.start,
+                        substitution: None,
+                        formats,
+                    },
+                    None => self.replace_plainly(range, typed, formats),
+                }
+            }
         }
     }
 
@@ -828,7 +839,7 @@ impl Section {
         if let Some((tail, first)) = tail {
             place.end = first.content.start.max(range.start);
             let text = self.text.get(tail.clone())?;
-            section = Some(self.with_text(place.end..tail.end, text).0);
+            section = Some(self.with_text(place.end..tail.end, text)?.0);
         }
         if let Some((head, last)) = head {
             let end = last.source.end.min(place.end);
@@ -836,7 +847,7 @@ impl Section {
             // place of the source has none.
             let text = [self.text.get(head.clone())?, "x"].concat();
             let before = section.as_ref().unwrap_or(self);
-            let (after, start) = before.with_text(head.start..end, &text);
+            let (after, start) = before.with_text(head.start..end, &text)?;
             place = start - 1..place.end - end + start;
             section = Some(after);
         }
@@ -899,8 +910,9 @@ impl Section {
     }
 
     /// The same draft with some text in place of a range, and where that ends. The text gets the
-    /// backslashes that it needs to show as it is.
-    fn with_text(&self, range: Range<usize>, text: &str) -> (Self, usize) {
+    /// backslashes that it needs to show as it is, and there's none if no backslashes do that, as
+    /// on a line that markdown leaves as source.
+    fn with_text(&self, range: Range<usize>, text: &str) -> Option<(Self, usize)> {
         let shows = |section: &Self, end: usize| {
             let blocks = section.blocks_in(&(range.start..end));
             let mut touched = blocks.clone().filter_map(|index| section.blocks.get(index));
@@ -921,21 +933,21 @@ impl Section {
             let after = self.with_edits(&vec![(range.clone(), text.into())]);
             (after, range.start + text.len())
         };
-        let found = [text.to_string(), format!("\\{text}")]
-            .iter()
-            .map(|text| with(text))
-            .find(|(section, end)| shows(section, *end));
-        found.unwrap_or_else(|| {
-            let characters = text.chars().map(|character| {
+        let escaped: String = text
+            .chars()
+            .map(|character| {
                 let backslash = if character.is_ascii_punctuation() {
                     "\\"
                 } else {
                     ""
                 };
                 format!("{backslash}{character}")
-            });
-            with(&characters.collect::<String>())
-        })
+            })
+            .collect();
+        [text.to_string(), format!("\\{text}"), escaped]
+            .iter()
+            .map(|text| with(text))
+            .find(|(section, end)| shows(section, *end))
     }
 
     /// Whether changing only a range leaves the other text as it is, without symbols that show or
@@ -989,13 +1001,16 @@ impl Section {
     /// The selected parts of code and raw source go first, because links elsewhere can depend on
     /// them. If there are none, the first and last block lose what's selected but don't join. What's
     /// between them goes too, or stays without its text if the last one can't do without it.
+    ///
+    /// A part that is all of the selection isn't a step, so it stays. If that leaves nothing smaller
+    /// to replace, there's no replacement.
     fn replace_in_steps(
         &self,
         range: &Range<usize>,
         blocks: Range<usize>,
         typed: Typed<'_>,
         formats: Option<Formats>,
-    ) -> Replacement {
+    ) -> Option<Replacement> {
         let part_of = |index: usize| {
             let block = self.blocks.get(index)?;
             if range.start <= block.content.start && block.source.end <= range.end {
@@ -1018,7 +1033,7 @@ impl Section {
         let mut rest = range.clone();
         if source.is_empty() {
             let delete = |section: &mut Self, index: usize| {
-                if let Some(part) = part_of(index) {
+                if let Some(part) = part_of(index).filter(|part| part != range) {
                     let deletion = section.replace(part, Typed::Nothing, ViewMode::Hidden, formats);
                     *section = section.with_edits(&deletion.edits);
                 }
@@ -1044,12 +1059,15 @@ impl Section {
             rest.end -= source.iter().map(|(part, _)| part.len()).sum::<usize>();
             section = self.with_edits(&source);
         }
+        if rest == *range && section.text == self.text {
+            return None;
+        }
         let replacement = section.replace(rest, typed, ViewMode::Hidden, formats);
         section = section.with_edits(&replacement.edits);
-        Replacement {
+        Some(Replacement {
             edits: vec![smallest_edit(0, &self.text, &section.text)],
             ..replacement
-        }
+        })
     }
 
     /// Code, frontmatter and raw source change as they are.

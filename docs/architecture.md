@@ -515,7 +515,7 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **A cut and a paste of it that lose a letter,** or in hidden mode move one. A cut of a part of one line also has to come back with the same text, blocks, formatting, links, images and footnotes. In faded mode that's only compared if the cut left everything else as it was, because it can take half a pair of symbols, and not if it took the symbols that a list item, quote or heading starts with.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
-- **A crash or an error.**
+- **A crash or an error,** or a command that runs for more than five seconds, which could be one that never ends.
 
 It doesn't look at which symbols, blank lines and backslashes the source has, whether formatting ended up exactly where it should, on which side of a space the cursor is, the cursor and selection after formatting, blocks that change in faded mode after Shift+Enter, after Enter in the places where that's meant to differ from hidden mode, or after typing or deleting anything but a letter or digit, or whether a command that said no could have worked. Those are up to the scripts.
 

@@ -14,6 +14,8 @@ use pliny_doc::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::script;
+
 /// A draft at one moment.
 pub struct Draft<'a> {
     pub document: &'a Document,
@@ -39,7 +41,7 @@ pub fn run(
     viewpoint: &mut Viewpoint,
 ) -> Result<Outcome> {
     let (start, from) = (document.clone(), viewpoint.clone());
-    let outcome = command.run(document, viewpoint)?;
+    let outcome = script::run_limited(command, document, viewpoint)?;
     let after = Draft::new(document, viewpoint);
     if let Command::DeleteWordBefore
     | Command::DeleteWordAfter
@@ -159,7 +161,7 @@ fn check_deletion(
     };
     let (mut document, mut viewpoint) = (start.clone(), selecting.clone());
     document.end_run();
-    let wanted = plain.run(&mut document, &mut viewpoint)?;
+    let wanted = script::run_limited(&plain, &mut document, &mut viewpoint)?;
     ensure!(
         outcome == wanted
             && has_same_text(&document, after.document)
@@ -226,7 +228,11 @@ fn check_cut_and_paste(
 ) -> Result<()> {
     let copied = from.copy(start)?.context("nothing was copied")?;
     let (mut document, mut viewpoint) = (after.document.clone(), viewpoint.clone());
-    let outcome = Command::Paste(copied.clone()).run(&mut document, &mut viewpoint)?;
+    let outcome = script::run_limited(
+        &Command::Paste(copied.clone()),
+        &mut document,
+        &mut viewpoint,
+    )?;
     if outcome != Outcome::Done {
         return Ok(());
     }
@@ -380,7 +386,7 @@ fn check_faded_enter(
     if !viewpoint.selection().is_cursor() {
         let (start, from) = (document.clone(), viewpoint.clone());
         let ending = start.line_ending(from.selection().start())?;
-        let outcome = Command::Backspace.run(&mut document, &mut viewpoint)?;
+        let outcome = script::run_limited(&Command::Backspace, &mut document, &mut viewpoint)?;
         let (selected, deleted) = (Draft::new(&start, &from), Draft::new(&document, &viewpoint));
         check(
             &Command::Backspace,
@@ -431,7 +437,7 @@ fn check_faded_enter(
     }
     let mut hidden = document.clone();
     for command in [Command::View(ViewMode::Hidden), Command::NewLine] {
-        let outcome = command.run(&mut hidden, &mut viewpoint)?;
+        let outcome = script::run_limited(&command, &mut hidden, &mut viewpoint)?;
         ensure!(outcome == Outcome::Done, "hidden mode refuses Enter");
     }
     let hidden = Draft::new(&hidden, &viewpoint);
@@ -885,7 +891,7 @@ fn check_letter_after_enter(hidden: &Document, viewpoint: &Viewpoint) -> Result<
     let type_letter = |mode| -> Result<_> {
         let (mut document, mut viewpoint) = (hidden.clone(), viewpoint.clone());
         for command in [Command::View(mode), Command::Type("x".into())] {
-            let outcome = command.run(&mut document, &mut viewpoint)?;
+            let outcome = script::run_limited(&command, &mut document, &mut viewpoint)?;
             ensure!(
                 outcome == Outcome::Done,
                 "a letter typed after Enter is refused"
@@ -2746,7 +2752,9 @@ fn check_paste(
             let mut viewpoint = Viewpoint::new(&document, selection, mode);
             for command in commands {
                 let is_gone = viewpoint.selection().is_cursor() && commands.len() == 1;
-                if !is_gone && command.run(&mut document, &mut viewpoint)? != Outcome::Done {
+                if !is_gone
+                    && script::run_limited(command, &mut document, &mut viewpoint)? != Outcome::Done
+                {
                     return Ok(());
                 }
             }
@@ -3005,7 +3013,7 @@ fn with_letters(
     viewpoint: &Viewpoint,
 ) -> Result<Option<(Document, Viewpoint)>> {
     let (mut typed, mut viewpoint) = (document.clone(), viewpoint.clone());
-    let outcome = Command::Type(LETTERS.into()).run(&mut typed, &mut viewpoint)?;
+    let outcome = script::run_limited(&Command::Type(LETTERS.into()), &mut typed, &mut viewpoint)?;
     Ok((outcome == Outcome::Done).then_some((typed, viewpoint)))
 }
 
@@ -3149,7 +3157,7 @@ impl Paste<'_> {
             } else {
                 Command::Type(self.pasted.into())
             };
-            let outcome = command.run(&mut typed, &mut viewpoint)?;
+            let outcome = script::run_limited(&command, &mut typed, &mut viewpoint)?;
             if outcome == Outcome::Done
                 && has_same_text(&typed, self.after.document)
                 && viewpoint.selection() == self.after.selection
@@ -3260,7 +3268,11 @@ impl Paste<'_> {
         }
         let mut hidden = self.before.document.clone();
         let mut viewpoint = Viewpoint::new(&hidden, self.before.selection, ViewMode::Hidden);
-        let outcome = Command::Paste(self.pasted.into()).run(&mut hidden, &mut viewpoint)?;
+        let outcome = script::run_limited(
+            &Command::Paste(self.pasted.into()),
+            &mut hidden,
+            &mut viewpoint,
+        )?;
         ensure!(outcome == Outcome::Done, "hidden mode can't paste it there");
         let hidden = view(&Draft::new(&hidden, &viewpoint), section, ViewMode::Hidden)?;
         let wanted = shapes(hidden.blocks());
@@ -3325,7 +3337,7 @@ impl Paste<'_> {
         };
         let mut typed = draft.document.clone();
         let mut viewpoint = Viewpoint::new(&typed, draft.selection, mode);
-        let outcome = Command::Type("x".into()).run(&mut typed, &mut viewpoint)?;
+        let outcome = script::run_limited(&Command::Type("x".into()), &mut typed, &mut viewpoint)?;
         ensure!(outcome == Outcome::Done, "nothing can be typed there");
         let section = draft.selection.start().section;
         let typed = view(&Draft::new(&typed, &viewpoint), section, ViewMode::Hidden)?;
@@ -3559,7 +3571,7 @@ impl Paste<'_> {
     fn looks_after_typing(&self) -> Result<Vec<Look>> {
         let mut typed = self.before.document.clone();
         let mut viewpoint = Viewpoint::new(&typed, self.before.selection, self.mode);
-        let outcome = Command::Type("x".into()).run(&mut typed, &mut viewpoint)?;
+        let outcome = script::run_limited(&Command::Type("x".into()), &mut typed, &mut viewpoint)?;
         ensure!(outcome == Outcome::Done, "nothing can be typed there");
         let section = self.before.selection.head.section;
         let typed = view(&Draft::new(&typed, &viewpoint), section, ViewMode::Hidden)?;
@@ -3744,7 +3756,7 @@ impl Paste<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::{self, Action};
+    use crate::script::Action;
 
     /// Checks a script of one command as if the editor had given what the script says.
     fn check_script(script: &str, mode: ViewMode, outcome: Outcome) -> Result<()> {

@@ -2286,3 +2286,22 @@ a part of some bold Japanese goes back into it in faded mode
 庭は**とて⟦⟧か**だった
 > edit.paste "**も静**"
 庭は**とても静⟦⟧か**だった
+⟨script⟩
+a table pasted with a footnote below an empty item leaves the cursor in the table
+
+-⟦⟧ ⟨U+0020⟩⟨U+0020⟩
+> edit.paste "[^1]: ⟨U+000A⟩1. ⟨U+000A⟩  |a|b|⟨U+000A⟩|-|-|⟨U+000A⟩"
+- [^1]:⟨U+0020⟩
+  1.⟨U+0020⟩
+    |a|b⟦⟧|
+  |-|-|
+⟨script⟩
+a table pasted with a link definition after raw HTML leaves the cursor in the table
+
+<b>|   ⟨U+0020⟩⟦⟧
+> edit.paste "[a]: u⟨U+000A⟩|a|b|⟨U+000A⟩|-|-|⟨U+000A⟩"
+<b>|   ⟨U+0020⟩
+
+[a]: u
+|a|b⟦⟧|
+|-|-|

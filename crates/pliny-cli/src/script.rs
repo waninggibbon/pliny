@@ -1,9 +1,17 @@
-use std::fmt::{self, Write as _};
+use std::{
+    cell::RefCell,
+    fmt::{self, Write as _},
+    io::{self, Write as _},
+    process,
+    sync::{Arc, Mutex, Once, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
-    Change, Command, Document, Edit, Origin, Outcome, Position, Selection, View, ViewMode,
-    Viewpoint,
+    Change, Command, Document, Edit, EditError, Origin, Outcome, Position, Selection, View,
+    ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -13,6 +21,10 @@ const BYTE_ORDER_MARK: char = '\u{feff}';
 const SCRIPT_BREAK: &str = "⟨script⟩";
 const SECTION_BREAK: &str = "⟨section⟩";
 const CARRIAGE_RETURN: &str = "⟨cr⟩";
+
+/// How long one command can run before a check takes it for one that never ends. Commands in the
+/// checks take well under a second, and one that never ends can fill memory in a few seconds.
+const LONGEST_COMMAND: Duration = Duration::from_secs(5);
 
 pub struct Script {
     pub title: String,
@@ -272,7 +284,8 @@ impl Action {
         Ok(action)
     }
 
-    /// Checks what a command does, unless `is_checked` is off.
+    /// Checks what a command does, unless `is_checked` is off. Ends the process if a command, or
+    /// an action that isn't one, runs for longer than [`LONGEST_COMMAND`].
     pub fn run(
         &self,
         document: &mut Document,
@@ -280,11 +293,15 @@ impl Action {
         after: &State,
         is_checked: bool,
     ) -> Result<Outcome> {
+        // A command's checks can take longer than the limit on a slow machine, so `run_limited`
+        // times each command they run and nothing times the checks as a whole.
+        let _running = (!matches!(self, Self::Run(_)))
+            .then(|| Running::start(Started::new(self.clone(), document, viewpoint)));
         let run = |command: &Command, document: &mut Document, viewpoint: &mut Viewpoint| {
             if is_checked {
                 check::run(command, document, viewpoint)
             } else {
-                Ok(command.run(document, viewpoint)?)
+                Ok(run_limited(command, document, viewpoint)?)
             }
         };
         match self {
@@ -341,6 +358,116 @@ impl Action {
             }
         }
         Ok(Outcome::Done)
+    }
+}
+
+/// Runs one command. Ends the process if it runs for longer than [`LONGEST_COMMAND`], because it
+/// can't be stopped any other way.
+pub fn run_limited(
+    command: &Command,
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+) -> Result<Outcome, EditError> {
+    let _running = Running::start(Started::new(
+        Action::Run(command.clone()),
+        document,
+        viewpoint,
+    ));
+    command.run(document, viewpoint)
+}
+
+/// A command that a thread is running, and what it started from.
+struct Started {
+    time: Instant,
+    action: Action,
+    document: Document,
+    viewpoint: Viewpoint,
+}
+
+impl Started {
+    fn new(action: Action, document: &Document, viewpoint: &Viewpoint) -> Self {
+        Self {
+            time: Instant::now(),
+            action,
+            document: document.clone(),
+            viewpoint: viewpoint.clone(),
+        }
+    }
+}
+
+impl fmt::Display for Started {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.action)?;
+        match State::of(&self.document, &self.viewpoint) {
+            Ok(before) => write!(formatter, " from {before:?}"),
+            Err(error) => write!(formatter, " from a draft that can't be shown: {error:#}"),
+        }
+    }
+}
+
+type Slot = Arc<Mutex<Option<Started>>>;
+
+static SLOTS: Mutex<Vec<Slot>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static SLOT: RefCell<Option<Slot>> = const { RefCell::new(None) };
+}
+
+/// Marks a command as running on this thread until it's dropped.
+struct Running(Slot);
+
+impl Running {
+    fn start(started: Started) -> Self {
+        let slot = SLOT.with_borrow_mut(|slot| Arc::clone(slot.get_or_insert_with(new_slot)));
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
+        Self(slot)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+fn new_slot() -> Slot {
+    static WATCHING: Once = Once::new();
+    WATCHING.call_once(|| {
+        thread::spawn(watch);
+    });
+    let slot = Slot::default();
+    let mut slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+    slots.push(Arc::clone(&slot));
+    slot
+}
+
+/// Writes to the process's own standard error, because a test harness captures what `eprintln!`
+/// writes from a thread and `process::exit` throws that away.
+fn watch() {
+    loop {
+        thread::sleep(Duration::from_secs(1));
+        let slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+        for slot in slots.iter() {
+            let running = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(started) = running.as_ref() else {
+                continue;
+            };
+            if started.time.elapsed() <= LONGEST_COMMAND {
+                continue;
+            }
+            let seconds = LONGEST_COMMAND.as_secs();
+            let message =
+                format!("{started} has run for over {seconds} seconds, so it may never end");
+            if let Err(error) = writeln!(io::stderr(), "{message}") {
+                // Nothing is left to report on if standard output fails too, apart from the code.
+                let code = match writeln!(io::stdout(), "{message}, and stderr failed: {error}") {
+                    Ok(()) => 1,
+                    Err(_) => 2,
+                };
+                process::exit(code);
+            }
+            process::exit(1);
+        }
     }
 }
 
