@@ -2932,6 +2932,19 @@ impl Section {
         Some((index, start..end, found.link.clone()))
     }
 
+    /// Where the link that an offset is inside ends, with its symbols.
+    pub fn link_end_around(&self, offset: usize) -> Option<usize> {
+        let index = self.block_at(offset);
+        let block = self.blocks.get(index)?;
+        if !block.holds_formatting() {
+            return None;
+        }
+        let inline = self.inline(&(index..index + 1))?;
+        let mut links = inline.links.iter().map(|link| &link.source);
+        let around = links.find(|source| source.start < offset && offset < source.end)?;
+        Some(around.end)
+    }
+
     /// The address of the first link in a range, or of the one a cursor touches.
     pub fn first_link(&self, range: &Range<usize>) -> Option<Link> {
         if range.is_empty() {

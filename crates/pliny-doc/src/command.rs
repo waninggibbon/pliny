@@ -1247,7 +1247,8 @@ fn insert_footnote(
     let note = format!("{blank}[^{label}]: ");
     let at_end = text.len()..text.len();
     let noted = section.with_edits(&vec![(at_end.clone(), note.clone())]);
-    let range = end.offset..end.offset;
+    let place = section.link_end_around(end.offset).unwrap_or(end.offset);
+    let range = place..place;
     let reference = format!("[^{label}]");
     let Some(pasted) = noted.paste(range, &reference, ending, mode, formats) else {
         return Ok(Outcome::CannotPaste);
@@ -1282,28 +1283,36 @@ fn insert_footnote(
     let footnote = ContainerKind::Footnote {
         label: label.clone(),
     };
-    let shown = |section: &Section| -> String {
+    let shown = |section: &Section| {
         let view = View::of(section.parsed(), ViewMode::Hidden);
-        let blocks = view.blocks();
-        let blocks = blocks.iter().filter(|block| {
-            block.kind != BlockKind::Blank
-                && !block
-                    .containers
-                    .iter()
-                    .any(|container| container.kind == footnote)
-        });
-        let texts: Vec<&str> = blocks.map(|block| block.text.as_str()).collect();
-        texts.join("\n")
+        let mut letters = Vec::new();
+        for block in view.blocks() {
+            let is_note = block
+                .containers
+                .iter()
+                .any(|container| container.kind == footnote);
+            if is_note || block.kind == BlockKind::Blank {
+                continue;
+            }
+            letters.push(('\n', None, None));
+            for run in &block.runs {
+                let shown = block.text.get(run.screen.clone()).unwrap_or_default();
+                if run.kind == RunKind::FootnoteReference && shown == label {
+                    continue;
+                }
+                let link = run.link.and_then(|link| block.links.get(link));
+                let address = link.map(|link| link.address.clone());
+                let image = match &run.kind {
+                    RunKind::Image { address, .. } => Some(address.clone()),
+                    _ => None,
+                };
+                let run_letters = shown.chars();
+                letters.extend(run_letters.map(|letter| (letter, address.clone(), image.clone())));
+            }
+        }
+        letters
     };
-    let (old, new) = (shown(&section), shown(&after));
-    let differs = old
-        .bytes()
-        .zip(new.bytes())
-        .position(|(old, new)| old != new)
-        .unwrap_or(old.len());
-    let is_text_kept = new.get(differs..differs + label.len()) == Some(label.as_str())
-        && new.get(..differs).zip(new.get(differs + label.len()..))
-            == old.get(..differs).zip(old.get(differs..));
+    let is_text_kept = shown(&section) == shown(&after);
     if !is_before_note || !is_footnote || references != 1 || !is_text_kept {
         return Ok(Outcome::CannotPaste);
     }

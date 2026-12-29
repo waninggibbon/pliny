@@ -173,3 +173,31 @@ One[^1]
 [^1]: A nice⟨U+0020⟩
 
     More.⟦⟧ote.
+⟨script⟩
+A reference with the cursor inside a link goes after the link, which keeps its address
+
+see [the⟦⟧ page](http://x.com) now
+> insert.footnote
+see [the page](http://x.com)[^1] now
+
+[^1]:⟨U+0020⟩⟦⟧
+> edit.undo
+see [the⟦⟧ page](http://x.com) now
+⟨script⟩
+A reference goes after a link in faded mode too
+
+[a⟦⟧b](x)
+> view.faded
+[a⟦⟧b](x)
+> insert.footnote
+[ab](x)[^1]
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A reference with the cursor in an address between brackets goes after it
+
+<http://x.⟦⟧com>
+> insert.footnote
+<http://x.com>[^1]
+
+[^1]:⟨U+0020⟩⟦⟧

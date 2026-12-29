@@ -1693,40 +1693,20 @@ fn check_inserted(
                 "the cursor isn't in a new footnote"
             );
             for section in 0..before.document.section_count() {
-                let old = screen_letters(&view(before, section, ViewMode::Hidden)?);
-                let new = view(after, section, ViewMode::Hidden)?;
-                let mut new_letters = Vec::new();
-                for block in new.blocks().iter() {
-                    let is_note = section == cursor.section
-                        && block.containers.iter().any(|container| {
-                            container.kind
-                                == ContainerKind::Footnote {
-                                    label: label.clone(),
-                                }
-                        });
-                    if is_note {
-                        continue;
-                    }
-                    new_letters.push('\n');
-                    for run in &block.runs {
-                        let shown = block.text.get(run.screen.clone()).unwrap_or("");
-                        let is_reference = run.kind == RunKind::FootnoteReference && shown == label;
-                        if !is_reference || section != cursor.section {
-                            new_letters.extend(shown.chars());
-                        }
-                    }
-                }
-                let only = |letters: Vec<char>| -> String {
-                    letters
-                        .into_iter()
-                        .filter(|it| !it.is_whitespace())
-                        .collect()
+                let is_new = |block: &ViewBlock, run: &Run| {
+                    let is_note = block.containers.iter().any(|container| {
+                        container.kind
+                            == ContainerKind::Footnote {
+                                label: label.clone(),
+                            }
+                    });
+                    let shown = block.text.get(run.screen.clone()).unwrap_or("");
+                    let is_reference = run.kind == RunKind::FootnoteReference && shown == label;
+                    section == cursor.section && (is_note || is_reference)
                 };
-                let old: Vec<char> = old.iter().map(|letter| letter.character).collect();
-                ensure!(
-                    only(old) == only(new_letters),
-                    "a footnote changed other text"
-                );
+                let old = linked_letters(&view(before, section, ViewMode::Hidden)?, |_, _| false);
+                let new = linked_letters(&view(after, section, ViewMode::Hidden)?, is_new);
+                ensure!(old == new, "a footnote changed other text");
             }
             let references = |draft: &Draft<'_>| -> Result<usize> {
                 let view = view(draft, cursor.section, ViewMode::Hidden)?;
@@ -2677,6 +2657,29 @@ fn letters(characters: impl Iterator<Item = (usize, char)>) -> Vec<Letter> {
             });
         }
         is_apart = character.is_whitespace();
+    }
+    letters
+}
+
+/// The letters that a view shows, with the address of the link each is in and of the image each
+/// stands for, leaving out the runs that `is_left_out` picks.
+fn linked_letters(
+    view: &View,
+    is_left_out: impl Fn(&ViewBlock, &Run) -> bool,
+) -> Vec<(char, Option<String>, Option<String>)> {
+    let mut letters = Vec::new();
+    for block in view.blocks().iter() {
+        for run in block.runs.iter().filter(|run| !is_left_out(block, run)) {
+            let link = run.link.and_then(|link| block.links.get(link));
+            let address = link.map(|link| link.address.clone());
+            let image = match &run.kind {
+                RunKind::Image { address, .. } => Some(address.clone()),
+                _ => None,
+            };
+            let shown = block.text.get(run.screen.clone()).unwrap_or("");
+            let shown = shown.chars().filter(|character| !character.is_whitespace());
+            letters.extend(shown.map(|character| (character, address.clone(), image.clone())));
+        }
     }
     letters
 }
