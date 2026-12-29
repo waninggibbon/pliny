@@ -459,6 +459,14 @@ pub mod window {
     /// Between one picture of it and the next. A turn is a whole number of these.
     pub const HORIZON_STEP: Duration = Duration::from_millis(500);
 
+    /// The space between the edge of a text field and its text.
+    pub const FIELD_PADDING: f32 = 6.;
+    /// A multiple of the interface's text size.
+    pub const FIELD_LINE_HEIGHT: f32 = 1.4;
+    pub const FIND_FIELD_WIDTH: f32 = 220.;
+    /// Holds "1,234 of 5,678" in the interface's small text.
+    pub const FOUND_COUNT_WIDTH: f32 = 96.;
+
     pub const SELECTION_BAR_PADDING: f32 = 2.;
     /// Between the selected text and its bar.
     pub const SELECTION_BAR_DISTANCE: f32 = 8.;

@@ -4171,6 +4171,7 @@ dependencies = [
  "pliny-editor",
  "pliny-theme",
  "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4198,6 +4199,7 @@ name = "pliny-doc"
 version = "0.1.0"
 dependencies = [
  "fastrand",
+ "icu_normalizer",
  "pulldown-cmark",
  "ropey",
  "unicode-segmentation",

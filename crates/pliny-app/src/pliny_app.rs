@@ -14,6 +14,8 @@ mod controls;
 #[cfg(target_os = "macos")]
 mod draft_window;
 #[cfg(target_os = "macos")]
+mod find_bar;
+#[cfg(target_os = "macos")]
 mod focus_mode;
 #[cfg(target_os = "macos")]
 mod launch;
@@ -35,6 +37,8 @@ mod substitutions;
 mod tab_row;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "macos")]
+mod text_field;
 #[cfg(target_os = "macos")]
 mod toolbar;
 #[cfg(target_os = "macos")]

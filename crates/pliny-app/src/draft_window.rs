@@ -26,6 +26,7 @@ use pliny_theme::Shade;
 use crate::{
     bars::{self, ConflictButtons, WindowTokens},
     controls::{Icon, IconButton, MENU_PRIORITY, backdrop, shortcut},
+    find_bar::FindBar,
     focus_mode::{self, FocusMode},
     launch::ShowOrHideSidebar,
     mac_files::real_path,
@@ -95,6 +96,7 @@ pub(crate) struct DraftWindow {
     pub tools: Tools,
     pub view_options: ViewOptions,
     pub focus_mode: FocusMode,
+    pub find: FindBar,
 
     openings: Vec<Opening>,
     /// The number of the last tab that showed when Pliny closed, until some tab shows again.
@@ -286,6 +288,7 @@ impl DraftWindow {
                 });
             }),
         ];
+        let find = FindBar::new(&tokens, window, cx);
         let mut this = Self {
             files,
             system: start.system,
@@ -318,6 +321,7 @@ impl DraftWindow {
             tools: Tools::new(cx),
             view_options: ViewOptions::new(cx),
             focus_mode: FocusMode::new(),
+            find,
             openings: Vec::new(),
             last_shown: Some(start.last_tabs.active),
             tab_memory,
@@ -428,6 +432,7 @@ impl DraftWindow {
             self.horizon.update(cx, |horizon, cx| {
                 horizon.set_tokens(self.tokens.clone(), cx)
             });
+            self.find.set_tokens(&self.tokens, cx);
         }
         if self.editor_tokens != editor_tokens {
             self.editor_tokens = editor_tokens;
@@ -1006,7 +1011,8 @@ impl DraftWindow {
         self.last_shown = None;
         if *draft != self.draft {
             self.draft.update(cx, OpenDraft::finish_composition);
-            self.draft = draft.clone();
+            let shown_before = std::mem::replace(&mut self.draft, draft.clone());
+            self.find_in_shown_draft(&shown_before, cx);
             self.close_menu(window, cx);
             self.selection_moved(window, cx);
             self.show_tools(window, cx);
@@ -2112,6 +2118,7 @@ impl Render for DraftWindow {
             .children(conflict_bar)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .on_mouse_down(
@@ -2120,7 +2127,8 @@ impl Render for DraftWindow {
                             this.open_spelling_menu(event.position, window, cx);
                         }),
                     )
-                    .child(self.editor(cx)),
+                    .child(self.editor(cx))
+                    .children(self.find_bar(window, cx)),
             )
             .child(bottom_row)
             .when(has_focus_mode, |content| {
@@ -2167,6 +2175,7 @@ impl Render for DraftWindow {
                     .child(deferred(sidebar).with_priority(MENU_PRIORITY))
             });
         let content = self.with_tool_keys(content, shows_selection_bar, cx);
+        let content = self.with_find_keys(content, cx);
         self.with_option_keys(content, cx)
             .capture_action(cx.listener(Self::switch_symbols))
     }

@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
-    Change, Command, Document, Edit, EditError, Origin, Outcome, Position, Quotes, Selection,
-    TextReplacement, View, ViewMode, Viewpoint,
+    Change, Command, Document, Edit, EditError, Origin, Outcome, Position, Quotes, Search,
+    Selection, TextReplacement, View, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -68,6 +68,8 @@ pub enum Action {
     Quotes(Quotes),
     /// Puts text in place of a shortcut in prose from now on, once a word ends after it.
     Replacement(TextReplacement),
+    /// Looks for this text from now on, as the find bar does.
+    Search(String),
 }
 
 /// What separates a shortcut from its text in `test.replacement`.
@@ -326,6 +328,9 @@ impl Action {
                     text: text.into(),
                 }));
             }
+            "test.search" => {
+                return Ok(Self::Search(text.context("it needs the text to look for")?));
+            }
             _ => return Ok(Self::Run(Command::from_name(name, text.as_deref())?)),
         };
         ensure!(text.is_none(), "this command doesn't take text");
@@ -402,6 +407,7 @@ impl Action {
                 substitutions.replacements.push(replacement.clone());
                 viewpoint.set_substitutions(Arc::new(substitutions));
             }
+            Self::Search(text) => viewpoint.set_search(Arc::new(Search::new(text))),
             Self::Refused => {}
             Self::Copied(text) => {
                 let copied = viewpoint.copy(document)?.unwrap_or_default();
@@ -802,6 +808,10 @@ impl fmt::Display for Action {
                 formatter.write_str("test.replacement")?;
                 let TextReplacement { shortcut, text } = replacement;
                 write_quoted(formatter, &format!("{shortcut}{REPLACED_BY}{text}"))
+            }
+            Self::Search(text) => {
+                formatter.write_str("test.search")?;
+                write_quoted(formatter, text)
             }
         }
     }

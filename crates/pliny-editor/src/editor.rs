@@ -8,7 +8,7 @@ use gpui::{
 };
 use pliny_doc::{
     BlockFormat, Command, Document, EditError, Format, Outcome, ParagraphStyle, Position,
-    ScreenPosition, Selection, Substitutions, View, ViewMode, Viewpoint,
+    ScreenPosition, Search, Selection, Substitutions, View, ViewMode, Viewpoint,
 };
 
 use crate::{
@@ -93,6 +93,9 @@ pub enum PassageLook {
     Tint,
     Underline,
     Wavy,
+    Grey,
+    /// The text's own color behind it, and the page's for its letters.
+    Inverted,
 }
 
 /// Where the writer is in a draft.
@@ -120,7 +123,10 @@ pub struct Editor {
     /// block or table.
     pub(crate) chosen: Selection,
     sections: Vec<Section>,
+    /// In order of where they start, for finding the ones in a piece quickly.
     pub(crate) passages: Vec<Passage>,
+    /// How many bytes the longest passage covers.
+    pub(crate) longest_passage: usize,
     pub(crate) tokens: Rc<Tokens>,
     pub(crate) pictures: Pictures,
     pub(crate) layout: TextLayout,
@@ -131,6 +137,9 @@ pub struct Editor {
     /// Whether the text is still what the frame shows.
     pub(crate) is_frame_current: bool,
     pub(crate) should_show_cursor: bool,
+    /// How far down from the top something floats over the text. The cursor is kept below it, and
+    /// the start of the draft can be scrolled down to it.
+    pub(crate) top_inset: Pixels,
     /// Where text wraps, one offset is both the end of a row and the start of the next. This says
     /// the cursor is at the end.
     pub(crate) is_at_row_end: bool,
@@ -296,6 +305,7 @@ impl Editor {
             chosen: selection,
             sections: Vec::new(),
             passages: Vec::new(),
+            longest_passage: 0,
             layout: TextLayout::new(tokens.clone()),
             tokens,
             pictures,
@@ -305,6 +315,7 @@ impl Editor {
             frame: None,
             is_frame_current: false,
             should_show_cursor: false,
+            top_inset: px(0.),
             is_at_row_end: false,
             column_x: None,
             dragging: None,
@@ -436,7 +447,15 @@ impl Editor {
             .map_or(&self.passages, |replacing| &replacing.passages)
     }
 
-    pub fn set_passages(&mut self, passages: Vec<Passage>, cx: &mut Context<Self>) {
+    pub fn set_top_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.top_inset != inset {
+            self.top_inset = inset;
+            cx.notify();
+        }
+    }
+
+    pub fn set_passages(&mut self, mut passages: Vec<Passage>, cx: &mut Context<Self>) {
+        passages.sort_by_key(|passage| (passage.section, passage.range.start));
         self.passages = passages;
         let composition = self.composition.as_mut();
         if let Some(replacing) = composition.and_then(|it| it.replacing.as_mut()) {
@@ -450,6 +469,7 @@ impl Editor {
                 }
             }
         }
+        self.measure_passages();
         cx.notify();
     }
 
@@ -467,6 +487,18 @@ impl Editor {
             replacing.viewpoint.set_substitutions(substitutions.clone());
         }
         self.viewpoint.set_substitutions(substitutions);
+    }
+
+    /// What finding and replacing look for from now on.
+    pub fn set_search(&mut self, search: Arc<Search>) {
+        if let Some(replacing) = self
+            .composition
+            .as_mut()
+            .and_then(|it| it.replacing.as_mut())
+        {
+            replacing.viewpoint.set_search(search.clone());
+        }
+        self.viewpoint.set_search(search);
     }
 
     /// Changes how the draft looks. The cursor, undo and unfinished text from an input method stay
@@ -801,7 +833,13 @@ impl Editor {
             }
             move_passages(&mut self.passages, index, &changes);
         }
+        self.measure_passages();
         has_changed
+    }
+
+    fn measure_passages(&mut self) {
+        let lengths = self.passages.iter().map(|passage| passage.range.len());
+        self.longest_passage = lengths.max().unwrap_or(0);
     }
 
     pub(crate) fn section_count(&self) -> usize {
@@ -1119,6 +1157,7 @@ impl Editor {
             self.viewpoint = replacing.viewpoint;
             self.chosen = replacing.chosen;
             self.passages = replacing.passages;
+            self.measure_passages();
             self.anchor = replacing.anchor;
             self.read_sections(cx);
         }

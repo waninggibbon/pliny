@@ -188,9 +188,19 @@ impl TextLayout {
         Some(&laid_out.geometry)
     }
 
-    pub fn paint(&self, slot: usize, window: &mut Window) -> gpui::Result<()> {
+    /// `inverted` holds stretches of leaves, by the index of the leaf, whose letters take the
+    /// color of the page.
+    pub fn paint(
+        &self,
+        slot: usize,
+        inverted: &[(usize, Range<usize>)],
+        window: &mut Window,
+    ) -> gpui::Result<()> {
         match self.frame.get(slot).zip(self.origins.get(slot)) {
-            Some((laid_out, origin)) => laid_out.geometry.paint(*origin, &self.tokens, window),
+            Some((laid_out, origin)) => {
+                let geometry = &laid_out.geometry;
+                geometry.paint(*origin, &self.tokens, inverted, window)
+            }
             None => Ok(()),
         }
     }
@@ -352,6 +362,7 @@ impl Geometry {
         &self,
         origin: Point<Pixels>,
         tokens: &Tokens,
+        inverted: &[(usize, Range<usize>)],
         window: &mut Window,
     ) -> gpui::Result<()> {
         let width = tokens.line_width;
@@ -371,7 +382,9 @@ impl Geometry {
         for (row, drawn) in self.rows.iter().zip(&self.drawn_rows) {
             if let Some(line) = self.lines.get(drawn.line) {
                 let start = origin + point(drawn.line_x, drawn.baseline);
-                line.paint(&row.range, start, tokens, window)?;
+                let in_leaf = inverted.iter().filter(|(leaf, _)| *leaf == row.leaf);
+                let in_leaf: Vec<Range<usize>> = in_leaf.map(|(_, range)| range.clone()).collect();
+                line.paint(&row.range, start, tokens, &in_leaf, window)?;
             }
         }
         Ok(())
@@ -671,6 +684,7 @@ impl Line {
         row: &Range<usize>,
         start: Point<Pixels>,
         tokens: &Tokens,
+        inverted: &[Range<usize>],
         window: &mut Window,
     ) -> gpui::Result<()> {
         let is_visible =
@@ -684,7 +698,13 @@ impl Line {
                     window.paint_image(bounds, bounds, Corners::default(), image, 0, false)?;
                 }
                 SegmentContent::Text(layout, spans) => {
-                    segment.paint_glyphs(layout, spans, row, origin, tokens, window)?;
+                    let painting = Painting {
+                        row,
+                        origin,
+                        tokens,
+                        inverted,
+                    };
+                    segment.paint_glyphs(layout, spans, &painting, window)?;
                     self.paint_strikethrough(segment, spans, row, start, tokens, window);
                 }
             }
@@ -716,16 +736,28 @@ impl Line {
     }
 }
 
+/// Where and how to paint the glyphs of one row.
+struct Painting<'a> {
+    row: &'a Range<usize>,
+    origin: Point<Pixels>,
+    tokens: &'a Tokens,
+    inverted: &'a [Range<usize>],
+}
+
 impl Segment {
     fn paint_glyphs(
         &self,
         layout: &LineLayout,
         spans: &[Span],
-        row: &Range<usize>,
-        origin: Point<Pixels>,
-        tokens: &Tokens,
+        painting: &Painting,
         window: &mut Window,
     ) -> gpui::Result<()> {
+        let Painting {
+            row,
+            origin,
+            tokens,
+            inverted,
+        } = *painting;
         for run in &layout.runs {
             for glyph in run.glyphs.iter() {
                 let offset = self.range.start + glyph.index;
@@ -739,7 +771,12 @@ impl Segment {
                 }
                 let index = spans.partition_point(|span| span.range.end <= offset);
                 let style = spans.get(index).map(|span| &span.style);
-                let color = style.map_or(tokens.text, |style| style.color(tokens));
+                let is_inverted = inverted.iter().any(|range| range.contains(&offset));
+                let color = if is_inverted {
+                    tokens.inverted_text
+                } else {
+                    style.map_or(tokens.text, |style| style.color(tokens))
+                };
                 window.paint_glyph(place, run.font_id, glyph.id, self.size, color)?;
             }
         }

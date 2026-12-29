@@ -6,6 +6,7 @@ use crate::{
     Document,
     block_list::{BlockList, Group, Placed},
     markdown::{self, Block, BlockKind, Container, Formats, Link, RunKind, Shown},
+    parsed::Parsed,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -69,7 +70,10 @@ struct Place {
 impl View {
     /// Returns `None` if the section doesn't exist.
     pub fn new(document: &Document, section: usize, mode: ViewMode) -> Option<Self> {
-        let parsed = document.parsed(section)?;
+        Some(Self::of(&document.parsed(section)?, mode))
+    }
+
+    pub(crate) fn of(parsed: &Arc<Parsed>, mode: ViewMode) -> Self {
         let groups = parsed.blocks.groups().map(|(start, group)| {
             let shown = match mode {
                 ViewMode::Hidden => &group.about.hidden,
@@ -90,9 +94,9 @@ impl View {
             });
             (start, Arc::clone(shown))
         });
-        Some(Self {
+        Self {
             blocks: groups.collect(),
-        })
+        }
     }
 
     /// There is always at least one block.
@@ -245,7 +249,9 @@ impl ViewBlock {
         words.map(|(start, word)| start..start + word.len())
     }
 
-    fn screen_offset(&self, source: usize) -> usize {
+    /// Where a byte offset in the section is in the block's text. An offset inside something that
+    /// stands for other text gives the end of it, and one outside the block gives the nearest end.
+    pub fn screen_offset(&self, source: usize) -> usize {
         let place = self
             .places
             .iter()
@@ -261,6 +267,32 @@ impl ViewBlock {
                 place.screen.end
             }
         })
+    }
+
+    /// The bytes of the source that show a stretch of the text, without hidden symbols at either
+    /// end. A piece that stands for other text, such as `&amp;`, comes whole. Returns `None` for
+    /// an empty stretch or one past the end.
+    pub(crate) fn source_range(&self, screen: &Range<usize>) -> Option<Range<usize>> {
+        if screen.is_empty() || screen.end > self.text.len() {
+            return None;
+        }
+        let mut shown = self.places.iter().filter(|place| !place.screen.is_empty());
+        let first = shown
+            .clone()
+            .find(|place| screen.start < place.screen.end)?;
+        let last = shown.find(|place| screen.end <= place.screen.end)?;
+        let is_same_length = |place: &Place| place.source.len() == place.screen.len();
+        let start = if is_same_length(first) {
+            first.source.start + screen.start.saturating_sub(first.screen.start)
+        } else {
+            first.source.start
+        };
+        let end = if is_same_length(last) {
+            last.source.start + screen.end.saturating_sub(last.screen.start)
+        } else {
+            last.source.end
+        };
+        Some(start..end)
     }
 
     fn source_offset(&self, screen: usize) -> Option<usize> {

@@ -1043,9 +1043,9 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
                 moves.push(Move::Select(selection));
             }
             Action::Pause | Action::Refused | Action::Copied(_) | Action::Change(_) => {}
-            Action::Quotes(_) | Action::Replacement(_) => {
+            Action::Quotes(_) | Action::Replacement(_) | Action::Search(_) => {
                 bail!(
-                    "the sweep types without substitutions, so it can't repeat {}",
+                    "the sweep has no substitutions or search, so it can't repeat {}",
                     step.action
                 )
             }

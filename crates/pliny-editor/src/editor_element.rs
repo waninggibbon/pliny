@@ -317,18 +317,22 @@ impl Editor {
         let is_start = first.section == 0 && first.blocks.start == 0;
         let is_end = last.section + 1 == self.section_count() && last.blocks.end == last_blocks;
 
+        let top_room = margin.max(self.top_inset);
         let top_gap = first.origin.y - bounds.top() - margin;
+        let gap_beyond_room = first.origin.y - bounds.top() - top_room;
         let bottom_gap = bounds.bottom() - margin - last.bottom();
         let start = Anchor::start(&self.tokens);
-        if is_start && top_gap > px(0.) && self.anchor != start {
+        if is_start && gap_beyond_room > px(0.) && self.anchor != start {
             return Some(start);
         }
         let mut shift = px(0.);
         if is_end && bottom_gap > px(0.) {
-            shift = if is_start {
+            shift = if !is_start {
+                bottom_gap
+            } else if top_gap <= px(0.) {
                 bottom_gap.min(-top_gap)
             } else {
-                bottom_gap
+                (-gap_beyond_room).min(px(0.))
             };
         }
         if shift == px(0.) && self.should_show_cursor {
@@ -344,7 +348,7 @@ impl Editor {
             if seen.size.height + margin * 2. > bounds.size.height {
                 seen = frame.cursor_bounds(layout, cursor, &self.tokens)?;
             }
-            let above = bounds.top() + margin - seen.top();
+            let above = bounds.top() + top_room - seen.top();
             let below = seen.bottom() + margin - bounds.bottom();
             if above > px(0.) {
                 shift = above;
@@ -411,9 +415,12 @@ impl Editor {
         let mut underlines = Vec::new();
         let mut selected_until = None;
         for piece in &frame.pieces {
+            let mut inverted = Vec::new();
             for (look, part) in self.passage_boxes(piece) {
                 match look {
                     PassageLook::Tint => window.paint_quad(fill(part, tokens.passage_tint)),
+                    PassageLook::Grey => window.paint_quad(fill(part, tokens.grey_tint)),
+                    PassageLook::Inverted => inverted.push(part),
                     PassageLook::Underline | PassageLook::Wavy => {
                         underlines.push((piece, look, part));
                     }
@@ -431,8 +438,12 @@ impl Editor {
                     window.paint_quad(fill(part, tokens.selection));
                 }
             }
+            for part in inverted {
+                window.paint_quad(fill(part, tokens.inverted));
+            }
             self.paint_surroundings(piece, window, cx)?;
-            self.layout.paint(piece.slot, window)?;
+            let inverted = self.inverted_letters(piece);
+            self.layout.paint(piece.slot, &inverted, window)?;
         }
         for (piece, look, part) in underlines {
             let line_height = piece.piece.kind.line_height(&tokens);
@@ -509,13 +520,20 @@ impl Editor {
             return Vec::new();
         };
         let source = first.source.start..last.source.end;
-        let passages = self.passages.iter().enumerate();
-        let inside = passages.filter(|(_, passage)| {
-            passage.section == piece.section
-                && passage.range.start <= source.end
-                && source.start <= passage.range.end
+        let key = |passage: &Passage| (passage.section, passage.range.start);
+        let earliest = source.start.saturating_sub(self.longest_passage);
+        let from = self
+            .passages
+            .partition_point(|passage| key(passage) < (piece.section, earliest));
+        let to = self
+            .passages
+            .partition_point(|passage| key(passage) <= (piece.section, source.end));
+        let inside = (from..to).filter(|&index| {
+            self.passages.get(index).is_some_and(|passage| {
+                passage.section == piece.section && source.start <= passage.range.end
+            })
         });
-        inside.map(|(index, _)| index).collect()
+        inside.collect()
     }
 
     fn passage_parts(&mut self, piece: &PlacedPiece, passage: &Passage) -> Vec<Bounds<Pixels>> {
@@ -540,6 +558,34 @@ impl Editor {
             boxes.extend(parts.into_iter().map(|part| (passage.look, part)));
         }
         boxes
+    }
+
+    /// The stretches of the piece's leaves that inverted passages cover, by the index of the leaf.
+    fn inverted_letters(&mut self, piece: &PlacedPiece) -> Vec<(usize, Range<usize>)> {
+        let Some(view) = self.view(piece.section) else {
+            return Vec::new();
+        };
+        let mut letters = Vec::new();
+        for index in self.passages_in(piece) {
+            let Some(passage) = self.passages.get(index) else {
+                continue;
+            };
+            if passage.look != PassageLook::Inverted {
+                continue;
+            }
+            let start = piece.shift(view.screen_position(passage.range.start));
+            let end = piece.shift(view.screen_position(passage.range.end));
+            for (leaf_index, leaf) in piece.piece.leaves.iter().enumerate() {
+                let block = piece.blocks.start + leaf.block;
+                let leaf_end = leaf.start + leaf.text.len();
+                let from = (start.block, start.offset).max((block, leaf.start));
+                let to = (end.block, end.offset).min((block, leaf_end));
+                if from < to && from.0 == block && to.0 == block {
+                    letters.push((leaf_index, from.1 - leaf.start..to.1 - leaf.start));
+                }
+            }
+        }
+        letters
     }
 
     /// Where the part of a piece between two places in the document is.
