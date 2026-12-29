@@ -74,7 +74,7 @@ const DRAFTS: [Draft; 5] = [
         sections: 1,
         middle: "",
         limit: Duration::from_millis(8),
-        search: Some("the"),
+        search: Some("e"),
     },
     Draft {
         name: "long",

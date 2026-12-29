@@ -317,18 +317,22 @@ impl Editor {
         let is_start = first.section == 0 && first.blocks.start == 0;
         let is_end = last.section + 1 == self.section_count() && last.blocks.end == last_blocks;
 
+        let top_room = margin.max(self.top_inset);
         let top_gap = first.origin.y - bounds.top() - margin;
+        let gap_beyond_room = first.origin.y - bounds.top() - top_room;
         let bottom_gap = bounds.bottom() - margin - last.bottom();
         let start = Anchor::start(&self.tokens);
-        if is_start && top_gap > px(0.) && self.anchor != start {
+        if is_start && gap_beyond_room > px(0.) && self.anchor != start {
             return Some(start);
         }
         let mut shift = px(0.);
         if is_end && bottom_gap > px(0.) {
-            shift = if is_start {
+            shift = if !is_start {
+                bottom_gap
+            } else if top_gap <= px(0.) {
                 bottom_gap.min(-top_gap)
             } else {
-                bottom_gap
+                (-gap_beyond_room).min(px(0.))
             };
         }
         if shift == px(0.) && self.should_show_cursor {
@@ -344,7 +348,7 @@ impl Editor {
             if seen.size.height + margin * 2. > bounds.size.height {
                 seen = frame.cursor_bounds(layout, cursor, &self.tokens)?;
             }
-            let above = bounds.top() + margin - seen.top();
+            let above = bounds.top() + top_room - seen.top();
             let below = seen.bottom() + margin - bounds.bottom();
             if above > px(0.) {
                 shift = above;
@@ -516,13 +520,20 @@ impl Editor {
             return Vec::new();
         };
         let source = first.source.start..last.source.end;
-        let passages = self.passages.iter().enumerate();
-        let inside = passages.filter(|(_, passage)| {
-            passage.section == piece.section
-                && passage.range.start <= source.end
-                && source.start <= passage.range.end
+        let key = |passage: &Passage| (passage.section, passage.range.start);
+        let earliest = source.start.saturating_sub(self.longest_passage);
+        let from = self
+            .passages
+            .partition_point(|passage| key(passage) < (piece.section, earliest));
+        let to = self
+            .passages
+            .partition_point(|passage| key(passage) <= (piece.section, source.end));
+        let inside = (from..to).filter(|&index| {
+            self.passages.get(index).is_some_and(|passage| {
+                passage.section == piece.section && source.start <= passage.range.end
+            })
         });
-        inside.map(|(index, _)| index).collect()
+        inside.collect()
     }
 
     fn passage_parts(&mut self, piece: &PlacedPiece, passage: &Passage) -> Vec<Bounds<Pixels>> {

@@ -2128,7 +2128,7 @@ impl Render for DraftWindow {
                         }),
                     )
                     .child(self.editor(cx))
-                    .children(self.find_bar(cx)),
+                    .children(self.find_bar(window, cx)),
             )
             .child(bottom_row)
             .when(has_focus_mode, |content| {

@@ -532,9 +532,15 @@ impl OpenDraft {
             return None;
         }
         let selection = self.editor.read(cx).viewpoint().selection();
-        let mut found = finding.found.iter();
-        let selected = found
-            .position(|found| (found.start(), found.end()) == (selection.start(), selection.end()));
+        let index = finding
+            .found
+            .partition_point(|found| found.start() < selection.start());
+        let is_selected = |found: &Found| found.end() == selection.end();
+        let selected = finding
+            .found
+            .get(index)
+            .filter(|found| found.start() == selection.start() && is_selected(found));
+        let selected = selected.map(|_| index);
         Some(FoundCount {
             selected,
             all: finding.found.len(),
@@ -563,7 +569,13 @@ impl OpenDraft {
         }));
     }
 
-    fn show_found(
+    /// Counts the searches started. Matches are shown only if they come from the latest.
+    #[cfg(test)]
+    pub(crate) fn search_version(&self) -> u64 {
+        self.finding.version
+    }
+
+    pub(crate) fn show_found(
         &mut self,
         found: Vec<Found>,
         version: u64,

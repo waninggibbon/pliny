@@ -1,14 +1,15 @@
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
-    prelude::FluentBuilder as _,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
+    Focusable as _, InteractiveElement, IntoElement, KeyBinding, ParentElement as _, Pixels, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
+    prelude::FluentBuilder as _, px,
 };
 use pliny_doc::{Command, View};
+use pliny_editor::RunCommand;
 
 use crate::{
     bars::{WindowTokens, with_separators},
-    controls::{Icon, IconButton, floating, with_focus, with_pointer},
+    controls::{Icon, IconButton, floating, shortcut, with_focus, with_pointer},
     draft_window::DraftWindow,
     open_draft::{FoundCount, OpenDraft},
     text_field::{Changed, TextField},
@@ -50,6 +51,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseFind, in_bar),
         KeyBinding::new("tab", NextControl, in_bar),
         KeyBinding::new("shift-tab", PreviousControl, in_bar),
+        KeyBinding::new("cmd-z", RunCommand(Command::Undo), in_bar),
+        KeyBinding::new("cmd-shift-z", RunCommand(Command::Redo), in_bar),
     ]);
 }
 
@@ -156,6 +159,7 @@ impl DraftWindow {
         draft.update(cx, |draft, cx| draft.find(&text, selects_from, cx));
         self.find.is_open = true;
         self.find.has_replace = has_replace;
+        self.keep_text_below_find_bar(&self.draft.clone(), cx);
         field.update(cx, |field, cx| field.select_all_text(cx));
         window.focus(&field.focus_handle(cx), cx);
         cx.notify();
@@ -185,6 +189,8 @@ impl DraftWindow {
             return;
         }
         shown_before.update(cx, OpenDraft::hide_found);
+        set_top_inset(shown_before, px(0.), cx);
+        self.keep_text_below_find_bar(&self.draft.clone(), cx);
         let text = self.find.find_field.read(cx).text().to_string();
         self.draft
             .update(cx, |draft, cx| draft.find(&text, None, cx));
@@ -216,8 +222,29 @@ impl DraftWindow {
     pub fn close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
         self.find.is_open = false;
         self.draft.update(cx, OpenDraft::hide_found);
+        set_top_inset(&self.draft, px(0.), cx);
         self.focus_editor(window, cx);
         cx.notify();
+    }
+
+    /// Keeps the match that's found from scrolling under the bar. It only scrolls the text, so the
+    /// text never moves when the bar opens.
+    fn keep_text_below_find_bar(&self, draft: &Entity<OpenDraft>, cx: &mut Context<Self>) {
+        let tokens = &self.tokens;
+        let rows: f32 = if self.find.has_replace { 2. } else { 1. };
+        let bar = tokens.button_height * rows
+            + tokens.gap * (rows - 1.)
+            + tokens.menu_padding * 2.
+            + tokens.line_width * 2.;
+        set_top_inset(draft, tokens.floating_margin * 2. + bar, cx);
+    }
+
+    /// Runs undo and redo in the draft, as they do in the find bar of TextEdit.
+    fn undo_in_draft(&mut self, action: &RunCommand, _: &mut Window, cx: &mut Context<Self>) {
+        match &action.0 {
+            Command::Undo | Command::Redo => self.run_in_draft(&action.0, cx),
+            _ => cx.propagate(),
+        }
     }
 
     fn step_find_control(&mut self, is_next: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -237,7 +264,7 @@ impl DraftWindow {
     }
 
     /// Floats over the top right of the text, so that the text never moves for it.
-    pub fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn find_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.find.is_open {
             return None;
         }
@@ -245,12 +272,16 @@ impl DraftWindow {
         let find = &self.find;
         let count = self.draft.read(cx).found_count(cx);
         let has_matches = count.is_some_and(|count| count.all > 0);
-        let icon_button = |id: &'static str, icon, name: &'static str, focus: &FocusHandle| {
+        let icon_button = |id: &'static str,
+                           icon,
+                           name: &'static str,
+                           action: &dyn Action,
+                           focus: &FocusHandle| {
             let button = IconButton {
                 id: id.into(),
                 icon,
                 name,
-                shortcut: None,
+                shortcut: shortcut(action, window, cx),
                 is_on: None,
                 is_dimmed: !has_matches,
             }
@@ -262,20 +293,30 @@ impl DraftWindow {
                 button
             }
         };
-        let previous = icon_button("find previous", Icon::ChevronUp, "Previous", &find.previous)
-            .when(has_matches, |button| {
-                button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.find_previous(&FindPrevious, window, cx);
-                }))
-            });
-        let next = icon_button("find next", Icon::ChevronDown, "Next", &find.next).when(
-            has_matches,
-            |button| {
-                button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.find_next(&FindNext, window, cx);
-                }))
-            },
-        );
+        let previous = icon_button(
+            "find previous",
+            Icon::ChevronUp,
+            "Previous",
+            &FindPrevious,
+            &find.previous,
+        )
+        .when(has_matches, |button| {
+            button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.find_previous(&FindPrevious, window, cx);
+            }))
+        });
+        let next = icon_button(
+            "find next",
+            Icon::ChevronDown,
+            "Next",
+            &FindNext,
+            &find.next,
+        )
+        .when(has_matches, |button| {
+            button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.find_next(&FindNext, window, cx);
+            }))
+        });
         let close = IconButton {
             id: "close find".into(),
             icon: Icon::Close,
@@ -339,6 +380,7 @@ impl DraftWindow {
             .aria_label("Find")
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::close_find))
+            .on_action(cx.listener(Self::undo_in_draft))
             .on_action(cx.listener(|this, _: &NextControl, window, cx| {
                 this.step_find_control(true, window, cx);
             }))
@@ -391,6 +433,11 @@ fn text_button(
         .debug_selector(move || label.into())
         .child(label);
     with_focus(with_pointer(button, tokens), focus, tokens)
+}
+
+fn set_top_inset(draft: &Entity<OpenDraft>, inset: Pixels, cx: &mut App) {
+    let editor = draft.read(cx).editor().clone();
+    editor.update(cx, |editor, cx| editor.set_top_inset(inset, cx));
 }
 
 /// Says how many matches there are, and which is selected.

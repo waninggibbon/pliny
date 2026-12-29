@@ -134,6 +134,18 @@ impl TextField {
         cx.notify();
     }
 
+    /// Selects the word at an offset, or the space or punctuation there, as a double-click does.
+    fn select_word_at(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let mut pieces = self.text.split_word_bound_indices();
+        let piece = pieces.find(|(start, piece)| offset < start + piece.len());
+        let last = self.text.split_word_bound_indices().next_back();
+        if let Some((start, piece)) = piece.or(last) {
+            self.selected = start..start + piece.len();
+            self.is_reversed = false;
+            cx.notify();
+        }
+    }
+
     fn cursor(&self) -> usize {
         if self.is_reversed {
             self.selected.start
@@ -294,7 +306,7 @@ impl TextField {
         window.show_character_palette();
     }
 
-    fn selected_text(&self) -> Option<String> {
+    pub(crate) fn selected_text(&self) -> Option<String> {
         let text = self.text.get(self.selected.clone())?;
         (!text.is_empty()).then(|| text.to_string())
     }
@@ -324,8 +336,10 @@ impl TextField {
         let offset = self.offset_at(event.position);
         if event.modifiers.shift {
             self.select_to(offset, cx);
-        } else if event.click_count >= 2 {
+        } else if event.click_count >= 3 {
             self.select_all_text(cx);
+        } else if event.click_count == 2 {
+            self.select_word_at(offset, cx);
         } else {
             self.move_to(offset, cx);
         }
@@ -529,6 +543,10 @@ impl Render for TextField {
         let is_focused = self.focus.is_focused(window);
         div()
             .id(self.label.clone())
+            .debug_selector({
+                let label = self.label.clone();
+                move || format!("field {label}")
+            })
             .role(Role::TextInput)
             .aria_label(self.label.clone())
             .key_context(KEY_CONTEXT)

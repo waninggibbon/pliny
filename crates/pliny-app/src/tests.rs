@@ -7406,7 +7406,7 @@ fn matches_follow_typing_in_the_draft_while_the_bar_is_open() {
 }
 
 #[test]
-fn matches_found_in_older_text_are_dropped() {
+fn matches_move_with_the_text_until_they_are_found_again() {
     let mac = Mac::with_draft("⟦⟧one two\n");
     mac.press("cmd-f");
     mac.type_text("one");
@@ -7521,18 +7521,127 @@ fn the_bar_follows_the_tab_that_shows() {
 
 #[test]
 fn the_bar_never_moves_the_text() {
+    let draft = format!("⟦⟧{}last\n", "one two\n\n".repeat(12));
+    let last = draft.find("last").unwrap() - "⟦⟧".len();
     for is_focus_mode in [false, true] {
-        let mac = Mac::with_draft("⟦⟧one two\n");
+        let mac = Mac::with_draft(&draft);
         if is_focus_mode {
             mac.press("cmd-shift-f");
         }
-        let place = || mac.place_of_text(0..3);
+        let place = || mac.place_of_text(last..last + 4);
         let before = place();
         mac.press("cmd-alt-f");
-        mac.type_text("one");
-        assert!(mac.has_find_bar());
+        mac.type_text("nothing like it");
+        assert_eq!(mac.found_count(), "No matches");
         assert_eq!(place(), before, "in focus mode: {is_focus_mode}");
     }
+}
+
+#[test]
+fn a_match_in_the_first_line_scrolls_out_from_under_the_bar() {
+    for is_focus_mode in [false, true] {
+        let mac = Mac::with_draft("⟦⟧A title for it\n\nThe text below.\n");
+        if is_focus_mode {
+            mac.press("cmd-shift-f");
+        }
+        mac.press("cmd-alt-f");
+        mac.type_text("title");
+        assert_eq!(mac.found(), ["⟦title⟧"]);
+        let bar = mac.place_of("find bar").unwrap();
+        let editor = mac.read(|window, cx| window.editor(cx));
+        let boxes = mac
+            .window_context()
+            .update(|_, cx| editor.update(cx, |editor, _| editor.selection_boxes()));
+        assert!(
+            boxes[0].top() > bar.bottom(),
+            "the match is at {:?} under the bar at {bar:?} in focus mode: {is_focus_mode}",
+            boxes[0]
+        );
+    }
+}
+
+#[test]
+fn undo_and_redo_reach_the_draft_from_the_bar() {
+    let mac = Mac::with_draft("⟦⟧A cat and a cat.\n");
+    mac.press("cmd-alt-f");
+    mac.type_text("cat");
+    mac.type_in_replace_field("dog");
+    mac.click("Replace All");
+    assert_eq!(mac.text(), "A dog and a dog.\n");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "A cat and a cat.\n");
+    assert!(mac.has_find_bar());
+    mac.press("cmd-shift-z");
+    assert_eq!(mac.text(), "A dog and a dog.\n");
+    assert_eq!(
+        mac.read(|window, cx| window.find.replace_field.read(cx).text().to_string()),
+        "dog"
+    );
+}
+
+#[test]
+fn matches_found_in_older_text_are_dropped_when_they_arrive() {
+    let mac = Mac::with_draft("⟦⟧one two\n");
+    mac.press("cmd-f");
+    mac.type_text("one");
+    assert_eq!(mac.found(), ["⟦one⟧"]);
+    let draft = mac.read(|window, _| window.draft.clone());
+    let (version, older) = mac.read(|_, cx| {
+        let draft = draft.read(cx);
+        let document = draft.editor().read(cx).document().without_history();
+        (draft.search_version(), document)
+    });
+    mac.focus_editor();
+    mac.select(0, 0);
+    mac.type_text("x ");
+    assert_eq!(mac.text(), "x one two\n");
+    mac.select(2, 5);
+    assert_eq!(mac.found_count(), "1 of 1");
+    let older = pliny_doc::Search::new("one").find_all(&older, ViewMode::Hidden);
+    mac.act(|_, _, cx| {
+        draft.update(cx, |draft, cx| {
+            draft.show_found(older, version, ViewMode::Hidden, cx);
+        });
+    });
+    let found = mac.read(|window, cx| {
+        let passages = window.editor(cx).read(cx).passages().to_vec();
+        let found = passages
+            .into_iter()
+            .filter(|passage| passage.look == PassageLook::Grey);
+        found.map(|passage| passage.range).collect::<Vec<_>>()
+    });
+    assert_eq!(found, Vec::<Range<usize>>::new());
+    assert_eq!(mac.found(), ["⟦one⟧"]);
+    assert_eq!(mac.found_count(), "1 of 1");
+}
+
+#[test]
+fn the_buttons_say_their_shortcuts() {
+    let mac = Mac::with_draft("⟦⟧one one\n");
+    mac.press("cmd-f");
+    mac.type_text("one");
+    let tree = mac.accessibility_tree();
+    let previous = described(&tree, "Previous");
+    assert!(
+        previous.contains("\"keyboard_shortcut\": \"⌘⇧G\""),
+        "{previous}"
+    );
+    let next = described(&tree, "Next");
+    assert!(next.contains("\"keyboard_shortcut\": \"⌘G\""), "{next}");
+}
+
+#[test]
+fn a_double_click_in_a_field_selects_a_word() {
+    let mac = Mac::with_draft("⟦⟧one\n");
+    mac.press("cmd-f");
+    mac.type_text("big red fox");
+    let field = mac.place_of("field Find").unwrap();
+    let place = point(field.left() + px(16.), field.center().y);
+    let selected = || mac.read(|window, cx| window.find.find_field.read(cx).selected_text());
+    mac.click_at(place, 2);
+    assert_eq!(selected().as_deref(), Some("big"));
+    mac.click_at(place, 3);
+    assert_eq!(selected().as_deref(), Some("big red fox"));
 }
 
 #[test]
@@ -7542,13 +7651,13 @@ fn the_bar_finds_japanese_accents_and_emoji_from_an_input_method() {
     let field = mac.read(|window, _| window.find.find_field.clone());
     mac.window_context().update(|window, cx| {
         field.update(cx, |field, cx| {
-            field.replace_and_mark_text_in_range(None, "かっこう", None, window, cx);
+            field.replace_and_mark_text_in_range(None, "がっこう", None, window, cx);
         });
     });
     assert_eq!(mac.found_count(), "");
     mac.window_context().update(|window, cx| {
         field.update(cx, |field, cx| {
-            field.replace_text_in_range(None, "かっこう", window, cx)
+            field.replace_text_in_range(None, "がっこう", window, cx)
         });
     });
     assert_eq!(mac.found(), ["⟦がっこう⟧"]);
