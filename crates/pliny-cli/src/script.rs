@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
-    Change, Command, Document, Edit, Origin, Outcome, Position, Selection, View, ViewMode,
-    Viewpoint,
+    Change, Command, Document, Edit, EditError, Origin, Outcome, Position, Selection, View,
+    ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -284,8 +284,8 @@ impl Action {
         Ok(action)
     }
 
-    /// Checks what a command does, unless `is_checked` is off. Ends the process if the command
-    /// runs for longer than [`LONGEST_COMMAND`], because it can't be stopped any other way.
+    /// Checks what a command does, unless `is_checked` is off. Ends the process if a command, or
+    /// an action that isn't one, runs for longer than [`LONGEST_COMMAND`].
     pub fn run(
         &self,
         document: &mut Document,
@@ -293,27 +293,15 @@ impl Action {
         after: &State,
         is_checked: bool,
     ) -> Result<Outcome> {
-        let _running = Running::start(Started {
-            time: Instant::now(),
-            action: self.clone(),
-            document: document.clone(),
-            viewpoint: viewpoint.clone(),
-        });
-        self.run_unlimited(document, viewpoint, after, is_checked)
-    }
-
-    fn run_unlimited(
-        &self,
-        document: &mut Document,
-        viewpoint: &mut Viewpoint,
-        after: &State,
-        is_checked: bool,
-    ) -> Result<Outcome> {
+        // A command's checks can take longer than the limit on a slow machine, so `run_limited`
+        // times each command they run and nothing times the checks as a whole.
+        let _running = (!matches!(self, Self::Run(_)))
+            .then(|| Running::start(Started::new(self.clone(), document, viewpoint)));
         let run = |command: &Command, document: &mut Document, viewpoint: &mut Viewpoint| {
             if is_checked {
                 check::run(command, document, viewpoint)
             } else {
-                Ok(command.run(document, viewpoint)?)
+                Ok(run_limited(command, document, viewpoint)?)
             }
         };
         match self {
@@ -373,12 +361,38 @@ impl Action {
     }
 }
 
+/// Runs one command. Ends the process if it runs for longer than [`LONGEST_COMMAND`], because it
+/// can't be stopped any other way.
+pub fn run_limited(
+    command: &Command,
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+) -> Result<Outcome, EditError> {
+    let _running = Running::start(Started::new(
+        Action::Run(command.clone()),
+        document,
+        viewpoint,
+    ));
+    command.run(document, viewpoint)
+}
+
 /// A command that a thread is running, and what it started from.
 struct Started {
     time: Instant,
     action: Action,
     document: Document,
     viewpoint: Viewpoint,
+}
+
+impl Started {
+    fn new(action: Action, document: &Document, viewpoint: &Viewpoint) -> Self {
+        Self {
+            time: Instant::now(),
+            action,
+            document: document.clone(),
+            viewpoint: viewpoint.clone(),
+        }
+    }
 }
 
 impl fmt::Display for Started {
