@@ -136,6 +136,8 @@ Steps 8 and 9 are built. The maintainer asked for the rest of the window at the 
 
 The selection bar is built, with bold and italic. The rest is left.
 
+**Checkpoint: is GPUI still the right choice?** Spellcheck, smart quotes and find come right after the writing record, because they show whether we can build what Apple's text view gives for free. If they turn out fragile, or bugs in them keep interrupting the maintainer's writing, we stop and test Electron before any of the tutor's screens are built. The reasons are in [the architecture](architecture.md#desktop-app).
+
 **Done when** every markdown file in the maintainer's blog opens, displays sensibly and saves back unchanged.
 
 ### Milestone 3: a place to work
@@ -232,7 +234,7 @@ Import and export with the PDF preview, idea capture and brainstorming on the iP
 | Rare cases take the time that everyday writing needs | Known bugs wait until someone hits them while writing |
 | GPUI changes break us, or GPUI Kit holds back an upgrade | Pinned versions, both kept out of the core |
 | GPUI is poor on Linux | v1 doesn't need Linux. We try a real Linux machine before any Linux work starts |
-| We rebuild a lot that system text views give for free | Milestone 2 covers only what daily writing needs |
+| We rebuild a lot that system text views give for free | Milestone 2 covers only what daily writing needs, and has a checkpoint for GPUI |
 | A change breaks something nobody notices | Test scripts and random edits on every change |
 | The phone forces changes to the core | The iPhone test, before the desktop app depends on it. After that, the Swift interface is tested on every change |
 | Edits on two devices collide, before sessions exist to sort them out | Pliny keeps both versions and asks. The iPhone test tries this with iCloud Drive |
