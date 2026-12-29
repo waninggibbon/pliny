@@ -199,7 +199,9 @@ fn prose_block<'a>(
     let block = blocks.get(index).filter(|block| has_prose(block, range))?;
     let is_prose = range.is_empty() || is_plain_prose(block, range);
     let before = text.get(block.source.start..range.start)?;
-    let is_unfinished = has_open_markup(before) || is_in_open_frontmatter(text, range.start);
+    let is_unfinished = has_open_markup(before)
+        || is_in_open_definition(before)
+        || is_in_open_frontmatter(text, range.start);
     (is_prose && !is_unfinished).then_some(block)
 }
 
@@ -270,6 +272,68 @@ fn has_open_markup(before: &str) -> bool {
         index += 1;
     }
     code.is_some() || is_in_tag || address.is_some()
+}
+
+/// Whether the text of a block before a place is a link reference definition as far as its
+/// address, or as far as a title on the same line that isn't closed. Markdown reads it as a
+/// paragraph until the title is closed. A footnote's definition holds prose, so it doesn't count.
+fn is_in_open_definition(before: &str) -> bool {
+    let indent = before.chars().take_while(|it| *it == ' ').count();
+    let label = before.get(indent..).and_then(|it| it.strip_prefix('['));
+    let Some(label) = label.filter(|it| indent <= 3 && !it.starts_with('^')) else {
+        return false;
+    };
+    let Some((label, rest)) = split_at_unescaped(label, ']') else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(':') else {
+        return false;
+    };
+    if label.trim().is_empty() || label.contains('[') {
+        return false;
+    }
+    let address = rest.trim_start();
+    let after_address = if let Some(address) = address.strip_prefix('<') {
+        match split_at_unescaped(address, '>') {
+            Some((_, after)) => after,
+            None => return true,
+        }
+    } else {
+        match address.find(char::is_whitespace) {
+            Some(end) => address.get(end..).unwrap_or_default(),
+            None => return true,
+        }
+    };
+    let title = after_address.trim_start();
+    let between = after_address
+        .get(..after_address.len() - title.len())
+        .unwrap_or_default();
+    // A title that starts on the next line and doesn't close leaves the definition above it as it
+    // is, and is a paragraph of its own.
+    if between.contains(['\n', '\r']) || (between.is_empty() && !title.is_empty()) {
+        return false;
+    }
+    let mut characters = title.chars();
+    match characters.next() {
+        None => true,
+        Some(open @ ('"' | '\'' | '(')) => {
+            split_at_unescaped(characters.as_str(), closing(open)).is_none()
+        }
+        Some(_) => false,
+    }
+}
+
+/// The text before and after the first of a character that has no backslash before it.
+fn split_at_unescaped(text: &str, wanted: char) -> Option<(&str, &str)> {
+    let mut characters = text.char_indices();
+    while let Some((index, character)) = characters.next() {
+        if character == '\\' {
+            characters.next();
+        } else if character == wanted {
+            return Some((text.get(..index)?, text.get(index + wanted.len_utf8()..)?));
+        }
+    }
+    None
 }
 
 fn closing(open: char) -> char {

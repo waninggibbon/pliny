@@ -535,3 +535,105 @@ A French single quote still closes after a word with an apostrophe before it
 ⟦⟧
 > edit.type "l'ami dit 'non'"
 l’ami dit ‹⟨U+00A0⟩non⟨U+00A0⟩›⟦⟧
+⟨script⟩
+While a link definition's address and title is typed, its quotes and shortcuts stay as they are, in faded mode
+
+See [a][b].
+
+⟦⟧
+> test.quotes "“”‘’"
+See [a][b].
+
+⟦⟧
+> test.replacement "omw→On my way!"
+See [a][b].
+
+⟦⟧
+> view.faded
+See [a][b].
+
+⟦⟧
+> edit.type "[b]: x "it's omw ""
+See [a][b].
+
+[b]: x "it's omw "⟦⟧
+⟨script⟩
+A link definition's title in single quotes stays as it's typed, in faded mode
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "   [b]: <x y> 'a "b" c'"
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩[b]: <x y> 'a "b" c'⟦⟧
+⟨script⟩
+A link definition's title in brackets stays as it's typed, in faded mode
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "[c]: "x" (it's"
+[c]: "x" (it's⟦⟧
+⟨script⟩
+In hidden mode, a typed bracket is text, so quotes after it curl
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> edit.type "[b]: x "it's""
+\[b]: x “it’s”⟦⟧
+⟨script⟩
+Quotes in a footnote's definition curl, in faded mode
+
+See[^a].
+
+⟦⟧
+> test.quotes "“”‘’"
+See[^a].
+
+⟦⟧
+> view.faded
+See[^a].
+
+⟦⟧
+> edit.type "[^a]: He said "it's""
+See[^a].
+
+[^a]: He said “it’s”⟦⟧
+⟨script⟩
+Brackets and a colon that start no link definition leave quotes curling, in faded mode
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "[b]: he said "hi""
+[b]: he said “hi”⟦⟧
+⟨script⟩
+Text after a link definition's title makes it prose, so a quote there curls, in faded mode
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "[c]: x "y" "z""
+[c]: x "y" “z”⟦⟧
+⟨script⟩
+A quote on the line below a link definition curls, in faded mode
+
+[c]: x⟦⟧
+> test.quotes "“”‘’"
+[c]: x⟦⟧
+> view.faded
+[c]: x⟦⟧
+> edit.new_line
+[c]: x
+⟦⟧
+> edit.type ""y""
+[c]: x
+“y”⟦⟧
