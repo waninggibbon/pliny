@@ -102,6 +102,32 @@ impl FileAccess for MacFiles {
         create(draft, contents, options.write(true).create_new(true))
     }
 
+    fn rename(&self, from: &Path, name: &str) -> Result<(), FileError> {
+        let is_name =
+            !name.is_empty() && !name.contains(['/', '\0']) && name != "." && name != "..";
+        if !is_name {
+            return Err(FileError::Other(format!("“{name}” can't be a name")));
+        }
+        let to = from.parent().ok_or(FileError::Gone)?.join(name);
+        if to == from {
+            return fs::symlink_metadata(from).map(|_| ()).map_err(reading);
+        }
+        checkpoint();
+        match rename(from, &to, libc::RENAME_EXCL) {
+            // The disk takes the new name for the old one, and so for a file that's there.
+            Err(error) if error.raw_os_error() == Some(libc::EEXIST) && is_one_entry(from, &to) => {
+                fs::rename(from, &to).map_err(writing)
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENOTSUP) => {
+                if fs::symlink_metadata(&to).is_ok() && !is_one_entry(from, &to) {
+                    return Err(FileError::AlreadyExists);
+                }
+                fs::rename(from, &to).map_err(writing)
+            }
+            result => result.map_err(writing),
+        }
+    }
+
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
         if one == other {
             return true;
@@ -299,6 +325,27 @@ fn is_same_name(one: &Path, other: &Path) -> bool {
         fs::write(temporary.folder.join(one_name), "").is_ok()
             && fs::symlink_metadata(temporary.folder.join(other_name)).is_ok()
     })
+}
+
+/// Whether two paths in one folder are one name of a file in two spellings, which the disk takes
+/// for the same. Two hard links to a file are two names, and each is spelled as it's asked for.
+fn is_one_entry(one: &Path, other: &Path) -> bool {
+    let (Ok(file), Ok(other_file)) = (fs::symlink_metadata(one), fs::symlink_metadata(other))
+    else {
+        return false;
+    };
+    if (file.dev(), file.ino()) != (other_file.dev(), other_file.ino()) {
+        return false;
+    }
+    if file.is_dir() || file.nlink() == 1 {
+        return true;
+    }
+    // This would follow a link, and say how the file that it leads to is spelled.
+    if file.is_symlink() {
+        return false;
+    }
+    let spelled = |path: &Path| Some(fs::canonicalize(path).ok()?.file_name()?.to_owned());
+    spelled(one).is_some_and(|name| Some(name) == spelled(other))
 }
 
 /// Creates a file that has all of its contents from the first moment on.
@@ -885,6 +932,190 @@ mod tests {
         assert!(is_same("gone/one.md", "gone/one.md"));
         assert!(!is_same("gone/one.md", "gone/other.md"));
         assert!(!is_same("gone/one.md", "one.md"));
+    }
+
+    /// Every name in the draft's folder as the disk spells it, with what a link leads to.
+    fn entries(place: &Place) -> Vec<String> {
+        let folder = fs::read_dir(place.draft.parent().unwrap()).unwrap();
+        let entries = folder.map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            match fs::read_link(entry.path()) {
+                Ok(target) => format!("{name} -> {}", target.display()),
+                Err(_) if entry.path().is_dir() => format!("{name}/"),
+                Err(_) => name,
+            }
+        });
+        let mut entries: Vec<String> = entries.collect();
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn a_draft_gets_another_name_and_nothing_else_changes() {
+        let place = place();
+        let before = decorate(&place.draft);
+
+        place.files.rename(&place.draft, "notes 日本.md").unwrap();
+
+        assert_eq!(entries(&place), ["notes 日本.md"]);
+        let renamed = place.draft.with_file_name("notes 日本.md");
+        assert_eq!(decorations(&renamed), before);
+        assert_eq!(fs::read(&renamed).unwrap(), OLD);
+        place.files.rename(&renamed, "notes 日本.md").unwrap();
+        assert_eq!(entries(&place), ["notes 日本.md"]);
+    }
+
+    #[test]
+    fn a_name_that_is_taken_stays_with_what_has_it() {
+        let place = place();
+        let blog = place.draft.parent().unwrap();
+        fs::write(blog.join("file.md"), NEW).unwrap();
+        fs::create_dir(blog.join("empty")).unwrap();
+        fs::create_dir(blog.join("full")).unwrap();
+        fs::write(blog.join("full/inside.md"), NEW).unwrap();
+        symlink("nowhere", blog.join("broken.md")).unwrap();
+        fs::hard_link(&place.draft, blog.join("hard.md")).unwrap();
+        let before = entries(&place);
+        for from in ["post.md", "full"] {
+            for name in [
+                "file.md",
+                "empty",
+                "full",
+                "broken.md",
+                "hard.md",
+                "post.md",
+            ] {
+                if from != name {
+                    let renamed = place.files.rename(&blog.join(from), name);
+                    assert_eq!(renamed, Err(FileError::AlreadyExists), "{from} to {name}");
+                }
+            }
+        }
+        assert_eq!(entries(&place), before);
+        assert_eq!(fs::read(&place.draft).unwrap(), OLD);
+        assert_eq!(fs::read(blog.join("file.md")).unwrap(), NEW);
+        assert_eq!(fs::read(blog.join("full/inside.md")).unwrap(), NEW);
+    }
+
+    #[test]
+    fn a_file_that_takes_the_name_at_the_same_moment_keeps_it() {
+        let place = place();
+        let other = place.draft.with_file_name("notes.md");
+        at_checkpoint(0, {
+            let other = other.clone();
+            move || fs::write(other, "theirs").unwrap()
+        });
+
+        let renamed = place.files.rename(&place.draft, "notes.md");
+
+        assert_eq!(renamed, Err(FileError::AlreadyExists));
+        assert_eq!(fs::read(other).unwrap(), b"theirs");
+        assert_eq!(fs::read(&place.draft).unwrap(), OLD);
+    }
+
+    #[test]
+    fn a_name_in_other_capitals_is_a_new_spelling_of_the_same_file() {
+        let place = place();
+        let blog = place.draft.parent().unwrap();
+        fs::create_dir(blog.join("old")).unwrap();
+        fs::write(blog.join("old/inside.md"), NEW).unwrap();
+        fs::write(blog.join("cafe\u{301}.md"), NEW).unwrap();
+        let is_insensitive = fs::metadata(blog.join("POST.md")).is_ok();
+
+        place.files.rename(&place.draft, "Post.md").unwrap();
+        place.files.rename(&blog.join("old"), "Old").unwrap();
+        let accent = place
+            .files
+            .rename(&blog.join("cafe\u{301}.md"), "caf\u{e9}.md");
+
+        assert_eq!(accent, Ok(()));
+        assert_eq!(entries(&place), ["Old/", "Post.md", "caf\u{e9}.md"]);
+        assert_eq!(fs::read(blog.join("Post.md")).unwrap(), OLD);
+        assert_eq!(fs::read(blog.join("Old/inside.md")).unwrap(), NEW);
+
+        fs::hard_link(blog.join("Post.md"), blog.join("hard.md")).unwrap();
+        place
+            .files
+            .rename(&blog.join("Post.md"), "POST.md")
+            .unwrap();
+        let capitals = place.files.rename(&blog.join("hard.md"), "Hard.md");
+        assert_eq!(capitals, Ok(()));
+        let taken = place.files.rename(&blog.join("Hard.md"), "post.md");
+        if is_insensitive {
+            assert_eq!(taken, Err(FileError::AlreadyExists));
+        }
+        assert!(entries(&place).contains(&"POST.md".to_string()));
+    }
+
+    #[test]
+    fn a_folder_gets_another_name_with_everything_in_it() {
+        let place = place();
+        let folder = place.folder.path();
+        fs::create_dir_all(folder.join("blog/2019/deep")).unwrap();
+        fs::write(folder.join("blog/2019/deep/a.md"), NEW).unwrap();
+        fs::create_dir(folder.join("blog/.pliny")).unwrap();
+        fs::write(folder.join("blog/.pliny/kept"), NEW).unwrap();
+
+        place.files.rename(&folder.join("blog"), "posts").unwrap();
+
+        assert!(!folder.join("blog").exists());
+        assert_eq!(fs::read(folder.join("posts/post.md")).unwrap(), OLD);
+        assert_eq!(fs::read(folder.join("posts/2019/deep/a.md")).unwrap(), NEW);
+        assert_eq!(fs::read(folder.join("posts/.pliny/kept")).unwrap(), NEW);
+    }
+
+    #[test]
+    fn a_link_gets_another_name_and_leads_where_it_did() {
+        let place = place();
+        let blog = place.draft.parent().unwrap();
+        fs::create_dir(blog.join("old")).unwrap();
+        symlink("post.md", blog.join("link.md")).unwrap();
+        symlink("old", blog.join("folder")).unwrap();
+        symlink("nowhere", blog.join("broken.md")).unwrap();
+
+        place
+            .files
+            .rename(&blog.join("link.md"), "other.md")
+            .unwrap();
+        place.files.rename(&blog.join("folder"), "other").unwrap();
+        place
+            .files
+            .rename(&blog.join("broken.md"), "still.md")
+            .unwrap();
+
+        assert_eq!(
+            entries(&place),
+            [
+                "old/",
+                "other -> old",
+                "other.md -> post.md",
+                "post.md",
+                "still.md -> nowhere"
+            ]
+        );
+        assert_eq!(fs::read(blog.join("other.md")).unwrap(), OLD);
+    }
+
+    #[test]
+    fn a_rename_says_what_is_wrong() {
+        let place = place();
+        let blog = place.draft.parent().unwrap();
+        let rename = |from: &str, name: &str| place.files.rename(&blog.join(from), name);
+        assert_eq!(rename("gone.md", "new.md"), Err(FileError::Gone));
+        assert_eq!(rename("gone.md", "gone.md"), Err(FileError::Gone));
+        assert_eq!(rename("gone/post.md", "new.md"), Err(FileError::Gone));
+        for name in ["", ".", "..", "a/b", "/", "a\0b"] {
+            let renamed = rename("post.md", name);
+            assert!(matches!(renamed, Err(FileError::Other(_))), "{name:?}");
+        }
+        let long = "x".repeat(300);
+        assert!(matches!(rename("post.md", &long), Err(FileError::Other(_))));
+        output("/bin/chmod", &["555"], blog);
+        let locked = rename("post.md", "new.md");
+        output("/bin/chmod", &["755"], blog);
+        assert_eq!(locked, Err(FileError::ReadOnly));
+        place.check(OLD);
     }
 
     #[test]

@@ -239,6 +239,40 @@ impl FileAccess for Files {
         self.operation(true, WRITE_TIME, create, |_| {})
     }
 
+    /// A folder is there if there's a draft somewhere in it. Names in other capitals are other
+    /// names.
+    fn rename(&self, from: &Path, name: &str) -> Result<(), FileError> {
+        let to = from.with_file_name(name);
+        let rename = |disk: &mut Disk| {
+            let is_at = |path: &Path, place: &Path| path.starts_with(place);
+            if !disk.drafts.keys().any(|path| is_at(path, from)) {
+                return Err(FileError::Gone);
+            }
+            if to != from && disk.drafts.keys().any(|path| is_at(path, &to)) {
+                return Err(FileError::AlreadyExists);
+            }
+            let moved = |path: &Path| {
+                let inside = path.strip_prefix(from).ok()?;
+                let is_same = inside.as_os_str().is_empty();
+                Some(if is_same { to.clone() } else { to.join(inside) })
+            };
+            let follow = |files: &mut BTreeMap<PathBuf, Vec<u8>>| {
+                let old = std::mem::take(files).into_iter();
+                *files = old
+                    .map(|(path, contents)| (moved(&path).unwrap_or(path), contents))
+                    .collect();
+            };
+            follow(&mut disk.drafts);
+            follow(&mut disk.project);
+            let repositories = std::mem::take(&mut disk.repositories).into_iter();
+            disk.repositories = repositories
+                .map(|path| moved(&path).unwrap_or(path))
+                .collect();
+            Ok(())
+        };
+        self.operation(true, WRITE_TIME, rename, |_| {})
+    }
+
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
         one == other
     }

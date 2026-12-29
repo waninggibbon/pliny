@@ -28,6 +28,17 @@ pub trait FileAccess: Send + Sync {
     /// or nothing.
     fn create_draft(&self, draft: &Path, contents: &[u8]) -> Result<(), FileError>;
 
+    /// Gives a draft or a folder another name in the folder that it's in. `name` is the whole new
+    /// name and not a path. What's in a folder goes with it.
+    ///
+    /// This never replaces anything. If something else has the name, it fails with `AlreadyExists`
+    /// and both stay as they are, also if the other one appears at the same moment. A name that
+    /// the disk takes for the old one, such as the same in other capitals, belongs to the same
+    /// file, which then gets the new spelling. A link gets the name itself, and what it leads to
+    /// keeps its own. It fails with `Gone` if there's nothing at `from`, and with `Other` if `name`
+    /// can't be a name.
+    fn rename(&self, from: &Path, name: &str) -> Result<(), FileError>;
+
     /// Whether two paths lead to the same draft, also through a link or in another spelling that the
     /// disk takes for the same name. Neither has to be there, and then this says whether they would.
     /// If it can't tell, because a folder is gone or can't be read, only the same path is the same.

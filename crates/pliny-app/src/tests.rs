@@ -138,6 +138,11 @@ impl FileAccess for Files {
         self.files.create_draft(draft, contents)
     }
 
+    fn rename(&self, from: &Path, name: &str) -> Result<(), FileError> {
+        self.writes(from)?;
+        self.files.rename(from, name)
+    }
+
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
         self.files.is_same_draft(one, other)
     }
