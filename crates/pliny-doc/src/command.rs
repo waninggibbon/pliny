@@ -1336,6 +1336,20 @@ fn holds_blocks(document: &Document, viewpoint: &Viewpoint) -> Result<bool, Edit
     Ok(true)
 }
 
+/// How many line endings a text ends with. `\r\n` is one, and so is `\r` or `\n` alone.
+fn line_endings_at_end(text: &str) -> usize {
+    let mut rest = text;
+    let mut count = 0;
+    while let Some(shorter) = rest
+        .strip_suffix("\r\n")
+        .or_else(|| rest.strip_suffix(['\r', '\n']))
+    {
+        rest = shorter;
+        count += 1;
+    }
+    count
+}
+
 fn insert_footnote(
     document: &mut Document,
     viewpoint: &mut Viewpoint,
@@ -1350,8 +1364,11 @@ fn insert_footnote(
         .find(|label| !text.contains(&format!("[^{label}]")))
         .unwrap_or_default();
     let ending = document.line_ending(end)?;
-    let blank = match text.len() - text.trim_end_matches(['\r', '\n']).len() {
+    // A line feed right after a lone carriage return makes one Windows line ending of the two.
+    let is_joined = text.ends_with('\r') && ending.starts_with('\n');
+    let blank = match line_endings_at_end(text) {
         0 => [ending, ending].concat(),
+        1 if is_joined => [ending, ending].concat(),
         1 => ending.to_string(),
         _ => String::new(),
     };

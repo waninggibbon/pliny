@@ -221,3 +221,62 @@ One
 [^1]
 
 [^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A footnote in a draft with Windows line endings that ends without one gets a blank line above its note
+
+Zero⟨cr⟩
+One⟦⟧
+> insert.footnote
+Zero⟨cr⟩
+One[^1]⟨cr⟩
+⟨cr⟩
+[^1]:⟨U+0020⟩⟦⟧
+> edit.undo
+Zero⟨cr⟩
+One⟦⟧
+⟨script⟩
+A footnote in a draft that ends in one Windows line ending gets a blank line above its note
+
+One⟦⟧ two⟨cr⟩
+
+> insert.footnote
+One[^1] two⟨cr⟩
+⟨cr⟩
+[^1]:⟨U+0020⟩⟦⟧
+> edit.undo
+One⟦⟧ two⟨cr⟩
+
+⟨script⟩
+A footnote in a draft that ends in two Windows line endings goes right below them
+
+One⟦⟧ two⟨cr⟩
+⟨cr⟩
+
+> insert.footnote
+One[^1] two⟨cr⟩
+⟨cr⟩
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A footnote in a draft with lone carriage returns that ends without one gets a blank line above its note
+
+Zero⟨U+000D⟩One⟦⟧
+> insert.footnote
+Zero⟨U+000D⟩One[^1]
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A footnote in a draft that ends in one lone carriage return gets a blank line above its note
+
+One⟦⟧ two⟨U+000D⟩
+> insert.footnote
+One[^1] two⟨cr⟩
+
+[^1]:⟨U+0020⟩⟦⟧
+> edit.undo
+One⟦⟧ two⟨U+000D⟩
+⟨script⟩
+A footnote in a draft that ends in two lone carriage returns goes right below them
+
+One⟦⟧ two⟨U+000D⟩⟨U+000D⟩
+> insert.footnote
+One[^1] two⟨U+000D⟩⟨U+000D⟩[^1]:⟨U+0020⟩⟦⟧
