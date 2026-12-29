@@ -7290,6 +7290,17 @@ impl Mac {
         self.app().run_until_parked();
     }
 
+    /// Sets the unfinished text in the find field, as an input method does.
+    fn compose_in_find_field(&self, text: &str) {
+        let field = self.read(|window, _| window.find.find_field.clone());
+        self.window_context().update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
+        });
+        self.app().run_until_parked();
+    }
+
     fn type_in_replace_field(&self, text: &str) {
         let field = self.read(|window, _| window.find.replace_field.clone());
         self.window_context()
@@ -7577,6 +7588,29 @@ fn undo_and_redo_reach_the_draft_from_the_bar() {
         mac.read(|window, cx| window.find.replace_field.read(cx).text().to_string()),
         "dog"
     );
+}
+
+#[test]
+fn the_search_is_the_finished_text_of_the_field_while_an_input_method_composes() {
+    let draft = "A cat and a cat. にほん\n";
+    let mac = Mac::with_draft("A ⟦cat⟧ and a cat. にほん\n");
+    mac.press("cmd-alt-f");
+    mac.type_in_replace_field("dog");
+    mac.compose_in_find_field("にほ");
+    assert_eq!(mac.find_field(), "にほ");
+    assert_eq!(mac.found(), Vec::<String>::new());
+    assert_eq!(mac.found_count(), "");
+    mac.click("Replace All");
+    assert_eq!(mac.text(), draft);
+    mac.compose_in_find_field("にほん");
+    assert_eq!(mac.found(), Vec::<String>::new());
+    let field = mac.read(|window, _| window.find.find_field.clone());
+    mac.window_context().update(|window, cx| {
+        field.update(cx, |field, cx| field.unmark_text(window, cx));
+    });
+    assert_eq!(mac.found_count(), "1 of 1");
+    mac.click("Replace All");
+    assert_eq!(mac.text(), "A cat and a cat. dog\n");
 }
 
 #[test]

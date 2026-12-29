@@ -147,7 +147,7 @@ impl DraftWindow {
         if let Some(text) = selected.filter(|_| is_new) {
             field.update(cx, |field, cx| field.set_text(&text, cx));
         }
-        let text = field.read(cx).text().to_string();
+        let text = field.read(cx).finished_text();
         let start = draft
             .read(cx)
             .editor()
@@ -166,7 +166,7 @@ impl DraftWindow {
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.find.find_field.read(cx).text().to_string();
+        let text = self.find.find_field.read(cx).finished_text();
         let draft = self.draft.clone();
         let start = draft
             .read(cx)
@@ -191,7 +191,7 @@ impl DraftWindow {
         shown_before.update(cx, OpenDraft::hide_found);
         set_top_inset(shown_before, px(0.), cx);
         self.keep_text_below_find_bar(&self.draft.clone(), cx);
-        let text = self.find.find_field.read(cx).text().to_string();
+        let text = self.find.find_field.read(cx).finished_text();
         self.draft
             .update(cx, |draft, cx| draft.find(&text, None, cx));
     }

@@ -90,7 +90,7 @@ pub(crate) struct TextField {
     is_selecting: bool,
 }
 
-/// The writer changed the text.
+/// The writer changed the finished text.
 pub(crate) struct Changed;
 
 impl EventEmitter<Changed> for TextField {}
@@ -114,6 +114,14 @@ impl TextField {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The text without what an input method hasn't finished.
+    pub fn finished_text(&self) -> String {
+        let unfinished = self.marked.clone().unwrap_or(0..0);
+        let before = self.text.get(..unfinished.start).unwrap_or("");
+        let after = self.text.get(unfinished.end..).unwrap_or("");
+        [before, after].concat()
     }
 
     pub fn set_tokens(&mut self, tokens: WindowTokens, cx: &mut Context<Self>) {
@@ -448,7 +456,9 @@ impl EntityInputHandler for TextField {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
+        if self.marked.take().is_some() {
+            cx.emit(Changed);
+        }
         cx.notify();
     }
 
@@ -487,10 +497,14 @@ impl EntityInputHandler for TextField {
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         let text = single_line(text);
+        let finished = self.finished_text();
         let Some(start) = self.put(&range, &text) else {
             return;
         };
         self.marked = (!text.is_empty()).then(|| start..start + text.len());
+        if self.finished_text() != finished {
+            cx.emit(Changed);
+        }
         let start_utf16 = self.to_utf16(start);
         let length_utf16 = text.encode_utf16().count();
         self.selected = match selected {
