@@ -45,7 +45,7 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 **All changes go through one path.** A change is a set of edits that apply together, tagged with where it came from: typing, a paste, a command, an automatic substitution, an input method, undo, or an outside change. This gives us:
 
 - one undo step for "make these three paragraphs bold"
-- a separate undo step for each automatic substitution
+- an undo step of its own for an automatic substitution, so undo right after one gives back what was typed. Once the writer types on, it undoes along with that typing
 - a single place to refuse draft edits from plugins and the tutor
 
 **One undo takes back a run of typing, not one letter.** A run ends when the cursor moves, a new line starts, typing switches to deleting or back, another command runs, or the writer pauses. `pliny-doc` has no clock, so the app tells it about a pause.
