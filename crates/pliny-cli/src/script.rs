@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use pliny_doc::{
     Change, Command, Document, Edit, EditError, Origin, Outcome, Position, Quotes, Search,
-    Selection, TextReplacement, View, ViewMode, Viewpoint,
+    Selection, TextReplacement, View, ViewMode, Viewpoint, paste_from_html,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -70,6 +70,8 @@ pub enum Action {
     Replacement(TextReplacement),
     /// Looks for this text from now on, as the find bar does.
     Search(String),
+    /// Pastes the markdown that this HTML from another app's copy gives, as Cmd-V does.
+    PasteHtml(String),
 }
 
 /// What separates a shortcut from its text in `test.replacement`.
@@ -331,6 +333,9 @@ impl Action {
             "test.search" => {
                 return Ok(Self::Search(text.context("it needs the text to look for")?));
             }
+            "test.paste_html" => {
+                return Ok(Self::PasteHtml(text.context("it needs the HTML")?));
+            }
             _ => return Ok(Self::Run(Command::from_name(name, text.as_deref())?)),
         };
         ensure!(text.is_none(), "this command doesn't take text");
@@ -348,8 +353,11 @@ impl Action {
     ) -> Result<Outcome> {
         // A command's checks can take longer than the limit on a slow machine, so `run_limited`
         // times each command they run and nothing times the checks as a whole.
-        let _running = (!matches!(self, Self::Run(_) | Self::TypeAtOnce(_)))
-            .then(|| Running::start(Started::new(self.clone(), document, viewpoint)));
+        let _running = (!matches!(
+            self,
+            Self::Run(_) | Self::TypeAtOnce(_) | Self::PasteHtml(_)
+        ))
+        .then(|| Running::start(Started::new(self.clone(), document, viewpoint)));
         let run = |command: &Command, document: &mut Document, viewpoint: &mut Viewpoint| {
             if is_checked {
                 check::run(command, document, viewpoint)
@@ -386,6 +394,13 @@ impl Action {
             Self::Run(command) => return run(command, document, viewpoint),
             Self::TypeAtOnce(text) => {
                 return run(&Command::Type(text.clone()), document, viewpoint);
+            }
+            Self::PasteHtml(html) => {
+                let markdown = {
+                    let _running = Running::start(Started::new(self.clone(), document, viewpoint));
+                    pasted_html(html, document, viewpoint)
+                };
+                return run(&Command::Paste(markdown), document, viewpoint);
             }
             Self::Select => {
                 ensure!(
@@ -634,6 +649,13 @@ fn byte_order_mark_length(document: &Document, section: usize) -> Result<usize> 
         .with_context(|| format!("there is no section {section}"))
 }
 
+/// The markdown that a paste of some HTML puts in the section with the cursor.
+pub fn pasted_html(html: &str, document: &Document, viewpoint: &Viewpoint) -> String {
+    let section = viewpoint.selection().head.section;
+    let section_text = document.section_text(section).unwrap_or_default();
+    paste_from_html(html, "", &section_text).text
+}
+
 pub fn document_selection(document: &Document, file_selection: Selection) -> Result<Selection> {
     let convert = |position: Position| {
         let skipped = byte_order_mark_length(document, position.section)?;
@@ -816,6 +838,10 @@ impl fmt::Display for Action {
             Self::Search(text) => {
                 formatter.write_str("test.search")?;
                 write_quoted(formatter, text)
+            }
+            Self::PasteHtml(html) => {
+                formatter.write_str("test.paste_html")?;
+                write_quoted(formatter, html)
             }
         }
     }
