@@ -1746,6 +1746,7 @@ fn follow(
     [
         cx.subscribe_in(draft, window, DraftWindow::on_draft_event),
         cx.observe_in(draft, window, |this, _, window, cx| {
+            this.close_stale_menu(window, cx);
             this.show_state(window, cx);
         }),
         // Scrolling only notifies.

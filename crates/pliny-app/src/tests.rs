@@ -174,6 +174,8 @@ struct FakeSpelling {
     held: RefCell<Vec<oneshot::Sender<()>>>,
     /// Every text it was asked to check, in order.
     checked: RefCell<Vec<String>>,
+    /// Whether it gives no answer, as when the system drops a request.
+    drops: Cell<bool>,
 }
 
 impl FakeSpelling {
@@ -232,8 +234,10 @@ impl Spelling for FakeSpelling {
         &self,
         draft: isize,
         texts: Vec<String>,
-    ) -> LocalBoxFuture<'static, Vec<Vec<Range<usize>>>> {
-        let found: Vec<_> = texts.iter().map(|text| self.find(draft, text)).collect();
+    ) -> LocalBoxFuture<'static, Vec<Option<Vec<Range<usize>>>>> {
+        let drops = self.drops.get();
+        let find = |text: &String| (!drops).then(|| self.find(draft, text));
+        let found: Vec<_> = texts.iter().map(find).collect();
         self.checked.borrow_mut().extend(texts);
         if !self.holds.get() {
             return Box::pin(async move { found });
@@ -774,7 +778,6 @@ fn only_prose_that_changed_is_checked_again() {
     assert_eq!(mac.spelling.checked.take(), ["Two texh here."]);
     mac.press("cmd-z");
     assert_eq!(mac.spelling.checked.take(), ["Two teh here."]);
-    mac.press("cmd-up");
     assert_eq!(mac.misspelled(), ["teh", "teh"]);
 }
 
@@ -878,6 +881,183 @@ fn a_learned_word_is_never_marked_again() {
     mac.press("left");
     assert_eq!(mac.misspelled(), Vec::<String>::new());
     assert_eq!(mac.text(), "teh and teh\n\nmore teh teh\n");
+}
+
+#[test]
+fn a_mark_that_moved_opens_its_menu_only_once_it_is_checked_again() {
+    for row in ["abd", "Learn Spelling", "Ignore Spelling"] {
+        let mac = Mac::with_new_draft();
+        mac.spelling.misspell("teh", &["the"]);
+        mac.spelling.misspell("abc", &["abd"]);
+        mac.write("post.md", "teh abc\n");
+        mac.open("post.md");
+        assert_eq!(mac.misspelled(), ["teh", "abc"]);
+        mac.spelling.holds.set(true);
+        mac.select(0, 4);
+        mac.press("backspace");
+        assert_eq!(mac.text(), "abc\n");
+        mac.right_click(0..3);
+        assert!(
+            !mac.has_spelling_menu(),
+            "{row}: the marks are from older text"
+        );
+        assert_eq!(mac.text(), "abc\n");
+        mac.spelling.answer();
+        mac.right_click(0..3);
+        let rows = mac.read(|window, _| window.spelling_rows());
+        assert_eq!(rows, ["abd", "Learn Spelling", "Ignore Spelling"], "{row}");
+        let index = rows.iter().position(|it| it == row).unwrap();
+        mac.act(|window, view, cx| window.choose_row(index, view, cx));
+        mac.spelling.holds.set(false);
+        while !mac.spelling.held.borrow().is_empty() {
+            mac.spelling.answer();
+        }
+        mac.app().run_until_parked();
+        if row == "abd" {
+            assert_eq!(mac.text(), "abd\n");
+        } else {
+            assert_eq!(mac.text(), "abc\n");
+            let learned = mac.spelling.learned.borrow().clone();
+            let ignored: Vec<_> = mac.spelling.ignored.borrow().values().cloned().collect();
+            let word = HashSet::from(["abc".to_string()]);
+            if row == "Learn Spelling" {
+                assert_eq!(learned, word);
+            } else {
+                assert_eq!(ignored, [word]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_guess_changes_only_the_letters_that_differ() {
+    for (before, word, guess, after) in [
+        (
+            "[un](x)belevable here\n",
+            "unbelevable",
+            "unbelievable",
+            "[un](x)believable here\n",
+        ),
+        (
+            "*un*belevable\n",
+            "unbelevable",
+            "unbelievable",
+            "*un*believable\n",
+        ),
+        (
+            "un**believ**abel\n",
+            "unbelievabel",
+            "unbelievable",
+            "un**believ**able\n",
+        ),
+        ("最初は tehh 👍🏽\n", "tehh", "teh", "最初は teh 👍🏽\n"),
+        ("naïvee été\n", "naïvee", "naïve", "naïve été\n"),
+        ("日本ごは x\n", "日本ごは", "日本語は", "日本語は x\n"),
+        ("a **teh** b\n", "teh", "the", "a **the** b\n"),
+    ] {
+        for mode in ["hidden", "faded"] {
+            let mac = Mac::with_new_draft();
+            mac.spelling.misspell(word, &[guess]);
+            mac.write("post.md", before);
+            mac.open("post.md");
+            if mode == "faded" {
+                mac.press("cmd-/");
+            }
+            let (range, _) = mac.marks()[0].clone();
+            mac.right_click(range);
+            mac.press("enter");
+            assert_eq!(mac.text(), after, "{before:?} in {mode}");
+            mac.press("cmd-z");
+            assert_eq!(mac.text(), before, "{before:?} in {mode}");
+        }
+    }
+}
+
+#[test]
+fn a_learned_word_loses_its_marks_in_every_tab() {
+    let mac = with_misspelled("teh\n");
+    mac.write("other.md", "more teh\n");
+    mac.open("other.md");
+    assert_eq!(mac.misspelled(), ["teh"]);
+    mac.right_click(5..8);
+    mac.click("spelling Learn Spelling");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    mac.press("cmd-1");
+    assert_eq!(mac.tabs(), "[post.md] other.md");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+}
+
+#[test]
+fn undo_and_paste_mark_a_word_at_the_cursor_at_once() {
+    let mac = with_misspelled("teh\n");
+    mac.select(3, 3);
+    mac.type_text("s");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "teh\n");
+    assert_eq!(mac.misspelled(), ["teh"]);
+
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("teh", &["the"]);
+    mac.app()
+        .write_to_clipboard(ClipboardItem::new_string("I saw teh".into()));
+    mac.press("cmd-v");
+    assert_eq!(mac.text(), "I saw teh");
+    assert_eq!(mac.misspelled(), ["teh"]);
+}
+
+#[test]
+fn a_paragraph_without_an_answer_is_checked_again() {
+    let mac = Mac::with_new_draft();
+    mac.spelling.misspell("teh", &["the"]);
+    mac.spelling.drops.set(true);
+    mac.write("post.md", "teh\n\nok\n");
+    mac.open("post.md");
+    assert_eq!(mac.misspelled(), Vec::<String>::new());
+    mac.spelling.drops.set(false);
+    mac.select(7, 7);
+    mac.type_text("x");
+    assert_eq!(mac.misspelled(), ["teh"]);
+}
+
+#[test]
+fn the_menu_closes_when_the_text_changes_under_it() {
+    let mac = with_misspelled("I saw teh cat.\n");
+    mac.right_click(6..9);
+    assert!(mac.has_spelling_menu());
+    mac.write("post.md", "teh\n");
+    mac.act(|window, _, cx| window.draft.update(cx, OpenDraft::check_file));
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), "teh\n");
+    assert!(!mac.has_spelling_menu());
+}
+
+#[test]
+fn the_menu_has_at_most_eight_guesses() {
+    let mac = Mac::with_new_draft();
+    let guesses = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+    mac.spelling.misspell("zqx", &guesses);
+    mac.write("post.md", "A zqx.\n");
+    mac.open("post.md");
+    mac.right_click(2..5);
+    let rows = mac.read(|window, _| window.spelling_rows());
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[7], "h");
+    assert_eq!(rows[8], "Learn Spelling");
+}
+
+#[test]
+fn a_right_click_on_a_misspelled_word_selects_it() {
+    let mac = with_misspelled("I saw teh cat.\n");
+    mac.right_click(6..9);
+    assert!(mac.has_spelling_menu());
+    let selection = mac.read(|window, cx| window.editor(cx).read(cx).viewpoint().selection());
+    let position = |offset| Position { section: 0, offset };
+    let expected = Selection {
+        anchor: position(6),
+        head: position(9),
+    };
+    assert_eq!(selection, expected);
 }
 
 #[test]

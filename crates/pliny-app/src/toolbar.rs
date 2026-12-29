@@ -9,7 +9,8 @@ use gpui::{
     div, point, prelude::FluentBuilder as _,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, Format, FormatState, ParagraphStyle, SelectedStyle,
+    BlockFormat, Command, Document, Format, FormatState, ParagraphStyle, Position, SelectedStyle,
+    Selection,
 };
 use pliny_editor::{Editor, PassageLook, RunCommand};
 
@@ -263,8 +264,14 @@ impl DraftWindow {
     }
 
     pub fn selection_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menu(window, cx);
-        let is_cursor = self.editor(cx).read(cx).viewpoint().selection().is_cursor();
+        let selection = self.editor(cx).read(cx).viewpoint().selection();
+        let is_word =
+            |(misspelling, _): &(Misspelling, _)| spelling_selection(misspelling) == selection;
+        // The spelling menu selects its word as it opens.
+        if !self.tools.misspelling.as_ref().is_some_and(is_word) {
+            self.close_menu(window, cx);
+        }
+        let is_cursor = selection.is_cursor();
         self.tools.selection_bar = if is_cursor {
             SelectionBarState::Hidden
         } else {
@@ -376,10 +383,8 @@ impl DraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let passage = self
-            .editor(cx)
-            .update(cx, |editor, _| editor.passage_at(place));
-        let passage = passage.filter(|passage| passage.look == PassageLook::Wavy);
+        let editor = self.editor(cx);
+        let passage = editor.update(cx, |editor, _| editor.passage_at(place, PassageLook::Wavy));
         let Some(passage) = passage else {
             return;
         };
@@ -387,12 +392,25 @@ impl DraftWindow {
             return;
         };
         self.close_menu(window, cx);
+        editor.update(cx, |editor, cx| {
+            editor.select(spelling_selection(&misspelling), cx);
+        });
         self.tools.misspelling = Some((misspelling, place));
         self.tools.open_menu = Some(OpenMenu {
             kind: MenuKind::Spelling,
             highlighted: 0,
         });
         cx.notify();
+    }
+
+    /// Closes the spelling menu if the text changed since it opened, because its word can have
+    /// moved.
+    pub fn close_stale_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let version = self.draft.read(cx).spelling_version();
+        let is_stale = |(misspelling, _): &(Misspelling, _)| misspelling.version != version;
+        if self.tools.misspelling.as_ref().is_some_and(is_stale) {
+            self.close_menu(window, cx);
+        }
     }
 
     fn step_row(&mut self, is_next: bool, cx: &mut Context<Self>) {
@@ -459,6 +477,11 @@ impl DraftWindow {
                 Some(0) => draft.learn_spelling(word, cx),
                 Some(_) => draft.ignore_spelling(word, cx),
             });
+        if guesses == index {
+            for other in self.drafts().into_iter().filter(|it| *it != self.draft) {
+                other.update(cx, |other, cx| other.forget_misspelling(word, cx));
+            }
+        }
     }
 
     fn choose_style(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -468,6 +491,18 @@ impl DraftWindow {
             self.editor(cx)
                 .update(cx, |editor, cx| editor.choose_style(style, cx));
         }
+    }
+}
+
+fn spelling_selection(misspelling: &Misspelling) -> Selection {
+    let mark = &misspelling.mark;
+    let position = |offset| Position {
+        section: mark.section,
+        offset,
+    };
+    Selection {
+        anchor: position(mark.range.start),
+        head: position(mark.range.end),
     }
 }
 

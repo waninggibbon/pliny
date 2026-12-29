@@ -20,17 +20,21 @@ use pliny_doc::{Position, Prose};
 /// page, so its marks show first.
 const BATCH_BYTES: usize = 8_000;
 
+/// How many guesses the menu on a misspelled word shows.
+pub(crate) const MOST_GUESSES: usize = 8;
+
 /// A spelling checker with the system's word lists.
 pub(crate) trait Spelling {
     /// Starts a list of the words that the writer ignores in one draft.
     fn open_draft(&self) -> isize;
     fn close_draft(&self, draft: isize);
-    /// Finds the misspelled words in each text, as bytes in it.
+    /// Finds the misspelled words in each text, as bytes in it. A text that the checker didn't
+    /// answer for has `None`.
     fn check(
         &self,
         draft: isize,
         texts: Vec<String>,
-    ) -> LocalBoxFuture<'static, Vec<Vec<Range<usize>>>>;
+    ) -> LocalBoxFuture<'static, Vec<Option<Vec<Range<usize>>>>>;
     /// Other spellings of a word, the likeliest first.
     fn guesses(&self, draft: isize, word: &str) -> Vec<String>;
     /// Adds a word to the writer's own list, which other apps use too.
@@ -58,7 +62,7 @@ impl Spelling for MacSpelling {
         &self,
         draft: isize,
         texts: Vec<String>,
-    ) -> LocalBoxFuture<'static, Vec<Vec<Range<usize>>>> {
+    ) -> LocalBoxFuture<'static, Vec<Option<Vec<Range<usize>>>>> {
         let checker = NSSpellChecker::sharedSpellChecker();
         let requests: Vec<_> = texts
             .into_iter()
@@ -66,8 +70,7 @@ impl Spelling for MacSpelling {
             .collect();
         Box::pin(async move {
             let answers = join_all(requests).await;
-            // A request that AppKit drops without an answer finds nothing.
-            answers.into_iter().map(Result::unwrap_or_default).collect()
+            answers.into_iter().map(Result::ok).collect()
         })
     }
 
@@ -168,6 +171,9 @@ pub(crate) struct DraftSpelling {
     pub draft: isize,
     pub found: Arc<Found>,
     pub marks: Vec<Mark>,
+    /// The version of the text that the marks are in. The editor moves its own copies of them
+    /// with each edit, but these stay where they were until the next check.
+    pub marks_version: u64,
     /// Whether the writer is typing the word at the cursor, which has no mark until they leave it.
     pub is_typing: bool,
     /// Counts the changes to the text, so that what's found in an older text is dropped.
@@ -183,6 +189,7 @@ impl DraftSpelling {
             checker,
             found: Arc::default(),
             marks: Vec::new(),
+            marks_version: 0,
             is_typing: false,
             version: 0,
             checking: None,
@@ -213,12 +220,57 @@ pub(crate) struct Mark {
     pub range: Range<usize>,
     /// The word as the checker read it.
     pub word: String,
+    /// The prose that the word is in, and where it is there.
+    pub prose: Arc<Prose>,
+    pub text: Range<usize>,
+}
+
+/// The smallest edit that puts a guess in place of a misspelled word: the bytes in the section's
+/// source, and what goes there. Only the letters that differ change, so symbols inside the word stay,
+/// unless the letters that differ are on both sides of some.
+pub(crate) fn correction(mark: &Mark, guess: &str, source: &str) -> (Range<usize>, String) {
+    let whole = (mark.range.clone(), guess.to_string());
+    let word = mark.word.as_str();
+    let prefix: usize = word
+        .chars()
+        .zip(guess.chars())
+        .take_while(|(letter, other)| letter == other)
+        .map(|(letter, _)| letter.len_utf8())
+        .sum();
+    let (Some(word_rest), Some(guess_rest)) = (word.get(prefix..), guess.get(prefix..)) else {
+        return whole;
+    };
+    let suffix: usize = word_rest
+        .chars()
+        .rev()
+        .zip(guess_rest.chars().rev())
+        .take_while(|(letter, other)| letter == other)
+        .map(|(letter, _)| letter.len_utf8())
+        .sum();
+    let middle = word_rest.get(..word_rest.len() - suffix);
+    let replacement = guess_rest.get(..guess_rest.len() - suffix);
+    let (Some(middle), Some(replacement)) = (middle, replacement) else {
+        return whole;
+    };
+    let text = &mark.text;
+    let prose = &mark.prose;
+    let range = if !middle.is_empty() {
+        let range = prose.source_range(text.start + prefix..text.end - suffix);
+        range.filter(|range| source.get(range.clone()) == Some(middle))
+    } else if prefix > 0 {
+        let before = prose.source_range(text.start..text.start + prefix);
+        before.map(|before| before.end..before.end)
+    } else {
+        let after = prose.source_range(text.end - suffix..text.end);
+        after.map(|after| after.start..after.start)
+    };
+    range.map_or(whole, |range| (range, replacement.to_string()))
 }
 
 /// What the checker found in each text of prose.
 pub(crate) type Found = HashMap<String, Vec<Range<usize>>>;
 
-pub(crate) fn marks(prose: &[Prose], found: &Found) -> Vec<Mark> {
+pub(crate) fn marks(prose: &[Arc<Prose>], found: &Found) -> Vec<Mark> {
     let mut marks = Vec::new();
     for prose in prose {
         let Some(ranges) = found.get(&prose.text) else {
@@ -232,6 +284,8 @@ pub(crate) fn marks(prose: &[Prose], found: &Found) -> Vec<Mark> {
                     section: prose.section,
                     range: source,
                     word: word.into(),
+                    prose: prose.clone(),
+                    text: range.clone(),
                 });
             }
         }
@@ -240,7 +294,7 @@ pub(crate) fn marks(prose: &[Prose], found: &Found) -> Vec<Mark> {
 }
 
 /// The texts that the checker hasn't read, in parts, with those nearest to a place in `near` first.
-pub(crate) fn to_check(prose: &[Prose], found: &Found, near: &[Position]) -> Vec<Vec<String>> {
+pub(crate) fn to_check(prose: &[Arc<Prose>], found: &Found, near: &[Position]) -> Vec<Vec<String>> {
     let distance = |prose: &Prose| {
         let to = |place: &Position| {
             let sections = place.section.abs_diff(prose.section);
@@ -255,6 +309,7 @@ pub(crate) fn to_check(prose: &[Prose], found: &Found, near: &[Position]) -> Vec
     };
     let mut missing: Vec<&Prose> = prose
         .iter()
+        .map(|prose| &**prose)
         .filter(|prose| !found.contains_key(&prose.text))
         .collect();
     missing.sort_by_key(|prose| distance(prose));
@@ -283,6 +338,62 @@ mod tests {
 
     use super::*;
 
+    fn prose_of(text: &str) -> Vec<Arc<Prose>> {
+        let prose = Prose::of(&Document::new([text]));
+        prose.into_iter().map(Arc::new).collect()
+    }
+
+    #[track_caller]
+    fn check_correction(text: &str, word: &str, guess: &str, expected: &str) {
+        let prose = prose_of(text);
+        let mut found = Found::new();
+        for prose in &prose {
+            if let Some(start) = prose.text.find(word) {
+                let range = start..start + word.len();
+                found.insert(prose.text.clone(), vec![range]);
+            }
+        }
+        let mark = &marks(&prose, &found)[0];
+        let (range, replacement) = correction(mark, guess, text);
+        let corrected = [&text[..range.start], &replacement, &text[range.end..]].concat();
+        assert_eq!(corrected, expected);
+    }
+
+    #[test]
+    fn a_correction_changes_only_the_letters_that_differ() {
+        check_correction(
+            "[un](x)belevable",
+            "unbelevable",
+            "unbelievable",
+            "[un](x)believable",
+        );
+        check_correction(
+            "*un*belevable",
+            "unbelevable",
+            "unbelievable",
+            "*un*believable",
+        );
+        check_correction(
+            "un**believ**abel",
+            "unbelievabel",
+            "unbelievable",
+            "un**believ**able",
+        );
+        check_correction("a **teh** b", "teh", "the", "a **the** b");
+        check_correction("最初は tehh 👍🏽", "tehh", "teh", "最初は teh 👍🏽");
+        check_correction("日本ごは", "日本ごは", "日本語は", "日本語は");
+        check_correction("naïvee", "naïvee", "naïve", "naïve");
+        check_correction("xteh", "xteh", "teh", "teh");
+        check_correction("teh", "teh", "tehs", "tehs");
+        check_correction("teh", "teh", "teh", "teh");
+    }
+
+    #[test]
+    fn letters_that_differ_on_both_sides_of_symbols_change_the_whole_word() {
+        check_correction("a**b**c", "abc", "xbz", "xbz");
+        check_correction("R&amp;D", "R&D", "RND", "RND");
+    }
+
     #[test]
     fn utf16_ranges_become_bytes() {
         let text = "été 👍🏽 最初 x";
@@ -299,7 +410,7 @@ mod tests {
     #[test]
     fn marks_are_in_the_source() {
         let text = "Teh **brd** rose.\n\n`teh` code\n\nun**believ**abel\n";
-        let prose = Prose::of(&Document::new([text]));
+        let prose = prose_of(text);
         let mut found = Found::new();
         found.insert("Teh brd rose.".into(), vec![0..3, 4..7]);
         let whole = 0..12;
@@ -325,7 +436,7 @@ mod tests {
             .map(|index| format!("{index} {}", "word ".repeat(400)))
             .collect();
         let text = paragraphs.join("\n\n") + "\n\nOne\n\nOne\n\nKnown\n";
-        let prose = Prose::of(&Document::new([text.as_str()]));
+        let prose = prose_of(&text);
         let mut found = Found::new();
         found.insert("Known".into(), Vec::new());
         let end = Position {

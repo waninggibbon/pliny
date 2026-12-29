@@ -470,15 +470,18 @@ impl Editor {
         boxes.unwrap_or_default()
     }
 
-    /// The passage drawn under a point in the window, as last drawn. A tint or line that's drawn
-    /// later comes first.
-    pub fn passage_at(&mut self, place: Point<Pixels>) -> Option<Passage> {
+    /// A passage with some look that's drawn under a point in the window, as last drawn. One that's
+    /// drawn later comes first.
+    pub fn passage_at(&mut self, place: Point<Pixels>, look: PassageLook) -> Option<Passage> {
         self.with_last_frame(|editor, frame| {
             let mut pieces = frame.pieces.iter().rev();
             pieces.find_map(|piece| {
                 let passages = editor.passages_in(piece);
                 let mut found = passages.into_iter().rev().filter_map(|index| {
                     let passage = editor.passages.get(index)?.clone();
+                    if passage.look != look {
+                        return None;
+                    }
                     let boxes = editor.passage_parts(piece, &passage);
                     boxes
                         .iter()

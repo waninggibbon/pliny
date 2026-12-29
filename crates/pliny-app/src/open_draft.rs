@@ -368,13 +368,14 @@ impl OpenDraft {
         let (checker, draft) = (spelling.checker.clone(), spelling.draft);
         spelling.checking = Some(cx.spawn(async move |this, cx| {
             let reading = cx.background_spawn(async move {
-                let prose = Prose::of(&document);
+                let prose: Vec<Arc<Prose>> =
+                    Prose::of(&document).into_iter().map(Arc::new).collect();
                 let batches = spelling::to_check(&prose, &found, &near);
                 (prose, batches)
             });
             let (prose, batches) = reading.await;
             if batches.is_empty() {
-                log(this.update(cx, |this, cx| this.show_spelling(&prose, cx)));
+                log(this.update(cx, |this, cx| this.show_spelling(&prose, version, cx)));
             }
             for batch in batches {
                 let misspelled = checker.check(draft, batch.clone()).await;
@@ -382,9 +383,10 @@ impl OpenDraft {
                     if this.spelling.version != version {
                         return false;
                     }
-                    let found = Arc::make_mut(&mut this.spelling.found);
-                    found.extend(batch.into_iter().zip(misspelled));
-                    this.show_spelling(&prose, cx);
+                    let answered = batch.into_iter().zip(misspelled);
+                    let answered = answered.filter_map(|(text, found)| Some((text, found?)));
+                    Arc::make_mut(&mut this.spelling.found).extend(answered);
+                    this.show_spelling(&prose, version, cx);
                     true
                 });
                 match is_current {
@@ -404,9 +406,18 @@ impl OpenDraft {
         }));
     }
 
-    fn show_spelling(&mut self, prose: &[Prose], cx: &mut Context<Self>) {
+    fn show_spelling(&mut self, prose: &[Arc<Prose>], version: u64, cx: &mut Context<Self>) {
+        if version != self.spelling.version {
+            return;
+        }
         self.spelling.marks = spelling::marks(prose, &self.spelling.found);
+        self.spelling.marks_version = version;
         self.mark_spelling(cx);
+    }
+
+    /// Counts the changes to the text, and to what the checker knows.
+    pub fn spelling_version(&self) -> u64 {
+        self.spelling.version
     }
 
     /// Gives the editor the marks, apart from the one on a word that the writer is typing.
@@ -433,9 +444,13 @@ impl OpenDraft {
         });
     }
 
-    /// The misspelled word that a passage marks, with other spellings of it.
+    /// The misspelled word that a passage marks, with other spellings of it. There's none while the
+    /// marks are from older text.
     pub fn misspelling(&self, passage: &Passage) -> Option<Misspelling> {
         let spelling = &self.spelling;
+        if spelling.marks_version != spelling.version {
+            return None;
+        }
         let mut marks = spelling.marks.iter();
         let is_mark = |mark: &&spelling::Mark| {
             passage.look == PassageLook::Wavy
@@ -443,8 +458,10 @@ impl OpenDraft {
                 && mark.range == passage.range
         };
         let mark = marks.find(is_mark)?.clone();
+        let mut guesses = spelling.checker.guesses(spelling.draft, &mark.word);
+        guesses.truncate(spelling::MOST_GUESSES);
         Some(Misspelling {
-            guesses: spelling.checker.guesses(spelling.draft, &mark.word),
+            guesses,
             mark,
             version: spelling.version,
         })
@@ -462,22 +479,35 @@ impl OpenDraft {
             return;
         }
         let mark = &misspelling.mark;
+        let source = self.editor.read(cx).document().section_text(mark.section);
+        let Some(source) = source else {
+            return;
+        };
+        let (range, replacement) = spelling::correction(mark, spelling, &source);
+        let command = if !replacement.is_empty() {
+            Command::Type(replacement)
+        } else if !range.is_empty() {
+            Command::Backspace
+        } else {
+            return;
+        };
         let position = |offset| Position {
             section: mark.section,
             offset,
         };
         let selection = Selection {
-            anchor: position(mark.range.start),
-            head: position(mark.range.end),
+            anchor: position(range.start),
+            head: position(range.end),
         };
         self.editor.update(cx, |editor, cx| {
             editor.select(selection, cx);
-            editor.run(&Command::Type(spelling.into()), cx);
+            editor.run(&command, cx);
             editor.end_run();
         });
     }
 
-    /// Adds the word to the writer's own list, and takes the marks off it everywhere.
+    /// Adds the word to the writer's own list, and takes the marks off it in this draft. The
+    /// other open drafts need `forget_misspelling`.
     pub fn learn_spelling(&mut self, word: &str, cx: &mut Context<Self>) {
         self.spelling.checker.learn(word);
         self.forget_misspelling(word, cx);
@@ -490,14 +520,17 @@ impl OpenDraft {
         self.forget_misspelling(word, cx);
     }
 
-    fn forget_misspelling(&mut self, word: &str, cx: &mut Context<Self>) {
+    /// Checks again what had the word misspelled, after the checker learned it or ignores it.
+    pub fn forget_misspelling(&mut self, word: &str, cx: &mut Context<Self>) {
         self.spelling.marks.retain(|mark| mark.word != word);
         let found = Arc::make_mut(&mut self.spelling.found);
         found.retain(|text, ranges| {
             let mut words = ranges.iter().filter_map(|range| text.get(range.clone()));
             !words.any(|misspelled| misspelled == word)
         });
-        self.mark_spelling(cx);
+        if self.spelling.marks_version == self.spelling.version {
+            self.mark_spelling(cx);
+        }
         self.check_spelling(cx);
     }
 
@@ -663,8 +696,9 @@ impl OpenDraft {
             }
             EditorEvent::ViewpointChanged => self.read_formats(cx),
             EditorEvent::TextChanged => {
-                let selection = self.editor.read(cx).viewpoint().selection();
-                self.spelling.is_typing = selection.is_cursor();
+                let editor = self.editor.read(cx);
+                let is_cursor = editor.viewpoint().selection().is_cursor();
+                self.spelling.is_typing = is_cursor && editor.document().is_in_run();
                 self.read_text(cx);
                 self.text_changes();
                 self.draft.changed(cx.background_executor().now());
