@@ -6172,7 +6172,7 @@ fn the_sidebar_works_with_the_keyboard() {
     assert_eq!(mac.tabs(), "[a.md] b.md");
     mac.press("f6 f6 down down down down enter x");
     assert!(mac.text().contains("## xWater"));
-    mac.press("f6 f6 tab tab enter");
+    mac.press("f6 f6 tab tab tab enter");
     assert_eq!(mac.tabs(), "a.md b.md [Untitled]");
     mac.press("f6 f6 down shift-tab space");
     assert_eq!(mac.tabs(), "a.md b.md Untitled [Untitled 2]");
@@ -6355,6 +6355,48 @@ fn each_listed_folder_shows_its_own_drafts() {
         mac.remembered_folders(),
         [mac.path("posts"), mac.path("notes")]
     );
+}
+
+#[test]
+fn another_folder_is_added_from_the_sidebar_with_the_mouse_or_the_keys() {
+    let mac = with_folders(&["posts"], &TWO_FOLDERS);
+    assert!(mac.place_of("add folder").is_none());
+    let choose = |name: &str| {
+        let folder = mac.path(name);
+        mac.app().simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files);
+            Some(vec![folder])
+        });
+        mac.app().run_until_parked();
+    };
+    mac.click("add another folder");
+    choose("notes");
+    assert_eq!(mac.sidebar(), TWO_FOLDERS_ROWS);
+    assert_eq!(
+        mac.remembered_folders(),
+        [mac.path("posts"), mac.path("notes")]
+    );
+    assert_eq!(mac.highlighted(), "notes");
+
+    mac.press("escape");
+    assert!(mac.is_in_text());
+    mac.press("f6 f6 tab enter");
+    choose("other");
+    let mut rows = TWO_FOLDERS_ROWS.to_vec();
+    rows.extend(["other", "  oats 4"]);
+    assert_eq!(mac.sidebar(), rows);
+    mac.press("tab tab tab tab");
+    assert_eq!(mac.highlighted(), "other", "the keys come back to the rows");
+    mac.press("shift-tab shift-tab shift-tab space");
+    mac.app().simulate_path_prompt_response(|_| None);
+    mac.app().run_until_parked();
+    assert_eq!(mac.sidebar(), rows);
+
+    for name in ["remove posts", "remove notes", "remove other"] {
+        mac.click(name);
+    }
+    assert!(mac.place_of("add another folder").is_none());
+    assert!(mac.place_of("add folder").is_some());
 }
 
 #[test]
@@ -6926,7 +6968,7 @@ fn the_planet_in_the_sidebar_opens_the_planets() {
     assert!(mac.has_options() && mac.place_of("option Main color").is_none());
     mac.click_at(point(px(700.), px(500.)), 1);
     assert!(!mac.has_options());
-    mac.press("f6 f6 tab enter");
+    mac.press("f6 f6 tab tab enter");
     assert!(mac.has_options() && !mac.is_in_text());
     mac.press("right");
     assert_eq!(mac.theme().planet, Planet::Uranus);
@@ -6946,7 +6988,12 @@ fn the_planet_in_the_sidebar_opens_the_planets() {
 fn the_planet_below_the_sidebar_needs_a_high_window() {
     let mac = with_folder(&[("a.md", "one")]);
     let tokens = mac.read(|window, _| window.tokens.clone());
-    let rows = || mac.place_of("sidebar rows").unwrap().bottom();
+    let rows = || {
+        let button = mac.place_of("add another folder").unwrap();
+        let rows = mac.place_of("sidebar rows").unwrap();
+        assert_eq!(rows.bottom(), button.top());
+        button.bottom() + tokens.gap
+    };
     let least = tokens.horizon_least_window_height;
     mac.resize(px(1100.), least);
     assert_eq!(rows(), least);

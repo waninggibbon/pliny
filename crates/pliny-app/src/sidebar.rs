@@ -21,7 +21,7 @@ use crate::{
         Icon, IconButton, control, keep_focus, shortcut, shortcut_in, tooltip, with_focus,
         with_pointer,
     },
-    launch::NewDraft,
+    launch::{AddFolder, NewDraft},
     mac_files::real_path,
     open_draft::log,
     planets,
@@ -33,6 +33,7 @@ const KEY_CONTEXT: &str = "Sidebar";
 const ROWS_KEY_CONTEXT: &str = "SidebarRows";
 
 const ADD_FOLDER: &str = "Add Folder…";
+const ADD_FOLDER_HINT: &str = "Add a folder to the sidebar";
 const REMOVE_FOLDER: &str = "Remove from sidebar";
 const NEW_DRAFT: &str = "New draft";
 /// The text before the first heading.
@@ -108,7 +109,10 @@ pub(crate) struct Sidebar {
     planet_focus: FocusHandle,
     rows_focus: FocusHandle,
     new_focus: FocusHandle,
+    /// Of the button that adds the first folder.
     folder_focus: FocusHandle,
+    /// Of the button below the rows that adds another folder.
+    another_focus: FocusHandle,
 }
 
 #[derive(Clone, Debug)]
@@ -357,6 +361,7 @@ impl Sidebar {
             rows_focus: cx.focus_handle(),
             new_focus: cx.focus_handle(),
             folder_focus: cx.focus_handle(),
+            another_focus: cx.focus_handle(),
         };
         for folder in folders {
             let id = this.next_folder_id();
@@ -888,6 +893,7 @@ impl Sidebar {
             &self.rows_focus,
             &self.new_focus,
             &self.folder_focus,
+            &self.another_focus,
         ]
         .into_iter();
         focuses.any(|focus| focus.is_focused(window))
@@ -899,12 +905,13 @@ impl Sidebar {
     }
 
     fn step_control(&mut self, is_next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = self.asks_for_folder().then_some(&self.folder_focus);
+        let asks = self.asks_for_folder();
         let focuses = [
             Some(&self.planet_focus),
             Some(&self.new_focus),
-            folder,
+            asks.then_some(&self.folder_focus),
             Some(&self.rows_focus),
+            (!asks).then_some(&self.another_focus),
         ];
         let focuses: Vec<&FocusHandle> = focuses.into_iter().flatten().collect();
         let current = focuses.iter().position(|focus| focus.is_focused(window));
@@ -1056,6 +1063,50 @@ impl Sidebar {
                 .px(tokens.sidebar_text_margin)
                 .py(tokens.gap)
                 .child(with_focus(button, &self.folder_focus, tokens))
+        })
+    }
+
+    /// Shows below the rows whenever `folder_button` doesn't show, so that a folder can always be
+    /// added from the sidebar.
+    fn another_folder_button(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let tokens = &self.tokens;
+        let shortcut = shortcut(&AddFolder, window, cx);
+        (!self.asks_for_folder()).then(|| {
+            let button = with_pointer(control("add another folder", tokens), tokens)
+                .debug_selector(|| "add another folder".into())
+                .role(Role::Button)
+                .aria_label(ADD_FOLDER)
+                .when_some(shortcut.clone(), |button, shortcut| {
+                    button.aria_keyshortcuts(shortcut)
+                })
+                .gap(tokens.sidebar_gap)
+                .h(tokens.tool_size)
+                .text_size(tokens.small_text_size)
+                .text_color(tokens.quiet_text)
+                .tooltip(tooltip(ADD_FOLDER_HINT.into(), shortcut, tokens))
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                    cx.emit(SidebarEvent::ChooseFolder);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(tokens.sidebar_twist_width)
+                        .child(Icon::Plus.draw(tokens)),
+                )
+                .child(ADD_FOLDER);
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .px(tokens.sidebar_padding)
+                .pb(tokens.gap)
+                .child(with_focus(button, &self.another_focus, tokens))
         })
     }
 
@@ -1392,5 +1443,6 @@ impl Render for Sidebar {
             .child(self.head(window, cx))
             .children(self.folder_button(cx))
             .child(rows)
+            .children(self.another_folder_button(window, cx))
     }
 }
