@@ -315,6 +315,16 @@ pub(crate) fn real_path(path: &Path) -> Result<PathBuf, FileError> {
     }
 }
 
+/// The path without links in the folders above it, or nothing if it leads to a link. A draft in
+/// a folder has a path that starts like this, unless the folder is reached through that link.
+pub(crate) fn unlinked(path: &Path) -> Result<Option<PathBuf>, FileError> {
+    if fs::symlink_metadata(path).map_err(reading)?.is_symlink() {
+        return Ok(None);
+    }
+    let (folder, name) = path.parent().zip(path.file_name()).ok_or(FileError::Gone)?;
+    Ok(Some(fs::canonicalize(folder).map_err(reading)?.join(name)))
+}
+
 /// Whether a disk takes the names of two files for the same one, which depends on how it was
 /// formatted. The files aren't there, so this asks with an empty one in a temporary folder.
 fn is_same_name(one: &Path, other: &Path) -> bool {

@@ -3,11 +3,11 @@ use std::{
     mem,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use futures_util::future::join_all;
+use futures_util::{FutureExt as _, future::join_all};
 use gpui::{
     App, AppContext as _, AsyncWindowContext, ClickEvent, Context, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
@@ -17,7 +17,8 @@ use gpui::{
 };
 use pliny_core::{
     Asked, Draft, FileAccess, FileError, FileSince, LastTab, LastTabs, MARKDOWN_ENDINGS, Opened,
-    Problem, ProjectSettings, Recovered, Settings, WindowPlace, find_project_settings,
+    Problem, ProjectSettings, Recovered, Renamed, Settings, WindowPlace, find_project_settings,
+    moved_path,
 };
 use pliny_doc::{Substitutions, ViewMode};
 use pliny_editor::{Editor, EditorEvent, Paste, PasteAndMatchStyle, SwitchView, Tokens};
@@ -31,11 +32,11 @@ use crate::{
     focus_mode::{self, FocusMode},
     launch::ShowOrHideSidebar,
     link_field::LinkField,
-    mac_files::real_path,
-    open_draft::{CloseState, DraftEvent, OpenDraft, Pending, log},
+    mac_files::{real_path, unlinked},
+    open_draft::{CloseState, DraftEvent, OpenDraft, Pending, Working, log},
     planets::Horizon,
     settings::{OpenSettings, SavingTabs, TabMemory},
-    sidebar::{CurrentDraft, OpenDrafts, Sidebar, SidebarEvent},
+    sidebar::{CurrentDraft, Moved, OpenDrafts, RenameRequest, Sidebar, SidebarEvent},
     spelling::Spelling,
     substitutions::SystemSubstitutions,
     tab_row::{TabRow, draft_title},
@@ -102,6 +103,8 @@ pub(crate) struct DraftWindow {
     pub link: LinkField,
 
     openings: Vec<Opening>,
+    /// A draft or folder that's getting another name from the sidebar.
+    renaming: Option<Renaming>,
     /// The number of the last tab that showed when Pliny closed, until some tab shows again.
     last_shown: Option<usize>,
     tab_memory: Entity<TabMemory>,
@@ -176,6 +179,54 @@ enum Found {
     Opened(Box<Opened>),
     InTab(Entity<OpenDraft>),
 }
+
+/// A rename that the sidebar asked for and has no answer to yet.
+struct Renaming {
+    request: RenameRequest,
+    stage: RenameStage,
+    /// What was to be opened in the renamed folder while its name changed.
+    waiting_to_open: Vec<ToOpen>,
+    _task: Task<()>,
+}
+
+/// What `DraftWindow::start_opening` was asked for.
+struct ToOpen {
+    path: PathBuf,
+    last: Option<(usize, LastTab)>,
+    recovered: Option<Recovered>,
+}
+
+enum RenameStage {
+    /// Finding the path without links, which the drafts in tabs have.
+    Resolving,
+    /// Until no draft at that path, or in it, reads or writes its file. `unlinked` is nothing if
+    /// the path leads to a link, and then no draft is in it.
+    Waiting { unlinked: Option<PathBuf> },
+    /// The drafts wait until the name has changed.
+    Running { unlinked: Option<PathBuf> },
+}
+
+impl Renaming {
+    /// Whether a path is the one that gets another name, or in it.
+    fn has(&self, path: &Path) -> bool {
+        let (RenameStage::Waiting { unlinked } | RenameStage::Running { unlinked }) = &self.stage
+        else {
+            return path.starts_with(&self.request.from);
+        };
+        let unlinked = unlinked.as_deref();
+        path.starts_with(&self.request.from) || unlinked.is_some_and(|it| path.starts_with(it))
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(self.stage, RenameStage::Running { .. })
+    }
+}
+
+/// What a rename did, and the result of the work that each draft in it waited with.
+type RenameDone = Arc<(
+    Result<Renamed, FileError>,
+    Vec<Arc<Mutex<Option<pliny_core::Finished>>>>,
+)>;
 
 /// What closes once every draft in it is closed.
 #[derive(Clone)]
@@ -336,6 +387,7 @@ impl DraftWindow {
             find,
             link,
             openings: Vec::new(),
+            renaming: None,
             last_shown: Some(start.last_tabs.active),
             tab_memory,
             remembering: None,
@@ -736,7 +788,7 @@ impl DraftWindow {
         let place = self.sidebar_place(window, cx);
         let is_in_editor = self.is_in_editor(window, cx);
         let is_in_toolbar = self.is_in_toolbar(window);
-        let is_in_sidebar = self.sidebar.read(cx).has_focus(window);
+        let is_in_sidebar = self.sidebar.read(cx).has_focus(window, cx);
         if is_in_editor && self.draft.read(cx).conflict().is_some() {
             window.focus(&self.conflict_buttons.keep_mine, cx);
         } else if is_in_editor || self.conflict_buttons.have_focus(window) {
@@ -820,7 +872,7 @@ impl DraftWindow {
             self.is_sidebar_over = false;
         }
         let is_hidden = self.sidebar_place(window, cx) == SidebarPlace::Hidden;
-        if is_hidden && self.sidebar.read(cx).has_focus(window) {
+        if is_hidden && self.sidebar.read(cx).has_focus(window, cx) {
             self.focus_editor(window, cx);
         }
     }
@@ -852,6 +904,11 @@ impl DraftWindow {
             SidebarEvent::NewDraft => self.start_new(window, cx),
             SidebarEvent::ChooseFolder => self.choose_folder(window, cx),
             SidebarEvent::FoldersChanged => self.folders_changed(cx),
+            SidebarEvent::Rename(request) => self.rename(request, window, cx),
+            SidebarEvent::Problem(problem) => {
+                self.passing_problem = Some(problem.clone());
+                cx.notify();
+            }
             SidebarEvent::ShowCurrent | SidebarEvent::Leave => self.focus_editor(window, cx),
         }
     }
@@ -1000,6 +1057,7 @@ impl DraftWindow {
         self.show_state(window, cx);
         self.sidebar.update(cx, Sidebar::look);
         self.remember_soon(cx);
+        self.go_on_renaming(window, cx);
     }
 
     /// Adds a tab, which doesn't show yet. One of the last tabs goes where it was, and any other
@@ -1311,6 +1369,14 @@ impl DraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let renaming = self.renaming.as_ref();
+        if renaming.is_some_and(|it| it.is_running() && it.has(&path)) {
+            let message = "Pliny is giving that folder another name. Save again in a moment.";
+            self.passing_problem = Some(message.into());
+            self.cancel_closing(cx);
+            cx.notify();
+            return;
+        }
         if is_in_other_tab {
             let question = Question {
                 draft: Some(draft),
@@ -1359,6 +1425,260 @@ impl DraftWindow {
         }
         if self.sidebar_place(window, cx) != SidebarPlace::Hidden {
             self.focus_sidebar(window, cx);
+        }
+    }
+
+    /// Opens the field for the name of the draft that shows, in the sidebar.
+    pub fn rename_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        if self.draft.read(cx).path().is_none() {
+            let message = "This draft has no file to rename yet. Save it first.";
+            self.passing_problem = Some(message.into());
+            cx.notify();
+            return;
+        }
+        self.settings.update(cx, |settings, cx| {
+            settings.change(|settings| settings.is_sidebar_hidden = false, cx);
+        });
+        if self.sidebar_place(window, cx) == SidebarPlace::Hidden {
+            self.show_or_hide_sidebar(window, cx);
+        }
+        if self.sidebar_place(window, cx) != SidebarPlace::Hidden {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.rename_current(window, cx));
+        }
+    }
+
+    /// Gives a draft or a folder the name that the writer typed in the sidebar, once nothing
+    /// reads or writes the drafts that it's about.
+    fn rename(&mut self, request: &RenameRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let is_question_open = self.is_asking && self.panel.is_none();
+        let refusal = if self.renaming.is_some() {
+            Some("Pliny is still giving something else its name.")
+        } else if self.closing.is_some() || is_question_open || !self.questions.is_empty() {
+            Some("Pliny has a question for you first.")
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            let open = self.open_drafts(cx);
+            self.sidebar.update(cx, |sidebar, cx| {
+                sidebar.renamed(request, Err(refusal.into()), open, window, cx);
+            });
+            return;
+        }
+        let open = self.draft_files(cx).into_iter().map(|(_, path)| path);
+        let open: Vec<PathBuf> = open.collect();
+        let resolving = cx.background_spawn({
+            let (files, from, name) = (
+                self.files.clone(),
+                request.from.clone(),
+                request.name.clone(),
+            );
+            async move {
+                let unlinked = unlinked(&from)?;
+                let old = unlinked.as_deref().unwrap_or(&from);
+                let new = old.with_file_name(name);
+                // The file of a draft in a tab can be gone, and then the disk has nothing against
+                // the name.
+                let is_in_tab = |path: &PathBuf| {
+                    !path.starts_with(old)
+                        && (path.starts_with(&new) || files.is_same_draft(&new, path))
+                };
+                if open.iter().any(is_in_tab) {
+                    return Err(FileError::AlreadyExists);
+                }
+                Ok(unlinked)
+            }
+        });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let unlinked = resolving.await;
+            log(this.update_in(cx, |this, window, cx| match unlinked {
+                Ok(unlinked) => {
+                    if let Some(renaming) = &mut this.renaming {
+                        renaming.stage = RenameStage::Waiting { unlinked };
+                    }
+                    this.go_on_renaming(window, cx);
+                }
+                Err(error) => this.renamed(&Err(error), &[], window, cx),
+            }));
+        });
+        self.renaming = Some(Renaming {
+            request: request.clone(),
+            stage: RenameStage::Resolving,
+            waiting_to_open: Vec::new(),
+            _task: task,
+        });
+    }
+
+    /// Starts the rename that waits, unless a draft that it's about is busy with its file or a
+    /// file in it is still being opened. This has to follow everything that can end that.
+    fn go_on_renaming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = &self.renaming else {
+            return;
+        };
+        let RenameStage::Waiting { unlinked } = &renaming.stage else {
+            return;
+        };
+        if self.openings.iter().any(|it| renaming.has(&it.path)) {
+            return;
+        }
+        let mut inside = Vec::new();
+        let new = unlinked.as_deref().unwrap_or(&renaming.request.from);
+        let new = new.with_file_name(&renaming.request.name);
+        let mut is_new_in_tab = false;
+        for tab in &self.tabs {
+            let draft = tab.draft.read(cx);
+            let is_inside = draft.path().is_some_and(|path| renaming.has(path));
+            let will_be_inside = draft.next_path().is_some_and(|path| renaming.has(path));
+            if will_be_inside || is_inside && !draft.is_free() {
+                return;
+            }
+            let mut paths = draft.path().into_iter().chain(draft.next_path());
+            is_new_in_tab |= !is_inside && paths.any(|path| path.starts_with(&new));
+            if is_inside {
+                inside.push(tab.draft.clone());
+            }
+        }
+        if is_new_in_tab {
+            self.renamed(&Err(FileError::AlreadyExists), &[], window, cx);
+            return;
+        }
+        let (request, unlinked) = (renaming.request.clone(), unlinked.clone());
+        let held = inside.into_iter().filter_map(|draft| {
+            let work = draft.update(cx, OpenDraft::hold_for_rename)?;
+            Some((draft, work))
+        });
+        let (drafts, held): (Vec<_>, Vec<_>) = held.unzip();
+        let renaming = cx.background_spawn({
+            let (files, unlinked) = (self.files.clone(), unlinked.clone());
+            async move {
+                let is_project = request.is_listed_folder;
+                let (from, name) = (&request.from, &request.name);
+                let (renamed, finished) =
+                    pliny_core::rename(&*files, from, name, unlinked.as_deref(), is_project, held);
+                let finished = finished
+                    .into_iter()
+                    .map(|it| Arc::new(Mutex::new(Some(it))));
+                let done: RenameDone = Arc::new((renamed, finished.collect()));
+                done
+            }
+        });
+        let renaming = renaming.shared();
+        let mut working = Vec::new();
+        for (index, draft) in drafts.iter().enumerate() {
+            let own: Working = cx
+                .background_spawn({
+                    let renaming = renaming.clone();
+                    async move { renaming.await.1.get(index).cloned().unwrap_or_default() }
+                })
+                .shared();
+            working.push(own.clone());
+            draft.update(cx, |draft, cx| draft.wait_for(own, cx));
+        }
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let done = renaming.await;
+            for working in working {
+                working.await;
+            }
+            log(this.update_in(cx, |this, window, cx| {
+                this.renamed(&done.0, &drafts, window, cx);
+            }));
+        });
+        if let Some(renaming) = &mut self.renaming {
+            renaming.stage = RenameStage::Running { unlinked };
+            // This can be running in the task that it replaces.
+            mem::replace(&mut renaming._task, task).detach();
+        }
+    }
+
+    /// Takes in how a rename went. After one that worked, everything in the window that had the
+    /// old path has the new one before anything is drawn. `drafts` are the ones that waited.
+    fn renamed(
+        &mut self,
+        result: &Result<Renamed, FileError>,
+        drafts: &[Entity<OpenDraft>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        for draft in drafts {
+            draft.update(cx, OpenDraft::finish_now);
+        }
+        let Renaming {
+            request,
+            stage,
+            mut waiting_to_open,
+            _task: task,
+        } = renaming;
+        let result = match result {
+            Ok(renamed) => {
+                let unlinked = match stage {
+                    RenameStage::Running { unlinked } => unlinked,
+                    RenameStage::Resolving | RenameStage::Waiting { .. } => None,
+                };
+                let unlinked = unlinked.map(|from| {
+                    let to = from.with_file_name(&request.name);
+                    (from, to)
+                });
+                if let Some((from, to)) = &unlinked {
+                    let moved = |path: &Path| moved_path(path, from, to);
+                    if let Some(folder) = self.last_folder.as_deref().and_then(moved) {
+                        self.last_folder = Some(folder);
+                    }
+                    for project in &mut self.projects {
+                        if let Some(folder) = moved(&project.folder) {
+                            project.folder = folder;
+                        }
+                    }
+                    for waiting in &mut waiting_to_open {
+                        if let Some(path) = moved(&waiting.path) {
+                            waiting.path = path;
+                        }
+                    }
+                }
+                for recovered in &renamed.recovered {
+                    let mut offers = self.offers.iter_mut();
+                    if let Some(offer) = offers.find(|offer| offer.id() == recovered.id()) {
+                        *offer = recovered.clone();
+                    }
+                }
+                if let Some(problem) = &renamed.problem {
+                    let message = format!(
+                        "Some of what Pliny keeps for itself still has the old name: {problem}"
+                    );
+                    self.passing_problem = Some(message.into());
+                }
+                Ok(Moved {
+                    to: renamed.to.clone(),
+                    unlinked,
+                })
+            }
+            Err(FileError::AlreadyExists) => Err("That name is taken.".into()),
+            Err(error) => Err(format!("Pliny can't change the name: {error}.").into()),
+        };
+        let has_worked = result.is_ok();
+        let open = self.open_drafts(cx);
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.renamed(&request, result, open, window, cx);
+        });
+        if has_worked {
+            self.remember(cx);
+        }
+        self.show_state(window, cx);
+        // The task that runs this ends with it.
+        task.detach();
+        for waiting in waiting_to_open {
+            let ToOpen {
+                path,
+                last,
+                recovered,
+            } = waiting;
+            self.start_opening(path, last, recovered, window, cx);
         }
     }
 
@@ -1430,6 +1750,17 @@ impl DraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(renaming) = &mut self.renaming
+            && renaming.is_running()
+            && renaming.has(&path)
+        {
+            renaming.waiting_to_open.push(ToOpen {
+                path,
+                last,
+                recovered,
+            });
+            return;
+        }
         let id = self.next_id();
         let files = self.files.clone();
         let shows = last.is_none();
@@ -1486,6 +1817,7 @@ impl DraftWindow {
             return;
         };
         let opening = self.openings.remove(index);
+        self.go_on_renaming(window, cx);
         let is_added = !matches!(found, Ok(Found::InTab(_))) && opening.last.is_none();
         let (draft, recovered) = match (found, opening.recovered) {
             (Ok(Found::InTab(draft)), recovered) => {
@@ -1911,6 +2243,7 @@ fn follow(
         cx.observe_in(draft, window, |this, _, window, cx| {
             this.close_stale_menu(window, cx);
             this.show_state(window, cx);
+            this.go_on_renaming(window, cx);
         }),
         // Scrolling and unfinished text from an input method only notify.
         cx.observe_in(&editor, window, |this, _, window, cx| {

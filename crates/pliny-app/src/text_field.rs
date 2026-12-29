@@ -6,8 +6,8 @@ use gpui::{
     InspectorElementId, InteractiveElement as _, IntoElement, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role,
     ShapedLine, SharedString, StatefulInteractiveElement as _, Style, Styled as _, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, font, point, px, relative,
-    size,
+    TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, font, point,
+    prelude::FluentBuilder as _, px, relative, size,
 };
 use pliny_editor::{Copy, Cut, Paste, PasteAndMatchStyle, SelectAll};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -83,6 +83,9 @@ pub(crate) struct TextField {
     /// Text from an input method that isn't finished.
     marked: Option<Range<usize>>,
     label: SharedString,
+    /// Whether it takes the place of a name in a row of the sidebar, and is as high as one line
+    /// of it.
+    is_in_row: bool,
     tokens: WindowTokens,
     last_line: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
@@ -105,11 +108,20 @@ impl TextField {
             is_reversed: false,
             marked: None,
             label: label.into(),
+            is_in_row: false,
             tokens,
             last_line: None,
             last_bounds: None,
             scrolled: px(0.),
             is_selecting: false,
+        }
+    }
+
+    /// A field that takes the place of a name in a row of the sidebar.
+    pub fn in_row(label: &'static str, tokens: WindowTokens, cx: &mut Context<Self>) -> Self {
+        Self {
+            is_in_row: true,
+            ..Self::new(label, tokens, cx)
         }
     }
 
@@ -609,8 +621,13 @@ impl Render for TextField {
             .flex()
             .items_center()
             .w_full()
-            .h(tokens.button_height)
-            .px(tokens.field_padding)
+            .map(|field| {
+                if self.is_in_row {
+                    field.h(tokens.sidebar_line_height).px(tokens.sidebar_gap)
+                } else {
+                    field.h(tokens.button_height).px(tokens.field_padding)
+                }
+            })
             .rounded(tokens.corner)
             .bg(tokens.page)
             .border(tokens.line_width)
