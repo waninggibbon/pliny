@@ -257,3 +257,24 @@ Dashes typed in an item with a star for its symbol stay dashes, because stars wo
 > edit.new_line
 * One
 * ---⟦⟧
+⟨script⟩
+A scene break over a selection of only a list symbol, which hidden mode doesn't show, goes in the item as it does at a cursor
+
+⟦* ⟧a
+> insert.scene_break
+* ---
+
+  ⟦⟧a
+> edit.undo
+⟦* ⟧a
+⟨script⟩
+A scene break over a selection from the line above to the start of an item's text goes in the item too
+
+One
+⟦
+* ⟧a
+> insert.scene_break
+One
+* ---
+
+  ⟦⟧a

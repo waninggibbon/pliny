@@ -1904,14 +1904,6 @@ A scene break over a selection beside a heading's underline or a list symbol doe
 ⟨script⟩
 A scene break over a selection beside a heading's underline or a list symbol doesn't give what a paste of its markdown gives. It should.
 
-⟦* ⟧a
-> insert.scene_break
-***
-
-* ⟦⟧a
-⟨script⟩
-A scene break over a selection beside a heading's underline or a list symbol doesn't give what a paste of its markdown gives. It should.
-
 =⟦⟧---
 > view.faded
 =⟦⟧---

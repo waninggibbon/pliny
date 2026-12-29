@@ -1228,15 +1228,25 @@ fn insert_scene_break(
     let place = view.screen_position(end.offset);
     let block = view.blocks().get(place.block);
     let has_text_after = block.is_some_and(|block| block.text.len() > place.offset);
-    let containers = block.map(container_kinds);
-    let attempts = if viewpoint.selection.is_cursor() {
-        &["***", "---"][..]
+    // The break goes where the cursor is once the selection is gone, which can be in another
+    // list or quote than either of its ends.
+    let containers = if viewpoint.selection.is_cursor() {
+        block.map(container_kinds)
     } else {
-        &[]
+        let (mut without, mut cursor) = (document.clone(), viewpoint.clone());
+        let deleted =
+            replace_selection(&mut without, &mut cursor, Typed::Nothing, Origin::Deleting)?;
+        let at = cursor.selection.end();
+        let view =
+            View::new(&without, at.section, cursor.mode).ok_or(EditError::NoSuchPosition(at))?;
+        let block = view.blocks().get(view.screen_position(at.offset).block);
+        block
+            .filter(|_| deleted == Outcome::Done)
+            .map(container_kinds)
     };
     // After a `*` or `-` list symbol, a break of the same symbol reads as one break across the
     // whole line, which ends the list.
-    for symbols in attempts {
+    for symbols in ["***", "---"] {
         let is_in_place = |block: &ViewBlock| Some(container_kinds(block)) == containers;
         let outcome =
             insert_break_with(document, viewpoint, symbols, has_text_after, &is_in_place)?;
