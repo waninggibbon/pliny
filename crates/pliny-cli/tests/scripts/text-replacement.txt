@@ -209,3 +209,110 @@ Without smart quotes, a straight single quote still closes a quoted shortcut
 ⟦⟧
 > edit.type "'omw' omw's"
 'On my way!' omw's⟦⟧
+⟨script⟩
+Enter ends a shortcut, and undo right after gives it back
+
+I'm omw⟦⟧
+> test.replacement "omw→On my way!"
+I'm omw⟦⟧
+> edit.new_line
+I'm On my way!
+
+⟦⟧
+> edit.undo
+I'm omw
+
+⟦⟧
+> edit.undo
+I'm omw⟦⟧
+> edit.redo
+I'm omw
+
+⟦⟧
+> edit.redo
+I'm On my way!
+
+⟦⟧
+⟨script⟩
+In faded mode, Enter ends a shortcut
+
+I'm omw⟦⟧
+> test.replacement "omw→On my way!"
+I'm omw⟦⟧
+> view.faded
+I'm omw⟦⟧
+> edit.new_line
+I'm On my way!
+
+⟦⟧
+> edit.undo
+I'm omw
+
+⟦⟧
+⟨script⟩
+A line break ends a shortcut, in both modes
+
+omw⟦⟧
+> test.replacement "omw→On my way!"
+omw⟦⟧
+> edit.line_break
+On my way!
+⟦⟧
+> edit.undo
+omw
+⟦⟧
+> edit.undo
+omw⟦⟧
+> view.faded
+omw⟦⟧
+> edit.line_break
+On my way!
+⟦⟧
+⟨script⟩
+Enter in code or in a word leaves a shortcut alone
+
+`omw⟦⟧` xomw
+> test.replacement "omw→On my way!"
+`omw⟦⟧` xomw
+> view.faded
+`omw⟦⟧` xomw
+> edit.new_line
+`omw`
+
+⟦⟧ xomw
+> test.select
+`omw`
+
+ xomw⟦⟧
+> edit.new_line
+`omw`
+
+ xomw
+
+⟦⟧
+⟨script⟩
+A shortcut is replaced whatever its capitals
+
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> edit.type "Omw OMW oMw "
+On my way! On my way! On my way! ⟦⟧
+⟨script⟩
+A replacement that starts with a small letter gets a capital after a shortcut that starts with one
+
+⟦⟧
+> test.replacement "brb→be right back"
+⟦⟧
+> edit.type "Brb. brb "
+Be right back. be right back ⟦⟧
+⟨script⟩
+A shortcut written with the same capitals comes first
+
+⟦⟧
+> test.replacement "tm→trademark"
+⟦⟧
+> test.replacement "TM→™"
+⟦⟧
+> edit.type "TM tm "
+™ trademark ⟦⟧

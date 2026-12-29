@@ -286,7 +286,7 @@ fn substitutions_undo_exactly_at_every_place_in_the_drafts() {
             single_open: "‘".into(),
             single_close: "’".into(),
         }),
-        replacements: vec![replacement("two", "*2* `x`"), replacement("four", "4 👍🏽")],
+        replacements: vec![replacement("two", "*2* `x`"), replacement("Four", "4 👍🏽")],
     });
     let mut substituted = 0;
     for entry in fs::read_dir(folder).unwrap() {
@@ -302,18 +302,24 @@ fn substitutions_undo_exactly_at_every_place_in_the_drafts() {
         };
         loop {
             for mode in [ViewMode::Hidden, ViewMode::Faded] {
-                for key in ["\"", "'", " ", ","] {
-                    let mut viewpoint =
-                        Viewpoint::new(&document, Selection::cursor(position), mode);
+                for key in ["\"", "'", " ", ",", "\n"] {
+                    let cursor = Selection::cursor(position);
+                    let mut plain = document.clone();
+                    let mut viewpoint = Viewpoint::new(&plain, cursor, mode);
+                    let typed = Edit::Type(key.into()).run(&mut plain, &mut viewpoint);
+                    let mut viewpoint = Viewpoint::new(&document, cursor, mode);
                     viewpoint.set_substitutions(substitutions.clone());
                     let outcome = Edit::Type(key.into()).run(&mut document, &mut viewpoint);
                     let place = format!("{key:?} at {position:?} of {path:?} in {mode:?}");
-                    assert_eq!(outcome, Ok(Outcome::Done), "{place}");
-                    document.undo().unwrap();
-                    if document.file_text(0).unwrap() != text {
+                    assert_eq!(outcome, typed, "{place}");
+                    let is_substituted = document.file_text(0) != plain.file_text(0);
+                    if is_substituted {
                         substituted += 1;
                         document.undo().unwrap();
+                        let undone = document.file_text(0);
+                        assert_eq!(undone, plain.file_text(0), "the first undo after {place}");
                     }
+                    document.undo().unwrap();
                     assert_eq!(document.file_text(0).unwrap(), text, "{place}");
                 }
             }

@@ -56,23 +56,22 @@ pub fn run(
         Command::Type(text) => matches!(text.as_str(), "\n" | "\r" | "\r\n"),
         _ => false,
     };
+    let substituted = system_substitution(command, &from, &start, &after)?;
+    let typed = substituted.as_ref().map(|(typed, selection)| Draft {
+        document: typed,
+        selection: *selection,
+        is_on_line: after.is_on_line,
+    });
+    let checked = typed.as_ref().unwrap_or(&after);
+    if let Some(typed) = &typed {
+        check_system_substitution(from.substitutions(), from.mode(), typed, &after)?;
+    }
     if is_enter && outcome == Outcome::Done && from.mode() == ViewMode::Faded {
-        check_faded_enter(start, from, &after)?;
+        check_faded_enter(start, from, checked)?;
     } else {
         let before = Draft::new(&start, &from);
         let command = &with_text_for_html(command, &before)?;
-        match system_substitution(command, &from, &start, &after)? {
-            Some((typed, selection)) => {
-                let typed = Draft {
-                    document: &typed,
-                    selection,
-                    is_on_line: false,
-                };
-                check(command, from.mode(), outcome, &before, &typed)?;
-                check_system_substitution(from.substitutions(), from.mode(), &typed, &after)?;
-            }
-            None => check(command, from.mode(), outcome, &before, &after)?,
-        }
+        check(command, from.mode(), outcome, &before, checked)?;
         if let Command::Paste(pasted) = command
             && outcome == Outcome::Done
         {
@@ -1195,8 +1194,13 @@ fn system_substitution(
     before: &Document,
     after: &Draft<'_>,
 ) -> Result<Option<(Document, Selection)>> {
-    let is_typed = matches!(command, Command::Type(_));
-    if !is_typed || viewpoint.substitutions().is_empty() || !after.document.is_in_run() {
+    let is_line_end = match command {
+        Command::NewLine | Command::LineBreak => true,
+        Command::Type(text) => matches!(text.as_str(), "\n" | "\r" | "\r\n"),
+        _ => false,
+    };
+    let is_typed = matches!(command, Command::Type(_)) && after.document.is_in_run();
+    if !(is_typed || is_line_end) || viewpoint.substitutions().is_empty() {
         return Ok(None);
     }
     state_before_substitution(before, after.document)
@@ -1210,7 +1214,7 @@ fn check_system_substitution(
     typed: &Draft<'_>,
     after: &Draft<'_>,
 ) -> Result<()> {
-    let (cursor, cursor_after) = (typed.selection.head, after.selection.head);
+    let cursor = typed.selection.head;
     for section in 0..typed.document.section_count() {
         if section != cursor.section {
             ensure!(
@@ -1223,10 +1227,21 @@ fn check_system_substitution(
         view(typed, cursor.section, mode)?,
         view(after, cursor.section, mode)?,
     );
-    check_elsewhere((&old, cursor.offset), (&new, cursor_after.offset))?;
-    let (_, old) = block_at(&old, cursor.offset)?;
-    let (_, new) = block_at(&new, cursor_after.offset)?;
-    let straight = ["\"", "'"];
+    ensure!(
+        old.blocks().len() == new.blocks().len(),
+        "a substitution changed the blocks"
+    );
+    let mut changed = None;
+    for (old, new) in iter::zip(old.blocks(), new.blocks()) {
+        if old.text == new.text {
+            check_same(iter::once(old), iter::once(new))
+                .context("a block away from the substitution changed")?;
+        } else {
+            ensure!(changed.is_none(), "a substitution changed two blocks");
+            changed = Some((old, new));
+        }
+    }
+    let (old, new) = changed.context("a substitution changed nothing on screen")?;
     let quotes = substitutions.quotes.iter().flat_map(|quotes| {
         [
             &quotes.double_open,
@@ -1237,7 +1252,7 @@ fn check_system_substitution(
     });
     let quotes: Vec<&str> = quotes.map(String::as_str).collect();
     let quoted = || {
-        straight
+        ["\"", "'"]
             .into_iter()
             .flat_map(|key| quotes.iter().map(move |quote| (key, *quote)))
     };
@@ -1245,11 +1260,20 @@ fn check_system_substitution(
         .map(|(key, quote)| (key.into(), quote.into()))
         .collect();
     for replacement in &substitutions.replacements {
-        let (shortcut, text) = (&replacement.shortcut, &replacement.text);
-        pairs.push((shortcut.clone(), text.clone()));
-        pairs.extend(
-            quoted().map(|(key, quote)| (format!("{shortcut}{key}"), format!("{text}{quote}"))),
-        );
+        for typed in written_ignoring_case(&old.text, &replacement.shortcut) {
+            let is_capital = |text: &str| text.chars().next().is_some_and(char::is_uppercase);
+            let text = if is_capital(typed) && !is_capital(&replacement.shortcut) {
+                let mut characters = replacement.text.chars();
+                let first = characters.next().into_iter().flat_map(char::to_uppercase);
+                first.chain(characters).collect()
+            } else {
+                replacement.text.clone()
+            };
+            pairs.push((typed.into(), text.clone()));
+            pairs.extend(
+                quoted().map(|(key, quote)| (format!("{typed}{key}"), format!("{text}{quote}"))),
+            );
+        }
     }
     let is_substituted = pairs.iter().any(|(from, to)| {
         old.text.match_indices(from.as_str()).any(|(index, _)| {
@@ -1266,6 +1290,26 @@ fn check_system_substitution(
         new.text
     );
     Ok(())
+}
+
+/// The ways a word is written in a text, apart from capitals.
+fn written_ignoring_case<'a>(text: &'a str, word: &str) -> BTreeSet<&'a str> {
+    let mut found = BTreeSet::new();
+    for (start, _) in text.char_indices() {
+        let rest = text.get(start..).unwrap_or_default();
+        let mut length = 0;
+        let mut characters = rest.chars();
+        let is_same = word.chars().all(|wanted| {
+            characters.next().is_some_and(|character| {
+                length += character.len_utf8();
+                character.to_lowercase().eq(wanted.to_lowercase())
+            })
+        });
+        if is_same && let Some(written) = rest.get(..length) {
+            found.insert(written);
+        }
+    }
+    found
 }
 
 /// Finishing some formatting hides symbols, or what's between them, but the source keeps it all.

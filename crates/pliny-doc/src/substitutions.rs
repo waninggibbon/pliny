@@ -3,6 +3,7 @@ use std::ops::Range;
 use crate::{
     block_list::BlockList,
     markdown::{Block, BlockKind, RunKind, Shown},
+    words::is_word_by_itself,
 };
 
 /// What the writer's system puts in place of some keys typed in prose, such as curly quotes. The
@@ -37,7 +38,7 @@ pub struct TextReplacement {
 /// it, before either change.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Planned<'a> {
-    pub replacement: Option<(Range<usize>, &'a str)>,
+    pub replacement: Option<(Range<usize>, String)>,
     pub quote: Option<(Range<usize>, &'a str)>,
 }
 
@@ -58,8 +59,8 @@ impl Substitutions {
         self.quotes.is_none() && self.replacements.is_empty()
     }
 
-    /// What changes after `typed` went in at these bytes of a section, if they're prose. Only a key
-    /// that types one character counts.
+    /// What changes after a key typed one character at these bytes of a section, if they're
+    /// prose.
     pub(crate) fn plan(
         &self,
         text: &str,
@@ -69,15 +70,16 @@ impl Substitutions {
         let Some(key) = text.get(typed.clone()).and_then(only_character) else {
             return Planned::default();
         };
-        let index = blocks.partition_point(|block| block.source.end < typed.end);
-        let Some(block) = blocks.get(index).filter(|block| has_prose(block, &typed)) else {
-            return Planned::default();
-        };
-        if !is_plain_prose(block, &typed) {
+        let is_quote = matches!(key, '"' | '\'');
+        let ends_word = key.is_whitespace() || WORD_ENDS.contains(&key);
+        if !is_quote && !ends_word {
             return Planned::default();
         }
+        let Some(block) = prose_block(text, blocks, &typed) else {
+            return Planned::default();
+        };
         let end = symbols_before(block, typed.start);
-        let replacement = if key.is_whitespace() || WORD_ENDS.contains(&key) {
+        let replacement = if ends_word {
             self.shortcut_before(text, block, end, |_| true)
         } else if key == '\'' {
             // A single quote can be an apostrophe in a word, so it ends a shortcut only where it
@@ -95,43 +97,227 @@ impl Substitutions {
             None
         };
         let quote = self.quotes.as_ref().and_then(|quotes| {
-            let opens = || opens(shown_before(text, block, typed.start), quotes);
-            let quote = match key {
-                '"' if opens() => &quotes.double_open,
-                '"' => &quotes.double_close,
-                '\'' if opens() => &quotes.single_open,
-                '\'' => &quotes.single_close,
+            let (open, close) = match key {
+                '"' => (&quotes.double_open, &quotes.double_close),
+                '\'' => (&quotes.single_open, &quotes.single_close),
                 _ => return None,
             };
+            let before = shown_before(text, block, typed.start);
+            let opens = if before.is_some_and(is_chinese_or_japanese) {
+                // Chinese and Japanese have no space before a quote, so what's open decides.
+                let paragraph = text
+                    .get(block.source.start..typed.start)
+                    .unwrap_or_default();
+                !is_open(paragraph, open, close)
+            } else {
+                opens(before, quotes)
+            };
+            let quote = if opens { open } else { close };
             Some((typed.clone(), quote.as_str()))
         });
         Planned { replacement, quote }
     }
 
+    /// The shortcut that ends where the writer ends a line, at `offset` in a section, and its
+    /// text.
+    pub(crate) fn plan_line_end(
+        &self,
+        text: &str,
+        blocks: &BlockList<Block>,
+        offset: usize,
+    ) -> Option<(Range<usize>, String)> {
+        if self.replacements.is_empty() {
+            return None;
+        }
+        let block = prose_block(text, blocks, &(offset..offset))?;
+        self.shortcut_before(text, block, symbols_before(block, offset), |_| true)
+    }
+
     /// The longest shortcut that ends at `end` and starts a word, where the character before it
-    /// `fits`.
+    /// `fits`. One with the same capitals as the text comes first.
+    ///
+    /// The Mac's own checker replaces a shortcut whatever its capitals, and keeps the capital at
+    /// the start of a replacement as it is. What it does to a replacement that starts with a small
+    /// letter after a shortcut that starts with a capital isn't known, so that gets a capital.
     fn shortcut_before(
         &self,
         text: &str,
         block: &Block,
         end: usize,
         fits: impl Fn(Option<char>) -> bool,
-    ) -> Option<(Range<usize>, &str)> {
+    ) -> Option<(Range<usize>, String)> {
         let before = text.get(block.source.start..end)?;
         let found = self.replacements.iter().filter_map(|replacement| {
             let shortcut = &replacement.shortcut;
             let is_usable = !shortcut.is_empty()
                 && *shortcut != replacement.text
                 && !replacement.text.contains(['\n', '\r']);
-            if !is_usable || !before.ends_with(shortcut.as_str()) {
+            if !is_usable {
                 return None;
             }
-            let range = end.checked_sub(shortcut.len())?..end;
+            let length = length_ignoring_case(before, shortcut)?;
+            let range = end.checked_sub(length)?..end;
+            let typed = text.get(range.clone())?;
             let before = shown_before(text, block, range.start);
             let is_word = !before.is_some_and(char::is_alphanumeric) && fits(before);
-            (is_word && is_plain_prose(block, &range)).then_some((range, replacement.text.as_str()))
+            if !is_word || !is_plain_prose(block, &range) {
+                return None;
+            }
+            let is_capital = |text: &str| text.chars().next().is_some_and(char::is_uppercase);
+            let text = if is_capital(typed) && !is_capital(shortcut) {
+                capitalized(&replacement.text)
+            } else {
+                replacement.text.clone()
+            };
+            Some(((range, text), typed == shortcut))
         });
-        found.max_by_key(|(range, _)| range.len())
+        let best = found.max_by_key(|((range, _), is_same)| (range.len(), *is_same));
+        best.map(|(found, _)| found)
+    }
+}
+
+/// The block whose prose has these bytes in it, unless they're in something that's still being
+/// typed and isn't prose once it's finished.
+fn prose_block<'a>(
+    text: &str,
+    blocks: &'a BlockList<Block>,
+    range: &Range<usize>,
+) -> Option<&'a Block> {
+    let index = blocks.partition_point(|block| block.source.end < range.end);
+    let block = blocks.get(index).filter(|block| has_prose(block, range))?;
+    let is_prose = range.is_empty() || is_plain_prose(block, range);
+    let before = text.get(block.source.start..range.start)?;
+    let is_unfinished = has_open_markup(before) || is_in_open_frontmatter(text, range.start);
+    (is_prose && !is_unfinished).then_some(block)
+}
+
+/// Whether the text of a block before a place leaves inline code, an HTML tag, or a link's address
+/// or title open. Markdown reads them as prose until they're closed.
+fn has_open_markup(before: &str) -> bool {
+    let characters: Vec<char> = before.chars().collect();
+    let mut code = None;
+    let mut is_in_tag = false;
+    // How deep in brackets the address is, and the quote that opened a title in it.
+    let mut address: Option<(usize, Option<char>)> = None;
+    let mut index = 0;
+    while let Some(&character) = characters.get(index) {
+        if character == '`' {
+            let rest = characters.get(index..).unwrap_or_default();
+            let run = rest.iter().take_while(|it| **it == '`').count();
+            code = match code {
+                Some(open) if open == run => None,
+                None if !is_in_tag && address.is_none() => Some(run),
+                code => code,
+            };
+            index += run;
+            continue;
+        }
+        let next = characters.get(index + 1).copied();
+        if code.is_some() {
+        } else if let Some((depth, title)) = &mut address {
+            match (character, *title) {
+                ('\\', _) => index += 1,
+                (quote, Some(open)) if quote == closing(open) => *title = None,
+                (_, Some(_)) => {}
+                ('"' | '\'' | '(', None)
+                    if *depth == 1
+                        && index > 0
+                        && characters
+                            .get(index - 1)
+                            .is_some_and(|it| it.is_whitespace()) =>
+                {
+                    *title = Some(character);
+                }
+                ('(', None) => *depth += 1,
+                (')', None) => {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        address = None;
+                    }
+                }
+                _ => {}
+            }
+        } else if is_in_tag {
+            is_in_tag = character != '>';
+        } else {
+            match character {
+                '\\' => index += 1,
+                '<' if next.is_some_and(|it| {
+                    it.is_ascii_alphabetic() || matches!(it, '/' | '!' | '?')
+                }) =>
+                {
+                    is_in_tag = true;
+                }
+                ']' if next == Some('(') => {
+                    address = Some((1, None));
+                    index += 1;
+                }
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    code.is_some() || is_in_tag || address.is_some()
+}
+
+fn closing(open: char) -> char {
+    if open == '(' { ')' } else { open }
+}
+
+/// Whether a place is in frontmatter that has no line to end it yet. Until it has one, markdown
+/// reads it as a scene break and a paragraph.
+fn is_in_open_frontmatter(text: &str, offset: usize) -> bool {
+    let Some(before) = text.get(..offset) else {
+        return false;
+    };
+    let mut lines = before.split_inclusive('\n');
+    let starts = lines
+        .next()
+        .is_some_and(|line| line.ends_with('\n') && line.trim_end() == "---");
+    let is_key = |line: &str| {
+        line.split_once(':').is_some_and(|(key, _)| {
+            !key.is_empty()
+                && key
+                    .chars()
+                    .all(|it| it.is_alphanumeric() || matches!(it, '_' | '-'))
+        })
+    };
+    let mut lines = lines.peekable();
+    if !starts || !lines.peek().is_some_and(|line| is_key(line)) {
+        return false;
+    }
+    !lines.any(|line| line.ends_with('\n') && matches!(line.trim_end(), "---" | "..."))
+}
+
+/// Whether more of the opening quote than the closing one are in a text. A language that uses one
+/// quote for both opens with every other one.
+fn is_open(text: &str, open: &str, close: &str) -> bool {
+    let opened = text.matches(open).count();
+    if open == close {
+        return opened % 2 == 1;
+    }
+    opened > text.matches(close).count()
+}
+
+/// How many bytes at the end of a text are the same as `end`, apart from capitals.
+fn length_ignoring_case(text: &str, end: &str) -> Option<usize> {
+    let mut characters = text.chars().rev();
+    let mut length = 0;
+    for wanted in end.chars().rev() {
+        let character = characters.next()?;
+        if !character.to_lowercase().eq(wanted.to_lowercase()) {
+            return None;
+        }
+        length += character.len_utf8();
+    }
+    Some(length)
+}
+
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
     }
 }
 
@@ -185,9 +371,9 @@ fn symbols_before(block: &Block, offset: usize) -> usize {
     start
 }
 
-/// The last character that a reader sees before a place in a block, leaving out markdown symbols
-/// whether they show or not. An image or a footnote reference counts as a character that isn't a
-/// letter.
+/// The last character that a reader sees before a place in a block, leaving out HTML tags and
+/// markdown symbols whether they show or not. An image or a footnote reference counts as a
+/// character that isn't a letter.
 fn shown_before(text: &str, block: &Block, offset: usize) -> Option<char> {
     let mut shown = None;
     for span in &block.spans {
@@ -196,6 +382,7 @@ fn shown_before(text: &str, block: &Block, offset: usize) -> Option<char> {
         }
         let last = match (&span.shown, &span.kind) {
             (Shown::Symbol | Shown::Open(_) | Shown::Close(_), _) => continue,
+            (Shown::Text, RunKind::Literal) if is_tag(text, &span.source) => continue,
             (_, RunKind::Image { .. } | RunKind::FootnoteReference) => Some('\u{fffc}'),
             (Shown::Text, _) => text
                 .get(span.source.start..span.source.end.min(offset))
@@ -205,6 +392,19 @@ fn shown_before(text: &str, block: &Block, offset: usize) -> Option<char> {
         shown = last.or(shown);
     }
     shown
+}
+
+/// Chinese and Japanese letters and punctuation, including the full-width forms of Latin ones.
+fn is_chinese_or_japanese(character: char) -> bool {
+    is_word_by_itself(character)
+        || ('\u{3000}'..='\u{303f}').contains(&character)
+        || ('\u{ff00}'..='\u{ffef}').contains(&character)
+}
+
+/// Whether some source is an HTML tag, which a reader doesn't see.
+fn is_tag(text: &str, source: &Range<usize>) -> bool {
+    text.get(source.clone())
+        .is_some_and(|tag| tag.starts_with('<') && tag.ends_with('>'))
 }
 
 fn opens(before: Option<char>, quotes: &Quotes) -> bool {

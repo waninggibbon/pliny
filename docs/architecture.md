@@ -476,8 +476,8 @@ A script starts with a title and a blank line. Another command can follow the te
 | `> test.pause` | the writer pauses |
 | `> test.refused` | nothing changes. The command before it, a deletion, some formatting or a paste, said that it can't be done |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
-| `> test.quotes "“”‘’"` | from now on, typing in prose puts in these quotes for straight ones: double and then single, each opening and then closing |
-| `> test.replacement "omw→On my way!"` | from now on, the text after the arrow takes the place of the shortcut before it, once a word ends after that in prose |
+| `> test.quotes "“”‘’"` | from now on, typing in prose puts in these quotes for straight ones: double and then single, each opening and then closing. Quotes longer than a character go between `\|`, as in `"« \| »\|‹ \| ›"` |
+| `> test.replacement "omw→On my way!"` | from now on, the text after the arrow takes the place of the shortcut before it, once a word or a line ends after that in prose, whatever its capitals |
 
 - **Only a dotted name after `> ` is a command,** with or without quoted text after it. Any other `>` line is a markdown quote in the draft. A quote that looks exactly like a command is written with a character code, such as `⟨U+003E⟩ edit.undo`. An unknown command is an error.
 - **Script brackets in a draft need character codes too.**

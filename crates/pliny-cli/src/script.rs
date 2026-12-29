@@ -71,6 +71,9 @@ pub enum Action {
 /// What separates a shortcut from its text in `test.replacement`.
 const REPLACED_BY: char = '→';
 
+/// What separates the quotes in `test.quotes`, where one is longer than a character.
+const QUOTES_APART: &str = "|";
+
 pub fn parse(file: &str) -> Result<Vec<Script>> {
     let mut lines: Vec<(usize, &str)> = (1..).zip(file.split('\n')).collect();
     if let Some((line, _)) = lines.iter().find(|(_, content)| content.contains('\r')) {
@@ -286,14 +289,20 @@ impl Action {
                 }));
             }
             "test.quotes" => {
-                let quotes: Vec<String> = text
-                    .as_deref()
-                    .unwrap_or_default()
-                    .chars()
-                    .map(String::from)
-                    .collect();
-                let [double_open, double_close, single_open, single_close] = <[String; 4]>::try_from(quotes)
-                    .map_err(|_| anyhow::anyhow!("it needs four quotes: double ones and then single ones, each opening and then closing"))?;
+                let text = text.as_deref().unwrap_or_default();
+                let quotes: Vec<String> = if text.contains(QUOTES_APART) {
+                    text.split(QUOTES_APART).map(String::from).collect()
+                } else {
+                    text.chars().map(String::from).collect()
+                };
+                let [double_open, double_close, single_open, single_close] =
+                    <[String; 4]>::try_from(quotes).map_err(|_| {
+                        anyhow::anyhow!(
+                            "it needs four quotes: double ones and then single ones, each opening \
+                             and then closing, with {QUOTES_APART} between them if one is longer \
+                             than a character"
+                        )
+                    })?;
                 return Ok(Self::Quotes(Quotes {
                     double_open,
                     double_close,
@@ -771,12 +780,10 @@ impl fmt::Display for Action {
                     single_open,
                     single_close,
                 } = quotes;
-                write_quoted(
-                    formatter,
-                    &[double_open, double_close, single_open, single_close]
-                        .map(String::as_str)
-                        .concat(),
-                )
+                let quotes = [double_open, double_close, single_open, single_close];
+                let is_short = quotes.iter().all(|quote| quote.chars().count() == 1);
+                let apart = if is_short { "" } else { QUOTES_APART };
+                write_quoted(formatter, &quotes.map(String::as_str).join(apart))
             }
             Self::Replacement(replacement) => {
                 formatter.write_str("test.replacement")?;

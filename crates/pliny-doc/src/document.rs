@@ -339,8 +339,8 @@ impl Document {
     /// Makes a change that the system made to what the writer just typed. It's an undo step of its
     /// own until the writer types on, and then it undoes along with the typing.
     pub(crate) fn apply_substitution(&mut self, change: Change) -> Result<(), EditError> {
-        let run = self.run;
-        self.apply(change)?;
+        let (run, line) = (self.run, self.line);
+        self.apply_between(change, line, line)?;
         if run == Some(Run::Inserting) {
             self.run = run;
             self.is_substitution_held = true;

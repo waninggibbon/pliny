@@ -257,10 +257,10 @@ Quotes beside Japanese, accents and emoji
 日本⟦⟧
 > test.quotes "“”‘’"
 日本⟦⟧
-> edit.type "" 👍🏽 ""
-日本” 👍🏽 “⟦⟧
+> edit.type ""これ" 👍🏽 ""
+日本“これ” 👍🏽 “⟦⟧
 > edit.type "café's 'é'"
-日本” 👍🏽 “café’s ‘é’⟦⟧
+日本“これ” 👍🏽 “café’s ‘é’⟦⟧
 ⟨script⟩
 The quotes of the writer's language
 
@@ -351,3 +351,155 @@ He said ⟦⟧
 He said ‘⟦⟧
 > edit.undo
 He said '⟦⟧
+⟨script⟩
+While inline code is typed, its quotes and shortcuts stay as they are, in hidden mode
+
+Run ⟦⟧
+> test.quotes "“”‘’"
+Run ⟦⟧
+> test.replacement "omw→On my way!"
+Run ⟦⟧
+> edit.type "`print("hi") 'x' omw ` "b""
+Run `print("hi") 'x' omw ` “b”⟦⟧
+⟨script⟩
+While a link's address and title is typed, its quotes and shortcuts stay as they are, in hidden mode
+
+See ⟦⟧
+> test.quotes "“”‘’"
+See ⟦⟧
+> test.replacement "omw→On my way!"
+See ⟦⟧
+> edit.type "[a](x "t omw ") "b""
+See [a](x "t omw ") “b”⟦⟧
+⟨script⟩
+While an HTML tag is typed, its quotes and shortcuts stay as they are, in hidden mode
+
+A ⟦⟧
+> test.quotes "“”‘’"
+A ⟦⟧
+> test.replacement "omw→On my way!"
+A ⟦⟧
+> edit.type "<a href="x" title='omw '>"b""
+A <a href="x" title='omw '>“b”⟦⟧
+⟨script⟩
+While a code block is typed, its quotes and shortcuts stay as they are, in hidden mode
+
+```
+⟦⟧
+> test.quotes "“”‘’"
+```
+⟦⟧
+> test.replacement "omw→On my way!"
+```
+⟦⟧
+> edit.type "x = "y" omw "
+```
+x = "y" omw ⟦⟧
+⟨script⟩
+While inline code is typed, its quotes and shortcuts stay as they are, in faded mode
+
+Run ⟦⟧
+> test.quotes "“”‘’"
+Run ⟦⟧
+> test.replacement "omw→On my way!"
+Run ⟦⟧
+> view.faded
+Run ⟦⟧
+> edit.type "`print("hi") 'x' omw ` "b""
+Run `print("hi") 'x' omw ` “b”⟦⟧
+⟨script⟩
+While a link's address and title is typed, its quotes and shortcuts stay as they are, in faded mode
+
+See ⟦⟧
+> test.quotes "“”‘’"
+See ⟦⟧
+> test.replacement "omw→On my way!"
+See ⟦⟧
+> view.faded
+See ⟦⟧
+> edit.type "[a](x "t omw ") "b""
+See [a](x "t omw ") “b”⟦⟧
+⟨script⟩
+While an HTML tag is typed, its quotes and shortcuts stay as they are, in faded mode
+
+A ⟦⟧
+> test.quotes "“”‘’"
+A ⟦⟧
+> test.replacement "omw→On my way!"
+A ⟦⟧
+> view.faded
+A ⟦⟧
+> edit.type "<a href="x" title='omw '>"b""
+A <a href="x" title='omw '>“b”⟦⟧
+⟨script⟩
+While frontmatter is typed, its quotes and shortcuts stay as they are, in faded mode
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "---"
+---⟦⟧
+> edit.new_line
+---
+⟦⟧
+> edit.type "title: "x" omw "
+---
+title: "x" omw ⟦⟧
+⟨script⟩
+While a code block is typed, its quotes and shortcuts stay as they are, in faded mode
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> test.replacement "omw→On my way!"
+⟦⟧
+> view.faded
+⟦⟧
+> edit.type "```"
+```⟦⟧
+> edit.new_line
+```
+⟦⟧
+> edit.type "x = "y" omw "
+```
+x = "y" omw ⟦⟧
+⟨script⟩
+In hidden mode, typed dashes and fences are text, so what follows them is prose
+
+⟦⟧
+> test.quotes "“”‘’"
+⟦⟧
+> edit.type "---"
+\---⟦⟧
+> edit.new_line
+\---
+
+⟦⟧
+> edit.type "title: "x""
+\---
+
+title: “x”⟦⟧
+⟨script⟩
+After Chinese or Japanese, a quote closes only where one is open
+
+⟦⟧
+> test.quotes "「」『』"
+⟦⟧
+> edit.type "彼は"これ"と'言'った"
+彼は「これ」と『言』った⟦⟧
+> edit.type "。"それ""
+彼は「これ」と『言』った。「それ」⟦⟧
+⟨script⟩
+Quotes longer than a character, as in French
+
+Il a dit ⟦⟧
+> test.quotes "«⟨U+00A0⟩|⟨U+00A0⟩»|‹⟨U+00A0⟩|⟨U+00A0⟩›"
+Il a dit ⟦⟧
+> edit.type ""oui" et 'non'"
+Il a dit «⟨U+00A0⟩oui⟨U+00A0⟩» et ‹⟨U+00A0⟩non⟨U+00A0⟩›⟦⟧
+> edit.undo
+Il a dit «⟨U+00A0⟩oui⟨U+00A0⟩» et ‹⟨U+00A0⟩non'⟦⟧
