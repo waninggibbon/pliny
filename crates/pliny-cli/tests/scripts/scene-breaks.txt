@@ -278,3 +278,29 @@ One
 * ---
 
   ⟦⟧a
+⟨script⟩
+A scene break over the text right before three dashes in faded mode goes above the dashes, which are a break of their own then
+
+⟦⟧a---
+> view.faded
+⟦⟧a---
+> test.select
+⟦a⟧---
+> insert.scene_break
+***
+
+⟦⟧---
+⟨script⟩
+A scene break at a cursor right before three dashes in faded mode goes between the text and the dashes
+
+=⟦⟧---
+> view.faded
+=⟦⟧---
+> test.select
+=⟦⟧---
+> insert.scene_break
+=
+
+***
+
+⟦⟧---

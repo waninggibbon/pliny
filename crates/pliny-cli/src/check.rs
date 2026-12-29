@@ -1486,8 +1486,11 @@ fn markdown_put_in(
         Command::Insert(Insertion::SceneBreak) => {
             let cursor = after.selection.head;
             let new = view(after, cursor.section, ViewMode::Hidden)?;
-            let (index, _) = block_at(&new, cursor.offset)?;
-            let blocks = new.blocks().iter().take(index + 1);
+            let (index, at_cursor) = block_at(&new, cursor.offset)?;
+            // With text after it, the cursor goes to the start of the next block, which can be a
+            // scene break that was there before.
+            let is_below = at_cursor.source.start >= cursor.offset;
+            let blocks = new.blocks().iter().take(index + usize::from(!is_below));
             let mut breaks = blocks.filter(|block| block.kind == BlockKind::SceneBreak);
             let scene_break = breaks.next_back().context("there's no scene break")?;
             let source = text(after, cursor.section)?;
