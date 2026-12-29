@@ -1749,8 +1749,11 @@ fn follow(
             this.close_stale_menu(window, cx);
             this.show_state(window, cx);
         }),
-        // Scrolling only notifies.
-        cx.observe(&editor, |this, _, cx| this.remember_soon(cx)),
+        // Scrolling and unfinished text from an input method only notify.
+        cx.observe_in(&editor, window, |this, _, window, cx| {
+            this.close_stale_menu(window, cx);
+            this.remember_soon(cx);
+        }),
     ]
 }
 

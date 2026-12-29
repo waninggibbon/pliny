@@ -469,8 +469,8 @@ impl OpenDraft {
         })
     }
 
-    /// Puts another spelling in place of a misspelled word, as one undo step. Nothing changes if
-    /// the text did since the word was found.
+    /// Puts another spelling in place of a misspelled word, as one undo step, after finishing any
+    /// text from an input method. The word stays as it is if the text changed since it was found.
     pub fn correct_spelling(
         &mut self,
         misspelling: &Misspelling,
@@ -481,8 +481,16 @@ impl OpenDraft {
             return;
         }
         let mark = &misspelling.mark;
-        let source = self.editor.read(cx).document().section_text(mark.section);
-        let Some(source) = source else {
+        self.editor.update(cx, |editor, cx| {
+            editor.finish_composition(cx);
+        });
+        let document = self.editor.read(cx).document();
+        // The version doesn't count text from an input method that has only just been finished.
+        let mut prose = Prose::of(document).into_iter();
+        if !prose.any(|prose| prose == *mark.prose) {
+            return;
+        }
+        let Some(source) = document.section_text(mark.section) else {
             return;
         };
         let Some(edits) = spelling::correction(mark, spelling, &source) else {

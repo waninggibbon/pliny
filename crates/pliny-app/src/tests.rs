@@ -51,7 +51,7 @@ use crate::{
         SmallerText, UsualTextSize,
     },
     sidebar::SidebarEvent,
-    spelling::Spelling,
+    spelling::{Misspelling, Spelling},
     tab_row::tab_names,
     toolbar::{MenuKind, SELECTION_PAUSE, place_beside},
     view_options::{Options, SetSymbols},
@@ -1074,6 +1074,66 @@ fn the_menu_closes_when_the_text_changes_under_it() {
     mac.app().run_until_parked();
     assert_eq!(mac.text(), "teh\n");
     assert!(!mac.has_spelling_menu());
+}
+
+fn first_misspelling(mac: &Mac) -> Misspelling {
+    mac.read(|window, cx| {
+        let passage = window.editor(cx).read(cx).passages()[0].clone();
+        window.draft.read(cx).misspelling(&passage, cx).unwrap()
+    })
+}
+
+fn correct(mac: &Mac, misspelling: &Misspelling, guess: &str) {
+    mac.act(|window, _, cx| {
+        let draft = window.draft.clone();
+        draft.update(cx, |draft, cx| {
+            draft.correct_spelling(misspelling, guess, cx)
+        });
+    });
+    mac.app().run_until_parked();
+}
+
+#[test]
+fn a_guess_chosen_after_unfinished_text_replaced_its_word_changes_nothing() {
+    for unfinished in ["に", "abc"] {
+        let mac = with_misspelled("I saw teh cat.\n");
+        mac.right_click(6..9);
+        let misspelling = first_misspelling(&mac);
+        mac.compose(unfinished);
+        correct(&mac, &misspelling, "the");
+        assert_eq!(mac.text(), format!("I saw {unfinished} cat.\n"));
+        assert_eq!(mac.problem(), "");
+    }
+}
+
+#[test]
+fn a_guess_for_a_word_that_is_no_longer_there_changes_nothing() {
+    for (before, range, typed, after) in [
+        ("I saw teh cat.\n", 7..7, "x", "I saw txeh cat.\n"),
+        ("I saw teh cat.\n", 0..1, "We", "We saw teh cat.\n"),
+    ] {
+        let mac = with_misspelled(before);
+        mac.spelling.holds.set(true);
+        let mut misspelling = first_misspelling(&mac);
+        mac.select(range.start, range.end);
+        mac.type_text(typed);
+        assert_eq!(mac.text(), after);
+        misspelling.version = mac.read(|window, cx| window.draft.read(cx).spelling_version());
+        correct(&mac, &misspelling, "the");
+        assert_eq!(mac.text(), after);
+        assert_eq!(mac.problem(), "");
+    }
+}
+
+#[test]
+fn unfinished_text_over_a_misspelled_word_closes_its_menu() {
+    let mac = with_misspelled("I saw teh cat.\n");
+    mac.right_click(6..9);
+    assert!(mac.has_spelling_menu());
+    mac.compose("に");
+    assert!(!mac.has_spelling_menu());
+    mac.compose("");
+    assert_eq!(mac.text(), "I saw teh cat.\n");
 }
 
 #[test]

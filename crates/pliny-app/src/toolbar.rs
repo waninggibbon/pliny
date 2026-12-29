@@ -404,10 +404,12 @@ impl DraftWindow {
     }
 
     /// Closes the spelling menu if the text changed since it opened, because its word can have
-    /// moved.
+    /// moved, or if unfinished text from an input method took the word's place.
     pub fn close_stale_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let version = self.draft.read(cx).spelling_version();
-        let is_stale = |(misspelling, _): &(Misspelling, _)| misspelling.version != version;
+        let is_composing = self.editor(cx).read(cx).is_composing();
+        let is_stale =
+            |(misspelling, _): &(Misspelling, _)| is_composing || misspelling.version != version;
         if self.tools.misspelling.as_ref().is_some_and(is_stale) {
             self.close_menu(window, cx);
         }
