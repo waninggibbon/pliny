@@ -1,11 +1,15 @@
-use std::{fmt, path::PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use pliny_doc::ViewMode;
 use pliny_theme::{Appearance, Column, Face, LineSpacing, Planet, Reading, Side, TextSize, Theme};
 
 use crate::{
     FileAccess, FileError,
-    numbered::{NumberedFiles, SavedFileProblem, read_path, write_path},
+    numbered::{NumberedFiles, SavedFileProblem, Store, read_path, write_path},
+    recovery::fingerprint,
 };
 
 const FILES: NumberedFiles = NumberedFiles {
@@ -192,7 +196,7 @@ pub struct FoundSettings {
 }
 
 pub fn find_settings(files: &dyn FileAccess) -> FoundSettings {
-    let (found, problem) = FILES.newest(files, Settings::read);
+    let (found, problem) = FILES.newest(&Store::AppFolder, files, Settings::read);
     FoundSettings {
         settings: found.unwrap_or_default(),
         problem,
@@ -202,7 +206,7 @@ pub fn find_settings(files: &dyn FileAccess) -> FoundSettings {
 impl Settings {
     /// Writes a new file and then removes the older ones. Two of these can't run at the same time.
     pub fn save(&self, files: &dyn FileAccess) -> Result<(), FileError> {
-        FILES.save(files, &self.lines(), Self::read)
+        FILES.save(&Store::AppFolder, files, &self.lines(), Self::read)
     }
 
     fn lines(&self) -> String {
@@ -226,10 +230,83 @@ impl Settings {
     }
 }
 
+const PROJECT_FILES: NumberedFiles = NumberedFiles {
+    folder: "settings",
+    extension: ".settings",
+    first_words: "pliny project settings ",
+    version: "1",
+};
+
+const SUBSTITUTIONS: &str = "smart quotes and text replacement: off";
+
+/// What Pliny remembers for one project. It goes with the project's drafts, except in a git
+/// repository, where Pliny keeps it in the app folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectSettings {
+    /// Whether the system's smart quotes and text replacements apply to the project's drafts.
+    pub substitutes_text: bool,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            substitutes_text: true,
+        }
+    }
+}
+
+/// The settings of the project in a folder: the newest that can be read or else the defaults, and
+/// why there are newer ones that can't be read, if there are.
+pub fn find_project_settings(
+    files: &dyn FileAccess,
+    project: &Path,
+) -> (ProjectSettings, Option<SavedFileProblem>) {
+    let store = project_store(files, project);
+    let (found, problem) = PROJECT_FILES.newest(&store, files, ProjectSettings::read);
+    (found.unwrap_or_default(), problem)
+}
+
+impl ProjectSettings {
+    /// Writes a new file and then removes the older ones. Two of these can't run at the same time.
+    pub fn save(&self, files: &dyn FileAccess, project: &Path) -> Result<(), FileError> {
+        let store = project_store(files, project);
+        PROJECT_FILES.save(&store, files, &self.lines(), Self::read)
+    }
+
+    fn lines(&self) -> String {
+        if self.substitutes_text {
+            String::new()
+        } else {
+            format!("{SUBSTITUTIONS}\n")
+        }
+    }
+
+    fn read(lines: &str) -> Option<Self> {
+        let mut settings = Self::default();
+        for line in lines.split_terminator('\n') {
+            if line != SUBSTITUTIONS {
+                return None;
+            }
+            settings.substitutes_text = false;
+        }
+        Some(settings)
+    }
+}
+
+/// A git repository must hold nothing of Pliny's, so its project's data goes in the app folder,
+/// under a name that comes from the folder's path.
+fn project_store<'a>(files: &dyn FileAccess, project: &'a Path) -> Store<'a> {
+    if files.is_in_git_repository(project) {
+        let name = fingerprint(write_path(project).as_bytes());
+        Store::InAppFolder(format!("projects/{name:016x}/"))
+    } else {
+        Store::Project(project)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recovery::fingerprint;
     use crate::tests::pretend::{Files, MOMENTS};
 
     fn every_theme() -> impl Iterator<Item = Settings> {
@@ -472,5 +549,84 @@ mod tests {
                 assert!(!is_saved || found == new, "{step} {moment:?}");
             }
         }
+    }
+
+    #[test]
+    fn project_settings_go_in_the_project() {
+        let files = Files::default();
+        let project = Path::new("/blog");
+        assert_eq!(
+            find_project_settings(&files, project),
+            (ProjectSettings::default(), None)
+        );
+        let off = ProjectSettings {
+            substitutes_text: false,
+        };
+        for settings in [off, ProjectSettings::default(), off] {
+            settings.save(&files, project).unwrap();
+            assert_eq!(find_project_settings(&files, project), (settings, None));
+            let elsewhere = find_project_settings(&files, Path::new("/notes"));
+            assert_eq!(elsewhere, (ProjectSettings::default(), None));
+        }
+        let disk = files.disk();
+        let saved: Vec<&PathBuf> = disk.project.keys().collect();
+        assert_eq!(saved, [Path::new("/blog/.pliny/settings/3.settings")]);
+        assert!(disk.app.is_empty());
+    }
+
+    #[test]
+    fn a_git_repository_holds_no_project_settings() {
+        let files = Files::default();
+        files.disk().repositories.insert("/code".into());
+        let project = Path::new("/code/docs");
+        let off = ProjectSettings {
+            substitutes_text: false,
+        };
+        off.save(&files, project).unwrap();
+        assert_eq!(find_project_settings(&files, project), (off, None));
+        assert_eq!(
+            find_project_settings(&files, Path::new("/code")),
+            (ProjectSettings::default(), None)
+        );
+        let disk = files.disk();
+        assert!(disk.project.is_empty());
+        let saved: Vec<&String> = disk.app.keys().collect();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].starts_with("projects/"), "{saved:?}");
+        assert!(saved[0].ends_with("/settings/1.settings"), "{saved:?}");
+    }
+
+    /// A change to these words would lose what's saved.
+    #[test]
+    fn project_settings_have_the_same_words_in_every_version() {
+        let off = ProjectSettings {
+            substitutes_text: false,
+        };
+        let words = String::from_utf8(PROJECT_FILES.encode(&off.lines())).unwrap();
+        assert!(words.starts_with("pliny project settings 1\n"), "{words}");
+        assert!(
+            words.ends_with("\nsmart quotes and text replacement: off\n"),
+            "{words}"
+        );
+    }
+
+    #[test]
+    fn project_settings_that_cannot_be_read_give_defaults() {
+        let files = Files::default();
+        let project = Path::new("/blog");
+        let lines = "smart quotes: off\n";
+        let checksum = fingerprint(lines.as_bytes());
+        let text = format!("pliny project settings 1\n{checksum:016x}\n{lines}");
+        let path = |number| format!("settings/{number}.settings");
+        files
+            .create_project_file(project, &path(4), text.as_bytes())
+            .unwrap();
+        let expected = (ProjectSettings::default(), Some(SavedFileProblem::Newer));
+        assert_eq!(find_project_settings(&files, project), expected);
+        files
+            .create_project_file(project, &path(5), b"pliny")
+            .unwrap();
+        let expected = (ProjectSettings::default(), Some(SavedFileProblem::Damaged));
+        assert_eq!(find_project_settings(&files, project), expected);
     }
 }

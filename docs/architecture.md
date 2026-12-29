@@ -333,6 +333,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   project.json                     project id and format version
   changes/                         section order, renames, moves
   files/<file-id>/                 comments, and later sessions
+  settings/<number>.settings       whether smart quotes and text replacement are off
 
 <app folder>/
   lock                             held by the Pliny that's open

@@ -27,6 +27,7 @@ use pliny_theme::{Appearance, FontFile, Planet, Reading, Shade, Side, Theme, tok
 use crate::{
     MacFiles,
     bars::{self, WindowTokens},
+    draft_window::System,
     draft_window::{DraftWindow, Start, display_name},
     focus_mode::{self, EnterOrLeaveFocusMode},
     settings::{
@@ -34,7 +35,8 @@ use crate::{
         UsualTextSize,
     },
     sidebar,
-    spelling::{MacSpelling, Spelling},
+    spelling::MacSpelling,
+    substitutions::MacSubstitutions,
     toolbar,
     view_options::{self, SetSymbols, ShowViewOptions},
 };
@@ -108,7 +110,11 @@ pub fn launch(folders: Folders, cx: &mut App) {
         let (files, app_folder) = (files.clone(), folders.app.clone());
         move || load_fonts(&*files, &app_folder)
     };
-    launch_with(files, Rc::new(MacSpelling), load_fonts, folders, cx);
+    let system = System {
+        spelling: Rc::new(MacSpelling),
+        substitutions: Rc::new(MacSubstitutions),
+    };
+    launch_with(files, system, load_fonts, folders, cx);
 }
 
 /// Puts the fonts in the app folder, because macOS takes them only from files, and lets this
@@ -142,7 +148,7 @@ fn reduces_motion() -> bool {
 /// `load_fonts` runs away from the thread that draws the window, and before there is one.
 pub(crate) fn launch_with(
     files: Arc<dyn FileAccess>,
-    spelling: Rc<dyn Spelling>,
+    system: System,
     load_fonts: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     folders: Folders,
     cx: &mut App,
@@ -183,7 +189,7 @@ pub(crate) fn launch_with(
         });
         let opening = match looking.await {
             Some((lock, found)) => {
-                cx.update(|cx| open_window(files, spelling, folders.documents, lock, found, cx))
+                cx.update(|cx| open_window(files, system, folders.documents, lock, found, cx))
             }
             None => cx.update(say_already_open),
         };
@@ -228,7 +234,7 @@ pub(crate) fn lock_folder(app_folder: &Path) -> Result<File, TryLockError> {
 
 fn open_window(
     files: Arc<dyn FileAccess>,
-    spelling: Rc<dyn Spelling>,
+    system: System,
     documents: PathBuf,
     lock: Result<File, TryLockError>,
     found: Found,
@@ -266,7 +272,7 @@ fn open_window(
     let settings = OpenSettings::start(files.clone(), settings, cx);
     let tab_memory = TabMemory::start(files.clone(), last_tabs.clone(), cx);
     let start = Start {
-        spelling,
+        system,
         recovered: recoverable.drafts,
         last_tabs,
         problem,
