@@ -32,7 +32,7 @@ pub use command::{
     SelectedStyle, Viewpoint, choose_style, pastes_plain_text, replace_parts, text_after_on_line,
     toggle_done,
 };
-pub use document::{Change, Document, Edit, EditError, Origin, Position, Selection};
+pub use document::{Change, Document, Edit, EditError, Mark, Origin, Position, Selection};
 pub use find::{Found, Search};
 pub use from_html::{Fallback, FromHtml, PastedHtml, paste_from_html, read_pasted_html};
 pub use markdown::{

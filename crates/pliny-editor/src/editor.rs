@@ -7,7 +7,7 @@ use gpui::{
     Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div, point, px,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, EditError, Format, Insertion, Outcome, ParagraphStyle,
+    BlockFormat, Command, Document, EditError, Format, Insertion, Mark, Outcome, ParagraphStyle,
     Position, ScreenPosition, Search, Selection, Substitutions, View, ViewMode, Viewpoint,
 };
 
@@ -602,6 +602,25 @@ impl Editor {
     pub fn run(&mut self, command: &Command, cx: &mut Context<Self>) {
         self.finish_composition(cx);
         self.run_now(command, cx);
+    }
+
+    /// Keeps a selection with its text through every change to the draft, as
+    /// [`Document::mark`] does. `document().marked` gives where it is now.
+    pub fn mark(&mut self, selection: Selection) -> Mark {
+        self.draft_mut().mark(selection)
+    }
+
+    pub fn forget_mark(&mut self, mark: Mark) {
+        self.draft_mut().forget_mark(mark);
+    }
+
+    /// The draft, without any text from an input method that isn't finished.
+    fn draft_mut(&mut self) -> &mut Document {
+        let composition = self.composition.as_mut();
+        match composition.and_then(|composition| composition.replacing.as_mut()) {
+            Some(replacing) => &mut replacing.document,
+            None => &mut self.document,
+        }
     }
 
     /// Pastes what another app copied with formatting: its plain text where that goes in as it is,

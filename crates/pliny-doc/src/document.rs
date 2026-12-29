@@ -198,9 +198,15 @@ pub struct Document {
     line_place: Option<Place>,
     /// The empty line that the last change, undo or redo left the cursor on.
     line: EmptyLine,
+    marks: Vec<(Mark, Option<Selection>)>,
+    next_mark: u64,
     #[cfg(test)]
     origins: Vec<Origin>,
 }
+
+/// Names a selection that a document keeps with its text. See [`Document::mark`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Mark(u64);
 
 /// What an empty line with the cursor is. The text can look the same for all of these.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -242,6 +248,8 @@ impl Document {
             is_substitution_held: false,
             line_place: None,
             line: EmptyLine::Blank,
+            marks: Vec::new(),
+            next_mark: 0,
             #[cfg(test)]
             origins: Vec::new(),
         }
@@ -308,6 +316,7 @@ impl Document {
             _ => None,
         };
         self.sections = sections;
+        self.move_marks(&change);
         self.redo.clear();
         self.line_place = None;
         self.line = line_after;
@@ -360,42 +369,45 @@ impl Document {
         }
     }
 
-    /// Where a selection in an earlier copy of this document is now. Each section's edits since
-    /// then count as one change, between the start and the end that both texts have. An end of the
-    /// selection in that change goes to its start. Where text was only added, an end stays before
-    /// it if `stays_before`, and goes after it if not. Returns `None` if a section is missing.
-    pub fn follow(
-        &self,
-        earlier: &Document,
-        selection: Selection,
-        stays_before: bool,
-    ) -> Option<Selection> {
-        let follow = |position: Position| {
-            let old = earlier.section_text(position.section)?;
-            let new = self.section_text(position.section)?;
-            let start = common_start(&old, &new);
-            let shared_end = common_end(&old, &new, start);
-            let old_end = old.len().saturating_sub(shared_end);
-            let new_end = new.len().saturating_sub(shared_end);
-            let offset = position.offset;
-            let offset = if old == new || offset < start || offset == start && stays_before {
-                offset
-            } else if offset <= old_end && stays_before {
-                start
-            } else if offset <= old_end {
-                new_end
-            } else {
-                new_end + (offset - old_end)
-            };
-            Some(Position {
-                section: position.section,
-                offset: character_start(&new, offset.min(new.len())),
-            })
+    /// Keeps a selection with the text it's in, through every change, undo and redo, until
+    /// [`Self::forget_mark`].
+    ///
+    /// A cursor stays before text that's added right at it, and goes after text that replaces
+    /// what was before it. A selection keeps the same text selected, so text added at either end
+    /// stays out of it. If a change replaces or splits what's selected, or the text around a
+    /// cursor, the mark becomes a cursor at the start of the new text. If another app made that
+    /// change, the mark is lost, because nothing says where in the new text its place is.
+    pub fn mark(&mut self, selection: Selection) -> Mark {
+        let mark = Mark(self.next_mark);
+        self.next_mark = self.next_mark.saturating_add(1);
+        self.marks.push((mark, Some(selection)));
+        mark
+    }
+
+    /// Where a marked selection is now, with each end at the start of a character. Returns `None`
+    /// if the mark is lost or forgotten, or isn't one of this document's.
+    pub fn marked(&self, mark: Mark) -> Option<Selection> {
+        let (_, selection) = self.marks.iter().find(|(other, _)| *other == mark)?;
+        let selection = (*selection)?;
+        let at_character = |position: Position| {
+            let text = self.section_text(position.section)?;
+            let offset = character_start(&text, position.offset.min(text.len()));
+            Some(Position { offset, ..position })
         };
         Some(Selection {
-            anchor: follow(selection.anchor)?,
-            head: follow(selection.head)?,
+            anchor: at_character(selection.anchor)?,
+            head: at_character(selection.head)?,
         })
+    }
+
+    pub fn forget_mark(&mut self, mark: Mark) {
+        self.marks.retain(|(other, _)| *other != mark);
+    }
+
+    fn move_marks(&mut self, change: &Change) {
+        for (_, selection) in &mut self.marks {
+            *selection = selection.and_then(|selection| moved(selection, change));
+        }
     }
 
     /// Takes in what another app wrote to a section's file, as one change with `Origin::Outside`,
@@ -548,6 +560,7 @@ impl Document {
         let step = self.undo.last();
         let line = step.map_or(self.line, |step| step.restored_line);
         let changes = revert(&mut self.sections, &mut self.undo, &mut self.redo)?;
+        changes.iter().for_each(|change| self.move_marks(change));
         self.line = line;
         self.line_place = self.line_place.filter(|_| changes.is_empty());
         Ok(changes)
@@ -559,6 +572,7 @@ impl Document {
         let step = self.redo.last();
         let line = step.map_or(self.line, |step| step.restored_line);
         let changes = revert(&mut self.sections, &mut self.redo, &mut self.undo)?;
+        changes.iter().for_each(|change| self.move_marks(change));
         self.line = line;
         self.line_place = self.line_place.filter(|_| changes.is_empty());
         Ok(changes)
@@ -740,6 +754,60 @@ fn write(sections: &mut [Section], change: &Change) -> Result<Change, EditError>
     })
 }
 
+/// Where a marked selection is after a change, or `None` if another app changed the text at it.
+fn moved(selection: Selection, change: &Change) -> Option<Selection> {
+    let (start, end) = (selection.start(), selection.end());
+    let is_at = |edit: &Edit| {
+        let at = |offset| Position {
+            section: edit.section,
+            offset,
+        };
+        let (edit_start, edit_end) = (at(edit.range.start), at(edit.range.end));
+        if edit.range.is_empty() {
+            start < edit_start && edit_start < end
+        } else {
+            edit_start < end && start < edit_end
+        }
+    };
+    if !change.edits.iter().any(is_at) {
+        let moved = |position| moved_position(position, change, position == start && start != end);
+        return Some(Selection {
+            anchor: moved(selection.anchor),
+            head: moved(selection.head),
+        });
+    }
+    let is_known = change.origin != Origin::Outside;
+    is_known.then(|| Selection::cursor(moved_position(start, change, false)))
+}
+
+/// Where a place is after a change. It's at the start of text that replaces what's around it, and
+/// before text that's added right at it, or after that if `goes_after`.
+fn moved_position(position: Position, change: &Change, goes_after: bool) -> Position {
+    let mut added: usize = 0;
+    let mut removed: usize = 0;
+    let edits = change.edits.iter();
+    for edit in edits.filter(|edit| edit.section == position.section) {
+        let is_added_here = edit.range.is_empty() && edit.range.start == position.offset;
+        if position.offset <= edit.range.start && !(is_added_here && goes_after) {
+            break;
+        }
+        if position.offset < edit.range.end {
+            let offset = edit.range.start.saturating_add(added);
+            return Position {
+                offset: offset.saturating_sub(removed),
+                ..position
+            };
+        }
+        added = added.saturating_add(edit.text.len());
+        removed = removed.saturating_add(edit.range.len());
+    }
+    let offset = position.offset.saturating_add(added);
+    Position {
+        offset: offset.saturating_sub(removed),
+        ..position
+    }
+}
+
 fn check_selection(sections: &[Section], selection: Selection) -> Result<(), EditError> {
     for position in [selection.anchor, selection.head] {
         sections
@@ -916,31 +984,93 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_follows_the_edits_made_after_it() {
-        let earlier = Document::new(["one two three"]);
+    fn a_mark_stays_with_its_text_through_changes() {
         let cursor = |offset| Selection::cursor(position(0, offset));
         let selection = |start, end| Selection {
             anchor: position(0, start),
             head: position(0, end),
         };
-        let after = |text: &str| Document::new([text]);
-        for (now, then, stays_before, expected) in [
-            ("one two three", selection(4, 7), true, selection(4, 7)),
-            ("one two!x three", cursor(7), true, cursor(7)),
-            ("one two!x three", cursor(7), false, cursor(9)),
-            ("one, two three", cursor(7), true, cursor(8)),
-            ("o two three", cursor(7), true, cursor(5)),
-            ("one ! three", selection(4, 7), true, cursor(4)),
-            ("one ! three", selection(4, 7), false, cursor(5)),
-            ("one twé three", cursor(13), true, cursor(14)),
+        for (edits, then, expected) in [
+            (vec![], selection(4, 7), selection(4, 7)),
+            (vec![edit(0, 7..7, "!x")], cursor(7), cursor(7)),
+            (vec![edit(0, 3..3, ",")], cursor(7), cursor(8)),
+            (vec![edit(0, 1..3, "")], cursor(7), cursor(5)),
+            (
+                vec![edit(0, 0..0, "X"), edit(0, 13..13, "Y")],
+                cursor(7),
+                cursor(8),
+            ),
+            (vec![edit(0, 4..7, "2")], cursor(7), cursor(5)),
+            (vec![edit(0, 4..7, "2")], cursor(4), cursor(4)),
+            (vec![edit(0, 4..7, "2")], cursor(6), cursor(4)),
+            (vec![edit(0, 4..7, "!")], selection(4, 7), cursor(4)),
+            (vec![edit(0, 2..5, "!")], selection(7, 4), cursor(2)),
+            (vec![edit(0, 5..5, "!")], selection(4, 7), cursor(4)),
+            (vec![edit(0, 4..4, "!")], selection(7, 4), selection(8, 5)),
+            (vec![edit(0, 7..7, "!")], selection(4, 7), selection(4, 7)),
+            (vec![edit(0, 11..12, "é")], cursor(13), cursor(14)),
         ] {
-            assert_eq!(
-                after(now).follow(&earlier, then, stays_before),
-                Some(expected),
-                "{now}"
-            );
+            let mut document = Document::new(["one two three"]);
+            let mark = document.mark(then);
+            document.apply(change(edits.clone())).unwrap();
+            assert_eq!(document.marked(mark), Some(expected), "{edits:?}");
         }
-        assert_eq!(Document::new([]).follow(&earlier, cursor(1), true), None);
+    }
+
+    #[test]
+    fn a_mark_stays_before_the_same_letters_typed_before_it() {
+        let mut document = Document::new(["abab"]);
+        let mark = document.mark(Selection::cursor(position(0, 2)));
+        document.apply(change(vec![edit(0, 0..0, "ab")])).unwrap();
+        assert_eq!(texts(&document), ["ababab"]);
+        assert_eq!(
+            document.marked(mark),
+            Some(Selection::cursor(position(0, 4)))
+        );
+    }
+
+    #[test]
+    fn a_mark_follows_undo_and_redo_and_is_lost_where_another_app_writes() {
+        let cursor = |offset| Selection::cursor(position(0, offset));
+        let mut document = Document::new(["one two three"]);
+        document.apply(change(vec![edit(0, 0..0, "So ")])).unwrap();
+        document.apply(change(vec![edit(0, 7..10, "2")])).unwrap();
+        let mark = document.mark(cursor(8));
+        let other = document.mark(cursor(2));
+        document.undo().unwrap();
+        assert_eq!(document.marked(mark), Some(cursor(10)));
+        document.undo().unwrap();
+        assert_eq!(document.marked(mark), Some(cursor(7)));
+        assert_eq!(document.marked(other), Some(cursor(0)));
+        document.redo().unwrap();
+        document.redo().unwrap();
+        assert_eq!(document.marked(mark), Some(cursor(8)));
+
+        document
+            .reload(0, "So one 2 three\nmore", cursor(0))
+            .unwrap();
+        assert_eq!(document.marked(mark), Some(cursor(8)));
+        document.reload(0, "So other\nmore", cursor(0)).unwrap();
+        assert_eq!(document.marked(mark), None);
+        document.undo().unwrap();
+        assert_eq!(document.marked(mark), None);
+        assert_eq!(document.marked(other), Some(cursor(0)));
+        document.forget_mark(other);
+        assert_eq!(document.marked(other), None);
+        assert_eq!(Document::new(["So one"]).marked(mark), None);
+    }
+
+    #[test]
+    fn a_mark_is_read_at_the_start_of_a_character() {
+        let mut document = Document::new(["cafe"]);
+        let mark = document.mark(Selection::cursor(position(0, 4)));
+        document
+            .apply(change(vec![edit(0, 4..4, "\u{301}")]))
+            .unwrap();
+        assert_eq!(
+            document.marked(mark),
+            Some(Selection::cursor(position(0, 3)))
+        );
     }
 
     #[test]

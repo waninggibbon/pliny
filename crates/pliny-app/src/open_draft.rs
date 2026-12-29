@@ -16,9 +16,9 @@ use pliny_core::{
     SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Command, Document, Fallback, FormatState, Formats, Found, FromHtml, Outline, ParagraphStyle,
-    Part, PastedHtml, Position, Prose, Search, SelectedStyle, Selection, ViewMode, Viewpoint,
-    Words, read_pasted_html,
+    Command, Document, Fallback, FormatState, Formats, Found, FromHtml, Mark, Outline,
+    ParagraphStyle, Part, PastedHtml, Position, Prose, Search, SelectedStyle, Selection, ViewMode,
+    Viewpoint, Words, read_pasted_html,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Passage, PassageLook, Tokens};
 
@@ -115,11 +115,14 @@ struct Copied {
     plain_text: Option<String>,
 }
 
-/// The selection when a paste was asked for, in the text it was asked for in.
+/// What the window says when a paste that took a while has no place to go any more.
+const LOST_PLACE: &str = "Pliny didn't paste, because another app changed the text there";
+
+/// Where a paste that's still becoming markdown goes: the selection when it was asked for, which
+/// the draft keeps with its text.
 struct PastePlace {
     paste: u64,
-    document: Document,
-    selection: Selection,
+    mark: Mark,
 }
 
 /// What the find bar looks for in the draft, and where it found it.
@@ -955,12 +958,11 @@ impl OpenDraft {
         let before = self.pasting.take().map(|(_, task)| task);
         self.pastes += 1;
         let paste = self.pastes;
-        let editor = self.editor.read(cx);
-        self.paste_places.push_back(PastePlace {
-            paste,
-            document: editor.document().without_history(),
-            selection: editor.viewpoint().selection(),
+        let mark = self.editor.update(cx, |editor, _| {
+            let selection = editor.viewpoint().selection();
+            editor.mark(selection)
         });
+        self.paste_places.push_back(PastePlace { paste, mark });
         let reading = cx.background_spawn(async move { read() });
         let task = cx.spawn(async move |this, cx| {
             if let Some(before) = before {
@@ -991,20 +993,25 @@ impl OpenDraft {
                 .position(|place| place.paste == paste)?;
             self.paste_places.remove(index)
         });
-        let editor = self.editor.read(cx);
-        let before = editor.document().without_history();
-        let writers_selection = editor.viewpoint().selection();
-        let selection = place
-            .and_then(|place| before.follow(&place.document, place.selection, true))
-            .unwrap_or(writers_selection);
-        for later in &mut self.paste_places {
-            later.selection = before
-                .follow(&later.document, later.selection, true)
-                .unwrap_or(later.selection);
-            later.document = before.without_history();
-        }
+        let writers_selection = self.editor.read(cx).viewpoint().selection();
+        let selection = match place {
+            None => writers_selection,
+            Some(place) => {
+                let marked = self.editor.update(cx, |editor, _| {
+                    let marked = editor.document().marked(place.mark);
+                    editor.forget_mark(place.mark);
+                    marked
+                });
+                let Some(selection) = marked else {
+                    self.say_after_paste(LOST_PLACE.into(), cx);
+                    return;
+                };
+                selection
+            }
+        };
         let section_text = if pasted.has_notes() {
-            before.section_text(selection.head.section)
+            let document = self.editor.read(cx).document();
+            document.section_text(selection.head.section)
         } else {
             None
         };
@@ -1019,10 +1026,20 @@ impl OpenDraft {
         };
         if !text.is_empty() {
             let is_elsewhere = selection != writers_selection;
+            let later = &mut self.paste_places;
             let is_plain = self.editor.update(cx, |editor, cx| {
+                let is_beside = |other: Selection| {
+                    other.start() <= selection.end() && selection.start() <= other.end()
+                };
+                let mut later: Vec<&mut PastePlace> = later
+                    .iter_mut()
+                    .filter(|place| editor.document().marked(place.mark).is_some_and(is_beside))
+                    .collect();
+                let writers_mark = is_elsewhere.then(|| editor.mark(writers_selection));
                 if is_elsewhere {
                     editor.select(selection, cx);
                 }
+                let before = editor.viewpoint().selection();
                 let is_plain = match plain_text {
                     Some(plain_text) => editor.paste_copy(text, plain_text, cx),
                     None => {
@@ -1030,23 +1047,26 @@ impl OpenDraft {
                         false
                     }
                 };
-                let after = editor.document();
-                if is_elsewhere
-                    && let Some(writers_selection) = after.follow(&before, writers_selection, false)
-                {
-                    editor.select(writers_selection, cx);
+                let after = editor.viewpoint().selection();
+                let has_pasted = after != before;
+                // A mark stays before text that's added at it, but the pastes that were asked
+                // for later come after this one.
+                for place in later.iter_mut().filter(|_| has_pasted) {
+                    editor.forget_mark(place.mark);
+                    place.mark = editor.mark(Selection::cursor(after.end()));
+                }
+                if let Some(mark) = writers_mark {
+                    let marked = editor.document().marked(mark);
+                    editor.forget_mark(mark);
+                    let stays_after = has_pasted && is_beside(writers_selection);
+                    if let Some(writers_selection) = marked.filter(|_| !stays_after) {
+                        editor.select(writers_selection, cx);
+                    }
                 }
                 is_plain
             });
             if is_plain && fallback.is_none() {
                 message = None;
-            }
-            let after = self.editor.read(cx).document().without_history();
-            for later in &mut self.paste_places {
-                later.selection = after
-                    .follow(&later.document, later.selection, false)
-                    .unwrap_or(later.selection);
-                later.document = after.without_history();
             }
         }
         if let Some(message) = message {

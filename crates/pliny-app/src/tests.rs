@@ -8045,6 +8045,96 @@ fn a_large_paste_lands_where_cmd_v_was_pressed() {
     assert_eq!(mac.marked(), format!("One{pasted} two!⟦⟧\n"));
 }
 
+impl Mac {
+    /// Presses Cmd-V on a copy that's long enough to become markdown away from the window, and
+    /// returns that markdown.
+    fn start_large_paste(&self) -> String {
+        let html = "<p>A <b>bold</b> word.</p>".repeat(2_000);
+        self.copy_html("A bold word.", &html);
+        self.press_only("cmd-v");
+        vec!["A **bold** word."; 2_000].join("\n\n")
+    }
+
+    fn put_cursor_at(&self, offset: usize) {
+        self.act(|window, _, cx| {
+            let cursor = Selection::cursor(Position { section: 0, offset });
+            window
+                .editor(cx)
+                .update(cx, |editor, cx| editor.select(cursor, cx));
+        });
+    }
+
+    fn type_at(&self, offset: usize, text: &str) {
+        self.put_cursor_at(offset);
+        self.run_in_editor(Command::Type(text.into()));
+    }
+
+    fn reload(&self, text: &'static str) {
+        self.act(|window, _, cx| {
+            let editor = window.editor(cx);
+            editor.update(cx, |editor, cx| editor.reload(0, text, cx).unwrap());
+        });
+    }
+}
+
+#[test]
+fn a_large_paste_keeps_its_place_when_text_is_typed_on_both_sides() {
+    let mac = Mac::with_draft("one two⟦⟧ three\n");
+    let pasted = mac.start_large_paste();
+    mac.type_at(0, "X");
+    mac.type_at("Xone two three".len(), "Y");
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), format!("Xone two{pasted} threeY\n"));
+}
+
+#[test]
+fn a_large_paste_keeps_its_place_when_the_text_before_it_is_typed_again() {
+    let mac = Mac::with_draft("ab⟦⟧ab\n");
+    let pasted = mac.start_large_paste();
+    mac.type_at(0, "ab");
+    mac.app().run_until_parked();
+    assert_eq!(mac.marked(), format!("ab⟦⟧ab{pasted}ab\n"));
+}
+
+#[test]
+fn a_large_paste_keeps_its_place_through_undo_redo_and_replacing() {
+    let mac = Mac::with_draft("⟦⟧one two two three\n");
+    mac.run_in_editor(Command::Type("So ".into()));
+    mac.put_cursor_at("So one two".len());
+    let pasted = mac.start_large_paste();
+    mac.run_in_editor(Command::Undo);
+    assert_eq!(mac.text(), "one two two three\n");
+    mac.run_in_editor(Command::Redo);
+    mac.run_in_editor(Command::Undo);
+    mac.act(|window, _, cx| {
+        let parts = [(4..7, "2".to_string()), (8..11, "2".to_string())];
+        let editor = window.editor(cx);
+        editor.update(cx, |editor, cx| editor.replace_parts(0, &parts, cx));
+    });
+    assert_eq!(mac.text(), "one 2 2 three\n");
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), format!("one 2{pasted} 2 three\n"));
+}
+
+#[test]
+fn a_large_paste_is_dropped_if_another_app_changes_the_text_at_its_place() {
+    let mac = Mac::with_draft("one two⟦⟧ three\n");
+    let pasted = mac.start_large_paste();
+    mac.reload("one two three\nand more\n");
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), format!("one two{pasted} three\nand more\n"));
+
+    let mac = Mac::with_draft("one two⟦⟧ three\n");
+    mac.start_large_paste();
+    mac.reload("other text\n");
+    mac.app().run_until_parked();
+    assert_eq!(mac.text(), "other text\n");
+    assert_eq!(
+        mac.problem(),
+        "Pliny didn't paste, because another app changed the text there"
+    );
+}
+
 #[test]
 fn a_large_paste_gives_its_notes_labels_when_it_lands() {
     let mac = Mac::with_draft("Text⟦⟧\n");
