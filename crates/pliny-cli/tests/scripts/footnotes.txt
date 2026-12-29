@@ -201,3 +201,23 @@ A reference with the cursor in an address between brackets goes after it
 <http://x.com>[^1]
 
 [^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A footnote in an empty draft has its reference and its note
+
+⟦⟧
+> insert.footnote
+[^1]
+
+[^1]:⟨U+0020⟩⟦⟧
+⟨script⟩
+A footnote on the blank line at the end of a draft has its reference there and its note below
+
+One
+
+⟦⟧
+> insert.footnote
+One
+
+[^1]
+
+[^1]:⟨U+0020⟩⟦⟧

@@ -10,7 +10,7 @@ use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
     BlockFormat, BlockKind, BlockList, Blocks, Command, Container, ContainerKind, Document, Format,
     Formats, Found, Insertion, Link, Outcome, Position, Run, RunKind, Search, Selection,
-    Substitutions, View, ViewBlock, ViewMode, Viewpoint,
+    Substitutions, View, ViewBlock, ViewMode, Viewpoint, text_after_on_line,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -75,20 +75,32 @@ pub fn run(
     {
         let mut document = start.clone();
         let mut pasting = from.clone();
+        let selection = from.selection();
+        let text_after = text_after_on_line(&start, from.mode(), selection.end())?;
+        if *command == Command::Insert(Insertion::CodeBlock)
+            && let Some(end) = text_after
+        {
+            let wider = Selection {
+                anchor: selection.start(),
+                head: end,
+            };
+            pasting.select(&document, wider);
+        }
+        let pasted_over = pasting.clone();
         let pasted_outcome =
             script::run_limited(&Command::Paste(pasted.clone()), &mut document, &mut pasting)?;
         ensure!(
             pasted_outcome == Outcome::Done && has_same_text(&document, after.document),
             "it isn't what a paste of its markdown gives"
         );
-        let before = Draft::new(&start, &from);
         check(
             &Command::Paste(pasted),
             from.mode(),
             pasted_outcome,
-            &before,
+            &Draft::new(&start, &pasted_over),
             &Draft::new(&document, &pasting),
         )?;
+        let before = Draft::new(&start, &from);
         if let Command::Insert(insertion) = command {
             check_inserted(*insertion, &before, &after)?;
         }
@@ -1471,7 +1483,21 @@ fn markdown_put_in(
     after: &Draft<'_>,
 ) -> Result<Option<String>> {
     Ok(match command {
-        Command::Insert(Insertion::SceneBreak) => Some("***".into()),
+        Command::Insert(Insertion::SceneBreak) => {
+            let cursor = after.selection.head;
+            let new = view(after, cursor.section, ViewMode::Hidden)?;
+            let (index, _) = block_at(&new, cursor.offset)?;
+            let blocks = new.blocks().iter().take(index + 1);
+            let mut breaks = blocks.filter(|block| block.kind == BlockKind::SceneBreak);
+            let scene_break = breaks.next_back().context("there's no scene break")?;
+            let source = text(after, cursor.section)?;
+            let source = source.get(scene_break.source.clone()).unwrap_or("");
+            Some(if source.trim_end().ends_with("---") {
+                "---".into()
+            } else {
+                "***".into()
+            })
+        }
         Command::Insert(Insertion::CodeBlock) => {
             let cursor = after.selection.head;
             let new = view(after, cursor.section, ViewMode::Hidden)?;
@@ -1481,15 +1507,18 @@ fn markdown_put_in(
             let source = source.get(at_cursor.source.clone()).unwrap_or("");
             let fence = source.trim_start_matches(|character| character != '`');
             let fence = "`".repeat(fence.len() - fence.trim_start_matches('`').len());
-            Some(
-                if at_cursor.text.is_empty() && from.mode() == ViewMode::Faded {
-                    format!("{fence}\n\n{fence}")
-                } else if at_cursor.text.is_empty() {
-                    format!("{fence}\n{fence}")
-                } else {
-                    format!("{fence}\n{}\n{fence}", at_cursor.text)
-                },
-            )
+            let code = if at_cursor.text.is_empty() && from.mode() == ViewMode::Faded {
+                format!("{fence}\n\n{fence}")
+            } else if at_cursor.text.is_empty() {
+                format!("{fence}\n{fence}")
+            } else {
+                format!("{fence}\n{}\n{fence}", at_cursor.text)
+            };
+            let end = from.selection().end();
+            Some(match text_after_on_line(start, from.mode(), end)? {
+                Some(_) => format!("{code}\n"),
+                None => code,
+            })
         }
         Command::Link(address) if from.selection().is_cursor() && from.link(start)?.is_none() => {
             let label: String = address
@@ -1504,10 +1533,17 @@ fn markdown_put_in(
             let needs_brackets = address.contains(|character: char| {
                 character.is_whitespace() || matches!(character, '(' | ')')
             });
+            let escaped: String = address
+                .chars()
+                .map(|character| match character {
+                    '\\' | '<' | '>' | '"' => format!("\\{character}"),
+                    _ => character.to_string(),
+                })
+                .collect();
             let destination = if needs_brackets {
-                format!("<{address}>")
+                format!("<{escaped}>")
             } else {
-                address.clone()
+                escaped
             };
             Some(format!("[{label}]({destination})"))
         }
@@ -1604,9 +1640,13 @@ fn check_started_by_enter(typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
         .iter()
         .take(index)
         .all(|block| block.kind == BlockKind::Blank || block.source == symbols.source);
-    let is_in_item = !items(symbols).is_empty();
+    let item = symbols.containers.iter().rfind(|own| is_item(own));
+    let source = text(typed, cursor.section)?;
+    let marker = item.and_then(|item| source.get(item.source.start..)?.trim_start().chars().next());
     let markdown = match symbols.text.as_str() {
-        "---" if is_first || is_in_item => "***".to_string(),
+        "---" if marker == Some('*') => "---".to_string(),
+        "---" if is_first || item.is_some() => "***".to_string(),
+        "***" if marker == Some('*') => "---".to_string(),
         text @ ("---" | "***" | "___") => text.to_string(),
         text => {
             let language = text

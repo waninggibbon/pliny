@@ -2,9 +2,10 @@ use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use crate::{
     BlockKind, Change, ContainerKind, Document, Edit, EditError, Format, Formats, Found, Link,
-    Origin, Position, RunKind, ScreenPosition, Search, Selection, Substitutions, View, ViewMode,
+    Origin, Position, RunKind, ScreenPosition, Search, Selection, Substitutions, View, ViewBlock,
+    ViewMode,
     document::{EmptyLine, Place},
-    formatting::{Edits, Replacement, Section, Typed},
+    formatting::{Edits, Replacement, Section, Typed, smallest_edit},
     inline::InlineLink,
 };
 
@@ -852,12 +853,24 @@ fn paste(
     origin: Origin,
     place_cursor: impl Fn(&View, usize) -> Option<usize>,
 ) -> Result<Outcome, EditError> {
+    let range = (viewpoint.selection.start(), viewpoint.selection.end());
+    paste_over(document, viewpoint, range, text, origin, place_cursor)
+}
+
+/// Pastes over a range that can be wider than the selection, which undo still gives back.
+fn paste_over(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    (start, end): (Position, Position),
+    text: &str,
+    origin: Origin,
+    place_cursor: impl Fn(&View, usize) -> Option<usize>,
+) -> Result<Outcome, EditError> {
     document.end_run();
     if text.is_empty() {
         return Ok(Outcome::Done);
     }
     let (mode, formats) = (viewpoint.mode, viewpoint.formats);
-    let (start, end) = (viewpoint.selection.start(), viewpoint.selection.end());
     let ending = document.line_ending(start)?;
     let range = offsets_in_section(document, (start, end), start.section)?;
     let mut section = section_with(document, viewpoint, start)?;
@@ -938,22 +951,26 @@ fn symbols_for_enter(
         return Ok(None);
     }
     let text = block.text.as_str();
-    // Dashes on the first line could open frontmatter once more dashes come below, and in a list
-    // item they would make a heading of the item above.
     let is_first = view
         .blocks()
         .iter()
         .take(place.block)
         .all(|block| block.kind == BlockKind::Blank);
-    let is_in_item = block
+    let item = block
         .containers
         .iter()
-        .any(|container| matches!(container.kind, ContainerKind::Item { .. }));
-    if text == "---" && (is_first || is_in_item) {
-        return Ok(Some("***".into()));
-    }
-    if matches!(text, "---" | "***" | "___") {
-        return Ok(Some(text.into()));
+        .rfind(|container| matches!(container.kind, ContainerKind::Item { .. }));
+    let source = document.section_text(cursor.section).unwrap_or_default();
+    let marker = item.and_then(|item| source.get(item.source.start..)?.trim_start().chars().next());
+    // Dashes on the first line could open frontmatter once more dashes come below, and in a list
+    // item they would make a heading of the item above. After a star, stars would make the whole
+    // line a break, which ends the list.
+    match text {
+        "---" if marker == Some('*') => return Ok(Some("---".into())),
+        "---" if is_first || item.is_some() => return Ok(Some("***".into())),
+        "***" if marker == Some('*') => return Ok(Some("---".into())),
+        "---" | "***" | "___" => return Ok(Some(text.into())),
+        _ => {}
     }
     let language = text.strip_prefix("```");
     let is_language = |language: &str| {
@@ -1062,12 +1079,12 @@ fn leave_code(document: &mut Document, viewpoint: &mut Viewpoint) -> Result<bool
         .get(..last_end)
         .is_some_and(|text| text.ends_with('\r'))
     {
-        last_end - 1
+        last_end.saturating_sub(1)
     } else {
         last_end
     };
     let last_line = ScreenPosition {
-        offset: shown.text.len() - 2,
+        offset: shown.text.len().saturating_sub(2),
         ..place
     };
     let Some(start) = view.source_offset(last_line) else {
@@ -1084,8 +1101,12 @@ fn leave_code(document: &mut Document, viewpoint: &mut Viewpoint) -> Result<bool
     ]
     .concat();
     let end = block.source.end;
+    let removed = last_end.checked_sub(start);
+    let Some(offset) = removed.and_then(|removed| end.checked_sub(removed)) else {
+        return Ok(false);
+    };
     let after = Selection::cursor(Position {
-        offset: end - (last_end - start) + line.len(),
+        offset: offset + line.len(),
         ..cursor
     });
     document.end_run();
@@ -1198,17 +1219,47 @@ fn insert_scene_break(
     let place = view.screen_position(end.offset);
     let block = view.blocks().get(place.block);
     let has_text_after = block.is_some_and(|block| block.text.len() > place.offset);
+    let kinds = |block: &ViewBlock| -> Vec<ContainerKind> {
+        let containers = block.containers.iter();
+        containers.map(|container| container.kind.clone()).collect()
+    };
+    let containers = block.map(kinds);
+    let attempts = if viewpoint.selection.is_cursor() {
+        &["***", "---"][..]
+    } else {
+        &[]
+    };
+    // After a `*` or `-` list symbol, a break of the same symbol reads as one break across the
+    // whole line, which ends the list.
+    for symbols in attempts {
+        let is_in_place = |block: &ViewBlock| Some(kinds(block)) == containers;
+        let outcome =
+            insert_break_with(document, viewpoint, symbols, has_text_after, &is_in_place)?;
+        if outcome != Outcome::CannotPaste {
+            return Ok(outcome);
+        }
+    }
+    insert_break_with(document, viewpoint, "***", has_text_after, &|_| true)
+}
+
+fn insert_break_with(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    symbols: &str,
+    has_text_after: bool,
+    is_in_place: &dyn Fn(&ViewBlock) -> bool,
+) -> Result<Outcome, EditError> {
     paste(
         document,
         viewpoint,
-        "***",
+        symbols,
         Origin::Command,
         |view, cursor| {
             let place = view.screen_position(cursor);
             let blocks = view.blocks();
             let is_break = blocks
                 .get(place.block)
-                .is_some_and(|block| block.kind == BlockKind::SceneBreak);
+                .is_some_and(|block| block.kind == BlockKind::SceneBreak && is_in_place(block));
             if !is_break {
                 return None;
             }
@@ -1227,6 +1278,35 @@ fn insert_scene_break(
             )
         },
     )
+}
+
+/// Where the text after a place on its line starts, after its spaces, or `None` if there's only
+/// space after the place on its line.
+pub fn text_after_on_line(
+    document: &Document,
+    mode: ViewMode,
+    place: Position,
+) -> Result<Option<Position>, EditError> {
+    let view = View::new(document, place.section, mode).ok_or(EditError::NoSuchPosition(place))?;
+    let screen = view.screen_position(place.offset);
+    let Some(block) = view.blocks().get(screen.block) else {
+        return Ok(None);
+    };
+    let rest = block.text.get(screen.offset..).unwrap_or("");
+    let line = rest.split('\n').next().unwrap_or("");
+    let text = line.trim_start_matches([' ', '\t']);
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let offset = screen.offset + line.len() - text.len();
+    let at = ScreenPosition {
+        block: screen.block,
+        offset,
+    };
+    Ok(view.source_offset(at).map(|offset| Position {
+        section: place.section,
+        offset,
+    }))
 }
 
 /// Whether the selection can be replaced with blocks of their own, which it can't in code, raw
@@ -1266,10 +1346,22 @@ fn insert_footnote(
         1 => ending.to_string(),
         _ => String::new(),
     };
-    let note = format!("{blank}[^{label}]: ");
-    let at_end = text.len()..text.len();
-    let noted = section.with_edits(&vec![(at_end.clone(), note.clone())]);
     let place = section.link_end_around(end.offset).unwrap_or(end.offset);
+    let is_line_ending = |character| matches!(character, '\r' | '\n');
+    let is_on_last_lines = text
+        .get(place..)
+        .is_some_and(|rest| rest.chars().all(is_line_ending))
+        && text
+            .get(..place)
+            .is_some_and(|before| before.is_empty() || before.ends_with('\n'));
+    // On the blank lines at the end, the reference goes on the first and the note below it.
+    let (at_end, note) = if is_on_last_lines {
+        let note = format!("{ending}{ending}[^{label}]: ");
+        (place..text.len(), note)
+    } else {
+        (text.len()..text.len(), format!("{blank}[^{label}]: "))
+    };
+    let noted = section.with_edits(&vec![(at_end.clone(), note.clone())]);
     let range = place..place;
     let reference = format!("[^{label}]");
     let Some(pasted) = noted.paste(range, &reference, ending, mode, formats) else {
@@ -1307,16 +1399,16 @@ fn insert_footnote(
     };
     let shown = |section: &Section| {
         let view = View::of(section.parsed(), ViewMode::Hidden);
-        let mut letters = Vec::new();
+        let mut blocks = Vec::new();
         for block in view.blocks() {
             let is_note = block
                 .containers
                 .iter()
                 .any(|container| container.kind == footnote);
-            if is_note || block.kind == BlockKind::Blank {
+            if is_note {
                 continue;
             }
-            letters.push(('\n', None, None));
+            let mut letters = Vec::new();
             for run in &block.runs {
                 let shown = block.text.get(run.screen.clone()).unwrap_or_default();
                 if run.kind == RunKind::FootnoteReference && shown == label {
@@ -1331,15 +1423,23 @@ fn insert_footnote(
                 let run_letters = shown.chars();
                 letters.extend(run_letters.map(|letter| (letter, address.clone(), image.clone())));
             }
+            if !letters.is_empty() {
+                blocks.push(letters);
+            }
         }
-        letters
+        blocks
     };
     let is_text_kept = shown(&section) == shown(&after);
     if !is_before_note || !is_footnote || references != 1 || !is_text_kept {
         return Ok(Outcome::CannotPaste);
     }
-    let mut edits = pasted.edits;
-    edits.push((at_end, note));
+    let edits = if is_on_last_lines {
+        vec![smallest_edit(0, &section.text, &after.text)]
+    } else {
+        let mut edits = pasted.edits;
+        edits.push((at_end, note));
+        edits
+    };
     let cursor = Position {
         section: end.section,
         offset: place,
@@ -1390,8 +1490,19 @@ fn insert_code_block(
             lines.push(text.to_string());
         }
     }
-    let code = lines.join("\n");
-    let code = code.trim_end_matches('\n');
+    // Markdown reads a line of only spaces as a blank line, which loses its spaces in a list, so
+    // such lines become empty, and are left out at the ends.
+    let joined = lines.join("\n");
+    let lines: Vec<&str> = joined
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .map(|line| if line.trim().is_empty() { "" } else { line })
+        .collect();
+    let first = lines.iter().position(|line| !line.is_empty());
+    let first = first.unwrap_or(lines.len());
+    let last = lines.iter().rposition(|line| !line.is_empty());
+    let last = last.map_or(first, |last| last + 1);
+    let code = lines.get(first..last).unwrap_or_default().join("\n");
     let longest = code.split(|character| character != '`').map(str::len).max();
     let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
     // In faded mode a letter typed before the closing fence would go on its line.
@@ -1402,9 +1513,16 @@ fn insert_code_block(
     } else {
         format!("{fence}\n{code}\n{fence}")
     };
-    paste(
+    // Text after the selection on the same line would go on the closing fence, which then
+    // wouldn't close the code. Spaces before that text would make it indented code.
+    let (text, end) = match text_after_on_line(document, viewpoint.mode, end)? {
+        Some(end) => (format!("{text}\n"), end),
+        None => (text, end),
+    };
+    paste_over(
         document,
         viewpoint,
+        (start, end),
         &text,
         Origin::Command,
         |view, cursor| {
@@ -2162,10 +2280,11 @@ fn insert_link(
         |view, cursor| {
             let place = view.screen_position(cursor);
             let block = view.blocks().get(place.block)?;
-            let run = block
-                .runs
-                .iter()
-                .find(|run| run.screen.end == place.offset)?;
+            // Faded mode shows the link's closing symbols, which belong to no link, before the
+            // cursor.
+            let runs = block.runs.iter().rev();
+            let mut runs = runs.filter(|run| run.screen.end <= place.offset);
+            let run = runs.find(|run| run.kind != RunKind::Symbol || run.link.is_some())?;
             let link = block.links.get(run.link?)?;
             (link.address == address && run.kind != RunKind::Literal).then_some(cursor)
         },

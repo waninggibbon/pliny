@@ -241,3 +241,19 @@ Dashes and Enter in a list item make a scene break in the item, which doesn't ma
 - One
 - \---
 -⟨U+0020⟩⟦⟧
+⟨script⟩
+A scene break in an item with a star for its symbol is made of dashes, because stars would make the whole line a break
+
+* ⟦⟧One
+> insert.scene_break
+* ---
+
+  ⟦⟧One
+⟨script⟩
+Dashes typed in an item with a star for its symbol stay dashes, because stars would make the whole line a break
+
+* One
+* \---⟦⟧
+> edit.new_line
+* One
+* ---⟦⟧

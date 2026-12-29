@@ -193,3 +193,11 @@ Giving a selected link the address it has changes nothing and isn't refused
 One [⟦two⟧](a.md)
 > format.link "a.md"
 One [⟦two⟧](a.md)
+⟨script⟩
+A link put in at a cursor in faded mode shows its address as its text
+
+One ⟦⟧
+> view.faded
+One ⟦⟧
+> format.link "a.md"
+One [a.md](a.md)⟦⟧

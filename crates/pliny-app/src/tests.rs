@@ -3750,7 +3750,7 @@ fn the_insert_menu_puts_in_footnotes_scene_breaks_and_code() {
     for (row, after) in [
         ("insert Footnote", "One[^1] two\n\n[^1]: ⟦⟧"),
         ("insert Scene Break", "One\n\n***\n\n⟦⟧ two"),
-        ("insert Code Block", "One\n\n```\n⟦⟧```\n\n two"),
+        ("insert Code Block", "One\n\n```\n⟦⟧```\n\ntwo"),
     ] {
         let mac = Mac::with_draft("One⟦⟧ two");
         mac.click("insert");

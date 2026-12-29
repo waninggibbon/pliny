@@ -29,7 +29,7 @@ One
 ```
 ⟦⟧```
 ⟨script⟩
-The code block command splits a paragraph at the cursor
+The code block command splits a paragraph at the cursor, without the space between the halves
 
 One⟦⟧ two
 > insert.code_block
@@ -38,7 +38,9 @@ One
 ```
 ⟦⟧```
 
- two
+two
+> edit.undo
+One⟦⟧ two
 ⟨script⟩
 The code block command puts the selected markdown in the code, as faded mode shows it
 
@@ -441,3 +443,34 @@ a⟦⟧
 ```
 
 b
+⟨script⟩
+Code made of a selection with text after it on its line puts that text below the closing fence
+
+⟦One⟧<b>two</b>
+> insert.code_block
+```
+One⟦⟧
+```
+
+<b>two</b>
+⟨script⟩
+Code made of a selection of only spaces in an item is empty
+
+- One⟦⟨U+0020⟩⟧
+> insert.code_block
+- One
+
+  ```
+  ⟦⟧```
+⟨script⟩
+Code made of a selection in faded mode keeps the text after it out of the code, without the spaces before it
+
+⟦One⟧    two
+> view.faded
+⟦One⟧    two
+> insert.code_block
+```
+One⟦⟧
+```
+
+two
