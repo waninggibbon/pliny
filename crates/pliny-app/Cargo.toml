@@ -20,6 +20,7 @@ gpui_platform.workspace = true
 pliny-core.workspace = true
 pliny-editor.workspace = true
 pliny-theme.workspace = true
+unicode-segmentation.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true

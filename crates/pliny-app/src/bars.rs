@@ -41,6 +41,7 @@ pub(crate) struct WindowTokens {
     pub accent_line: Hsla,
     pub accent_tint: Hsla,
     pub writer: Hsla,
+    pub selection: Hsla,
     pub hovered: Hsla,
     pub on: Hsla,
     pub pressed: Hsla,
@@ -168,6 +169,13 @@ pub(crate) struct WindowTokens {
     /// Between one picture of it and the next. A turn is a whole number of these.
     pub horizon_step: Duration,
 
+    pub field_padding: Pixels,
+    /// A multiple of the text's size.
+    pub field_line_height: f32,
+    pub find_field_width: Pixels,
+    pub found_count_width: Pixels,
+    pub cursor_width: Pixels,
+
     pub selection_bar_padding: Pixels,
     pub selection_bar_distance: Pixels,
     pub tooltip_padding: Size<Pixels>,
@@ -214,6 +222,7 @@ impl WindowTokens {
             accent_line: color(planet.line),
             accent_tint: color(planet.tint),
             writer: color(planet.cursor),
+            selection: color(planet.selection),
             hovered: sheer(overlays.hovered),
             on: sheer(overlays.on),
             pressed: sheer(overlays.pressed),
@@ -318,6 +327,11 @@ impl WindowTokens {
             horizon_least_window_height: px(window::HORIZON_LEAST_WINDOW_HEIGHT),
             horizon_turn: window::HORIZON_TURN,
             horizon_step: window::HORIZON_STEP,
+            field_padding: px(window::FIELD_PADDING),
+            field_line_height: window::FIELD_LINE_HEIGHT,
+            find_field_width: px(window::FIND_FIELD_WIDTH),
+            found_count_width: px(window::FOUND_COUNT_WIDTH),
+            cursor_width: px(editor::CURSOR_WIDTH),
             selection_bar_padding: px(window::SELECTION_BAR_PADDING),
             selection_bar_distance: px(window::SELECTION_BAR_DISTANCE),
             tooltip_padding: area(window::TOOLTIP_PADDING),

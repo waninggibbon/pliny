@@ -21,11 +21,11 @@ use futures_channel::oneshot;
 use futures_util::future::LocalBoxFuture;
 use gpui::{
     AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Entity, EntityInputHandler as _,
-    HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseUpEvent, OperatingSystem, OwnedMenuItem, ParentElement as _, Pixels,
-    Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
-    TestDispatcher, TextRun, VisualTestContext, Window, WindowAppearance, WindowHandle,
-    WindowTextSystem, WindowVisibility, div, font, point, px, size,
+    Focusable as _, HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseUpEvent, OperatingSystem, OwnedMenuItem,
+    ParentElement as _, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled as _,
+    TestAppContext, TestDispatcher, TextRun, VisualTestContext, Window, WindowAppearance,
+    WindowHandle, WindowTextSystem, WindowVisibility, div, font, point, px, size,
 };
 use image::RgbaImage;
 use pliny_core::{FileAccess, FileError, FolderEntry, ProjectSettings, Settings, WindowPlace};
@@ -41,6 +41,7 @@ use crate::{
     Folders, MacFiles,
     bars::{WindowTokens, WordCount},
     draft_window::{DraftWindow, System, file_name, untitled},
+    find_bar::found_words,
     launch::{
         CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
     },
@@ -2717,6 +2718,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
                 let name = match menu.name.as_ref() {
                     "Appearance" => "Appearance, ",
                     "Planet" => "Planet, ",
+                    "Find" => "Find, ",
                     name => panic!("{name}"),
                 };
                 let items = menu.items.into_iter().map(|item| (name, item));
@@ -2755,6 +2757,10 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Edit: Copy cmd-c",
         "Edit: Paste cmd-v",
         "Edit: Select All cmd-a",
+        "Edit: Find, Find… cmd-f",
+        "Edit: Find, Find and Replace… alt-cmd-f",
+        "Edit: Find, Find Next cmd-g",
+        "Edit: Find, Find Previous cmd-shift-g",
         "Format: Bold cmd-b",
         "Format: Italic cmd-i",
         "Format: Strikethrough cmd-shift-x",
@@ -3742,8 +3748,8 @@ const PIXEL_TOLERANCE: usize = 100;
 /// smallest window with all of that. Then the style menu, the bar on selected text, tabs, with a
 /// problem in one that doesn't show, the sidebar with a folder, a window that's too low for the
 /// planet below it, and what the View button and the planet open. Then focus mode while the writer
-/// types, with the tools back, and with a draft that can't be saved. Last, misspelled words with the
-/// menu on one of them.
+/// types, with the tools back, and with a draft that can't be saved. Then misspelled words with the
+/// menu on one of them. Last, the bar that finds and replaces, also in focus mode.
 #[test]
 fn looks_the_same_as_its_screenshots() {
     let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
@@ -3782,6 +3788,9 @@ fn looks_the_same_as_its_screenshots() {
         ("SmallFocusTools", hidden, light, smallest, None),
         ("Spelling", hidden, light, usual, None),
         ("DarkSpelling", hidden, dark, usual, None),
+        ("Find", hidden, light, usual, None),
+        ("DarkFind", hidden, dark, usual, None),
+        ("FocusFind", hidden, light, usual, None),
     ] {
         let mac = Mac::new();
         let has_folder = name.contains("Sidebar");
@@ -3795,7 +3804,7 @@ fn looks_the_same_as_its_screenshots() {
             ..Settings::default()
         };
         settings.save(&*mac.files).unwrap();
-        let has_focus_mode = name.contains("Focus");
+        let has_focus_mode = name.contains("Focus") && !name.ends_with("Find");
         let has_spelling = name.ends_with("Spelling");
         if has_focus_mode {
             let draft = format!("{DRAFT}\n{PROSE}\n\n## The second loaf\n\n{PROSE}");
@@ -3963,6 +3972,41 @@ fn looks_the_same_as_its_screenshots() {
                 window.update(cx, |view, window, cx| {
                     view.open_spelling_menu(boxes[0].center(), window, cx);
                 })
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        if name.ends_with("Find") {
+            if name.starts_with("Focus") {
+                cx.update(|cx| {
+                    window.update(cx, |view, window, cx| {
+                        view.enter_or_leave_focus_mode(window, cx);
+                    })
+                })
+                .unwrap();
+            }
+            let fields = cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    view.open_find(true, window, cx);
+                    (
+                        view.find.find_field.clone(),
+                        view.find.replace_field.clone(),
+                    )
+                })
+            });
+            let (find, replace) = fields.unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                find.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "it", window, cx)
+                });
+                replace.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "this", window, cx)
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.focus(&find.focus_handle(cx), cx);
             })
             .unwrap();
             cx.run_until_parked();
@@ -7200,4 +7244,321 @@ fn a_quote_from_a_dead_key_curls() {
     assert_eq!(mac.text(), "don’t “a");
     mac.press("cmd-z");
     assert_eq!(mac.text(), "don’t \"a");
+}
+
+impl Mac {
+    /// The text of each match that shows, with the selected one in `⟦⟧`.
+    fn found(&self) -> Vec<String> {
+        self.app().run_until_parked();
+        self.read(|window, cx| {
+            let editor = window.editor(cx).read(cx);
+            let text = editor.document().section_text(0).unwrap();
+            let passages = editor.passages().iter();
+            let found = passages.filter_map(|passage| {
+                let word = &text[passage.range.clone()];
+                match passage.look {
+                    PassageLook::Grey => Some(word.to_string()),
+                    PassageLook::Inverted => Some(format!("⟦{word}⟧")),
+                    _ => None,
+                }
+            });
+            found.collect()
+        })
+    }
+
+    fn found_count(&self) -> String {
+        self.app().run_until_parked();
+        self.read(|window, cx| found_words(window.draft.read(cx).found_count(cx)).to_string())
+    }
+
+    fn find_field(&self) -> String {
+        self.read(|window, cx| window.find.find_field.read(cx).text().to_string())
+    }
+
+    fn has_find_bar(&self) -> bool {
+        self.read(|window, _| window.find.is_open)
+    }
+
+    fn is_in_find_field(&self) -> bool {
+        let field = self.read(|window, _| window.find.find_field.clone());
+        self.window_context()
+            .update(|window, cx| field.focus_handle(cx).is_focused(window))
+    }
+
+    fn focus_editor(&self) {
+        self.act(|window, view, cx| window.focus_editor(view, cx));
+        self.app().run_until_parked();
+    }
+
+    fn type_in_replace_field(&self, text: &str) {
+        let field = self.read(|window, _| window.find.replace_field.clone());
+        self.window_context()
+            .update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        self.window_context().simulate_input(text);
+        self.app().run_until_parked();
+    }
+}
+
+#[test]
+fn cmd_f_looks_for_a_short_selection_and_puts_the_focus_in_the_bar() {
+    let mac = Mac::with_draft("A ⟦cat⟧ saw a Cat, and a cät.\n\nThe cat sat.\n");
+    mac.press("cmd-f");
+    assert!(mac.has_find_bar());
+    assert!(mac.is_in_find_field());
+    assert_eq!(mac.find_field(), "cat");
+    assert_eq!(mac.found(), ["⟦cat⟧", "Cat", "cät", "cat"]);
+    assert_eq!(mac.found_count(), "1 of 4");
+    assert_eq!(
+        mac.marked(),
+        "A ⟦cat⟧ saw a Cat, and a cät.\n\nThe cat sat.\n"
+    );
+}
+
+#[test]
+fn a_long_selection_or_one_across_paragraphs_is_not_looked_for() {
+    let mac = Mac::with_draft("A ⟦cat\n\nThe⟧ cat sat.\n");
+    mac.press("cmd-f");
+    assert_eq!(mac.find_field(), "");
+    assert_eq!(mac.found_count(), "");
+    assert_eq!(mac.found(), Vec::<String>::new());
+}
+
+#[test]
+fn typing_in_the_bar_finds_as_it_goes_from_the_cursor() {
+    let mac = Mac::with_draft("cat car ⟦⟧cart cat\n");
+    mac.press("cmd-f");
+    mac.type_text("ca");
+    assert_eq!(mac.found(), ["ca", "ca", "⟦ca⟧", "ca"]);
+    assert_eq!(mac.found_count(), "3 of 4");
+    mac.type_text("t");
+    assert_eq!(mac.found(), ["cat", "⟦cat⟧"]);
+    assert_eq!(mac.marked(), "cat car cart ⟦cat⟧\n");
+    mac.type_text("x");
+    assert_eq!(mac.found(), Vec::<String>::new());
+    assert_eq!(mac.found_count(), "No matches");
+    mac.press("backspace");
+    assert_eq!(mac.found_count(), "2 of 2");
+    assert!(mac.is_in_find_field());
+}
+
+#[test]
+fn enter_and_cmd_g_go_to_the_next_match_and_around() {
+    let mac = Mac::with_draft("⟦⟧one two one two one\n");
+    mac.press("cmd-f");
+    mac.type_text("one");
+    assert_eq!(mac.found_count(), "1 of 3");
+    mac.press("enter");
+    assert_eq!(mac.found_count(), "2 of 3");
+    assert_eq!(mac.marked(), "one two ⟦one⟧ two one\n");
+    mac.press("cmd-g");
+    assert_eq!(mac.found_count(), "3 of 3");
+    mac.press("enter");
+    assert_eq!(mac.found_count(), "1 of 3");
+    mac.press("shift-enter");
+    assert_eq!(mac.found_count(), "3 of 3");
+    mac.press("cmd-shift-g");
+    assert_eq!(mac.found_count(), "2 of 3");
+    assert_eq!(mac.found(), ["one", "⟦one⟧", "one"]);
+    assert!(mac.is_in_find_field());
+}
+
+#[test]
+fn the_buttons_go_to_the_next_and_previous_match() {
+    let mac = Mac::with_draft("⟦⟧one two one\n");
+    mac.press("cmd-f");
+    mac.type_text("one");
+    mac.click("find next");
+    assert_eq!(mac.found_count(), "2 of 2");
+    mac.click("find previous");
+    assert_eq!(mac.found_count(), "1 of 2");
+}
+
+#[test]
+fn escape_closes_the_bar_and_leaves_the_match_selected() {
+    let mac = Mac::with_draft("two ⟦⟧one two\n");
+    mac.press("cmd-f");
+    mac.type_text("two");
+    mac.press("escape");
+    assert!(!mac.has_find_bar());
+    assert_eq!(mac.found(), Vec::<String>::new());
+    assert_eq!(mac.marked(), "two one ⟦two⟧\n");
+    mac.press("cmd-g");
+    assert_eq!(mac.marked(), "⟦two⟧ one two\n");
+    mac.type_text("x");
+    assert_eq!(mac.text(), "x one two\n");
+}
+
+#[test]
+fn matches_follow_typing_in_the_draft_while_the_bar_is_open() {
+    let mac = Mac::with_draft("⟦⟧one two\n");
+    mac.press("cmd-f");
+    mac.type_text("one");
+    mac.press("escape");
+    mac.press("cmd-f");
+    assert_eq!(mac.found(), ["⟦one⟧"]);
+    mac.focus_editor();
+    mac.press("right");
+    mac.type_text(" one");
+    assert_eq!(mac.text(), "one one two\n");
+    assert_eq!(mac.found(), ["one", "one"]);
+    assert_eq!(mac.found_count(), "2 matches");
+    assert!(mac.has_find_bar());
+}
+
+#[test]
+fn matches_found_in_older_text_are_dropped() {
+    let mac = Mac::with_draft("⟦⟧one two\n");
+    mac.press("cmd-f");
+    mac.type_text("one");
+    mac.focus_editor();
+    mac.select(0, 0);
+    mac.act(|window, _, cx| {
+        let editor = window.editor(cx);
+        editor.update(cx, |editor, cx| {
+            editor.run(&Command::Type("one ".into()), cx)
+        });
+        let editor = window.editor(cx);
+        editor.update(cx, |editor, cx| {
+            editor.run(&Command::Type("one ".into()), cx)
+        });
+    });
+    let found = mac.read(|window, cx| {
+        let editor = window.editor(cx).read(cx);
+        let passages = editor.passages().iter();
+        let found = passages.filter(|passage| passage.look == PassageLook::Grey);
+        found
+            .map(|passage| passage.range.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        found,
+        vec![8..11],
+        "the match moves with the text until it's found again"
+    );
+    assert_eq!(mac.found(), ["one", "one", "one"]);
+    assert_eq!(mac.text(), "one one one two\n");
+}
+
+#[test]
+fn hidden_mode_finds_across_formatting_and_faded_mode_finds_symbols() {
+    let mac = Mac::with_draft("⟦⟧A **bold** word\n");
+    mac.press("cmd-f");
+    mac.type_text("bold word");
+    assert_eq!(mac.found(), ["⟦bold** word⟧"]);
+    mac.focus_editor();
+    mac.press("cmd-/");
+    assert_eq!(mac.found_count(), "No matches");
+    mac.press("cmd-f");
+    mac.press("cmd-a");
+    mac.type_text("**");
+    assert_eq!(mac.found(), ["**", "⟦**⟧"]);
+}
+
+#[test]
+fn replace_puts_the_text_in_place_of_the_match_and_goes_to_the_next() {
+    let mac = Mac::with_draft("⟦⟧A cat and a cat.\n");
+    mac.press("cmd-alt-f");
+    assert!(mac.is_in_find_field());
+    mac.type_text("cat");
+    mac.type_in_replace_field("dog");
+    mac.click("Replace");
+    assert_eq!(mac.marked(), "A dog and a ⟦cat⟧.\n");
+    assert_eq!(mac.found(), ["⟦cat⟧"]);
+    assert_eq!(mac.found_count(), "1 of 1");
+    mac.click("Replace");
+    assert_eq!(mac.text(), "A dog and a dog.\n");
+    assert_eq!(mac.found_count(), "No matches");
+    mac.press("escape");
+    mac.press("cmd-z");
+    assert_eq!(mac.marked(), "A dog and a ⟦cat⟧.\n");
+}
+
+#[test]
+fn replace_all_is_one_undo_step() {
+    let mac = Mac::with_draft("⟦⟧A cat, a *Cat* and a **cät**.\n");
+    mac.press("cmd-alt-f");
+    mac.type_text("cat");
+    mac.type_in_replace_field("dog");
+    mac.click("Replace All");
+    assert_eq!(mac.text(), "A dog, a *dog* and a **dog**.\n");
+    assert_eq!(mac.found_count(), "No matches");
+    mac.press("escape");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "A cat, a *Cat* and a **cät**.\n");
+    mac.press("cmd-shift-z");
+    assert_eq!(mac.text(), "A dog, a *dog* and a **dog**.\n");
+}
+
+#[test]
+fn tab_goes_through_the_bar_and_a_button_works_from_the_keyboard() {
+    let mac = Mac::with_draft("⟦⟧A cat and a cat.\n");
+    mac.press("cmd-alt-f");
+    mac.type_text("cat");
+    for _ in 0..4 {
+        mac.press("tab");
+    }
+    mac.type_text("dog");
+    mac.press("tab tab");
+    mac.press("space");
+    assert_eq!(mac.text(), "A dog and a dog.\n");
+    mac.press("shift-tab shift-tab shift-tab shift-tab");
+    assert!(mac.is_in_find_field());
+}
+
+#[test]
+fn the_bar_follows_the_tab_that_shows() {
+    let mac = Mac::with_draft("⟦⟧one\n");
+    mac.press("cmd-f");
+    mac.type_text("one");
+    assert_eq!(mac.found(), ["⟦one⟧"]);
+    mac.press("cmd-n");
+    mac.type_text("one and one");
+    assert!(mac.has_find_bar());
+    assert_eq!(mac.found(), ["one", "one"]);
+    mac.press("ctrl-tab");
+    assert_eq!(mac.found(), ["⟦one⟧"]);
+}
+
+#[test]
+fn the_bar_never_moves_the_text() {
+    for is_focus_mode in [false, true] {
+        let mac = Mac::with_draft("⟦⟧one two\n");
+        if is_focus_mode {
+            mac.press("cmd-shift-f");
+        }
+        let place = || mac.place_of_text(0..3);
+        let before = place();
+        mac.press("cmd-alt-f");
+        mac.type_text("one");
+        assert!(mac.has_find_bar());
+        assert_eq!(place(), before, "in focus mode: {is_focus_mode}");
+    }
+}
+
+#[test]
+fn the_bar_finds_japanese_accents_and_emoji_from_an_input_method() {
+    let mac = Mac::with_draft("⟦⟧がっこう、Café 👍🏽 and cafe 👍\n");
+    mac.press("cmd-f");
+    let field = mac.read(|window, _| window.find.find_field.clone());
+    mac.window_context().update(|window, cx| {
+        field.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "かっこう", None, window, cx);
+        });
+    });
+    assert_eq!(mac.found_count(), "");
+    mac.window_context().update(|window, cx| {
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "かっこう", window, cx)
+        });
+    });
+    assert_eq!(mac.found(), ["⟦がっこう⟧"]);
+    mac.press("cmd-a");
+    mac.type_text("CAFE");
+    assert_eq!(mac.found(), ["⟦Café⟧", "cafe"]);
+    mac.press("cmd-a");
+    mac.type_text("👍");
+    assert_eq!(mac.found(), ["⟦👍🏽⟧", "👍"]);
+    mac.press("backspace");
+    assert_eq!(mac.find_field(), "");
+    assert_eq!(mac.found(), Vec::<String>::new());
 }

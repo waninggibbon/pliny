@@ -29,6 +29,7 @@ use crate::{
     bars::{self, WindowTokens},
     draft_window::System,
     draft_window::{DraftWindow, Start, display_name},
+    find_bar::{self, FindNext, FindPrevious, ShowFind, ShowFindAndReplace},
     focus_mode::{self, EnterOrLeaveFocusMode},
     settings::{
         LargerText, OpenSettings, SetAppearance, SetPlanet, SetSide, SmallerText, TabMemory,
@@ -37,7 +38,7 @@ use crate::{
     sidebar,
     spelling::MacSpelling,
     substitutions::MacSubstitutions,
-    toolbar,
+    text_field, toolbar,
     view_options::{self, SetSymbols, ShowViewOptions},
 };
 
@@ -158,6 +159,8 @@ pub(crate) fn launch_with(
     bars::bind_keys(cx);
     sidebar::bind_keys(cx);
     focus_mode::bind_keys(cx);
+    find_bar::bind_keys(cx);
+    text_field::bind_keys(cx);
     toolbar::bind_keys(cx);
     view_options::bind_keys(cx);
     bind_keys(cx);
@@ -539,6 +542,16 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
                 MenuItem::os_action("Copy", Copy, OsAction::Copy),
                 MenuItem::os_action("Paste", Paste, OsAction::Paste),
                 MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                MenuItem::submenu(menu(
+                    "Find",
+                    vec![
+                        MenuItem::action("Find…", ShowFind),
+                        MenuItem::action("Find and Replace…", ShowFindAndReplace),
+                        MenuItem::action("Find Next", FindNext),
+                        MenuItem::action("Find Previous", FindPrevious),
+                    ],
+                )),
             ],
         ),
         menu(

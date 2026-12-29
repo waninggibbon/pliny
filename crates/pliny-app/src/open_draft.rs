@@ -16,8 +16,8 @@ use pliny_core::{
     SAVE_PAUSE, Theirs,
 };
 use pliny_doc::{
-    Document, FormatState, Formats, Outline, ParagraphStyle, Part, Position, Prose, SelectedStyle,
-    Selection, ViewMode, Viewpoint, Words,
+    Document, FormatState, Formats, Found, Outline, ParagraphStyle, Part, Position, Prose, Search,
+    SelectedStyle, Selection, ViewMode, Viewpoint, Words,
 };
 use pliny_editor::{Editor, EditorEvent, EditorPlace, Passage, PassageLook, Tokens};
 
@@ -58,6 +58,7 @@ pub(crate) struct OpenDraft {
     /// Reads the formats. The next change to the text or the selection cancels it.
     reading: Option<Task<()>>,
     spelling: DraftSpelling,
+    finding: Finding,
 
     working: Option<Working>,
     /// Calls `go_on` when something is due.
@@ -72,6 +73,33 @@ pub(crate) struct OpenDraft {
     passing_problem: Option<SharedString>,
     /// Why the last answer to a conflict didn't work.
     conflict_problem: Option<Problem>,
+}
+
+/// What the find bar looks for in the draft, and where it found it.
+#[derive(Default)]
+struct Finding {
+    search: Arc<Search>,
+    /// Whether the matches show in the text.
+    is_shown: bool,
+    /// Counts the changes to the text and to the search, so that matches in an older text are
+    /// dropped.
+    version: u64,
+    /// The mode of the last search, which is what the matches are in once they're found.
+    mode: ViewMode,
+    /// In the text and the mode of `found_version`.
+    found: Vec<Found>,
+    found_version: u64,
+    /// Where the first match is chosen from, once the search that the writer is typing finds it.
+    selects_from: Option<Position>,
+    /// The next change to the text or the search cancels it.
+    searching: Option<Task<()>>,
+}
+
+/// How many matches there are, and which of them is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FoundCount {
+    pub selected: Option<usize>,
+    pub all: usize,
 }
 
 /// Work on another thread. The result stays here if the draft goes before it's taken.
@@ -169,6 +197,7 @@ impl OpenDraft {
             },
             reading: None,
             spelling: DraftSpelling::new(spelling),
+            finding: Finding::default(),
             working: None,
             next_due: None,
             pause: None,
@@ -352,6 +381,7 @@ impl OpenDraft {
         self.show_word_count(cx);
         self.read_formats(cx);
         self.check_spelling(cx);
+        self.search(cx);
     }
 
     /// Checks the prose that the checker hasn't read, nearest to the cursor and the page first, and
@@ -420,28 +450,143 @@ impl OpenDraft {
         self.spelling.version
     }
 
-    /// Gives the editor the marks, apart from the one on a word that the writer is typing.
+    /// Gives the editor the spelling marks, apart from the one on a word that the writer is typing,
+    /// and the matches of the search while they show. Marks and matches from older text stay where
+    /// the editor moved them until they're found again.
     fn mark_spelling(&mut self, cx: &mut Context<Self>) {
-        let cursor = self.editor.read(cx).viewpoint().selection().head;
+        let editor = self.editor.read(cx);
+        let selection = editor.viewpoint().selection();
+        let cursor = selection.head;
+        let kept = |looks: &[PassageLook]| {
+            let passages = editor.passages().iter();
+            let kept = passages.filter(|passage| looks.contains(&passage.look));
+            kept.cloned().collect::<Vec<Passage>>()
+        };
         let is_typed = |mark: &&spelling::Mark| {
             self.spelling.is_typing
                 && mark.section == cursor.section
                 && mark.range.start < cursor.offset
                 && cursor.offset <= mark.range.end
         };
-        let marks = self.spelling.marks.iter().filter(|mark| !is_typed(mark));
-        let passages: Vec<Passage> = marks
-            .map(|mark| Passage {
+        let mut passages = if self.spelling.marks_version == self.spelling.version {
+            let marks = self.spelling.marks.iter().filter(|mark| !is_typed(mark));
+            let marks = marks.map(|mark| Passage {
                 section: mark.section,
                 range: mark.range.clone(),
                 look: PassageLook::Wavy,
-            })
-            .collect();
+            });
+            marks.collect()
+        } else {
+            kept(&[PassageLook::Wavy])
+        };
+        let finding = &self.finding;
+        if finding.is_shown && finding.found_version == finding.version {
+            let is_selected = |found: &Found| {
+                (found.start(), found.end()) == (selection.start(), selection.end())
+            };
+            passages.extend(finding.found.iter().map(|found| Passage {
+                section: found.section,
+                range: found.range.clone(),
+                look: if is_selected(found) {
+                    PassageLook::Inverted
+                } else {
+                    PassageLook::Grey
+                },
+            }));
+        } else if finding.is_shown {
+            passages.extend(kept(&[PassageLook::Grey, PassageLook::Inverted]));
+        }
         self.editor.update(cx, |editor, cx| {
             if editor.passages() != passages {
                 editor.set_passages(passages, cx);
             }
         });
+    }
+
+    /// Looks for text in the draft and shows the matches, as the writer types it in the find bar.
+    /// The first match from `selects_from` on is selected once it's found.
+    pub fn find(&mut self, text: &str, selects_from: Option<Position>, cx: &mut Context<Self>) {
+        let search = Arc::new(Search::new(text));
+        self.editor
+            .update(cx, |editor, _| editor.set_search(search.clone()));
+        self.finding.search = search;
+        self.finding.is_shown = true;
+        self.finding.selects_from = selects_from;
+        self.search(cx);
+    }
+
+    /// Takes the matches off the text. The search stays for finding the next one.
+    pub fn hide_found(&mut self, cx: &mut Context<Self>) {
+        self.finding.is_shown = false;
+        self.finding.searching = None;
+        self.finding.selects_from = None;
+        self.finding.version += 1;
+        self.mark_spelling(cx);
+        cx.notify();
+    }
+
+    /// How many matches there are. It can be from right before the last change.
+    pub fn found_count(&self, cx: &App) -> Option<FoundCount> {
+        let finding = &self.finding;
+        if !finding.is_shown || finding.search.is_empty() {
+            return None;
+        }
+        let selection = self.editor.read(cx).viewpoint().selection();
+        let mut found = finding.found.iter();
+        let selected = found
+            .position(|found| (found.start(), found.end()) == (selection.start(), selection.end()));
+        Some(FoundCount {
+            selected,
+            all: finding.found.len(),
+        })
+    }
+
+    /// Finds the matches of the search again, away from the thread that draws the window. This has
+    /// to follow every change to the text or the mode while they show.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let finding = &mut self.finding;
+        if !finding.is_shown {
+            return;
+        }
+        finding.version += 1;
+        let version = finding.version;
+        let search = finding.search.clone();
+        let editor = self.editor.read(cx);
+        let document = editor.document().without_history();
+        let mode = editor.viewpoint().mode();
+        finding.mode = mode;
+        finding.searching = Some(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move { search.find_all(&document, mode) })
+                .await;
+            log(this.update(cx, |this, cx| this.show_found(found, version, mode, cx)));
+        }));
+    }
+
+    fn show_found(
+        &mut self,
+        found: Vec<Found>,
+        version: u64,
+        mode: ViewMode,
+        cx: &mut Context<Self>,
+    ) {
+        let finding = &mut self.finding;
+        if version != finding.version || mode != self.editor.read(cx).viewpoint().mode() {
+            return;
+        }
+        finding.found = found;
+        finding.found_version = version;
+        finding.searching = None;
+        if let Some(from) = finding.selects_from.take() {
+            let mut later = finding.found.iter();
+            let first = later.find(|found| found.start() >= from);
+            let first = first.or(finding.found.first());
+            let selection = first.map_or(Selection::cursor(from), Found::selection);
+            self.editor
+                .update(cx, |editor, cx| editor.select(selection, cx));
+        }
+        self.mark_spelling(cx);
+        cx.notify();
     }
 
     /// The misspelled word that a passage marks, with the other spellings that can take its place.
@@ -683,14 +828,17 @@ impl OpenDraft {
             EditorEvent::CursorMoved => {
                 self.show_word_count(cx);
                 self.read_formats(cx);
-                if self.spelling.is_typing {
-                    self.spelling.is_typing = false;
-                    if self.spelling.checking.is_none() {
-                        self.mark_spelling(cx);
-                    }
+                let was_typing = std::mem::take(&mut self.spelling.is_typing);
+                if was_typing && self.spelling.checking.is_none() || self.finding.is_shown {
+                    self.mark_spelling(cx);
                 }
             }
-            EditorEvent::ViewpointChanged => self.read_formats(cx),
+            EditorEvent::ViewpointChanged => {
+                self.read_formats(cx);
+                if self.mode(cx) != self.finding.mode {
+                    self.search(cx);
+                }
+            }
             EditorEvent::TextChanged => {
                 let editor = self.editor.read(cx);
                 let is_cursor = editor.viewpoint().selection().is_cursor();
