@@ -1257,6 +1257,7 @@ fn check_system_substitution(
             .flat_map(|key| quotes.iter().map(move |quote| (key, *quote)))
     };
     let mut pairs: Vec<(String, String)> = quoted()
+        .chain(substitutions.quotes.iter().map(|_| ("'", "\u{2019}")))
         .map(|(key, quote)| (key.into(), quote.into()))
         .collect();
     for replacement in &substitutions.replacements {

@@ -503,3 +503,35 @@ Il a dit ⟦⟧
 Il a dit «⟨U+00A0⟩oui⟨U+00A0⟩» et ‹⟨U+00A0⟩non⟨U+00A0⟩›⟦⟧
 > edit.undo
 Il a dit «⟨U+00A0⟩oui⟨U+00A0⟩» et ‹⟨U+00A0⟩non'⟦⟧
+⟨script⟩
+An apostrophe in a German word isn't the closing quote
+
+Wie ⟦⟧
+> test.quotes "„“‚‘"
+Wie ⟦⟧
+> edit.type "geht's"
+Wie geht’s⟦⟧
+⟨script⟩
+A German single quote still closes after a word with an apostrophe before it
+
+Er sagte: ⟦⟧
+> test.quotes "„“‚‘"
+Er sagte: ⟦⟧
+> edit.type "Wie geht's 'heute'?"
+Er sagte: Wie geht’s ‚heute‘?⟦⟧
+⟨script⟩
+An apostrophe in a French word isn't the closing quote
+
+C'est ⟦⟧
+> test.quotes "«⟨U+00A0⟩|⟨U+00A0⟩»|‹⟨U+00A0⟩|⟨U+00A0⟩›"
+C'est ⟦⟧
+> edit.type "l'ami"
+C'est l’ami⟦⟧
+⟨script⟩
+A French single quote still closes after a word with an apostrophe before it
+
+⟦⟧
+> test.quotes "«⟨U+00A0⟩|⟨U+00A0⟩»|‹⟨U+00A0⟩|⟨U+00A0⟩›"
+⟦⟧
+> edit.type "l'ami dit 'non'"
+l’ami dit ‹⟨U+00A0⟩non⟨U+00A0⟩›⟦⟧

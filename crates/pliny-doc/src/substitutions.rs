@@ -48,6 +48,9 @@ const OPENERS: [char; 15] = [
     '(', '[', '{', '<', '—', '–', '（', '［', '｛', '「', '『', '【', '〈', '《', '〔',
 ];
 
+/// What a single quote typed in a word turns into, whatever the language's closing quote is.
+const APOSTROPHE: &str = "\u{2019}";
+
 /// Characters that end a word, so that a shortcut before them is replaced. A space does too.
 const WORD_ENDS: [char; 19] = [
     '.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '…', '。', '、', '，', '！', '？', '：',
@@ -98,22 +101,31 @@ impl Substitutions {
         };
         let quote = self.quotes.as_ref().and_then(|quotes| {
             let (open, close) = match key {
-                '"' => (&quotes.double_open, &quotes.double_close),
-                '\'' => (&quotes.single_open, &quotes.single_close),
+                '"' => (quotes.double_open.as_str(), quotes.double_close.as_str()),
+                '\'' => (quotes.single_open.as_str(), quotes.single_close.as_str()),
                 _ => return None,
             };
             let before = shown_before(text, block, typed.start);
+            let paragraph = text
+                .get(block.source.start..typed.start)
+                .unwrap_or_default();
             let opens = if before.is_some_and(is_chinese_or_japanese) {
                 // Chinese and Japanese have no space before a quote, so what's open decides.
-                let paragraph = text
-                    .get(block.source.start..typed.start)
-                    .unwrap_or_default();
                 !is_open(paragraph, open, close)
             } else {
                 opens(before, quotes)
             };
-            let quote = if opens { open } else { close };
-            Some((typed.clone(), quote.as_str()))
+            let is_apostrophe = key == '\''
+                && before.is_some_and(char::is_alphanumeric)
+                && !is_open(paragraph, open, close);
+            let quote = if opens {
+                open
+            } else if is_apostrophe {
+                APOSTROPHE
+            } else {
+                close
+            };
+            Some((typed.clone(), quote))
         });
         Planned { replacement, quote }
     }
