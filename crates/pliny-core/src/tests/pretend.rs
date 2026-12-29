@@ -39,6 +39,8 @@ pub struct Disk {
     /// The files in the `.pliny` folders of projects, by their whole path.
     pub project: BTreeMap<PathBuf, Vec<u8>>,
     pub repositories: BTreeSet<PathBuf>,
+    /// Why it can't tell whether a folder is in a git repository.
+    pub git_problem: Option<FileError>,
     pub operations: usize,
     /// Counts operations since the start.
     pub crashes: Vec<(usize, Moment)>,
@@ -318,11 +320,14 @@ impl FileAccess for Files {
         self.operation(false, READ_TIME, remove, |_| {})
     }
 
-    fn is_in_git_repository(&self, folder: &Path) -> bool {
+    fn is_in_git_repository(&self, folder: &Path) -> Result<bool, FileError> {
         let disk = self.disk();
-        folder
+        if let Some(problem) = &disk.git_problem {
+            return Err(problem.clone());
+        }
+        Ok(folder
             .ancestors()
-            .any(|folder| disk.repositories.contains(folder))
+            .any(|folder| disk.repositories.contains(folder)))
     }
 
     fn project_files(&self, project: &Path, folder: &str) -> Result<Vec<String>, FileError> {

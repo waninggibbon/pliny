@@ -54,8 +54,9 @@ pub trait FileAccess: Send + Sync {
     /// Does nothing if the file is already gone.
     fn remove_app_file(&self, path: &str) -> Result<(), FileError>;
 
-    /// Whether a folder is in a git repository, or is one.
-    fn is_in_git_repository(&self, folder: &Path) -> bool;
+    /// Whether a folder is in a git repository, or is one. Fails if a folder that could hold one
+    /// can't be read.
+    fn is_in_git_repository(&self, folder: &Path) -> Result<bool, FileError>;
 
     /// The names of the files in one folder of a project's own data, which is `.pliny` in the
     /// project's folder. There are none if it doesn't exist. Paths in it have `/` between folders.

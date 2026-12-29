@@ -152,10 +152,15 @@ impl FileAccess for MacFiles {
         remove_file(&self.app_folder.join(path))
     }
 
-    fn is_in_git_repository(&self, folder: &Path) -> bool {
-        folder
-            .ancestors()
-            .any(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
+    fn is_in_git_repository(&self, folder: &Path) -> Result<bool, FileError> {
+        for folder in folder.ancestors() {
+            match fs::symlink_metadata(folder.join(".git")) {
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(reading(error)),
+            }
+        }
+        Ok(false)
     }
 
     fn project_files(&self, project: &Path, folder: &str) -> Result<Vec<String>, FileError> {
@@ -940,14 +945,18 @@ mod tests {
         let blog = place.folder.path().join("blog");
         let drafts = blog.join("drafts");
         fs::create_dir(&drafts).unwrap();
-        assert!(!place.files.is_in_git_repository(&drafts));
+        let is_in = |folder: &Path| place.files.is_in_git_repository(folder);
+        assert_eq!(is_in(&drafts), Ok(false));
         fs::create_dir(blog.join(".git")).unwrap();
-        assert!(place.files.is_in_git_repository(&blog));
-        assert!(place.files.is_in_git_repository(&drafts));
+        assert_eq!(is_in(&blog), Ok(true));
+        assert_eq!(is_in(&drafts), Ok(true));
         fs::remove_dir(blog.join(".git")).unwrap();
         fs::write(drafts.join(".git"), "gitdir: ../../elsewhere").unwrap();
-        assert!(place.files.is_in_git_repository(&drafts));
-        assert!(!place.files.is_in_git_repository(&blog));
+        assert_eq!(is_in(&drafts), Ok(true));
+        assert_eq!(is_in(&blog), Ok(false));
+        fs::write(blog.join("file"), "").unwrap();
+        let in_file = blog.join("file/inside");
+        assert!(is_in(&in_file).is_err(), "a file isn't a folder");
     }
 
     /// Does all work that's due by then, and returns the last event.

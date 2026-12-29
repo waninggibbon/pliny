@@ -160,7 +160,7 @@ impl FileAccess for Files {
         self.files.remove_app_file(path)
     }
 
-    fn is_in_git_repository(&self, folder: &Path) -> bool {
+    fn is_in_git_repository(&self, folder: &Path) -> Result<bool, FileError> {
         self.files.is_in_git_repository(folder)
     }
 
@@ -306,6 +306,18 @@ impl SystemSubstitutions for FakeSubstitutions {
     }
 }
 
+/// Does what waits for the next frame of each window, which tests don't draw by themselves.
+fn next_frame(app: &TestAppContext) {
+    app.update(|cx| {
+        for window in cx.windows() {
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+        }
+    });
+    app.run_until_parked();
+}
+
 /// A Mac with a temporary disk, where Pliny can be open.
 struct Mac {
     folder: TempDir,
@@ -368,6 +380,7 @@ impl Mac {
     fn start(&self) -> TestAppContext {
         let app = self.start_seeded(0);
         app.run_until_parked();
+        next_frame(&app);
         app
     }
 
@@ -626,6 +639,7 @@ impl Mac {
         self.window_context()
             .update(|window, _| window.activate_window());
         self.app().run_until_parked();
+        next_frame(self.app());
     }
 
     /// Whether Pliny closed its window, which quits it.
@@ -7142,4 +7156,48 @@ fn a_project_can_turn_substitutions_off_for_its_drafts() {
     mac.select(0, 0);
     mac.type_keys("'");
     assert_eq!(mac.text(), "‘\"omw\" ");
+}
+
+#[test]
+fn the_settings_are_read_once_a_frame_is_drawn_and_once_for_each_activation() {
+    let mut mac = Mac::new();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    let app = mac.start_seeded(0);
+    app.run_until_parked();
+    assert_eq!(
+        mac.substitutions.reads.get(),
+        0,
+        "nothing is read before the first frame"
+    );
+    next_frame(&app);
+    assert_eq!(mac.substitutions.reads.get(), 1);
+    mac.app = Some(app);
+    mac.become_active();
+    assert_eq!(mac.substitutions.reads.get(), 2);
+    mac.type_keys("\"");
+    assert_eq!(mac.text(), "“");
+}
+
+#[test]
+fn a_quote_from_a_dead_key_curls() {
+    let mut mac = Mac::new();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    mac.launch();
+    mac.type_keys("don");
+    let editor = mac.read(|window, cx| window.editor(cx));
+    let commit = |text: &'static str| {
+        mac.window_context().update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, text, window, cx);
+            });
+        });
+        mac.app().run_until_parked();
+    };
+    commit("'t");
+    assert_eq!(mac.text(), "don’t");
+    commit(" ");
+    commit("\"a");
+    assert_eq!(mac.text(), "don’t “a");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "don’t \"a");
 }

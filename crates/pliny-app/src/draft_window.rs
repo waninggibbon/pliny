@@ -59,8 +59,11 @@ pub(crate) struct DraftWindow {
     files: Arc<dyn FileAccess>,
     system: System,
     /// What the system puts in place of some keys typed in prose, as of the last time the window
-    /// became active. System Settings is another app, so nobody can change them in between.
+    /// became active. They're changed in System Settings, which is another app, so that's when
+    /// most changes arrive. Replacements that sync from another device can come in between.
     substitutions: Arc<Substitutions>,
+    /// Whether they're read once the next frame is drawn.
+    is_reading_substitutions: bool,
     /// What drafts get in a project that turns substitutions off.
     no_substitutions: Arc<Substitutions>,
     /// The folder in the sidebar, and its settings once they're read.
@@ -235,7 +238,7 @@ impl DraftWindow {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.turn_or_rest(window, cx);
                 if window.is_window_active() {
-                    this.read_substitutions(cx);
+                    this.read_substitutions_after_frame(window, cx);
                     for draft in this.drafts() {
                         draft.update(cx, OpenDraft::check_file);
                     }
@@ -283,11 +286,11 @@ impl DraftWindow {
                 });
             }),
         ];
-        let substitutions = Arc::new(start.system.substitutions.read());
         let mut this = Self {
             files,
             system: start.system,
-            substitutions,
+            substitutions: Arc::default(),
+            is_reading_substitutions: false,
             no_substitutions: Arc::default(),
             project: None,
             reading_project: None,
@@ -334,12 +337,25 @@ impl DraftWindow {
             this.start_opening(path, Some((index, tab)), None, window, cx);
         }
         this.read_project(cx);
+        this.read_substitutions_after_frame(window, cx);
         this.show_state(window, cx);
         this.ask_next(window, cx);
         this
     }
 
+    /// Reading them can take as long as a frame the first time, so it waits until one is drawn.
+    fn read_substitutions_after_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if mem::replace(&mut self.is_reading_substitutions, true) {
+            return;
+        }
+        let this = cx.weak_entity();
+        window.on_next_frame(move |_, cx| {
+            log(this.update(cx, |this, cx| this.read_substitutions(cx)));
+        });
+    }
+
     fn read_substitutions(&mut self, cx: &mut Context<Self>) {
+        self.is_reading_substitutions = false;
         let read = self.system.substitutions.read();
         if *self.substitutions != read {
             self.substitutions = Arc::new(read);

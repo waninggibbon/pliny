@@ -261,7 +261,15 @@ pub fn find_project_settings(
     files: &dyn FileAccess,
     project: &Path,
 ) -> (ProjectSettings, Option<SavedFileProblem>) {
-    let store = project_store(files, project);
+    let store = match project_store(files, project) {
+        Ok(store) => store,
+        Err(error) => {
+            return (
+                ProjectSettings::default(),
+                Some(SavedFileProblem::File(error)),
+            );
+        }
+    };
     let (found, problem) = PROJECT_FILES.newest(&store, files, ProjectSettings::read);
     (found.unwrap_or_default(), problem)
 }
@@ -269,7 +277,7 @@ pub fn find_project_settings(
 impl ProjectSettings {
     /// Writes a new file and then removes the older ones. Two of these can't run at the same time.
     pub fn save(&self, files: &dyn FileAccess, project: &Path) -> Result<(), FileError> {
-        let store = project_store(files, project);
+        let store = project_store(files, project)?;
         PROJECT_FILES.save(&store, files, &self.lines(), Self::read)
     }
 
@@ -295,13 +303,13 @@ impl ProjectSettings {
 
 /// A git repository must hold nothing of Pliny's, so its project's data goes in the app folder,
 /// under a name that comes from the folder's path.
-fn project_store<'a>(files: &dyn FileAccess, project: &'a Path) -> Store<'a> {
-    if files.is_in_git_repository(project) {
+fn project_store<'a>(files: &dyn FileAccess, project: &'a Path) -> Result<Store<'a>, FileError> {
+    Ok(if files.is_in_git_repository(project)? {
         let name = fingerprint(write_path(project).as_bytes());
         Store::InAppFolder(format!("projects/{name:016x}/"))
     } else {
         Store::Project(project)
-    }
+    })
 }
 
 #[cfg(test)]
@@ -628,5 +636,23 @@ mod tests {
             .unwrap();
         let expected = (ProjectSettings::default(), Some(SavedFileProblem::Damaged));
         assert_eq!(find_project_settings(&files, project), expected);
+    }
+
+    #[test]
+    fn a_project_whose_repository_cannot_be_looked_for_keeps_its_settings_out() {
+        let files = Files::default();
+        files.disk().git_problem = Some(FileError::NoPermission);
+        let project = Path::new("/code/docs");
+        let expected = (
+            ProjectSettings::default(),
+            Some(SavedFileProblem::File(FileError::NoPermission)),
+        );
+        assert_eq!(find_project_settings(&files, project), expected);
+        let off = ProjectSettings {
+            substitutes_text: false,
+        };
+        assert_eq!(off.save(&files, project), Err(FileError::NoPermission));
+        let disk = files.disk();
+        assert!(disk.project.is_empty() && disk.app.is_empty());
     }
 }
