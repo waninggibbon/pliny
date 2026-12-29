@@ -1073,21 +1073,17 @@ fn leave_code(document: &mut Document, viewpoint: &mut Viewpoint) -> Result<bool
     else {
         return Ok(false);
     };
-    let before_close = section.text.get(..close).unwrap_or("");
-    let last_end = before_close.rfind('\n').unwrap_or(close);
-    let last_end = if before_close
-        .get(..last_end)
-        .is_some_and(|text| text.ends_with('\r'))
-    {
-        last_end.saturating_sub(1)
-    } else {
-        last_end
+    let line_end_before = |at: usize| -> Option<usize> {
+        let before = section.text.get(..at)?;
+        let end = before.rfind('\n')?;
+        let is_crlf = before.get(..end).is_some_and(|text| text.ends_with('\r'));
+        Some(if is_crlf { end.saturating_sub(1) } else { end })
     };
-    let last_line = ScreenPosition {
-        offset: shown.text.len().saturating_sub(2),
-        ..place
+    let Some(last_end) = line_end_before(close) else {
+        return Ok(false);
     };
-    let Some(start) = view.source_offset(last_line) else {
+    // The two empty lines go whole, with the symbols of any quote they're in.
+    let Some(start) = line_end_before(last_end).and_then(line_end_before) else {
         return Ok(false);
     };
     let cursor = viewpoint.selection.head;
@@ -1184,6 +1180,19 @@ fn remove_empty_code(
     let cursor = viewpoint.selection.head;
     let start = fence.start;
     let range = start..block.source.end;
+    // An item left empty can't break into a paragraph above, so its symbols would become text.
+    let letters = |section: &Section| -> String {
+        let view = View::of(section.parsed(), ViewMode::Hidden);
+        let blocks = view.blocks().iter();
+        let texts = blocks.flat_map(|block| block.text.chars());
+        texts
+            .filter(|character| !character.is_whitespace())
+            .collect()
+    };
+    let without = section.with_edits(&vec![(range.clone(), String::new())]);
+    if letters(&section) != letters(&without) {
+        return Ok(false);
+    }
     let after = Selection::cursor(Position {
         offset: start,
         ..cursor

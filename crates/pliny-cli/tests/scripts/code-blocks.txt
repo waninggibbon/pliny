@@ -474,3 +474,31 @@ One⟦⟧
 ```
 
 two
+⟨script⟩
+Backspace in empty code in an item right below a paragraph keeps the code, because an empty item would join the paragraph
+
+One
+1. ```
+   ⟦⟧```
+> edit.backspace
+One
+1. ```
+   ⟦⟧```
+⟨script⟩
+The third Enter at the end of code in a quote leaves the code and keeps the quote whole
+
+>```
+>
+>
+>
+>⟦⟧
+>```
+>two
+> edit.new_line
+>```
+>
+>
+>```
+>
+>⟨U+0020⟩⟦⟧
+>two
