@@ -34,7 +34,7 @@ This is the v1 window. 0.5 has no Progress, Practice, Export, Review, Checks, Sn
 
 The sidebar and side panel both collapse. Research opens in a second pane beside the draft, and the sidebar closes to make room when the window is narrow.
 
-**The sidebar shows one folder.** Its own drafts come first, and then a group for each folder inside it, named after its path and sorted by name as in Finder. Groups close. The draft that shows is bold and can take two lines, and the others end in an ellipsis. If it isn't in the folder, it's above the list. Without a folder there's only that draft and a button to open one. If the folder can't be read, the sidebar says why.
+**The sidebar lists folders.** File > Add Folder… puts one below the others, and the panel it opens can make a new one. Each folder has a row with its name, then its own drafts, and then a group for each folder inside it, named after its path and sorted by name as in Finder. Folders and groups close. A button on the folder's row takes it out of the sidebar and leaves its files and open tabs alone. It shows under the mouse and on the highlighted row, where Delete does the same. No draft shows twice. Adding a folder that's listed, or one inside a listed folder, only goes to its row, and a folder around listed ones takes their place. The draft that shows is bold and can take two lines, and the others end in an ellipsis. If it's in none of the folders, it's above the list. Without a folder there's only that draft and a button to add one. If a folder can't be read, it says why below its name, and the others still show.
 
 **The draft that shows has its sections below it,** one for each heading, and "Opening" for the text before the first. If the first heading has nothing before it and no other heading is on its level or above, it's the draft's title and doesn't get a section. Its words count in "Opening". A draft with only one part shows none. A small square in the writer's color marks the section with the cursor. A click goes to the start of a section.
 
@@ -129,7 +129,7 @@ In dark mode the writing area is the darkest part of the window, and tools get l
 
 | Where | What it does |
 | --- | --- |
-| Beside the project name | Shows the chosen planet. Clicking it opens the planet picker. Without a folder it stays in the same place. |
+| Top of the sidebar | Shows the chosen planet. Clicking it opens the planet picker. |
 | Planet picker | One icon for each planet, with its name |
 | Foot of the sidebar | The top of the planet, brightest at its edge and darker below. It's hidden when the window is 720 px high or less, so it never crowds the list of drafts. It turns slowly, once in six minutes, while Pliny's window is in front. With the Mac's Reduce Motion setting on it stands still. |
 | Beside the word count | Fills from a crescent to a full planet as the draft nears its word target. The count is always written next to it. |
