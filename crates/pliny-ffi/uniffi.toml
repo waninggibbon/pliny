@@ -1,0 +1,7 @@
+[bindings.swift]
+module_name = "PlinyBridge"
+
+[bindings.swift.custom_types.Count]
+type_name = "Int"
+lift = "Int({})"
+lower = "Int64({})"

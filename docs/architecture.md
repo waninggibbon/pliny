@@ -417,6 +417,8 @@ Swift over the same Rust core, connected with UniFFI. GPUI on iOS needed 11 work
 - Expected failures are typed errors. A Rust panic would crash the app.
 - Slow work can be cancelled, and is safe to repeat after iOS kills the app.
 
+`pliny-ffi` gives a text view one string: the visible text of the current mode, with a line feed between blocks and U+2028 for a line break inside one. Every position it takes or returns is a UTF-16 offset in that string. After a command it says which part of the string and which blocks to replace, so a key press doesn't copy the draft. It keeps the real selection, because several places in the source can look like one on screen.
+
 The phone starts in faded mode, because hiding symbols in Apple's text view is harder.
 
 ## After 0.5

@@ -53,6 +53,18 @@ To see the editor in a window without the rest of Pliny:
 cargo run --package pliny-editor --example window
 ```
 
+## Use the core from Swift
+
+```sh
+cargo xtask swift
+```
+
+This builds `pliny-ffi` in release mode for the Mac you're on, and puts the library, the Swift file and the C module it needs in `target/swift`. To compile a program with them:
+
+```sh
+swiftc -I target/swift target/swift/PlinyBridge.swift main.swift -L target/swift -lpliny_ffi
+```
+
 ## License
 
 [MPL 2.0](LICENSE). The fonts in `crates/pliny-theme/fonts/` have their own license, the SIL Open Font License, beside each one.
