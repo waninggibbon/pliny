@@ -53,6 +53,28 @@ pub trait FileAccess: Send + Sync {
 
     /// Does nothing if the file is already gone.
     fn remove_app_file(&self, path: &str) -> Result<(), FileError>;
+
+    /// Whether a folder is in a git repository, or is one. Fails if a folder that could hold one
+    /// can't be read.
+    fn is_in_git_repository(&self, folder: &Path) -> Result<bool, FileError>;
+
+    /// The names of the files in one folder of a project's own data, which is `.pliny` in the
+    /// project's folder. There are none if it doesn't exist. Paths in it have `/` between folders.
+    fn project_files(&self, project: &Path, folder: &str) -> Result<Vec<String>, FileError>;
+
+    fn read_project_file(&self, project: &Path, path: &str) -> Result<Vec<u8>, FileError>;
+
+    /// Creates a file and the folders it's in, or fails with `AlreadyExists`. The contents have to
+    /// be on the disk when this returns.
+    fn create_project_file(
+        &self,
+        project: &Path,
+        path: &str,
+        contents: &[u8],
+    ) -> Result<(), FileError>;
+
+    /// Does nothing if the file is already gone.
+    fn remove_project_file(&self, project: &Path, path: &str) -> Result<(), FileError>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

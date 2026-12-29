@@ -17,9 +17,9 @@ use gpui::{
 };
 use pliny_core::{
     Asked, Draft, FileAccess, FileError, FileSince, LastTab, LastTabs, MARKDOWN_ENDINGS, Opened,
-    Problem, Recovered, Settings, WindowPlace,
+    Problem, ProjectSettings, Recovered, Settings, WindowPlace, find_project_settings,
 };
-use pliny_doc::ViewMode;
+use pliny_doc::{Substitutions, ViewMode};
 use pliny_editor::{Editor, EditorEvent, SwitchView, Tokens};
 use pliny_theme::Shade;
 
@@ -34,6 +34,7 @@ use crate::{
     settings::{OpenSettings, SavingTabs, TabMemory},
     sidebar::{CurrentDraft, OpenDrafts, Sidebar, SidebarEvent},
     spelling::Spelling,
+    substitutions::SystemSubstitutions,
     tab_row::{TabRow, draft_title},
     toolbar::{Tools, step},
     view_options::{Options, ViewOptions},
@@ -56,7 +57,18 @@ const REMEMBER_PAUSE: Duration = Duration::from_secs(2);
 /// the tabs, asks the writer what a draft can't decide, and draws what's around the text.
 pub(crate) struct DraftWindow {
     files: Arc<dyn FileAccess>,
-    spelling: Rc<dyn Spelling>,
+    system: System,
+    /// What the system puts in place of some keys typed in prose, as of the last time the window
+    /// became active. They're changed in System Settings, which is another app, so that's when
+    /// most changes arrive. Replacements that sync from another device can come in between.
+    substitutions: Arc<Substitutions>,
+    /// Whether they're read once the next frame is drawn.
+    is_reading_substitutions: bool,
+    /// What drafts get in a project that turns substitutions off.
+    no_substitutions: Arc<Substitutions>,
+    /// The folder in the sidebar, and its settings once they're read.
+    project: Option<(PathBuf, ProjectSettings)>,
+    reading_project: Option<Task<()>>,
     documents: PathBuf,
     last_folder: Option<PathBuf>,
     last_id: u64,
@@ -181,8 +193,15 @@ enum Answer {
     Cancel,
 }
 
-pub(crate) struct Start {
+/// What the app takes from the system it runs on.
+#[derive(Clone)]
+pub(crate) struct System {
     pub spelling: Rc<dyn Spelling>,
+    pub substitutions: Rc<dyn SystemSubstitutions>,
+}
+
+pub(crate) struct Start {
+    pub system: System,
     pub recovered: Vec<Recovered>,
     pub last_tabs: LastTabs,
     pub problem: Option<String>,
@@ -203,7 +222,7 @@ impl DraftWindow {
         let (tokens, editor_tokens) = tokens(settings.read(cx).get(), shade);
         let mode = settings.read(cx).get().mode;
         let draft = Draft::new(id);
-        let spelling = start.spelling.clone();
+        let spelling = start.system.spelling.clone();
         let draft = cx.new(|cx| {
             let (files, tokens) = (files.clone(), editor_tokens.clone());
             OpenDraft::new(files, spelling.clone(), draft, "", mode, tokens, cx)
@@ -219,6 +238,7 @@ impl DraftWindow {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.turn_or_rest(window, cx);
                 if window.is_window_active() {
+                    this.read_substitutions_after_frame(window, cx);
                     for draft in this.drafts() {
                         draft.update(cx, OpenDraft::check_file);
                     }
@@ -268,7 +288,12 @@ impl DraftWindow {
         ];
         let mut this = Self {
             files,
-            spelling,
+            system: start.system,
+            substitutions: Arc::default(),
+            is_reading_substitutions: false,
+            no_substitutions: Arc::default(),
+            project: None,
+            reading_project: None,
             documents,
             last_folder: None,
             last_id: id,
@@ -311,9 +336,81 @@ impl DraftWindow {
             let path = tab.path.clone();
             this.start_opening(path, Some((index, tab)), None, window, cx);
         }
+        this.read_project(cx);
+        this.read_substitutions_after_frame(window, cx);
         this.show_state(window, cx);
         this.ask_next(window, cx);
         this
+    }
+
+    /// Reading them can take as long as a frame the first time, so it waits until one is drawn.
+    fn read_substitutions_after_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if mem::replace(&mut self.is_reading_substitutions, true) {
+            return;
+        }
+        let this = cx.weak_entity();
+        window.on_next_frame(move |_, cx| {
+            log(this.update(cx, |this, cx| this.read_substitutions(cx)));
+        });
+    }
+
+    fn read_substitutions(&mut self, cx: &mut Context<Self>) {
+        self.is_reading_substitutions = false;
+        let read = self.system.substitutions.read();
+        if *self.substitutions != read {
+            self.substitutions = Arc::new(read);
+            self.give_substitutions(cx);
+        }
+    }
+
+    /// Reads the settings of the folder in the sidebar, which is the project.
+    fn read_project(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.settings.read(cx).get().folder.clone() else {
+            self.project = None;
+            self.reading_project = None;
+            self.give_substitutions(cx);
+            return;
+        };
+        let files = self.files.clone();
+        self.reading_project = Some(cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn({
+                let folder = folder.clone();
+                async move { find_project_settings(&*files, &folder) }
+            });
+            let (settings, problem) = found.await;
+            log(this.update(cx, |this, cx| {
+                if let Some(problem) = problem {
+                    let message = format!("This folder's settings can't be read: {problem}");
+                    this.passing_problem = Some(message.into());
+                }
+                this.project = Some((folder, settings));
+                this.reading_project = None;
+                this.give_substitutions(cx);
+                cx.notify();
+            }));
+        }));
+    }
+
+    /// Gives each draft what the system puts in place of some keys, unless the draft is in a
+    /// project that turns that off.
+    fn give_substitutions(&self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            let draft = tab.draft.read(cx);
+            let is_off = self.project.as_ref().is_some_and(|(folder, settings)| {
+                !settings.substitutes_text
+                    && draft.path().is_some_and(|path| path.starts_with(folder))
+            });
+            let wanted = if is_off {
+                &self.no_substitutions
+            } else {
+                &self.substitutions
+            };
+            let editor = draft.editor().clone();
+            if !Arc::ptr_eq(editor.read(cx).viewpoint().substitutions(), wanted) {
+                let wanted = wanted.clone();
+                editor.update(cx, |editor, _| editor.set_substitutions(wanted));
+            }
+        }
     }
 
     pub fn appearance_changed(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
@@ -383,6 +480,7 @@ impl DraftWindow {
         let open = self.open_drafts(cx);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show_drafts(open, cx));
+        self.give_substitutions(cx);
         let conflict = self.draft.read(cx).conflict();
         let is_focus_gone = self.conflict_buttons.have_lost_focus(conflict, window);
         if is_focus_gone {
@@ -865,7 +963,7 @@ impl DraftWindow {
         let mode = mode.unwrap_or(self.settings.read(cx).get().mode);
         let place = last.as_ref().map(|(_, tab)| tab.place);
         let (files, tokens) = (self.files.clone(), self.editor_tokens.clone());
-        let spelling = self.spelling.clone();
+        let spelling = self.system.spelling.clone();
         let draft = cx.new(|cx| {
             let mut draft = OpenDraft::new(files, spelling, draft, text, mode, tokens, cx);
             if let Some(place) = place {
@@ -1203,6 +1301,7 @@ impl DraftWindow {
         });
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.open_folder(path, cx));
+        self.read_project(cx);
         if self.sidebar_place(window, cx) == SidebarPlace::Hidden {
             self.show_or_hide_sidebar(window, cx);
         }

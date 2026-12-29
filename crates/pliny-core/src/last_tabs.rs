@@ -4,7 +4,7 @@ use pliny_doc::ViewMode;
 
 use crate::{
     FileAccess, FileError,
-    numbered::{NumberedFiles, SavedFileProblem, read_path, write_path},
+    numbered::{NumberedFiles, SavedFileProblem, Store, read_path, write_path},
 };
 
 const FILES: NumberedFiles = NumberedFiles {
@@ -55,14 +55,14 @@ pub struct DraftPlace {
 
 /// The last tabs, or none, and why the newest ones can't be used if that's so.
 pub fn find_last_tabs(files: &dyn FileAccess) -> (LastTabs, Option<SavedFileProblem>) {
-    let (found, problem) = FILES.newest(files, LastTabs::read);
+    let (found, problem) = FILES.newest(&Store::AppFolder, files, LastTabs::read);
     (found.unwrap_or_default(), problem)
 }
 
 impl LastTabs {
     /// Writes a new file and then removes the older ones. Two of these can't run at the same time.
     pub fn save(&self, files: &dyn FileAccess) -> Result<(), FileError> {
-        FILES.save(files, &self.lines(), Self::read)
+        FILES.save(&Store::AppFolder, files, &self.lines(), Self::read)
     }
 
     fn lines(&self) -> String {

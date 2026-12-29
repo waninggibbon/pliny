@@ -26,4 +26,6 @@ pub use folder::{DraftGroup, DraftList, ListedDraft, MARKDOWN_ENDINGS, count_wor
 pub use last_tabs::{DraftPlace, LastTab, LastTabs, find_last_tabs};
 pub use numbered::SavedFileProblem;
 pub use recovery::{FileSince, Recoverable, Recovered, find_recoverable};
-pub use settings::{FoundSettings, Settings, WindowPlace, find_settings};
+pub use settings::{
+    FoundSettings, ProjectSettings, Settings, WindowPlace, find_project_settings, find_settings,
+};

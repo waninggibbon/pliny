@@ -36,6 +36,11 @@ pub const MOMENTS: [Moment; 3] = [Moment::Before, Moment::Middle, Moment::After]
 pub struct Disk {
     pub drafts: BTreeMap<PathBuf, Vec<u8>>,
     pub app: BTreeMap<String, Vec<u8>>,
+    /// The files in the `.pliny` folders of projects, by their whole path.
+    pub project: BTreeMap<PathBuf, Vec<u8>>,
+    pub repositories: BTreeSet<PathBuf>,
+    /// Why it can't tell whether a folder is in a git repository.
+    pub git_problem: Option<FileError>,
     pub operations: usize,
     /// Counts operations since the start.
     pub crashes: Vec<(usize, Moment)>,
@@ -310,6 +315,61 @@ impl FileAccess for Files {
                 return Err(FileError::ReadOnly);
             }
             disk.app.remove(path);
+            Ok(())
+        };
+        self.operation(false, READ_TIME, remove, |_| {})
+    }
+
+    fn is_in_git_repository(&self, folder: &Path) -> Result<bool, FileError> {
+        let disk = self.disk();
+        if let Some(problem) = &disk.git_problem {
+            return Err(problem.clone());
+        }
+        Ok(folder
+            .ancestors()
+            .any(|folder| disk.repositories.contains(folder)))
+    }
+
+    fn project_files(&self, project: &Path, folder: &str) -> Result<Vec<String>, FileError> {
+        let folder = project.join(".pliny").join(folder);
+        let list = |disk: &mut Disk| {
+            let names = disk.project.keys().filter_map(|path| {
+                let name = path.strip_prefix(&folder).ok()?;
+                let name = name.to_str()?;
+                (!name.contains('/')).then(|| name.into())
+            });
+            Ok(names.collect())
+        };
+        self.operation(false, READ_TIME, list, |_| {})
+    }
+
+    fn read_project_file(&self, project: &Path, path: &str) -> Result<Vec<u8>, FileError> {
+        let path = project.join(".pliny").join(path);
+        let read = |disk: &mut Disk| disk.project.get(&path).cloned().ok_or(FileError::Gone);
+        self.operation(false, READ_TIME, read, |_| {})
+    }
+
+    fn create_project_file(
+        &self,
+        project: &Path,
+        path: &str,
+        contents: &[u8],
+    ) -> Result<(), FileError> {
+        let path = project.join(".pliny").join(path);
+        let create = |disk: &mut Disk| {
+            if disk.project.contains_key(&path) {
+                return Err(FileError::AlreadyExists);
+            }
+            disk.project.insert(path.clone(), contents.into());
+            Ok(())
+        };
+        self.operation(false, WRITE_TIME, create, |_| {})
+    }
+
+    fn remove_project_file(&self, project: &Path, path: &str) -> Result<(), FileError> {
+        let path = project.join(".pliny").join(path);
+        let remove = |disk: &mut Disk| {
+            disk.project.remove(&path);
             Ok(())
         };
         self.operation(false, READ_TIME, remove, |_| {})

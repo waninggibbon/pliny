@@ -309,7 +309,7 @@ fn without_addresses(text: &str) -> String {
 }
 
 /// Whether a character is Chinese or Japanese, apart from punctuation.
-fn is_word_by_itself(character: char) -> bool {
+pub(crate) fn is_word_by_itself(character: char) -> bool {
     matches!(
         character,
         '\u{3005}'..='\u{3007}'

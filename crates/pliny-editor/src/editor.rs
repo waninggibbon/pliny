@@ -8,7 +8,7 @@ use gpui::{
 };
 use pliny_doc::{
     BlockFormat, Command, Document, EditError, Format, Outcome, ParagraphStyle, Position,
-    ScreenPosition, Selection, View, ViewMode, Viewpoint,
+    ScreenPosition, Selection, Substitutions, View, ViewMode, Viewpoint,
 };
 
 use crate::{
@@ -455,6 +455,18 @@ impl Editor {
 
     fn replacing(&self) -> Option<&Replacing> {
         self.composition.as_ref()?.replacing.as_ref()
+    }
+
+    /// What typing in prose puts in place of some keys from now on, such as curly quotes.
+    pub fn set_substitutions(&mut self, substitutions: Arc<Substitutions>) {
+        if let Some(replacing) = self
+            .composition
+            .as_mut()
+            .and_then(|it| it.replacing.as_mut())
+        {
+            replacing.viewpoint.set_substitutions(substitutions.clone());
+        }
+        self.viewpoint.set_substitutions(substitutions);
     }
 
     /// Changes how the draft looks. The cursor, undo and unfinished text from an input method stay

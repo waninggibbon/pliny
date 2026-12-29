@@ -137,17 +137,7 @@ impl FileAccess for MacFiles {
     }
 
     fn app_files(&self, folder: &str) -> Result<Vec<String>, FileError> {
-        let entries = match fs::read_dir(self.app_folder.join(folder)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(reading(error)),
-        };
-        entries
-            .filter_map(|entry| match entry {
-                Ok(entry) => entry.file_name().into_string().ok().map(Ok),
-                Err(error) => Some(Err(reading(error))),
-            })
-            .collect()
+        file_names(&self.app_folder.join(folder))
     }
 
     fn read_app_file(&self, path: &str) -> Result<Vec<u8>, FileError> {
@@ -155,24 +145,88 @@ impl FileAccess for MacFiles {
     }
 
     fn create_app_file(&self, path: &str, contents: &[u8]) -> Result<(), FileError> {
-        let path = self.app_folder.join(path);
-        let mut folders = DirBuilder::new();
-        folders.recursive(true).mode(0o700);
-        let folder = path.parent().map_or(Ok(()), |it| folders.create(it));
-        folder.map_err(writing)?;
-        let mut options = OpenOptions::new();
-        create(
-            &path,
-            contents,
-            options.write(true).create_new(true).mode(0o600),
-        )
+        create_with_folders(&self.app_folder.join(path), contents, 0o700, 0o600)
     }
 
     fn remove_app_file(&self, path: &str) -> Result<(), FileError> {
-        match fs::remove_file(self.app_folder.join(path)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(writing(error)),
-            _ => Ok(()),
+        remove_file(&self.app_folder.join(path))
+    }
+
+    fn is_in_git_repository(&self, folder: &Path) -> Result<bool, FileError> {
+        for folder in folder.ancestors() {
+            match fs::symlink_metadata(folder.join(".git")) {
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(reading(error)),
+            }
         }
+        Ok(false)
+    }
+
+    fn project_files(&self, project: &Path, folder: &str) -> Result<Vec<String>, FileError> {
+        file_names(&project_data(project).join(folder))
+    }
+
+    fn read_project_file(&self, project: &Path, path: &str) -> Result<Vec<u8>, FileError> {
+        fs::read(project_data(project).join(path)).map_err(reading)
+    }
+
+    fn create_project_file(
+        &self,
+        project: &Path,
+        path: &str,
+        contents: &[u8],
+    ) -> Result<(), FileError> {
+        // Whoever can read the drafts can read what Pliny keeps about them.
+        create_with_folders(&project_data(project).join(path), contents, 0o777, 0o666)
+    }
+
+    fn remove_project_file(&self, project: &Path, path: &str) -> Result<(), FileError> {
+        remove_file(&project_data(project).join(path))
+    }
+}
+
+fn project_data(project: &Path) -> PathBuf {
+    project.join(".pliny")
+}
+
+fn file_names(folder: &Path) -> Result<Vec<String>, FileError> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(reading(error)),
+    };
+    entries
+        .filter_map(|entry| match entry {
+            Ok(entry) => entry.file_name().into_string().ok().map(Ok),
+            Err(error) => Some(Err(reading(error))),
+        })
+        .collect()
+}
+
+/// The modes are for the folders and the file, before the system's mask takes some away.
+fn create_with_folders(
+    path: &Path,
+    contents: &[u8],
+    folder_mode: u32,
+    file_mode: u32,
+) -> Result<(), FileError> {
+    let mut folders = DirBuilder::new();
+    folders.recursive(true).mode(folder_mode);
+    let folder = path.parent().map_or(Ok(()), |it| folders.create(it));
+    folder.map_err(writing)?;
+    let mut options = OpenOptions::new();
+    create(
+        path,
+        contents,
+        options.write(true).create_new(true).mode(file_mode),
+    )
+}
+
+fn remove_file(path: &Path) -> Result<(), FileError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(writing(error)),
+        _ => Ok(()),
     }
 }
 
@@ -856,6 +910,53 @@ mod tests {
             place.files.remove_app_file("copies/post/1.md").unwrap();
         }
         assert_eq!(place.files.app_files("copies/post"), Ok(vec![]));
+    }
+
+    #[test]
+    fn project_data_is_in_the_project() {
+        let place = place();
+        let blog = place.folder.path().join("blog");
+        assert_eq!(place.files.project_files(&blog, "settings"), Ok(vec![]));
+
+        let create = |contents| {
+            let path = "settings/1.settings";
+            place.files.create_project_file(&blog, path, contents)
+        };
+        create(OLD).unwrap();
+
+        assert_eq!(create(NEW), Err(FileError::AlreadyExists));
+        let read = place.files.read_project_file(&blog, "settings/1.settings");
+        assert_eq!(read.unwrap(), OLD);
+        let files = place.files.project_files(&blog, "settings");
+        assert_eq!(files, Ok(vec!["1.settings".into()]));
+        assert!(blog.join(".pliny/settings/1.settings").exists());
+        for _ in 0..2 {
+            let removed = place
+                .files
+                .remove_project_file(&blog, "settings/1.settings");
+            removed.unwrap();
+        }
+        assert_eq!(place.files.project_files(&blog, "settings"), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_folder_in_a_git_repository_is_told_apart() {
+        let place = place();
+        let blog = place.folder.path().join("blog");
+        let drafts = blog.join("drafts");
+        fs::create_dir(&drafts).unwrap();
+        let is_in = |folder: &Path| place.files.is_in_git_repository(folder);
+        assert_eq!(is_in(&drafts), Ok(false));
+        fs::create_dir(blog.join(".git")).unwrap();
+        assert_eq!(is_in(&blog), Ok(true));
+        assert_eq!(is_in(&drafts), Ok(true));
+        fs::remove_dir(blog.join(".git")).unwrap();
+        fs::write(drafts.join(".git"), "gitdir: ../../elsewhere").unwrap();
+        assert_eq!(is_in(&drafts), Ok(true));
+        assert_eq!(is_in(&blog), Ok(false));
+        fs::write(blog.join("file"), "").unwrap();
+        let in_file = blog.join("file/inside");
+        assert!(is_in(&in_file).is_err(), "a file isn't a folder");
     }
 
     /// Does all work that's due by then, and returns the last event.

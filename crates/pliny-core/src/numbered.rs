@@ -8,8 +8,61 @@ use crate::{
     recovery::{fingerprint, remove},
 };
 
-/// Something Pliny remembers in a folder of its own in the app folder. Each save is a new file with
-/// a higher number and a checksum, because app files are created and never changed.
+/// Where Pliny keeps some of its own files.
+pub(crate) enum Store<'a> {
+    AppFolder,
+    /// A folder of the app folder, with `/` at the end of its path.
+    InAppFolder(String),
+    /// The data of the project in this folder, in its `.pliny` folder.
+    Project(&'a Path),
+}
+
+impl Store<'_> {
+    fn list(&self, files: &dyn FileAccess, folder: &str) -> Result<Vec<String>, FileError> {
+        match self {
+            Self::AppFolder => files.app_files(folder),
+            Self::InAppFolder(above) => files.app_files(&format!("{above}{folder}")),
+            Self::Project(project) => files.project_files(project, folder),
+        }
+    }
+
+    fn read(&self, files: &dyn FileAccess, path: &str) -> Result<Vec<u8>, FileError> {
+        match self {
+            Self::AppFolder => files.read_app_file(path),
+            Self::InAppFolder(above) => files.read_app_file(&format!("{above}{path}")),
+            Self::Project(project) => files.read_project_file(project, path),
+        }
+    }
+
+    fn create(&self, files: &dyn FileAccess, path: &str, contents: &[u8]) -> Result<(), FileError> {
+        match self {
+            Self::AppFolder => files.create_app_file(path, contents),
+            Self::InAppFolder(above) => files.create_app_file(&format!("{above}{path}"), contents),
+            Self::Project(project) => files.create_project_file(project, path, contents),
+        }
+    }
+
+    /// Stops at the first file that can't be removed, and returns that one and the rest.
+    fn remove(&self, files: &dyn FileAccess, paths: Vec<String>) -> Vec<String> {
+        match self {
+            Self::AppFolder => remove(files, paths),
+            Self::InAppFolder(above) => {
+                let paths = paths.into_iter().map(|path| format!("{above}{path}"));
+                remove(files, paths.collect())
+            }
+            Self::Project(project) => {
+                let is_left = |path: &String| files.remove_project_file(project, path).is_err();
+                paths
+                    .into_iter()
+                    .skip_while(|path| !is_left(path))
+                    .collect()
+            }
+        }
+    }
+}
+
+/// Something Pliny remembers in a folder of its own. Each save is a new file with a higher number
+/// and a checksum, because Pliny's own files are created and never changed.
 pub(crate) struct NumberedFiles {
     pub folder: &'static str,
     pub extension: &'static str,
@@ -43,16 +96,17 @@ impl NumberedFiles {
     /// what they say.
     pub fn newest<T>(
         &self,
+        store: &Store<'_>,
         files: &dyn FileAccess,
         read: fn(&str) -> Option<T>,
     ) -> (Option<T>, Option<SavedFileProblem>) {
         let mut newest_problem = None;
-        let numbers = match self.numbers(files) {
+        let numbers = match self.numbers(store, files) {
             Ok(numbers) => numbers,
             Err(error) => return (None, Some(SavedFileProblem::File(error))),
         };
         for number in numbers.into_iter().rev() {
-            match self.read(files, &self.path(number), read) {
+            match self.read(store, files, &self.path(number), read) {
                 Ok(saved) => return (Some(saved), newest_problem),
                 Err(problem) => {
                     newest_problem.get_or_insert(problem);
@@ -66,17 +120,18 @@ impl NumberedFiles {
     /// whole. Files that can't be read stay. Two of these can't run at the same time.
     pub fn save<T>(
         &self,
+        store: &Store<'_>,
         files: &dyn FileAccess,
         lines: &str,
         read: fn(&str) -> Option<T>,
     ) -> Result<(), FileError> {
-        let numbers = self.numbers(files)?;
+        let numbers = self.numbers(store, files)?;
         let next = numbers.last().map_or(1, |last| last.saturating_add(1));
-        files.create_app_file(&self.path(next), &self.encode(lines))?;
+        store.create(files, &self.path(next), &self.encode(lines))?;
         let old = numbers.into_iter().map(|number| self.path(number));
-        let old = old.filter(|old| self.read(files, old, read).is_ok());
+        let old = old.filter(|old| self.read(store, files, old, read).is_ok());
         // One that can't be removed now goes after the next save, and until then the newest counts.
-        remove(files, old.collect());
+        store.remove(files, old.collect());
         Ok(())
     }
 
@@ -89,11 +144,12 @@ impl NumberedFiles {
 
     fn read<T>(
         &self,
+        store: &Store<'_>,
         files: &dyn FileAccess,
         path: &str,
         read: fn(&str) -> Option<T>,
     ) -> Result<T, SavedFileProblem> {
-        let bytes = files.read_app_file(path).map_err(SavedFileProblem::File)?;
+        let bytes = store.read(files, path).map_err(SavedFileProblem::File)?;
         let lines = self.decode(&bytes)?;
         read(lines).ok_or(SavedFileProblem::Newer)
     }
@@ -123,8 +179,8 @@ impl NumberedFiles {
     }
 
     /// The numbers of the files there are, from the oldest on.
-    fn numbers(&self, files: &dyn FileAccess) -> Result<Vec<u64>, FileError> {
-        let names = files.app_files(self.folder)?;
+    fn numbers(&self, store: &Store<'_>, files: &dyn FileAccess) -> Result<Vec<u64>, FileError> {
+        let names = store.list(files, self.folder)?;
         let numbers = names.iter();
         let numbers = numbers.filter_map(|name| name.strip_suffix(self.extension)?.parse().ok());
         let mut numbers: Vec<u64> = numbers.collect();

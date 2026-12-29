@@ -10,7 +10,7 @@ use std::{
     thread,
 };
 
-use anyhow::{Context as _, Error, Result, anyhow, ensure};
+use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
     BlockFormat, BlockKind, BlockList, Command, Document, Format, Outcome, Position, Selection,
     View, ViewBlock, ViewMode, Viewpoint,
@@ -1037,11 +1037,18 @@ fn start_and_moves(script: &Script) -> Result<(Start, Vec<Move>)> {
     for step in steps {
         match &step.action {
             Action::Run(command) => moves.push(Move::Run(command.clone())),
+            Action::TypeAtOnce(text) => moves.push(Move::Run(Command::Type(text.clone()))),
             Action::Select => {
                 let selection = document_selection(&document, step.after.file_selection)?;
                 moves.push(Move::Select(selection));
             }
             Action::Pause | Action::Refused | Action::Copied(_) | Action::Change(_) => {}
+            Action::Quotes(_) | Action::Replacement(_) => {
+                bail!(
+                    "the sweep types without substitutions, so it can't repeat {}",
+                    step.action
+                )
+            }
         }
     }
     Ok((start, moves))

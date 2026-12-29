@@ -28,8 +28,8 @@ use gpui::{
     WindowTextSystem, WindowVisibility, div, font, point, px, size,
 };
 use image::RgbaImage;
-use pliny_core::{FileAccess, FileError, FolderEntry, Settings, WindowPlace};
-use pliny_doc::{Command, Position, Selection, ViewMode};
+use pliny_core::{FileAccess, FileError, FolderEntry, ProjectSettings, Settings, WindowPlace};
+use pliny_doc::{Command, Position, Quotes, Selection, Substitutions, TextReplacement, ViewMode};
 use pliny_editor::{PassageLook, Tokens, register_font};
 use pliny_theme::{
     Appearance, Column, Face, FontFile, LineSpacing, Planet, Reading, Shade, Side, TextSize, Theme,
@@ -40,7 +40,7 @@ use tempfile::TempDir;
 use crate::{
     Folders, MacFiles,
     bars::{WindowTokens, WordCount},
-    draft_window::{DraftWindow, file_name, untitled},
+    draft_window::{DraftWindow, System, file_name, untitled},
     launch::{
         CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
     },
@@ -52,6 +52,7 @@ use crate::{
     },
     sidebar::SidebarEvent,
     spelling::{Misspelling, Spelling},
+    substitutions::SystemSubstitutions,
     tab_row::tab_names,
     toolbar::{MenuKind, SELECTION_PAUSE, place_beside},
     view_options::{Options, SetSymbols},
@@ -157,6 +158,32 @@ impl FileAccess for Files {
     fn remove_app_file(&self, path: &str) -> Result<(), FileError> {
         self.problem(|it| &it.app_folder)?;
         self.files.remove_app_file(path)
+    }
+
+    fn is_in_git_repository(&self, folder: &Path) -> Result<bool, FileError> {
+        self.files.is_in_git_repository(folder)
+    }
+
+    fn project_files(&self, project: &Path, folder: &str) -> Result<Vec<String>, FileError> {
+        self.files.project_files(project, folder)
+    }
+
+    fn read_project_file(&self, project: &Path, path: &str) -> Result<Vec<u8>, FileError> {
+        self.files.read_project_file(project, path)
+    }
+
+    fn create_project_file(
+        &self,
+        project: &Path,
+        path: &str,
+        contents: &[u8],
+    ) -> Result<(), FileError> {
+        self.written.lock().unwrap().push(path.into());
+        self.files.create_project_file(project, path, contents)
+    }
+
+    fn remove_project_file(&self, project: &Path, path: &str) -> Result<(), FileError> {
+        self.files.remove_project_file(project, path)
     }
 }
 
@@ -265,11 +292,38 @@ impl Spelling for FakeSpelling {
     }
 }
 
+/// The system's settings for smart quotes and text replacement, as a test sets them.
+#[derive(Default)]
+struct FakeSubstitutions {
+    settings: RefCell<Substitutions>,
+    reads: Cell<usize>,
+}
+
+impl SystemSubstitutions for FakeSubstitutions {
+    fn read(&self) -> Substitutions {
+        self.reads.set(self.reads.get() + 1);
+        self.settings.borrow().clone()
+    }
+}
+
+/// Does what waits for the next frame of each window, which tests don't draw by themselves.
+fn next_frame(app: &TestAppContext) {
+    app.update(|cx| {
+        for window in cx.windows() {
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+        }
+    });
+    app.run_until_parked();
+}
+
 /// A Mac with a temporary disk, where Pliny can be open.
 struct Mac {
     folder: TempDir,
     files: Arc<Files>,
     spelling: Rc<FakeSpelling>,
+    substitutions: Rc<FakeSubstitutions>,
     app: Option<TestAppContext>,
 }
 
@@ -288,7 +342,15 @@ impl Mac {
             folder,
             files,
             spelling: Rc::default(),
+            substitutions: Rc::default(),
             app: None,
+        }
+    }
+
+    fn system(&self) -> System {
+        System {
+            spelling: self.spelling.clone(),
+            substitutions: self.substitutions.clone(),
         }
     }
 
@@ -318,6 +380,7 @@ impl Mac {
     fn start(&self) -> TestAppContext {
         let app = self.start_seeded(0);
         app.run_until_parked();
+        next_frame(&app);
         app
     }
 
@@ -332,8 +395,8 @@ impl Mac {
         };
         let problem = self.files.problems.lock().unwrap().fonts.clone();
         let load_fonts = || problem.map_or(Ok(()), |error| Err(error.into()));
-        let spelling = self.spelling.clone();
-        app.update(|cx| launch_with(self.files.clone(), spelling, load_fonts, folders, cx));
+        let system = self.system();
+        app.update(|cx| launch_with(self.files.clone(), system, load_fonts, folders, cx));
         app
     }
 
@@ -576,6 +639,7 @@ impl Mac {
         self.window_context()
             .update(|window, _| window.activate_window());
         self.app().run_until_parked();
+        next_frame(self.app());
     }
 
     /// Whether Pliny closed its window, which quits it.
@@ -3752,8 +3816,8 @@ fn looks_the_same_as_its_screenshots() {
             app: mac.folder.path().join("app"),
             documents: mac.path(""),
         };
-        let spelling = mac.spelling.clone();
-        cx.update(|cx| launch_with(mac.files.clone(), spelling, || Ok(()), folders, cx));
+        let system = mac.system();
+        cx.update(|cx| launch_with(mac.files.clone(), system, || Ok(()), folders, cx));
         cx.run_until_parked();
         let window = cx.update(|cx| cx.windows()[0].downcast::<DraftWindow>().unwrap());
         let path = mac.path("rye.md");
@@ -6382,8 +6446,8 @@ fn a_drawn_pixel_covers_whole_pixels_of_the_screen() {
         ..Settings::default()
     };
     settings.save(&*mac.files).unwrap();
-    let spelling = mac.spelling.clone();
-    cx.update(|cx| launch_with(mac.files.clone(), spelling, || Ok(()), folders, cx));
+    let system = mac.system();
+    cx.update(|cx| launch_with(mac.files.clone(), system, || Ok(()), folders, cx));
     cx.run_until_parked();
     let window = cx.update(|cx| cx.windows()[0]);
     let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
@@ -6921,4 +6985,219 @@ fn text_takes_the_place_of_hidden_tools() {
     let lists = mac.place_of("toolbar Numbered list").unwrap();
     mac.click_at(lists.center() + point(lists.size.width * 2., px(0.)), 1);
     assert_eq!(mac.marked(), before, "the toolbar is in front");
+}
+
+fn english_quotes_and_on_my_way() -> Substitutions {
+    Substitutions {
+        quotes: Some(Quotes {
+            double_open: "“".into(),
+            double_close: "”".into(),
+            single_open: "‘".into(),
+            single_close: "’".into(),
+        }),
+        replacements: vec![TextReplacement {
+            shortcut: "omw".into(),
+            text: "On my way!".into(),
+        }],
+    }
+}
+
+impl Mac {
+    /// Types one key at a time, as a writer does.
+    fn type_keys(&self, text: &str) {
+        for key in text.chars() {
+            self.window_context().simulate_input(&key.to_string());
+        }
+        self.app().run_until_parked();
+    }
+
+    fn set_substitutions(&self, substitutions: Substitutions) {
+        *self.substitutions.settings.borrow_mut() = substitutions;
+    }
+}
+
+#[test]
+fn quotes_and_replacements_follow_the_system_in_both_modes() {
+    let mut mac = Mac::new();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    mac.launch();
+    mac.type_keys("He said \"omw\"");
+    assert_eq!(mac.text(), "He said “On my way!”");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "He said “omw\"");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "");
+
+    mac.press("cmd-/");
+    mac.type_keys("**don't** 'omw' ");
+    assert_eq!(mac.text(), "**don’t** ‘On my way!’ ");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "");
+}
+
+#[test]
+fn what_is_typed_is_saved_with_its_substitutions() {
+    let mac = Mac::with_post();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    mac.become_active();
+    let end = POST.len();
+    mac.select(end, end);
+    mac.type_keys("\"omw\"");
+    mac.wait(LONG_ENOUGH);
+    assert!(mac.text().ends_with("\n“On my way!”"), "{:?}", mac.text());
+    assert_eq!(mac.file("post.md").unwrap(), mac.text());
+}
+
+#[test]
+fn settings_that_are_off_leave_what_is_typed_and_are_read_when_the_window_is_active() {
+    let mac = Mac::with_new_draft();
+    mac.type_keys("\"omw\" ");
+    assert_eq!(mac.text(), "\"omw\" ");
+
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    let reads = mac.substitutions.reads.get();
+    mac.type_keys("'omw' ");
+    assert_eq!(
+        mac.text(),
+        "\"omw\" 'omw' ",
+        "nothing changes before the window is active"
+    );
+    assert_eq!(
+        mac.substitutions.reads.get(),
+        reads,
+        "typing doesn't read the settings"
+    );
+    mac.become_active();
+    mac.type_keys("'omw' ");
+    assert_eq!(mac.text(), "\"omw\" 'omw' ‘On my way!’ ");
+
+    let mut quotes_only = english_quotes_and_on_my_way();
+    quotes_only.replacements.clear();
+    mac.set_substitutions(quotes_only);
+    mac.become_active();
+    mac.type_keys("\"omw\"");
+    assert_eq!(mac.text(), "\"omw\" 'omw' ‘On my way!’ “omw”");
+
+    mac.set_substitutions(Substitutions::default());
+    mac.become_active();
+    mac.type_keys(" \"");
+    assert_eq!(mac.text(), "\"omw\" 'omw' ‘On my way!’ “omw” \"");
+}
+
+#[test]
+fn code_links_and_frontmatter_keep_what_is_typed() {
+    let text = "---\ntitle: x\n---\n\nA `b` [c](d) e\n\n```\nf\n```\n";
+    let mut mac = Mac::new();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    mac.launch();
+    mac.write("post.md", text);
+    mac.open("post.md");
+    mac.press("cmd-/");
+    let mut expected = text.to_string();
+    for (after, typed) in [
+        ("f", "\"omw\" "),
+        ("(d", "'omw."),
+        ("`b", " \"omw\" "),
+        ("x", " \"omw\" "),
+    ] {
+        let offset = expected.find(after).unwrap() + after.len();
+        mac.select(offset, offset);
+        mac.type_keys(typed);
+        expected.insert_str(offset, typed);
+        assert_eq!(mac.text(), expected, "after {after:?}");
+    }
+    let offset = expected.find(" e").unwrap() + 2;
+    mac.select(offset, offset);
+    mac.type_keys(" \"omw\"");
+    expected.insert_str(offset, " “On my way!”");
+    assert_eq!(mac.text(), expected);
+}
+
+#[test]
+fn a_project_can_turn_substitutions_off_for_its_drafts() {
+    let mut mac = Mac::new();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    let project = mac.path("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("a.md"), "").unwrap();
+    let off = ProjectSettings {
+        substitutes_text: false,
+    };
+    off.save(&*mac.files, &project).unwrap();
+    assert!(project.join(".pliny/settings/1.settings").exists());
+    let settings = Settings {
+        folder: Some(project.clone()),
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    mac.launch();
+
+    mac.type_keys("\"omw\" ");
+    assert_eq!(
+        mac.text(),
+        "“On my way!” ",
+        "a new draft isn't in the project"
+    );
+    mac.click("row a");
+    mac.type_keys("\"omw\" ");
+    assert_eq!(mac.text(), "\"omw\" ");
+
+    mac.write("b.md", "");
+    mac.open("b.md");
+    mac.type_keys("\"omw\" ");
+    assert_eq!(mac.text(), "“On my way!” ", "a draft outside the project");
+
+    ProjectSettings::default()
+        .save(&*mac.files, &project)
+        .unwrap();
+    mac.press("cmd-shift-o");
+    mac.choose_to_open("project");
+    mac.click("row a");
+    mac.select(0, 0);
+    mac.type_keys("'");
+    assert_eq!(mac.text(), "‘\"omw\" ");
+}
+
+#[test]
+fn the_settings_are_read_once_a_frame_is_drawn_and_once_for_each_activation() {
+    let mut mac = Mac::new();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    let app = mac.start_seeded(0);
+    app.run_until_parked();
+    assert_eq!(
+        mac.substitutions.reads.get(),
+        0,
+        "nothing is read before the first frame"
+    );
+    next_frame(&app);
+    assert_eq!(mac.substitutions.reads.get(), 1);
+    mac.app = Some(app);
+    mac.become_active();
+    assert_eq!(mac.substitutions.reads.get(), 2);
+    mac.type_keys("\"");
+    assert_eq!(mac.text(), "“");
+}
+
+#[test]
+fn a_quote_from_a_dead_key_curls() {
+    let mut mac = Mac::new();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    mac.launch();
+    mac.type_keys("don");
+    let editor = mac.read(|window, cx| window.editor(cx));
+    let commit = |text: &'static str| {
+        mac.window_context().update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, text, window, cx);
+            });
+        });
+        mac.app().run_until_parked();
+    };
+    commit("'t");
+    assert_eq!(mac.text(), "don’t");
+    commit(" ");
+    commit("\"a");
+    assert_eq!(mac.text(), "don’t “a");
+    mac.press("cmd-z");
+    assert_eq!(mac.text(), "don’t \"a");
 }

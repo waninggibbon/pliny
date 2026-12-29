@@ -1,8 +1,8 @@
-use std::{error::Error, fmt, ops::Range};
+use std::{error::Error, fmt, ops::Range, sync::Arc};
 
 use crate::{
     Change, Document, Edit, EditError, Format, Formats, Origin, Position, ScreenPosition,
-    Selection, View, ViewMode,
+    Selection, Substitutions, View, ViewMode,
     document::{EmptyLine, Place},
     formatting::{Edits, Replacement, Section, Typed},
 };
@@ -115,6 +115,7 @@ pub struct Viewpoint {
     /// What to type next with, if the text around the cursor doesn't say.
     formats: Option<Formats>,
     line: EmptyLine,
+    substitutions: Arc<Substitutions>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,10 +240,17 @@ impl Command {
                 {
                     return Ok(Outcome::Done);
                 }
-                return replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing);
+                let outcome =
+                    replace_selection(document, viewpoint, Typed::Text(text), Origin::Typing)?;
+                if outcome == Outcome::Done {
+                    substitute(document, viewpoint, text)?;
+                }
+                return Ok(outcome);
             }
-            Self::Type(_) | Self::NewLine => return end_line(document, viewpoint, false),
-            Self::LineBreak => return end_line(document, viewpoint, true),
+            Self::Type(_) | Self::NewLine => {
+                return end_line_after_word(document, viewpoint, false);
+            }
+            Self::LineBreak => return end_line_after_word(document, viewpoint, true),
             Self::Paste(text) => return paste(document, viewpoint, text),
             Self::Backspace | Self::Delete => {
                 let outcome = if selection.is_cursor() {
@@ -377,9 +385,19 @@ impl Viewpoint {
             mode,
             formats: None,
             line: EmptyLine::Blank,
+            substitutions: Arc::default(),
         };
         viewpoint.place(document, selection);
         viewpoint
+    }
+
+    /// What typing in prose puts in place of some keys from now on.
+    pub fn set_substitutions(&mut self, substitutions: Arc<Substitutions>) {
+        self.substitutions = substitutions;
+    }
+
+    pub fn substitutions(&self) -> &Arc<Substitutions> {
+        &self.substitutions
     }
 
     pub fn selection(&self) -> Selection {
@@ -835,6 +853,133 @@ fn apply(
         let around = section(document, cursor)?.formats_at(cursor.offset, viewpoint.mode);
         viewpoint.formats = (formats != around).then_some(formats);
     }
+    Ok(())
+}
+
+/// Puts in what the writer's system substitutes for a key that was just typed in prose, such as a
+/// curly quote. Undo right after takes back only that.
+fn substitute(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    typed: &str,
+) -> Result<(), EditError> {
+    let substitutions = Arc::clone(&viewpoint.substitutions);
+    let cursor = viewpoint.selection;
+    // A key that started a heading or a list is out of the run already, with a substitution of its
+    // own.
+    if substitutions.is_empty() || !cursor.is_cursor() || !document.is_in_run() {
+        return Ok(());
+    }
+    let end = cursor.head;
+    let Some(start) = end.offset.checked_sub(typed.len()) else {
+        return Ok(());
+    };
+    let mut characters = typed.chars();
+    // A dead key can commit a quote and the letter after it at once, as `'t`. Longer text comes
+    // from dictation or an input method, and stays as it is, as a paste does.
+    let (key, range) = match (characters.next(), characters.next(), characters.next()) {
+        (Some(key), None, _) => (key, start..end.offset),
+        (Some(quote @ ('"' | '\'')), Some(_), None) => (quote, start..start + quote.len_utf8()),
+        _ => return Ok(()),
+    };
+    let parsed = document
+        .parsed(end.section)
+        .ok_or(EditError::NoSuchPosition(end))?;
+    let planned = substitutions.plan(&parsed.text, &parsed.blocks, range.clone(), key);
+    let mut edits = replacement_edits(document, viewpoint, end, planned.replacement, range.start)?;
+    edits.extend(
+        planned
+            .quote
+            .map(|(range, quote)| (range, quote.to_string())),
+    );
+    apply_substitution(document, viewpoint, edits)
+}
+
+/// Ends a line, and then puts a replacement in place of the shortcut that the line ended with,
+/// as a space after it would.
+fn end_line_after_word(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    is_line_break: bool,
+) -> Result<Outcome, EditError> {
+    let cursor = viewpoint.selection;
+    let substitutions = Arc::clone(&viewpoint.substitutions);
+    let mut planned = None;
+    if cursor.is_cursor() && !substitutions.replacements.is_empty() {
+        let end = cursor.head;
+        let parsed = document
+            .parsed(end.section)
+            .ok_or(EditError::NoSuchPosition(end))?;
+        let found = substitutions.plan_line_end(&parsed.text, &parsed.blocks, end.offset);
+        planned = found.and_then(|(range, text)| {
+            let shortcut = parsed.text.get(range.clone())?.to_string();
+            Some((range, text, shortcut))
+        });
+    }
+    let outcome = end_line(document, viewpoint, is_line_break)?;
+    let Some((range, text, shortcut)) = planned.filter(|_| outcome == Outcome::Done) else {
+        return Ok(outcome);
+    };
+    let end = viewpoint.selection.head;
+    let parsed = document
+        .parsed(end.section)
+        .ok_or(EditError::NoSuchPosition(end))?;
+    let is_kept = end.offset >= range.end && parsed.text.get(range.clone()) == Some(&shortcut);
+    if is_kept {
+        let before = range.end;
+        let edits = replacement_edits(document, viewpoint, end, Some((range, text)), before)?;
+        apply_substitution(document, viewpoint, edits)?;
+    }
+    Ok(outcome)
+}
+
+/// The edits that put a replacement in place of its shortcut, as typing would, if they all end by
+/// `before`.
+fn replacement_edits(
+    document: &Document,
+    viewpoint: &Viewpoint,
+    position: Position,
+    replacement: Option<(Range<usize>, String)>,
+    before: usize,
+) -> Result<Edits, EditError> {
+    let Some((shortcut, text)) = replacement else {
+        return Ok(Edits::new());
+    };
+    let section = section_with(document, viewpoint, position)?;
+    let replaced = section.replace(shortcut, Typed::Text(&text), viewpoint.mode, None);
+    let is_before = replaced.edits.iter().all(|(range, _)| range.end <= before);
+    Ok(if is_before {
+        replaced.edits
+    } else {
+        Edits::new()
+    })
+}
+
+/// Makes edits before the cursor as a substitution, and keeps the cursor after them.
+fn apply_substitution(
+    document: &mut Document,
+    viewpoint: &mut Viewpoint,
+    edits: Edits,
+) -> Result<(), EditError> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let cursor = viewpoint.selection;
+    let end = cursor.head;
+    let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
+    let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
+    let offset = end.offset.saturating_add(added).saturating_sub(removed);
+    let after = Selection::cursor(Position { offset, ..end });
+    document.apply_substitution(Change {
+        edits: edits_in(end.section, edits).collect(),
+        origin: Origin::Substitution,
+        selection_before: cursor,
+        selection_after: after,
+    })?;
+    let (formats, line) = (viewpoint.formats, viewpoint.line);
+    viewpoint.select(document, after);
+    viewpoint.formats = formats;
+    viewpoint.line = line;
     Ok(())
 }
 

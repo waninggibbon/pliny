@@ -191,6 +191,9 @@ pub struct Document {
     redo: Vec<Step>,
     /// Set while the next key press can still join the last undo step.
     run: Option<Run>,
+    /// Whether the last undo step is a substitution that joins the step below it once the writer
+    /// types on. Right after it, undo takes back only the substitution.
+    is_substitution_held: bool,
     /// Where the last change to the text added a line break or a new paragraph, if it did.
     line_place: Option<Place>,
     /// The empty line that the last change, undo or redo left the cursor on.
@@ -236,6 +239,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             run: None,
+            is_substitution_held: false,
             line_place: None,
             line: EmptyLine::Blank,
             #[cfg(test)]
@@ -310,14 +314,15 @@ impl Document {
         #[cfg(test)]
         self.origins.push(change.origin);
 
-        let joins_run = run.is_some() && run == self.run;
+        let last = self.undo.last().and_then(|step| step.changes.last());
+        let joins_run = run.is_some()
+            && run == self.run
+            && last.is_some_and(|latest| latest.selection_before == change.selection_before);
+        if std::mem::take(&mut self.is_substitution_held) && joins_run {
+            self.release_substitution();
+        }
         match self.undo.last_mut() {
-            Some(step)
-                if joins_run
-                    && step.changes.last().is_some_and(|latest| {
-                        latest.selection_before == change.selection_before
-                    }) =>
-            {
+            Some(step) if joins_run => {
                 step.changes.push(inverse);
                 step.left_line = line_after;
             }
@@ -329,6 +334,30 @@ impl Document {
         }
         self.run = run;
         Ok(())
+    }
+
+    /// Makes a change that the system made to what the writer just typed. It's an undo step of its
+    /// own until the writer types on, and then it undoes along with the typing.
+    pub(crate) fn apply_substitution(&mut self, change: Change) -> Result<(), EditError> {
+        let (run, line) = (self.run, self.line);
+        self.apply_between(change, line, line)?;
+        if run == Some(Run::Inserting) {
+            self.run = run;
+            self.is_substitution_held = true;
+        }
+        Ok(())
+    }
+
+    fn release_substitution(&mut self) {
+        if self.undo.len() < 2 {
+            return;
+        }
+        if let Some(substitution) = self.undo.pop()
+            && let Some(below) = self.undo.last_mut()
+        {
+            below.changes.extend(substitution.changes);
+            below.left_line = substitution.left_line;
+        }
     }
 
     /// Takes in what another app wrote to a section's file, as one change with `Origin::Outside`,
@@ -448,6 +477,7 @@ impl Document {
     /// can't see a cursor that moves away and back.
     pub fn end_run(&mut self) {
         self.run = None;
+        self.is_substitution_held = false;
     }
 
     /// Whether the last change was typing or deleting that the next key press can still join, as

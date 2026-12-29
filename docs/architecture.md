@@ -45,7 +45,7 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 **All changes go through one path.** A change is a set of edits that apply together, tagged with where it came from: typing, a paste, a command, an automatic substitution, an input method, undo, or an outside change. This gives us:
 
 - one undo step for "make these three paragraphs bold"
-- a separate undo step for each automatic substitution
+- an undo step of its own for an automatic substitution, so undo right after one gives back what was typed. Once the writer types on, it undoes along with that typing
 - a single place to refuse draft edits from plugins and the tutor
 
 **One undo takes back a run of typing, not one letter.** A run ends when the cursor moves, a new line starts, typing switches to deleting or back, another command runs, or the writer pauses. `pliny-doc` has no clock, so the app tells it about a pause.
@@ -333,6 +333,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
   project.json                     project id and format version
   changes/                         section order, renames, moves
   files/<file-id>/                 comments, and later sessions
+  settings/<number>.settings       whether smart quotes and text replacement are off
 
 <app folder>/
   lock                             held by the Pliny that's open
@@ -470,11 +471,14 @@ A script starts with a title and a blank line. Another command can follow the te
 | `⟨U+200D⟩` | any character, by its code |
 | `> edit.type "hello"` | five separate key presses |
 | `> edit.paste "one⟨U+000A⟩two"` | a paste of two lines |
+| `> test.type_at_once "'t"` | one key press that types all of the text, as a dead key or dictation does |
 | `> test.select` | the same text follows, with what the writer selects now. In hidden mode, more can end up selected, and the text after the next command shows it |
 | `> test.copied "**one**"` | nothing changes. This is what a copy of the selection gives |
 | `> test.pause` | the writer pauses |
 | `> test.refused` | nothing changes. The command before it, a deletion, some formatting or a paste, said that it can't be done |
 | `> test.change "outside"` | the text turns into the one that follows, in one change. The quotes can also hold `command`, `substitution` or `input method` |
+| `> test.quotes "“”‘’"` | from now on, typing in prose puts in these quotes for straight ones: double and then single, each opening and then closing. Quotes longer than a character go between `\|`, as in `"« \| »\|‹ \| ›"` |
+| `> test.replacement "omw→On my way!"` | from now on, the text after the arrow takes the place of the shortcut before it, once a word or a line ends after that in prose, whatever its capitals |
 
 - **Only a dotted name after `> ` is a command,** with or without quoted text after it. Any other `>` line is a markdown quote in the draft. A quote that looks exactly like a command is written with a character code, such as `⟨U+003E⟩ edit.undo`. An unknown command is an error.
 - **Script brackets in a draft need character codes too.**
