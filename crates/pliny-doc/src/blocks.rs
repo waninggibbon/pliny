@@ -2464,7 +2464,20 @@ impl Section {
                         Marker::Here(place, _) | Marker::New(place, _) => place,
                         Marker::Old => Some(start),
                     };
-                    if let Some(place) = place.filter(|place| *place < self.text.len()) {
+                    // The parser counts the columns of what's on a footnote's first line from the
+                    // first symbol after its label, wherever that is.
+                    let starts_footnote = marker == Marker::Old
+                        && index
+                            .checked_sub(1)
+                            .and_then(|outer| containers.get(outer))
+                            .is_some_and(|outer| {
+                                matches!(outer.kind, ContainerKind::Footnote { .. })
+                                    && markdown::line_start(&self.text, outer.source.start)
+                                        == markdown::line_start(&self.text, start)
+                            });
+                    if let Some(place) = place.filter(|place| *place < self.text.len())
+                        && !starts_footnote
+                    {
                         self.indent_to(&mut prefix, place);
                     }
                     let spaces = match marker {

@@ -1635,7 +1635,16 @@ impl Section {
             let start = match containers.last_mut() {
                 Some(item) if is_item(item) && starts_in(item, block) => {
                     item.kind = without_box(item);
-                    markdown::skip_item_marker(&self.text, item.source.start, &item.kind)
+                    let marker = item.source.start;
+                    let after = markdown::skip_item_marker(&self.text, marker, &item.kind);
+                    // The lines below are indented as far as the item's text, so more spaces
+                    // after the marker stay, or code would start with the difference.
+                    let column = markdown::column(&self.text, marker)
+                        + markdown::item_marker_width(&self.text, marker);
+                    let spaces = self.text.get(after..).unwrap_or("");
+                    let spaces = spaces.len() - spaces.trim_start_matches(' ').len();
+                    let wanted = column.saturating_sub(markdown::column(&self.text, after));
+                    after + spaces.min(wanted)
                 }
                 _ => start,
             };

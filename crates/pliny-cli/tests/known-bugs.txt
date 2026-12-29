@@ -443,26 +443,6 @@ Tab does nothing in the last of three empty nested items whose markers are at un
           >  -
        >-⟦⟧
 ⟨script⟩
-Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
-
-[^1]: -
-      -
-    -⟦⟧
-> edit.indent
-[^1]: -
-      -
-    -⟦⟧
-⟨script⟩
-Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
-
-[^a]: -
-      -
-    -⟦⟧
-> edit.indent
-[^a]: -
-      -
-    -⟦⟧
-⟨script⟩
 Tab over an empty footnote and the paragraph right below it moves the paragraph into the footnote. It should stay below that.
 
 ⟦[^1]:

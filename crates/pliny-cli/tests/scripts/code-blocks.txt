@@ -599,3 +599,52 @@ f
 <div
 ⟦
 ⟧f
+⟨script⟩
+Code made of the text of a list item with two spaces after its marker keeps both, and starts no line with a space
+
+-  ⟦a⟧
+> insert.code_block
+-  ```
+   a⟦⟧
+   ```
+⟨script⟩
+The same in a numbered list
+
+1.  ⟦a⟧
+> insert.code_block
+1.  ```
+    a⟦⟧
+    ```
+⟨script⟩
+Code made of the text of a list item that starts a footnote is indented four spaces and the width of the marker
+
+[^1]:- ⟦a⟧
+> insert.code_block
+[^1]:- ```
+      a⟦⟧
+      ```
+⟨script⟩
+A selection that starts before the space after a list marker makes code without that space
+
+[^1]:-⟦⟧ a
+> test.select
+[^1]:-⟦ a⟧
+> insert.code_block
+[^1]:- ```
+      a⟦⟧
+      ```
+⟨script⟩
+A selection of only the symbols of an empty item, which hidden mode doesn't show, makes empty code in the item
+
+⟦[^1]:-⟧
+> insert.code_block
+[^1]: - ```
+      ⟦⟧```
+⟨script⟩
+Code pasted in an empty list item with two spaces after its marker starts no line with a space
+
+-  ⟦⟧
+> edit.paste "```⟨U+000A⟩a⟨U+000A⟩```"
+-  ```
+   a⟦⟧
+   ```

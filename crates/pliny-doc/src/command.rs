@@ -1496,13 +1496,25 @@ fn insert_code_block(
     }
     let (start, end) = (viewpoint.selection.start(), viewpoint.selection.end());
     let mut lines = Vec::new();
-    for (index, _, range) in sections_in(document, (start, end))? {
+    for (index, section, range) in sections_in(document, (start, end))? {
         // Hidden mode shows an image as one character, and links and footnotes without their
         // addresses, so the code takes the markdown that faded mode shows.
         let view =
             View::new(document, index, ViewMode::Faded).ok_or(EditError::NoSuchPosition(start))?;
+        // Hidden mode doesn't show the spaces after the symbols that a block starts with, so
+        // they aren't part of what's selected there. Neither are the symbols, if the selection
+        // ends among them.
+        let block = section.blocks.get(section.block_at(range.start));
+        let text_start = block
+            .filter(|block| viewpoint.mode == ViewMode::Hidden && block.holds_formatting())
+            .map(|block| block.content.start.min(range.end))
+            .filter(|text_start| {
+                let lead = section.text.get(range.start..*text_start);
+                *text_start == range.end || lead.is_some_and(|lead| lead.trim().is_empty())
+            })
+            .unwrap_or(range.start);
         let (first, last) = (
-            view.screen_position(range.start),
+            view.screen_position(range.start.max(text_start)),
             view.screen_position(range.end),
         );
         let blocks = view.blocks().range(first.block..last.block + 1);
