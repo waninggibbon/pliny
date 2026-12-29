@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
     BlockFormat, BlockKind, BlockList, Blocks, Command, Container, ContainerKind, Document, Format,
-    Formats, Found, Link, Outcome, Position, Run, RunKind, Search, Selection, Substitutions, View,
-    ViewBlock, ViewMode, Viewpoint,
+    Formats, Found, Insertion, Link, Outcome, Position, Run, RunKind, Search, Selection,
+    Substitutions, View, ViewBlock, ViewMode, Viewpoint, text_after_on_line,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -70,11 +70,62 @@ pub fn run(
         )?;
         return Ok(outcome);
     }
+    if outcome == Outcome::Done
+        && let Some(pasted) = markdown_put_in(command, &start, &from, &after)?
+    {
+        let mut document = start.clone();
+        let mut pasting = from.clone();
+        let selection = from.selection();
+        let text_after = text_after_on_line(&start, from.mode(), selection.end())?;
+        if *command == Command::Insert(Insertion::CodeBlock)
+            && let Some(end) = text_after
+        {
+            let wider = Selection {
+                anchor: selection.start(),
+                head: end,
+            };
+            pasting.select(&document, wider);
+        }
+        let pasted_over = pasting.clone();
+        let pasted_outcome =
+            script::run_limited(&Command::Paste(pasted.clone()), &mut document, &mut pasting)?;
+        ensure!(
+            pasted_outcome == Outcome::Done && has_same_text(&document, after.document),
+            "it isn't what a paste of its markdown gives"
+        );
+        check(
+            &Command::Paste(pasted),
+            from.mode(),
+            pasted_outcome,
+            &Draft::new(&start, &pasted_over),
+            &Draft::new(&document, &pasting),
+        )?;
+        let before = Draft::new(&start, &from);
+        if let Command::Insert(insertion) = command {
+            check_inserted(*insertion, &before, &after)?;
+        }
+        return Ok(outcome);
+    }
     let is_enter = match command {
         Command::NewLine => true,
         Command::Type(text) => matches!(text.as_str(), "\n" | "\r" | "\r\n"),
         _ => false,
     };
+    if is_enter
+        && from.mode() == ViewMode::Hidden
+        && outcome == Outcome::Done
+        && let Some((typed, selection)) = started_by_enter(&after)?
+    {
+        let typed = Draft {
+            document: &typed,
+            selection,
+            is_on_line: false,
+        };
+        let before = Draft::new(&start, &from);
+        check(command, from.mode(), outcome, &before, &typed)?;
+        check_started_by_enter(&typed, &after)?;
+        return Ok(outcome);
+    }
     let substituted = system_substitution(command, &from, &start, &after)?;
     let typed = substituted.as_ref().map(|(typed, selection)| Draft {
         document: typed,
@@ -1136,6 +1187,10 @@ pub fn check(
             return Ok(());
         }
         Command::Block(format) => return check_block_command(*format, before, after),
+        Command::ToggleDone => return check_toggled(before, after),
+        Command::Link(address) => return check_linked(Some(address), before, after),
+        Command::Unlink => return check_linked(None, before, after),
+        Command::Insert(insertion) => return check_inserted(*insertion, before, after),
         Command::Indent | Command::Outdent => {
             return check_indents(*command == Command::Indent, mode, before, after);
         }
@@ -1395,6 +1450,7 @@ fn check_started_block(typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
             "-" | "*" | "+" => BlockFormat::BulletedList,
             "1." | "1)" => BlockFormat::NumberedList,
             ">" => BlockFormat::Quote,
+            "[]" | "[ ]" | "[x]" | "[X]" => BlockFormat::TaskList,
             symbol => {
                 let is_heading = symbol.chars().all(|character| character == '#');
                 ensure!(is_heading, "{symbol:?} isn't the symbol of a block");
@@ -1417,6 +1473,352 @@ fn check_started_block(typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
         "the paragraph with the cursor isn't what was typed"
     );
     asked.check()
+}
+
+/// The markdown that a command puts in as a paste would, if it's one that does that.
+fn markdown_put_in(
+    command: &Command,
+    start: &Document,
+    from: &Viewpoint,
+    after: &Draft<'_>,
+) -> Result<Option<String>> {
+    Ok(match command {
+        Command::Insert(Insertion::SceneBreak) => {
+            let cursor = after.selection.head;
+            let new = view(after, cursor.section, ViewMode::Hidden)?;
+            let (index, at_cursor) = block_at(&new, cursor.offset)?;
+            // With text after it, the cursor goes to the start of the next block, which can be a
+            // scene break that was there before.
+            let is_below = at_cursor.source.start >= cursor.offset;
+            let blocks = new.blocks().iter().take(index + usize::from(!is_below));
+            let mut breaks = blocks.filter(|block| block.kind == BlockKind::SceneBreak);
+            let scene_break = breaks.next_back().context("there's no scene break")?;
+            let source = text(after, cursor.section)?;
+            let source = source.get(scene_break.source.clone()).unwrap_or("");
+            Some(if source.trim_end().ends_with("---") {
+                "---".into()
+            } else {
+                "***".into()
+            })
+        }
+        Command::Insert(Insertion::CodeBlock) => {
+            let cursor = after.selection.head;
+            let new = view(after, cursor.section, ViewMode::Hidden)?;
+            let (_, at_cursor) = block_at(&new, cursor.offset)?;
+            ensure!(is_code(at_cursor), "the cursor isn't in the code");
+            let source = text(after, cursor.section)?;
+            let source = source.get(at_cursor.source.clone()).unwrap_or("");
+            let fence = source.trim_start_matches(|character| character != '`');
+            let fence = "`".repeat(fence.len() - fence.trim_start_matches('`').len());
+            let code = if at_cursor.text.is_empty() && from.mode() == ViewMode::Faded {
+                format!("{fence}\n\n{fence}")
+            } else if at_cursor.text.is_empty() {
+                format!("{fence}\n{fence}")
+            } else {
+                format!("{fence}\n{}\n{fence}", at_cursor.text)
+            };
+            let end = from.selection().end();
+            Some(match text_after_on_line(start, from.mode(), end)? {
+                Some(_) => format!("{code}\n"),
+                None => code,
+            })
+        }
+        Command::Link(address) if from.selection().is_cursor() && from.link(start)?.is_none() => {
+            let label: String = address
+                .chars()
+                .map(|character| match character {
+                    '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '!' | '#' => {
+                        format!("\\{character}")
+                    }
+                    _ => character.to_string(),
+                })
+                .collect();
+            let needs_brackets = address.contains(|character: char| {
+                character.is_whitespace() || matches!(character, '(' | ')')
+            });
+            let escaped: String = address
+                .chars()
+                .map(|character| match character {
+                    '\\' | '<' | '>' | '"' => format!("\\{character}"),
+                    _ => character.to_string(),
+                })
+                .collect();
+            let destination = if needs_brackets {
+                format!("<{escaped}>")
+            } else {
+                escaped
+            };
+            Some(format!("[{label}]({destination})"))
+        }
+        _ => None,
+    })
+}
+
+/// Blocks and formatting stay as they are, and letters only get the address that was asked for, or
+/// lose their link. With nothing selected outside a link, the address goes in as a link.
+fn check_linked(address: Option<&str>, before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let wanted = address.map(String::from);
+    for section in 0..before.document.section_count() {
+        let (old, new) = (
+            view(before, section, ViewMode::Hidden)?,
+            view(after, section, ViewMode::Hidden)?,
+        );
+        let (old, mut new) = (looks(&old), looks(&new));
+        if new.len() != old.len() {
+            let added = address.map_or(0, |address| {
+                address
+                    .chars()
+                    .filter(|character| character.is_alphanumeric())
+                    .count()
+            });
+            ensure!(
+                before.selection.is_cursor() && new.len() == old.len() + added,
+                "a link changed the text"
+            );
+            let place = iter::zip(&old, &new).position(|(old, new)| old != new);
+            let place = place.unwrap_or(old.len());
+            let inserted: Vec<Look> = new.drain(place..place + added).collect();
+            ensure!(
+                inserted.iter().all(|look| look.address == wanted),
+                "the address that went in isn't a link to itself"
+            );
+        }
+        for (old, new) in iter::zip(&old, &new) {
+            ensure!(
+                old.character == new.character && old.formats == new.formats,
+                "a link changed the text or its formatting"
+            );
+            ensure!(
+                old.address == new.address || new.address == wanted,
+                "a link went somewhere else than asked"
+            );
+        }
+        let shape = |view: &View| -> Vec<_> {
+            let blocks = view.blocks();
+            let shapes = blocks
+                .iter()
+                .map(|block| (block.kind.clone(), nesting(block)));
+            shapes.collect()
+        };
+        ensure!(
+            shape(&view(before, section, ViewMode::Hidden)?)
+                == shape(&view(after, section, ViewMode::Hidden)?),
+            "a link changed the blocks"
+        );
+    }
+    Ok(())
+}
+
+/// The draft before Enter's substitution, if it made a scene break or code of the paragraph above.
+fn started_by_enter(after: &Draft<'_>) -> Result<Option<(Document, Selection)>> {
+    let mut typed = after.document.clone();
+    let changes = typed.undo()?;
+    let [change] = changes.as_slice() else {
+        return Ok(None);
+    };
+    let cursor = after.selection.head;
+    let view = view(after, cursor.section, ViewMode::Hidden)?;
+    let (_, block) = block_at(&view, cursor.offset)?;
+    let is_started = matches!(block.kind, BlockKind::SceneBreak | BlockKind::Code { .. });
+    let typed_view = View::new(&typed, cursor.section, ViewMode::Hidden);
+    let typed_view = typed_view.context("the section is gone")?;
+    let (_, line) = block_at(&typed_view, change.selection_after.head.offset)?;
+    let was_line = line.text.is_empty() && !is_code(line);
+    Ok((is_started && was_line).then_some((typed, change.selection_after)))
+}
+
+/// What Enter made of the symbols above is what a paste of their markdown over them and the new
+/// line gives.
+fn check_started_by_enter(typed: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let cursor = typed.selection.head;
+    let view = view(typed, cursor.section, ViewMode::Hidden)?;
+    let (index, _) = block_at(&view, cursor.offset)?;
+    let blocks = view.blocks();
+    let above = blocks.range(..index).context("there's no block above")?;
+    let mut above = above.into_iter().rev();
+    let symbols = above
+        .find(|block| block.kind != BlockKind::Blank)
+        .context("there's no paragraph above")?;
+    let is_first = blocks
+        .iter()
+        .take(index)
+        .all(|block| block.kind == BlockKind::Blank || block.source == symbols.source);
+    let item = symbols.containers.iter().rfind(|own| is_item(own));
+    let source = text(typed, cursor.section)?;
+    let marker = item.and_then(|item| source.get(item.source.start..)?.trim_start().chars().next());
+    let markdown = match symbols.text.as_str() {
+        "---" if marker == Some('*') => "---".to_string(),
+        "---" if is_first || item.is_some() => "***".to_string(),
+        "***" if marker == Some('*') => "---".to_string(),
+        text @ ("---" | "***" | "___") => text.to_string(),
+        text => {
+            let language = text
+                .strip_prefix("```")
+                .context("these aren't symbols of a block")?;
+            format!("```{language}\n```")
+        }
+    };
+    let start = symbols
+        .runs
+        .first()
+        .map_or(symbols.source.start, |run| run.source.start);
+    let selected = Draft {
+        selection: Selection {
+            anchor: Position {
+                offset: start,
+                ..cursor
+            },
+            head: cursor,
+        },
+        ..*typed
+    };
+    check_as_paste(&markdown, ViewMode::Hidden, &selected, after)
+}
+
+/// A scene break and a code block go in as a paste of their markdown does, and the code holds what
+/// was selected. A footnote adds its reference and its note, and no other letters change.
+fn check_inserted(insertion: Insertion, before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    let cursor = after.selection.head;
+    let new = view(after, cursor.section, ViewMode::Hidden)?;
+    let (_, at_cursor) = block_at(&new, cursor.offset)?;
+    match insertion {
+        Insertion::SceneBreak => Ok(()),
+        Insertion::CodeBlock => {
+            let selected = |draft: &Draft<'_>| -> Result<String> {
+                let (start, end) = (draft.selection.start(), draft.selection.end());
+                let mut letters = String::new();
+                for section in start.section..=end.section {
+                    let view = view(draft, section, ViewMode::Faded)?;
+                    let range = match (section == start.section, section == end.section) {
+                        (true, true) => start.offset..end.offset,
+                        (true, false) => start.offset..usize::MAX,
+                        (false, true) => 0..end.offset,
+                        (false, false) => 0..usize::MAX,
+                    };
+                    for block in view.blocks().iter() {
+                        for run in &block.runs {
+                            let shown = block.text.get(run.screen.clone()).unwrap_or("");
+                            if run.source.start >= range.start && run.source.end <= range.end {
+                                letters.extend(shown.chars().filter(|it| !it.is_whitespace()));
+                            }
+                        }
+                    }
+                }
+                Ok(letters)
+            };
+            let code: String = at_cursor
+                .text
+                .chars()
+                .filter(|it| !it.is_whitespace())
+                .collect();
+            let wanted = selected(before)?;
+            ensure!(
+                wanted.is_empty() || code.contains(&wanted) || wanted.contains(&code),
+                "the code isn't the selected text: {code:?} for {wanted:?}"
+            );
+            Ok(())
+        }
+        Insertion::Footnote => {
+            let label = at_cursor
+                .containers
+                .iter()
+                .find_map(|container| match &container.kind {
+                    ContainerKind::Footnote { label } => Some(label.clone()),
+                    _ => None,
+                });
+            let label = label.context("the cursor isn't in a footnote")?;
+            ensure!(
+                at_cursor.text.trim().is_empty(),
+                "the cursor isn't in a new footnote"
+            );
+            for section in 0..before.document.section_count() {
+                let is_new = |block: &ViewBlock, run: &Run| {
+                    let is_note = block.containers.iter().any(|container| {
+                        container.kind
+                            == ContainerKind::Footnote {
+                                label: label.clone(),
+                            }
+                    });
+                    let shown = block.text.get(run.screen.clone()).unwrap_or("");
+                    let is_reference = run.kind == RunKind::FootnoteReference && shown == label;
+                    section == cursor.section && (is_note || is_reference)
+                };
+                let old = linked_letters(&view(before, section, ViewMode::Hidden)?, |_, _| false);
+                let new = linked_letters(&view(after, section, ViewMode::Hidden)?, is_new);
+                ensure!(old == new, "a footnote changed other text");
+            }
+            let references = |draft: &Draft<'_>| -> Result<usize> {
+                let view = view(draft, cursor.section, ViewMode::Hidden)?;
+                let blocks = view.blocks();
+                let runs = blocks.iter().flat_map(|block| {
+                    block.runs.iter().filter(|run| {
+                        run.kind == RunKind::FootnoteReference
+                            && block.text.get(run.screen.clone()) == Some(label.as_str())
+                    })
+                });
+                Ok(runs.count())
+            };
+            ensure!(
+                references(after)? == references(before)? + 1,
+                "the footnote has no reference"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Whatever an insertion does to the selection, the text is what a paste of its markdown gives.
+fn check_as_paste(
+    pasted: &str,
+    mode: ViewMode,
+    before: &Draft<'_>,
+    after: &Draft<'_>,
+) -> Result<()> {
+    let mut document = before.document.clone();
+    let mut viewpoint = Viewpoint::new(&document, before.selection, mode);
+    let outcome = script::run_limited(
+        &Command::Paste(pasted.into()),
+        &mut document,
+        &mut viewpoint,
+    )?;
+    ensure!(
+        outcome == Outcome::Done && has_same_text(&document, after.document),
+        "it isn't what a paste of its markdown gives"
+    );
+    let pasted_draft = Draft::new(&document, &viewpoint);
+    check_paste(pasted, mode, before, before, &pasted_draft)
+}
+
+/// Only the characters in check boxes change, each to a tick or a space, and the selection stays.
+fn check_toggled(before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
+    ensure!(
+        before.selection == after.selection,
+        "ticking a box moved the selection"
+    );
+    for section in 0..before.document.section_count() {
+        let (old, new) = (text(before, section)?, text(after, section)?);
+        ensure!(
+            old.len() == new.len(),
+            "ticking a box changed more than the box"
+        );
+        let changed = iter::zip(old.bytes(), new.bytes()).filter(|(old, new)| old != new);
+        for (old, new) in changed {
+            ensure!(
+                matches!((old, new), (b' ', b'x' | b'X') | (b'x' | b'X', b' ')),
+                "ticking a box changed more than the box"
+            );
+        }
+        let boxes = |draft| -> Result<Vec<usize>> {
+            let view = view(draft, section, ViewMode::Hidden)?;
+            Ok(view
+                .blocks()
+                .iter()
+                .map(|block| check_boxes(block).len())
+                .collect())
+        };
+        ensure!(boxes(before)? == boxes(after)?, "a check box came or went");
+    }
+    Ok(())
 }
 
 fn check_block_command(format: BlockFormat, before: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
@@ -1901,11 +2303,16 @@ fn has_block_format(block: &ViewBlock, format: BlockFormat) -> bool {
     };
     match format {
         BlockFormat::Heading(level) => block.kind == BlockKind::Heading(level) && items.is_empty(),
-        BlockFormat::BulletedList => is_in_list(false),
+        BlockFormat::BulletedList => is_in_list(false) && !is_task(block),
         BlockFormat::NumberedList => is_in_list(true),
+        BlockFormat::TaskList => is_task(block),
         BlockFormat::Quote => quote_count(block) > 0,
         BlockFormat::Paragraph => false,
     }
+}
+
+fn is_task(block: &ViewBlock) -> bool {
+    check_boxes(block).last().is_some_and(Option::is_some)
 }
 
 impl Asked<'_> {
@@ -1926,6 +2333,15 @@ impl Asked<'_> {
             (_, BlockFormat::Paragraph) | (BlockChange::Off, _) => {
                 is_plain() && quotes.0 == quotes.1
             }
+            // Another list becomes bulleted with its check boxes. A bulleted task loses its box.
+            (BlockChange::On, BlockFormat::BulletedList) => {
+                let is_bulleted = |block| {
+                    has_block_format(block, BlockFormat::BulletedList)
+                        || is_task(block) && !has_block_format(block, BlockFormat::NumberedList)
+                };
+                let was_bulleted_task = is_task(old) && is_bulleted(old);
+                is_bulleted(new) && !(was_bulleted_task && is_task(new)) && quotes.0 == quotes.1
+            }
             (BlockChange::On, format) => has_block_format(new, format) && quotes.0 == quotes.1,
         }
     }
@@ -1934,7 +2350,7 @@ impl Asked<'_> {
     fn leaves_lists(&self) -> bool {
         match self.format {
             BlockFormat::Heading(_) | BlockFormat::Paragraph => true,
-            BlockFormat::BulletedList | BlockFormat::NumberedList => {
+            BlockFormat::BulletedList | BlockFormat::NumberedList | BlockFormat::TaskList => {
                 self.change == BlockChange::Off
             }
             BlockFormat::Quote => false,
@@ -2035,8 +2451,22 @@ impl Asked<'_> {
                 "what's nested in an item that left its list didn't move out with it"
             );
             let (boxes, boxes_after) = (check_boxes(block), check_boxes(block_after));
+            let is_on = self.change != BlockChange::Off;
+            let changes_box = |is_wanted: &dyn Fn(&Option<bool>, &Option<bool>) -> bool| {
+                is_on
+                    && boxes.len() == boxes_after.len()
+                    && iter::zip(&boxes, &boxes_after)
+                        .all(|(old, new)| old == new || is_wanted(old, new))
+            };
+            let gets_box = self.format == BlockFormat::TaskList
+                && changes_box(&|old, new| old.is_none() && new.is_some());
+            let loses_box = self.format == BlockFormat::BulletedList
+                && changes_box(&|old, new| old.is_some() && new.is_none());
             ensure!(
-                boxes.ends_with(&boxes_after) || boxes.len() < boxes_after.len(),
+                boxes.ends_with(&boxes_after)
+                    || boxes.len() < boxes_after.len()
+                    || gets_box
+                    || loses_box,
                 "a check box changed"
             );
             ensure!(
@@ -2288,6 +2718,29 @@ fn letters(characters: impl Iterator<Item = (usize, char)>) -> Vec<Letter> {
             });
         }
         is_apart = character.is_whitespace();
+    }
+    letters
+}
+
+/// The letters that a view shows, with the address of the link each is in and of the image each
+/// stands for, leaving out the runs that `is_left_out` picks.
+fn linked_letters(
+    view: &View,
+    is_left_out: impl Fn(&ViewBlock, &Run) -> bool,
+) -> Vec<(char, Option<String>, Option<String>)> {
+    let mut letters = Vec::new();
+    for block in view.blocks().iter() {
+        for run in block.runs.iter().filter(|run| !is_left_out(block, run)) {
+            let link = run.link.and_then(|link| block.links.get(link));
+            let address = link.map(|link| link.address.clone());
+            let image = match &run.kind {
+                RunKind::Image { address, .. } => Some(address.clone()),
+                _ => None,
+            };
+            let shown = block.text.get(run.screen.clone()).unwrap_or("");
+            let shown = shown.chars().filter(|character| !character.is_whitespace());
+            letters.extend(shown.map(|character| (character, address.clone(), image.clone())));
+        }
     }
     letters
 }
@@ -4542,7 +4995,8 @@ mod tests {
             "- one\n- t⟦⟧wo\n  - three\n> block.paragraph\n- one\n\nt⟦⟧wo\n\n- three",
             "- one\n- t⟦⟧wo\n> block.numbered_list\n1. one\n2. t⟦⟧wo",
             "- [x] o⟦⟧ne\n- [ ] two\n> block.numbered_list\n1. [x] o⟦⟧ne\n2. [ ] two",
-            "- [x] o⟦⟧ne\n  - [ ] two\n> block.bulleted_list\no⟦⟧ne\n\n- [ ] two",
+            "- [x] o⟦⟧ne\n  - [ ] two\n> block.bulleted_list\n- o⟦⟧ne\n  - [ ] two",
+            "- o⟦⟧ne\n  - [ ] two\n> block.bulleted_list\no⟦⟧ne\n\n- [ ] two",
             "⟦one\n\n**⟧two**\n> block.heading_1\n# ⟦one\n\n**⟧two**",
             "# o⟦ne\n\n#\n\n# tw⟧o\n> block.heading_1\no⟦ne\n\n\n\ntw⟧o",
             "o⟦ne\n\ntw⟧o\n> block.quote\n> o⟦ne\n>\n> tw⟧o",

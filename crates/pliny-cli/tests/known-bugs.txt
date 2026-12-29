@@ -443,26 +443,6 @@ Tab does nothing in the last of three empty nested items whose markers are at un
           >  -
        >-⟦⟧
 ⟨script⟩
-Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
-
-[^1]: -
-      -
-    -⟦⟧
-> edit.indent
-[^1]: -
-      -
-    -⟦⟧
-⟨script⟩
-Tab does nothing in the last of three empty nested items whose markers are at uneven distances. It should nest that one further.
-
-[^a]: -
-      -
-    -⟦⟧
-> edit.indent
-[^a]: -
-      -
-    -⟦⟧
-⟨script⟩
 Tab over an empty footnote and the paragraph right below it moves the paragraph into the footnote. It should stay below that.
 
 ⟦[^1]:
@@ -1877,3 +1857,62 @@ The same over only the bar.
 > edit.type "z"
  ⟨U+000C⟩z⟦⟧||b
 -|-
+⟨script⟩
+A line break in a list item of a draft whose lines end in carriage returns alone writes a line feed, so a later item's marker becomes text. The break should use the draft's line ending.
+
+⟨U+000D⟩1. ⟦⟧&⟨U+000D⟩3.
+> edit.line_break
+⟨U+000D⟩1.⟨U+0020⟩
+⟦⟧&⟨U+000D⟩3.
+⟨script⟩
+A line break inside emphasis in a list item of a draft whose lines end in carriage returns alone writes a line feed, and the emphasis symbols show as text. The break should use the draft's line ending.
+
+1.⟨U+000D⟩3. *⟦⟧a*
+> edit.line_break
+1.⟨U+000D⟩3. *
+⟦⟧a*
+⟨script⟩
+Enter in an empty task inside a quote, before a quote symbol, starts a different line in faded mode than in hidden mode. Both should start the same line.
+
+>- [ ] ⟦⟧>
+> view.faded
+>- [ ] ⟦⟧>
+> edit.new_line
+>- [ ]⟨U+0020⟩
+>
+⟦⟧>
+⟨script⟩
+Cutting the spaces after a character code and before an underscore, and pasting them back, gives fewer spaces. The paste should give back what was cut.
+
+&    _⟦⟧
+> test.select
+&⟦    _⟧
+> edit.cut
+&⟦⟧
+⟨script⟩
+Pasting a list over a table that starts with italic text, up to the start of the next section, leaves what's typed after the paste plain, and the check doesn't accept that, because without the paste it would be italic. Plain is right where the paste ends in a list of its own, so the check should accept it.
+
+⟦*a*|a
+-|-
+⟨section⟩
+⟧
+> edit.paste "- one⟨U+000A⟩  - two⟨U+000A⟩- three"
+- one
+  - two
+- three⟦⟧
+⟨section⟩
+
+⟨script⟩
+In faded mode, with bold turned on in an empty image description, pasting paragraphs there makes what's typed after the paste bold, though the same typing without the paste is plain. They should be the same.
+
+![⟦⟧]()*強*
+> view.faded
+![⟦⟧]()*強*
+> format.bold
+![⟦⟧]()*強*
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+![]()
+
+one
+
+⟦⟧*強*

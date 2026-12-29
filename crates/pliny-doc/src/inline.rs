@@ -121,6 +121,56 @@ pub(crate) struct InlineLink {
     formats: Formats,
 }
 
+impl InlineLink {
+    /// A link written as `[text](address)`, or `[text](address "title")` with a title. Returns
+    /// `None` for an empty address or one with a control character, which markdown can't write.
+    pub fn to(address: &str, title: &str) -> Option<Self> {
+        let is_writable = !address.is_empty() && !address.contains(char::is_control);
+        if !is_writable || title.contains(char::is_control) {
+            return None;
+        }
+        let escaped = escape(address, &['\\', '<', '>', '"']);
+        let needs_brackets = address.contains(|character: char| {
+            character.is_whitespace() || matches!(character, '(' | ')')
+        });
+        let destination = if needs_brackets {
+            format!("<{escaped}>")
+        } else {
+            escaped
+        };
+        let title_part = if title.is_empty() {
+            String::new()
+        } else {
+            format!(" \"{}\"", escape(title, &['\\', '"']))
+        };
+        Some(Self {
+            link: Link {
+                address: address.to_string(),
+                title: title.to_string(),
+            },
+            open: "[".into(),
+            close: format!("]({destination}{title_part})"),
+            label: String::new(),
+            is_address: false,
+            reference: None,
+            source: 0..0,
+            formats: Formats::default(),
+        })
+    }
+}
+
+/// Puts a backslash before each of some characters.
+fn escape(text: &str, characters: &[char]) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if characters.contains(&character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 /// A place between two spans, and what is open there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stop {

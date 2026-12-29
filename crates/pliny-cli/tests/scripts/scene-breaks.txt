@@ -1,0 +1,306 @@
+The scene break command splits the paragraph at the cursor and goes on after the break
+
+One⟦⟧ two
+> insert.scene_break
+One
+
+***
+
+⟦⟧ two
+> edit.type "a"
+One
+
+***
+
+a⟦⟧ two
+> edit.undo
+One
+
+***
+
+⟦⟧ two
+> edit.undo
+One⟦⟧ two
+> edit.redo
+One
+
+***
+
+⟦⟧ two
+⟨script⟩
+A scene break at the end of a paragraph goes below it, and typing starts a line under it
+
+One⟦⟧
+
+Two
+> insert.scene_break
+One
+
+***⟦⟧
+
+Two
+> edit.type "a"
+One
+
+***
+a⟦⟧
+
+Two
+⟨script⟩
+A scene break at the start of a paragraph goes above it
+
+⟦⟧One
+> insert.scene_break
+***
+
+⟦⟧One
+⟨script⟩
+A scene break on an empty line takes its place
+
+One
+
+⟦⟧
+> insert.scene_break
+One
+
+***⟦⟧
+⟨script⟩
+A scene break goes in place of the selection
+
+One ⟦two⟧ three
+> insert.scene_break
+One⟨U+0020⟩
+
+***
+
+⟦⟧ three
+> edit.undo
+One ⟦two⟧ three
+⟨script⟩
+A scene break in a list item stays in the item
+
+- One⟦⟧
+- Two
+> insert.scene_break
+- One
+
+  ***⟦⟧
+
+- Two
+⟨script⟩
+The scene break command works in faded mode too
+
+One⟦⟧ two
+> view.faded
+One⟦⟧ two
+> insert.scene_break
+One
+
+***
+
+⟦⟧ two
+> edit.undo
+One⟦⟧ two
+⟨script⟩
+Enter after three dashes on a paragraph of their own makes a scene break
+
+One
+
+⟦⟧
+> edit.type "---"
+One
+
+\---⟦⟧
+> edit.new_line
+One
+
+---⟦⟧
+> edit.type "a"
+One
+
+---
+a⟦⟧
+⟨script⟩
+One undo after Enter brings the dashes back as text
+
+One
+
+⟦⟧
+> edit.type "---"
+One
+
+\---⟦⟧
+> edit.new_line
+One
+
+---⟦⟧
+> edit.undo
+One
+
+\---
+
+⟦⟧
+> edit.undo
+One
+
+\---⟦⟧
+⟨script⟩
+Three stars or underscores make a scene break too
+
+⟦⟧
+> edit.type "***"
+\***⟦⟧
+> edit.new_line
+***⟦⟧
+> edit.type "Two"
+***
+Two⟦⟧
+> edit.new_line
+***
+Two
+
+⟦⟧
+> edit.type "___"
+***
+Two
+
+\___⟦⟧
+> edit.new_line
+***
+Two
+
+___⟦⟧
+⟨script⟩
+Dashes typed in a list item make a scene break in it
+
+- One
+- ⟦⟧
+> edit.type "---"
+- One
+- \---⟦⟧
+> edit.new_line
+- One
+- ***⟦⟧
+⟨script⟩
+Dashes after text stay text
+
+One ⟦⟧
+> edit.type "---"
+One ---⟦⟧
+> edit.new_line
+One ---
+
+⟦⟧
+⟨script⟩
+Enter in the middle of dashes splits them as text
+
+-⟦⟧--
+> edit.new_line
+---
+
+⟦⟧
+⟨script⟩
+In faded mode typed dashes are a scene break as they are
+
+One
+
+⟦⟧
+> view.faded
+One
+
+⟦⟧
+> edit.type "---"
+One
+
+---⟦⟧
+> edit.new_line
+One
+
+---
+
+⟦⟧
+⟨script⟩
+Backspace right after the Enter that makes a scene break brings back the dashes, as undo does
+
+\---⟦⟧
+> edit.new_line
+***⟦⟧
+> edit.backspace
+\---
+
+⟦⟧
+⟨script⟩
+Dashes and Enter in a list item make a scene break in the item, which doesn't make a heading of the item above
+
+- One
+- \---⟦⟧
+> edit.new_line
+- One
+- ***⟦⟧
+> edit.backspace
+- One
+- \---
+-⟨U+0020⟩⟦⟧
+⟨script⟩
+A scene break in an item with a star for its symbol is made of dashes, because stars would make the whole line a break
+
+* ⟦⟧One
+> insert.scene_break
+* ---
+
+  ⟦⟧One
+⟨script⟩
+Dashes typed in an item with a star for its symbol stay dashes, because stars would make the whole line a break
+
+* One
+* \---⟦⟧
+> edit.new_line
+* One
+* ---⟦⟧
+⟨script⟩
+A scene break over a selection of only a list symbol, which hidden mode doesn't show, goes in the item as it does at a cursor
+
+⟦* ⟧a
+> insert.scene_break
+* ---
+
+  ⟦⟧a
+> edit.undo
+⟦* ⟧a
+⟨script⟩
+A scene break over a selection from the line above to the start of an item's text goes in the item too
+
+One
+⟦
+* ⟧a
+> insert.scene_break
+One
+* ---
+
+  ⟦⟧a
+⟨script⟩
+A scene break over the text right before three dashes in faded mode goes above the dashes, which are a break of their own then
+
+⟦⟧a---
+> view.faded
+⟦⟧a---
+> test.select
+⟦a⟧---
+> insert.scene_break
+***
+
+⟦⟧---
+⟨script⟩
+A scene break at a cursor right before three dashes in faded mode goes between the text and the dashes
+
+=⟦⟧---
+> view.faded
+=⟦⟧---
+> test.select
+=⟦⟧---
+> insert.scene_break
+=
+
+***
+
+⟦⟧---

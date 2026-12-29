@@ -1,6 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
-use gpui::{Bounds, Pixels, Point, point, px, size};
+use gpui::{Bounds, Pixels, Point, SharedString, point, px, size};
 use pliny_doc::{Position, ScreenPosition};
 
 use crate::{
@@ -89,6 +89,53 @@ pub(crate) struct Place {
 impl PlacedPiece {
     pub fn bottom(&self) -> Pixels {
         self.origin.y + self.height
+    }
+
+    /// The space on the first row in front of the text at a level, where its marker goes.
+    pub fn marker_bounds(
+        &self,
+        level: usize,
+        layout: &TextLayout,
+        tokens: &Tokens,
+    ) -> Bounds<Pixels> {
+        let levels = self.surroundings.levels.saturating_sub(level) + 1;
+        let left = self.origin.x - tokens.indent * levels as f32;
+        let rows = self.geometry(layout).map(Geometry::rows);
+        let first_row = rows.and_then(|rows| rows.first());
+        let top = self.origin.y + first_row.map_or(px(0.), |row| row.bounds.top());
+        let line_height = self.piece.kind.line_height(tokens);
+        Bounds::new(point(left, top), size(tokens.indent, line_height))
+    }
+
+    /// Where a marker of some width is drawn, at the right of its space.
+    pub fn marker_glyph_bounds(
+        &self,
+        level: usize,
+        width: Pixels,
+        layout: &TextLayout,
+        tokens: &Tokens,
+    ) -> Bounds<Pixels> {
+        let space = self.marker_bounds(level, layout, tokens);
+        let left = space.right() - width - tokens.marker_gap;
+        Bounds::new(point(left, space.top()), size(width, space.size.height))
+    }
+
+    /// Where the item starts in the section, if a point is on the check box of a task. `width`
+    /// gives the width of a marker as it's drawn.
+    pub fn task_at(
+        &self,
+        place: Point<Pixels>,
+        layout: &TextLayout,
+        tokens: &Tokens,
+        width: &dyn Fn(&SharedString) -> Pixels,
+    ) -> Option<usize> {
+        let mut markers = self.surroundings.markers.iter();
+        let task = markers.find(|marker| {
+            let bounds =
+                self.marker_glyph_bounds(marker.level, width(&marker.text), layout, tokens);
+            marker.task.is_some() && bounds.contains(&place)
+        });
+        task.and_then(|marker| marker.task)
     }
 
     pub fn geometry<'a>(&self, layout: &'a TextLayout) -> Option<&'a Geometry> {

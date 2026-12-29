@@ -1,0 +1,650 @@
+The code block command starts empty code on an empty line
+
+One
+
+⟦⟧
+> insert.code_block
+One
+
+```
+⟦⟧```
+> edit.type "let a = 1;"
+One
+
+```
+let a = 1;⟦⟧
+```
+> edit.undo
+One
+
+```
+⟦⟧```
+> edit.undo
+One
+
+⟦⟧
+> edit.redo
+One
+
+```
+⟦⟧```
+⟨script⟩
+The code block command splits a paragraph at the cursor, without the space between the halves
+
+One⟦⟧ two
+> insert.code_block
+One
+
+```
+⟦⟧```
+
+two
+> edit.undo
+One⟦⟧ two
+⟨script⟩
+The code block command puts the selected markdown in the code, as faded mode shows it
+
+One **t⟦wo** three
+
+Fo⟧ur
+> insert.code_block
+One **t**
+
+```
+wo** three
+
+Fo⟦⟧
+```
+
+ur
+> edit.undo
+One **t⟦wo** three
+
+Fo⟧ur
+⟨script⟩
+Selected backticks get a longer fence
+
+⟦One ``` two⟧
+> insert.code_block
+````
+One ``` two⟦⟧
+````
+⟨script⟩
+The code block command works in faded mode too, with the cursor in the code
+
+One⟦⟧
+> view.faded
+One⟦⟧
+> insert.code_block
+One
+
+```
+⟦⟧
+```
+> edit.type "a"
+One
+
+```
+a⟦⟧
+```
+⟨script⟩
+Enter after three backticks on a paragraph of their own starts code
+
+One
+
+⟦⟧
+> edit.type "```"
+One
+
+\```⟦⟧
+> edit.new_line
+One
+
+```
+⟦⟧```
+> edit.type "a"
+One
+
+```
+a⟦⟧
+```
+⟨script⟩
+The language after the backticks stays with the code
+
+⟦⟧
+> edit.type "```rust"
+\```rust⟦⟧
+> edit.new_line
+```rust
+⟦⟧```
+⟨script⟩
+One undo after Enter brings the backticks back as text
+
+⟦⟧
+> edit.type "```"
+\```⟦⟧
+> edit.new_line
+```
+⟦⟧```
+> edit.undo
+\```
+
+⟦⟧
+⟨script⟩
+Backticks and Enter in a quote start code in the quote
+
+> One
+>
+> ⟦⟧
+> edit.type "```"
+> One
+>
+> ``\`⟦⟧
+> edit.new_line
+> One
+>
+> ```
+> ⟦⟧```
+⟨script⟩
+Backticks and a word with a space after them stay text
+
+⟦⟧
+> edit.type "``` one two"
+\``` one two⟦⟧
+> edit.new_line
+\``` one two
+
+⟦⟧
+⟨script⟩
+Enter in code adds a line, and Tab types a tab
+
+```
+on⟦⟧e
+```
+> edit.new_line
+```
+on
+⟦⟧e
+```
+> edit.indent
+```
+on
+⟨U+0009⟩⟦⟧e
+```
+⟨script⟩
+Enter on the second empty line at the end of code leaves the code
+
+One
+
+```
+two⟦⟧
+```
+> edit.new_line
+One
+
+```
+two
+⟦⟧
+```
+> edit.new_line
+One
+
+```
+two
+
+⟦⟧
+```
+> edit.new_line
+One
+
+```
+two
+```
+
+⟦⟧
+> edit.type "a"
+One
+
+```
+two
+```
+
+a⟦⟧
+> edit.undo
+One
+
+```
+two
+```
+
+⟦⟧
+> edit.undo
+One
+
+```
+two
+
+⟦⟧
+```
+⟨script⟩
+Leaving code keeps the text below apart from it
+
+```
+one
+
+
+⟦⟧```
+Two
+> edit.new_line
+```
+one
+```
+
+⟦⟧
+Two
+⟨script⟩
+Leaving code in a quote stays in the quote
+
+> ```
+> one
+>
+>
+> ⟦⟧```
+> edit.new_line
+> ```
+> one
+> ```
+>
+>⟨U+0020⟩⟦⟧
+> edit.type "a"
+> ```
+> one
+> ```
+>
+> a⟦⟧
+⟨script⟩
+Enter on one empty line at the end of code adds a line
+
+```
+one
+
+⟦⟧```
+> edit.new_line
+```
+one
+
+⟦⟧
+```
+⟨script⟩
+Code that's only indented isn't left by Enter
+
+    one
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩
+⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩⟨U+0020⟩⟦⟧
+> edit.new_line
+    one
+   ⟨U+0020⟩
+   ⟨U+0020⟩
+⟦⟧
+⟨script⟩
+Backspace in empty code takes the code out
+
+One
+
+```
+⟦⟧```
+> edit.backspace
+One
+
+⟦⟧
+> edit.type "a"
+One
+
+a⟦⟧
+> edit.undo
+One
+
+⟦⟧
+> edit.undo
+One
+
+```
+⟦⟧```
+⟨script⟩
+Backspace in empty code in a list item leaves an empty item
+
+- One
+- ```
+  ⟦⟧```
+> edit.backspace
+- One
+-⟨U+0020⟩⟦⟧
+⟨script⟩
+Backspace at the start of code with text in it does nothing
+
+One
+
+```
+⟦⟧two
+```
+> edit.backspace
+One
+```
+⟦⟧two
+```
+⟨script⟩
+In faded mode Enter in code only adds a line
+
+```
+one
+
+
+⟦⟧```
+> view.faded
+```
+one
+
+
+⟦⟧```
+> edit.new_line
+```
+one
+
+
+
+⟦⟧```
+⟨script⟩
+Backspace right after Enter in empty code takes back the Enter, as undo does, and doesn't take out the code
+
+```py⟦⟧
+> edit.new_line
+```py
+⟦⟧
+> edit.backspace
+```py⟦⟧
+⟨script⟩
+Backspace right after the Enter that leaves code brings back its empty lines, as undo does
+
+```
+a
+
+
+⟦⟧```
+> edit.new_line
+```
+a
+```
+
+⟦⟧
+> edit.backspace
+```
+a
+
+
+⟦⟧```
+⟨script⟩
+Backspace right after the Enter that leaves code in a quote brings back its empty lines
+
+> ```
+> a
+>
+>
+> ⟦⟧```
+> edit.new_line
+> ```
+> a
+> ```
+>
+>⟨U+0020⟩⟦⟧
+> edit.backspace
+> ```
+> a
+>
+>
+> ⟦⟧```
+⟨script⟩
+Backspace right after the Enter that starts code takes back only the code, as undo does
+
+One
+
+\```py⟦⟧
+> edit.new_line
+One
+
+```py
+⟦⟧```
+> edit.backspace
+One
+
+\```py
+
+⟦⟧
+⟨script⟩
+Code made of a selection in hidden mode keeps its images, link addresses and footnote references as markdown
+
+⟦One ![a garden](g.png) [two](a.md) three[^1]⟧
+
+[^1]: A note.
+> insert.code_block
+```
+One ![a garden](g.png) [two](a.md) three[^1]⟦⟧
+```
+
+[^1]: A note.
+⟨script⟩
+Code made of a selection with an empty line at its end has no empty lines at its end
+
+⟦a
+
+⟧b
+> insert.code_block
+```
+a⟦⟧
+```
+
+b
+⟨script⟩
+Code made of a selection with text after it on its line puts that text below the closing fence
+
+⟦One⟧<b>two</b>
+> insert.code_block
+```
+One⟦⟧
+```
+
+<b>two</b>
+⟨script⟩
+Code made of a selection of only spaces in an item is empty
+
+- One⟦⟨U+0020⟩⟧
+> insert.code_block
+- One
+
+  ```
+  ⟦⟧```
+⟨script⟩
+Code made of a selection in faded mode keeps the text after it out of the code, without the spaces before it
+
+⟦One⟧    two
+> view.faded
+⟦One⟧    two
+> insert.code_block
+```
+One⟦⟧
+```
+
+two
+⟨script⟩
+Backspace in empty code in an item right below a paragraph keeps the code, because an empty item would join the paragraph
+
+One
+1. ```
+   ⟦⟧```
+> edit.backspace
+One
+1. ```
+   ⟦⟧```
+⟨script⟩
+The third Enter at the end of code in a quote leaves the code and keeps the quote whole
+
+>```
+>
+>
+>
+>⟦⟧
+>```
+>two
+> edit.new_line
+>```
+>
+>
+>```
+>
+>⟨U+0020⟩⟦⟧
+>two
+⟨script⟩
+Code made of the text right before a dash in faded mode is refused, because the dash alone would start a list item with the code in it
+
+[^1]:⟦⟧a-
+> view.faded
+[^1]:⟦⟧a-
+> test.select
+[^1]:⟦a⟧-
+> insert.code_block
+[^1]:⟦a⟧-
+> test.refused
+[^1]:⟦a⟧-
+⟨script⟩
+The same in a quote in a list item
+
+-
+    >⟦⟧a-⟨U+0020⟩
+> view.faded
+-
+    >⟦⟧a-⟨U+0020⟩
+> test.select
+-
+    >⟦a⟧-⟨U+0020⟩
+> insert.code_block
+-
+    >⟦a⟧-⟨U+0020⟩
+> test.refused
+-
+    >⟦a⟧-⟨U+0020⟩
+⟨script⟩
+Code made of a plus right before a quote symbol and a list symbol in faded mode is refused, because the code would go in that quote and list
+
+ ⟦⟧+> *⟨U+0020⟩
+> view.faded
+ ⟦⟧+> *⟨U+0020⟩
+> test.select
+ ⟦+⟧> *⟨U+0020⟩
+> insert.code_block
+ ⟦+⟧> *⟨U+0020⟩
+> test.refused
+ ⟦+⟧> *⟨U+0020⟩
+⟨script⟩
+Code made of the text right after a dash in faded mode is refused, because the dash alone would start a list item with the code in it
+
+[^1]:-⟦⟧a
+> view.faded
+[^1]:-⟦⟧a
+> test.select
+[^1]:-⟦a⟧
+> insert.code_block
+[^1]:-⟦a⟧
+> test.refused
+[^1]:-⟦a⟧
+⟨script⟩
+Code made of a line between lines of indented code in faded mode is refused, because it would be part of the indented code
+
+    a
+⟦⟧-
+    a
+> view.faded
+    a
+⟦⟧-
+    a
+> test.select
+    a
+⟦-⟧
+    a
+> insert.code_block
+    a
+⟦-⟧
+    a
+> test.refused
+    a
+⟦-⟧
+    a
+⟨script⟩
+Code made of a blank line below raw HTML in faded mode is refused, because its symbols would be part of the HTML
+
+<div
+⟦⟧
+f
+> view.faded
+<div
+⟦⟧
+f
+> test.select
+<div
+⟦
+⟧f
+> insert.code_block
+<div
+⟦
+⟧f
+> test.refused
+<div
+⟦
+⟧f
+⟨script⟩
+Code made of the text of a list item with two spaces after its marker keeps both, and starts no line with a space
+
+-  ⟦a⟧
+> insert.code_block
+-  ```
+   a⟦⟧
+   ```
+⟨script⟩
+The same in a numbered list
+
+1.  ⟦a⟧
+> insert.code_block
+1.  ```
+    a⟦⟧
+    ```
+⟨script⟩
+Code made of the text of a list item that starts a footnote is indented four spaces and the width of the marker
+
+[^1]:- ⟦a⟧
+> insert.code_block
+[^1]:- ```
+      a⟦⟧
+      ```
+⟨script⟩
+A selection that starts before the space after a list marker makes code without that space
+
+[^1]:-⟦⟧ a
+> test.select
+[^1]:-⟦ a⟧
+> insert.code_block
+[^1]:- ```
+      a⟦⟧
+      ```
+⟨script⟩
+A selection of only the symbols of an empty item, which hidden mode doesn't show, makes empty code in the item
+
+⟦[^1]:-⟧
+> insert.code_block
+[^1]: - ```
+      ⟦⟧```
+⟨script⟩
+Code pasted in an empty list item with two spaces after its marker starts no line with a space
+
+-  ⟦⟧
+> edit.paste "```⟨U+000A⟩a⟨U+000A⟩```"
+-  ```
+   a⟦⟧
+   ```

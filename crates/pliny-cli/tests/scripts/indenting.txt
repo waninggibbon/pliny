@@ -915,3 +915,17 @@ It left at noon.
 ⟨U+2003⟩Two gulls did.
 
 The end.⟦⟧
+⟨script⟩
+Tab nests an empty item of a footnote under the one that starts on the footnote's first line
+
+[^1]: -
+      -
+    -⟦⟧
+> edit.indent
+[^1]: -
+      -
+      -⟨U+0020⟩⟦⟧
+> edit.undo
+[^1]: -
+      -
+    -⟦⟧

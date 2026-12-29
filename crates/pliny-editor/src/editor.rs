@@ -7,8 +7,8 @@ use gpui::{
     Styled as _, WeakEntity, Window, accesskit::ActionData, actions, div, point, px,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, EditError, Format, Outcome, ParagraphStyle, Position,
-    ScreenPosition, Search, Selection, Substitutions, View, ViewMode, Viewpoint,
+    BlockFormat, Command, Document, EditError, Format, Insertion, Outcome, ParagraphStyle,
+    Position, ScreenPosition, Search, Selection, Substitutions, View, ViewMode, Viewpoint,
 };
 
 use crate::{
@@ -61,6 +61,8 @@ pub enum Problem {
     CannotFormat,
     CannotDelete,
     CannotPaste,
+    NoLink,
+    NoTask,
     CannotEdit(EditError),
     CannotDraw(anyhow::Error),
 }
@@ -73,6 +75,8 @@ impl fmt::Display for Problem {
                 formatter.write_str("Markdown can't write what this would leave behind")
             }
             Self::CannotPaste => formatter.write_str("Markdown can't write this text here"),
+            Self::NoLink => formatter.write_str("There's no link here"),
+            Self::NoTask => formatter.write_str("There's no task here"),
             Self::CannotEdit(error) => write!(formatter, "Nothing changed: {error}"),
             Self::CannotDraw(error) => write!(formatter, "Some of the page can't show: {error}"),
         }
@@ -137,6 +141,10 @@ pub struct Editor {
     /// Whether the text is still what the frame shows.
     pub(crate) is_frame_current: bool,
     pub(crate) should_show_cursor: bool,
+    /// Where the page scrolls to when it shows the cursor, if that's not the head of the selection.
+    pub(crate) shown_place: Option<Position>,
+    /// The task whose check box the mouse went down on. Letting go on the same box ticks it.
+    pub(crate) pressed_task: Option<Position>,
     /// How far down from the top something floats over the text. The cursor is kept below it, and
     /// the start of the draft can be scrolled down to it.
     pub(crate) top_inset: Pixels,
@@ -217,6 +225,9 @@ pub fn bind_keys(cx: &mut App) {
         block("cmd-alt-4", BlockFormat::Heading(4)),
         block("cmd-alt-5", BlockFormat::Heading(5)),
         block("cmd-alt-6", BlockFormat::Heading(6)),
+        block("cmd-shift-l", BlockFormat::TaskList),
+        run("cmd-shift-u", Command::ToggleDone),
+        run("cmd-alt-c", Command::Insert(Insertion::CodeBlock)),
         bind("cmd-/", SwitchView),
         bind("home", ScrollTo::DraftStart),
         bind("end", ScrollTo::DraftEnd),
@@ -315,6 +326,8 @@ impl Editor {
             frame: None,
             is_frame_current: false,
             should_show_cursor: false,
+            shown_place: None,
+            pressed_task: None,
             top_inset: px(0.),
             is_at_row_end: false,
             column_x: None,
@@ -633,7 +646,7 @@ impl Editor {
     }
 
     /// Does something that returns whether the text changed, and says what it did.
-    fn act(
+    pub(crate) fn act(
         &mut self,
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Self, &mut Context<Self>) -> bool,
@@ -668,7 +681,7 @@ impl Editor {
 
     /// Changes the draft without saying what that did, unless it can't be done. `is_anywhere` is
     /// for changes that can be away from the selection. Returns whether the text changed.
-    fn change(
+    pub(crate) fn change(
         &mut self,
         change: impl FnOnce(&mut Document, &mut Viewpoint) -> Result<Outcome, EditError>,
         is_anywhere: bool,
@@ -680,6 +693,8 @@ impl Editor {
             Ok(Outcome::CannotFormat) => cx.emit(Problem::CannotFormat),
             Ok(Outcome::CannotDelete) => cx.emit(Problem::CannotDelete),
             Ok(Outcome::CannotPaste) => cx.emit(Problem::CannotPaste),
+            Ok(Outcome::NoLink) => cx.emit(Problem::NoLink),
+            Ok(Outcome::NoTask) => cx.emit(Problem::NoTask),
             Err(error) => cx.emit(Problem::CannotEdit(error)),
         }
         let after = self.viewpoint.selection();
@@ -898,6 +913,7 @@ impl Editor {
         self.document.end_run();
         self.is_at_row_end = is_at_row_end;
         self.should_show_cursor = true;
+        self.shown_place = None;
         cx.emit(EditorEvent::CursorMoved);
         cx.notify();
     }
@@ -1114,6 +1130,15 @@ impl Editor {
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.is_frame_current = false;
         self.should_show_cursor = true;
+        self.shown_place = None;
+        cx.notify();
+    }
+
+    /// Scrolls the start of the selection into sight, as the next frame is drawn.
+    pub fn show_selection_start(&mut self, cx: &mut Context<Self>) {
+        self.is_frame_current = false;
+        self.should_show_cursor = true;
+        self.shown_place = Some(self.chosen.start());
         cx.notify();
     }
 

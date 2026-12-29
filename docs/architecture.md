@@ -131,10 +131,10 @@ Rules that hidden mode needs:
 | Footnote | Starts a paragraph in the footnote. On an empty one at its end, leaves the footnote |
 | Heading | At the start, adds an empty paragraph above. Anywhere else, what's after the cursor becomes a paragraph |
 | Table cell | Nothing. At the very end of the table it starts a line below, and at the very start it adds one above |
-| Code, frontmatter, raw source | Adds a line ending |
+| Code, frontmatter, raw source | Adds a line ending. At the end of fenced code that ends with two empty lines, leaves the code, as described under the commands for code |
 
 - **Markdown has no empty paragraphs.** While one is empty, it's an empty line with a blank line, or an end of the draft, on either side. Typing in it needs no other change. An empty list item can't have a blank line below it, because markdown would take the text there out of the item. So the blank line goes in along with the first text you type.
-- **Backspace right after Enter or Shift+Enter takes it back exactly,** and so does one undo.
+- **Backspace right after Enter or Shift+Enter takes it back exactly,** and so does one undo. After an Enter that makes a scene break or code of the symbols above it, or leaves code, Backspace does what the first undo does.
 - **Over a selection,** both delete it and then do what they do at that place, in one undo step. In a table they only delete.
 - Enter inside bold text, inline code or a link ends it there and starts it again in the new paragraph.
 - After Enter past the symbols that end some bold text, which only faded mode can tell from before them, what you type is plain.
@@ -194,12 +194,13 @@ In faded mode, Shift+Enter only adds a line ending. In hidden mode it does this:
 - A line with only an indent is a paragraph and not a blank line, because markdown doesn't count an em space as one of its spaces.
 - **In hidden mode, typing never makes code of a paragraph with spaces or a tab.** A tab typed as text does the same as the key at the start of a paragraph outside a list or on a blank line, and stays a tab elsewhere. The fourth space in a row at the start turns the four into one indent, which is as wide. In faded mode both stay as typed. Code that's in the draft already stays code.
 
-**A paragraph is plain, a heading or a list item, and any of them can be in a quote.** The commands are `block.heading_1` to `block.heading_6`, `block.bulleted_list`, `block.numbered_list`, `block.quote` and `block.paragraph`. They change the paragraph with the cursor or every one in the selection, in both modes, as one undo step. If all of them already have what the command gives, it takes that off.
+**A paragraph is plain, a heading or a list item, and any of them can be in a quote.** The commands are `block.heading_1` to `block.heading_6`, `block.bulleted_list`, `block.numbered_list`, `block.task_list`, `block.quote` and `block.paragraph`. They change the paragraph with the cursor or every one in the selection, in both modes, as one undo step. If all of them already have what the command gives, it takes that off.
 
 | Command | What it does |
 | --- | --- |
 | Heading | Makes a heading, and takes a list item out of its lists. Lines of one paragraph become one line, with a space between |
 | List | Makes an item, without the heading if it was one. Several paragraphs become one list without blank lines. An item right below or above a list of the same kind joins it. In a list of the other kind, the whole list at that level changes |
+| Task list | Gives the innermost item a check box, and keeps its marker. A paragraph that isn't in a list becomes a bulleted item with one. Taking it off takes the text out of all its lists, as for the other lists. A bulleted task doesn't count as a bulleted list, and the bulleted list command takes off only its box |
 | Quote | Puts one quote around everything selected. In a list, that's the outermost items with all that's in them. Taking it off takes off the innermost quote. From the middle of a quote, that splits the quote in two |
 | Paragraph | Takes off the heading, or takes the text out of all its lists. It leaves quotes alone |
 
@@ -216,10 +217,29 @@ In hidden mode, a space typed after one of these does the same as the command:
 | `-`, `*` or `+` | A bulleted list |
 | `1.` or `1)` | A numbered list. Any other number stays text, so a paragraph can start with a year |
 | `>` | A quote |
+| `[ ]`, `[]` or `[x]` | A task, which is done after `[x]`. This also works at the start of a list item without a check box |
 
 That works at the start of a paragraph that isn't a heading or in a list, with or without text after the cursor, and also after an indent. The indent goes, except that a quote keeps it in front of its text. If the symbols are alone on the paragraph's first line, only that line becomes the heading, item or quote, and the lines below stay a paragraph. That's what happens after deleting the text of that line. On a blank line above some text, they start a block of their own. At the start of a later line and in a footnote, the symbols stay text. The list gets the markers of the one it joins, or `-` and `1.`.
 
+`block.toggle_done` ticks the check box of the task with the cursor, or of every task in the selection, and clears them all if they're all ticked. Only the character between the brackets changes, as one undo step, and the selection stays. A nested item without a box counts as the task around it. Where there's no task, it changes nothing and says so.
+
 An indented empty line below a list item is part of that item, so text typed there stays in it. Without the indentation it's below the list, and spaces typed there don't move it into the item. If the text below the line is still in the item, so is the line.
+
+**Links, footnotes, scene breaks and code go in by command.** Each is an undo step of its own, in both modes.
+
+| Command | What it does |
+| --- | --- |
+| `format.link`, with the address | Makes the selection a link, without the spaces at its ends. Over several paragraphs, the ones that already go there or have no text stay as they are. Part of a link gets the new address, and the rest keeps the old one. With nothing selected, it gives the link at the cursor the address, or puts the address in as a link to itself. Over a definition, the link gets an address of its own |
+| `format.unlink` | Takes the links off the selection, or off the link at the cursor, and keeps their text. An address between `<` and `>` stays a link |
+| `insert.footnote` | Puts a reference after the selection, with the first number that no footnote in the section has, and its note at the end of the section. The cursor goes in the note |
+| `insert.scene_break` | Puts `***` in place of the selection, as a paste of it would, or `---` in a list item whose symbol is a star. If that splits a paragraph, the cursor goes to the start of the text after it |
+| `insert.code_block` | Puts code in place of the selection, as a paste would. The code holds the selected markdown as faded mode shows it, so images, addresses and footnote references stay, without empty lines at its end. The cursor goes to the end of the code. In faded mode, symbols beside the selection can start a list or quote once it's gone, or make something else of the code. Then nothing changes |
+
+A link, a footnote or a block that markdown can't write there, such as in code or a table, changes nothing and says so.
+
+In hidden mode, Enter at the end of a paragraph that's only `---`, `***` or `___` makes it a scene break, and one that's only ```` ``` ```` and a word makes it code in that language, with the cursor in it. `---` on the first line or in a list item becomes `***`, because more dashes below would make frontmatter of it, and in an item it would make a heading of the item above. One undo brings the symbols back as text. In faded mode the symbols are what they are.
+
+In hidden mode, Enter at the end of fenced code that ends with two empty lines takes them out and starts an empty line below the code, as other editors do after a third Enter. Backspace in empty fenced code takes the code out and leaves an empty line, unless what's below in the same list item would leave the item.
 
 **Pasted text is read as markdown.** The command is `edit.paste`, with the text as its argument, and works in both modes. Plain text is markdown without symbols, so there's no other command for it. A single line break stays one in the same paragraph, and a blank line starts a paragraph. The symbols in the text become formatting, and stay the ones that the text has unless markdown can't read them in the new place.
 
@@ -515,6 +535,9 @@ After each sequence, undo has to lead back to the exact text and selection, and 
   - **Not compared:** the formatting and links of a paste that's on screen as its source, as in code.
   - In faded mode and in table cells, neither the draft's formatting and links nor the paste's are compared if the paste has symbols or brackets that are text, or if the paragraph at the cursor had `*`, `_` or `~` that are text before the paste, one of those on each side of the cursor, or `****`. The edit can change which ones markdown pairs. In faded mode, what's typed next isn't compared in such a paragraph either, and neither is its formatting where the paste leaves symbols that are text. Elsewhere, the draft's plain text can still gain formatting or a link, and its other text can change as it does when a letter is typed there.
   - In faded mode, nothing but what's typed next is compared if the cursor is inside some symbols or an empty link, if the symbols beside it start a block of their own, or if a pasted paragraph gives the same source as typing it.
+- **A link or Remove Link that changes more than where the selected text goes.** Every letter keeps its formatting, the blocks keep their kind and place, and only the selected text can get the new address or lose its link. At a cursor, a new link adds only the address as its own text.
+- **Check Task that changes more than the boxes,** or moves the selection. Only spaces and `x` inside the boxes can change, and no box comes or goes.
+- **A scene break, code or footnote put in that isn't what a paste of its markdown gives,** or code that doesn't hold the selected text. Code made of a selection takes its markdown, and goes over the spaces up to any text after the selection on its line. A footnote has to come with a new note at the end and one reference to it, and leave every other letter, link address and image as it was.
 - **A deletion of a word or part of a row that isn't the same as selecting that and pressing Backspace.**
 - **A cut and a paste of it that lose a letter,** or in hidden mode move one. A cut of a part of one line also has to come back with the same text, blocks, formatting, links, images and footnotes. In faded mode that's only compared if the cut left everything else as it was, because it can take half a pair of symbols, and not if it took the symbols that a list item, quote or heading starts with.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.

@@ -436,6 +436,7 @@ impl From<doc::Outcome> for Outcome {
             doc::Outcome::CannotFormat => Self::CannotFormat,
             doc::Outcome::CannotDelete => Self::CannotDelete,
             doc::Outcome::CannotPaste => Self::CannotPaste,
+            doc::Outcome::NoLink | doc::Outcome::NoTask => Self::CannotFormat,
         }
     }
 }

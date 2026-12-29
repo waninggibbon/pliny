@@ -32,6 +32,8 @@ pub(crate) enum Icon {
     Plus,
     Focus,
     View,
+    Link,
+    TaskList,
 }
 
 impl Icon {
@@ -54,6 +56,8 @@ impl Icon {
             Self::Focus => include_bytes!("../icons/focus.svg"),
             Self::View => include_bytes!("../icons/view.svg"),
             Self::Plus => include_bytes!("../icons/plus.svg"),
+            Self::Link => include_bytes!("../icons/link.svg"),
+            Self::TaskList => include_bytes!("../icons/task_list.svg"),
         }
     }
 

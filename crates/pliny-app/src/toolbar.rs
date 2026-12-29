@@ -1,7 +1,7 @@
 use std::{panic::Location, time::Duration};
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Deferred, Div, Element,
+    Action, AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Deferred, Div, Element,
     ElementId, Entity, FocusHandle, FontWeight, GlobalElementId, InspectorElementId,
     InteractiveElement as _, IntoElement, KeyBinding, LayoutId, MouseButton, MouseMoveEvent,
     ParentElement as _, Pixels, Point, Role, SharedString, Size, Stateful,
@@ -9,8 +9,8 @@ use gpui::{
     div, point, prelude::FluentBuilder as _,
 };
 use pliny_doc::{
-    BlockFormat, Command, Document, Format, FormatState, ParagraphStyle, Position, SelectedStyle,
-    Selection,
+    BlockFormat, Command, Document, Format, FormatState, Insertion, ParagraphStyle, Position,
+    SelectedStyle, Selection,
 };
 use pliny_editor::{Editor, PassageLook, RunCommand};
 
@@ -21,12 +21,14 @@ use crate::{
         tooltip, with_focus, with_pointer,
     },
     draft_window::DraftWindow,
+    link_field::ShowLink,
     open_draft::log,
     spelling::Misspelling,
 };
 
 const KEY_CONTEXT: &str = "Toolbar";
 const STYLE_BUTTON: &str = "Paragraph style";
+const INSERT_BUTTON: &str = "Insert";
 const LEARN_SPELLING: &str = "Learn Spelling";
 const IGNORE_SPELLING: &str = "Ignore Spelling";
 
@@ -88,28 +90,40 @@ pub(crate) fn bind_keys(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Format(Format),
+    /// Opens the field for the address.
+    Link,
     List(BlockFormat),
     Undo,
     Redo,
 }
 
-const TOOLS: [Tool; 7] = [
+const TOOLS: [Tool; 9] = [
     Tool::Format(Format::Bold),
     Tool::Format(Format::Italic),
     Tool::Format(Format::Strikethrough),
+    Tool::Link,
     Tool::List(BlockFormat::BulletedList),
     Tool::List(BlockFormat::NumberedList),
+    Tool::List(BlockFormat::TaskList),
     Tool::Undo,
     Tool::Redo,
 ];
 
+/// What the Insert menu puts in, in order.
+pub(crate) const INSERTIONS: [(Insertion, &str); 3] = [
+    (Insertion::Footnote, "Footnote"),
+    (Insertion::SceneBreak, "Scene Break"),
+    (Insertion::CodeBlock, "Code Block"),
+];
+
 impl Tool {
-    fn command(self) -> Command {
+    fn action(self) -> Box<dyn Action> {
         match self {
-            Self::Format(format) => Command::Format(format),
-            Self::List(format) => Command::Block(format),
-            Self::Undo => Command::Undo,
-            Self::Redo => Command::Redo,
+            Self::Format(format) => Box::new(RunCommand(Command::Format(format))),
+            Self::Link => Box::new(ShowLink),
+            Self::List(format) => Box::new(RunCommand(Command::Block(format))),
+            Self::Undo => Box::new(RunCommand(Command::Undo)),
+            Self::Redo => Box::new(RunCommand(Command::Redo)),
         }
     }
 
@@ -118,7 +132,9 @@ impl Tool {
             Self::Format(Format::Bold) => (Icon::Bold, "Bold"),
             Self::Format(Format::Italic) => (Icon::Italic, "Italic"),
             Self::Format(_) => (Icon::Strikethrough, "Strikethrough"),
+            Self::Link => (Icon::Link, "Link"),
             Self::List(BlockFormat::NumberedList) => (Icon::NumberedList, "Numbered list"),
+            Self::List(BlockFormat::TaskList) => (Icon::TaskList, "Task list"),
             Self::List(_) => (Icon::BulletedList, "Bulleted list"),
             Self::Undo => (Icon::Undo, "Undo"),
             Self::Redo => (Icon::Redo, "Redo"),
@@ -129,8 +145,9 @@ impl Tool {
         match self {
             Self::Format(format) => Some(state.formats.contains(format)),
             Self::List(BlockFormat::NumberedList) => Some(state.is_numbered_list),
+            Self::List(BlockFormat::TaskList) => Some(state.is_task_list),
             Self::List(_) => Some(state.is_bulleted_list),
-            Self::Undo | Self::Redo => None,
+            Self::Link | Self::Undo | Self::Redo => None,
         }
     }
 
@@ -138,7 +155,7 @@ impl Tool {
         match self {
             Self::Undo => !document.can_undo(),
             Self::Redo => !document.can_redo(),
-            Self::Format(_) | Self::List(_) => false,
+            Self::Format(_) | Self::Link | Self::List(_) => false,
         }
     }
 }
@@ -146,6 +163,7 @@ impl Tool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuKind {
     Style,
+    Insert,
     Tabs,
     Spelling,
 }
@@ -160,6 +178,7 @@ struct OpenMenu {
 pub(crate) struct Tools {
     style_focus: FocusHandle,
     tool_focuses: [FocusHandle; TOOLS.len()],
+    insert_focus: FocusHandle,
     menu_focus: FocusHandle,
     open_menu: Option<OpenMenu>,
     /// The misspelled word that the spelling menu is for, and where the mouse opened it.
@@ -180,6 +199,7 @@ impl Tools {
         Self {
             style_focus: cx.focus_handle(),
             tool_focuses: [(); TOOLS.len()].map(|()| cx.focus_handle()),
+            insert_focus: cx.focus_handle(),
             menu_focus: cx.focus_handle(),
             open_menu: None,
             misspelling: None,
@@ -214,8 +234,18 @@ impl Tools {
     fn focuses(&self, document: &Document) -> Vec<&FocusHandle> {
         let tools = TOOLS.iter().zip(&self.tool_focuses);
         let tools = tools.filter(|(tool, _)| !tool.is_dimmed(document));
-        let tools = tools.map(|(_, focus)| focus);
-        [&self.style_focus].into_iter().chain(tools).collect()
+        let (history, formatting): (Vec<_>, Vec<_>) =
+            tools.partition(|(tool, _)| matches!(tool, Tool::Undo | Tool::Redo));
+        let formatting = formatting.into_iter().map(|(_, focus)| focus);
+        let history = history.into_iter().map(|(_, focus)| focus);
+        let insert = [&self.insert_focus];
+        let style = [&self.style_focus];
+        let focuses = style
+            .into_iter()
+            .chain(formatting)
+            .chain(insert)
+            .chain(history);
+        focuses.collect()
     }
 }
 
@@ -297,6 +327,7 @@ impl DraftWindow {
         let editor = self.editor(cx).read(cx);
         matches!(self.tools.selection_bar, SelectionBarState::Settled)
             && self.tools.open_menu.is_none()
+            && !self.link.is_open
             && !self.view_options.is_open()
             && !editor.viewpoint().selection().is_cursor()
             && !editor.is_dragging()
@@ -327,6 +358,19 @@ impl DraftWindow {
         }
     }
 
+    fn use_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        match tool {
+            Tool::Format(format) => self.run(&Command::Format(format), window, cx),
+            Tool::Link => {
+                self.focus_mode.is_using_tool = true;
+                self.show_link(&ShowLink, window, cx);
+            }
+            Tool::List(format) => self.run(&Command::Block(format), window, cx),
+            Tool::Undo => self.run(&Command::Undo, window, cx),
+            Tool::Redo => self.run(&Command::Redo, window, cx),
+        }
+    }
+
     fn run(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_editor(window, cx);
         self.focus_mode.is_using_tool = true;
@@ -346,6 +390,7 @@ impl DraftWindow {
             MenuKind::Style => styles(self.formats(cx))
                 .iter()
                 .position(|style| self.formats(cx).style == SelectedStyle::Shared(*style)),
+            MenuKind::Insert => None,
             MenuKind::Tabs => self.tabs.iter().position(|tab| tab.draft == self.draft),
             MenuKind::Spelling => None,
         };
@@ -370,6 +415,7 @@ impl DraftWindow {
         if self.tools.menu_focus.is_focused(window) {
             match menu.kind {
                 MenuKind::Style => self.focus_toolbar(window, cx),
+                MenuKind::Insert => window.focus(&self.tools.insert_focus, cx),
                 MenuKind::Tabs | MenuKind::Spelling => self.focus_editor(window, cx),
             }
         }
@@ -421,6 +467,7 @@ impl DraftWindow {
         };
         let count = match menu.kind {
             MenuKind::Style => styles(self.formats(cx)).len(),
+            MenuKind::Insert => INSERTIONS.len(),
             MenuKind::Tabs => self.tabs.len(),
             MenuKind::Spelling => self.spelling_rows().len(),
         };
@@ -447,6 +494,14 @@ impl DraftWindow {
         cx.notify();
         match menu.kind {
             MenuKind::Style => self.choose_style(index, cx),
+            MenuKind::Insert => {
+                if let Some((insertion, _)) = INSERTIONS.get(index) {
+                    self.focus_mode.is_using_tool = true;
+                    let command = Command::Insert(*insertion);
+                    self.editor(cx)
+                        .update(cx, |editor, cx| editor.run(&command, cx));
+                }
+            }
             MenuKind::Tabs => self.show_tab(index, window, cx),
             MenuKind::Spelling => {
                 if let Some((misspelling, _)) = misspelling {
@@ -531,7 +586,7 @@ impl DraftWindow {
             id: id.clone().into(),
             icon,
             name,
-            shortcut: shortcut(&RunCommand(tool.command()), window, cx),
+            shortcut: shortcut(tool.action().as_ref(), window, cx),
             is_on: tool.is_on(self.formats(cx)),
             is_dimmed,
         };
@@ -540,7 +595,7 @@ impl DraftWindow {
             .debug_selector(|| id.into())
             .when(!is_dimmed, |button| {
                 button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.run(&tool.command(), window, cx);
+                    this.use_tool(tool, window, cx);
                 }))
             })
     }
@@ -555,17 +610,17 @@ impl DraftWindow {
             } else {
                 with_focus(button, focus, tokens)
             };
-            let space = match tool {
+            let before = match tool {
                 Tool::Format(Format::Bold) | Tool::List(BlockFormat::BulletedList) => {
-                    Some(separator(tokens))
+                    vec![separator(tokens).into_any_element()]
                 }
-                Tool::Undo => Some(div().flex_1()),
-                _ => None,
+                Tool::Undo => vec![
+                    self.insert_control(window, cx).into_any_element(),
+                    div().flex_1().into_any_element(),
+                ],
+                _ => Vec::new(),
             };
-            space
-                .map(IntoElement::into_any_element)
-                .into_iter()
-                .chain([button.into_any_element()])
+            before.into_iter().chain([button.into_any_element()])
         });
         let row = div()
             .debug_selector(|| "tools".into())
@@ -642,6 +697,74 @@ impl DraftWindow {
             .children(highlighted.map(|highlighted| {
                 controls::below(self.style_menu(highlighted, window, cx), tokens)
             }))
+    }
+
+    /// The button that opens the Insert menu, and the menu while that's open.
+    fn insert_control(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let tokens = &self.tokens;
+        let highlighted = self.tools.highlighted(MenuKind::Insert);
+        let is_open = highlighted.is_some();
+        let button = control("insert", tokens)
+            .debug_selector(|| "insert".into())
+            .role(Role::Button)
+            .aria_label(INSERT_BUTTON)
+            .aria_expanded(is_open)
+            .justify_center()
+            .size(tokens.tool_size)
+            .when(is_open, |button| button.bg(tokens.on))
+            .tooltip(tooltip(INSERT_BUTTON.into(), None, tokens))
+            .on_click(cx.listener(|this, event, window, cx| {
+                this.open_menu(MenuKind::Insert, event, window, cx);
+            }))
+            .child(Icon::Plus.draw(tokens));
+        let button = with_focus(
+            with_pointer(button, tokens),
+            &self.tools.insert_focus,
+            tokens,
+        );
+        div().relative().flex_none().child(button).children(
+            highlighted.map(|highlighted| {
+                controls::below(self.insert_menu(highlighted, window, cx), tokens)
+            }),
+        )
+    }
+
+    fn insert_menu(
+        &self,
+        highlighted: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let tokens = &self.tokens;
+        let rows = INSERTIONS
+            .iter()
+            .enumerate()
+            .map(|(index, (insertion, label))| {
+                let row = MenuRow {
+                    label: (*label).into(),
+                    is_chosen: None,
+                    is_highlighted: index == highlighted,
+                    shortcut: shortcut(&RunCommand(Command::Insert(*insertion)), window, cx),
+                    content: div().truncate().child(*label).into_any_element(),
+                };
+                row.draw(*label, tokens)
+                    .debug_selector(|| format!("insert {label}"))
+                    .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                        this.highlight(index, cx);
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.choose_row(index, window, cx);
+                    }))
+            });
+        floating("insert menu", tokens)
+            .debug_selector(|| "insert menu".into())
+            .role(Role::Menu)
+            .aria_label(INSERT_BUTTON)
+            .track_focus(&self.tools.menu_focus)
+            .mt(tokens.tool_gap)
+            .min_w(tokens.spelling_menu_width)
+            .p(tokens.menu_padding)
+            .children(rows)
     }
 
     fn style_menu(&self, highlighted: usize, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
@@ -759,8 +882,12 @@ impl DraftWindow {
 
     pub fn selection_bar(&self, window: &Window, cx: &Context<Self>) -> Deferred {
         let tokens = &self.tokens;
-        let buttons = [Format::Bold, Format::Italic]
-            .map(|format| self.tool_button(Tool::Format(format), "selection", window, cx));
+        let tools = [
+            Tool::Format(Format::Bold),
+            Tool::Format(Format::Italic),
+            Tool::Link,
+        ];
+        let buttons = tools.map(|tool| self.tool_button(tool, "selection", window, cx));
         let bar = floating("selection bar", tokens)
             .debug_selector(|| "selection bar".into())
             .role(Role::Toolbar)
@@ -771,12 +898,7 @@ impl DraftWindow {
             .gap(tokens.tool_gap)
             .p(tokens.selection_bar_padding)
             .children(buttons);
-        deferred(SelectionBar {
-            bar: bar.into_any_element(),
-            editor: self.editor(cx),
-            distance: tokens.selection_bar_distance,
-            margin: tokens.floating_margin,
-        })
+        beside_selection(bar.into_any_element(), self.editor(cx), tokens)
     }
 }
 
@@ -801,13 +923,46 @@ fn style_sample(style: ParagraphStyle, tokens: &WindowTokens) -> AnyElement {
         .into_any_element()
 }
 
-/// Puts the bar beside the selected text as this frame shows it. The editor has to come before it
-/// in the frame.
+/// Puts something beside the selected text, or the cursor, as this frame shows it.
+pub(crate) fn beside_selection(
+    bar: AnyElement,
+    editor: Entity<Editor>,
+    tokens: &WindowTokens,
+) -> Deferred {
+    deferred(SelectionBar {
+        bar,
+        editor,
+        distance: tokens.selection_bar_distance,
+        margin: tokens.floating_margin,
+        is_always_shown: false,
+    })
+}
+
+/// Puts something beside the selected text or the cursor, or at the top of the page if there's no
+/// room for it there.
+pub(crate) fn always_beside_selection(
+    bar: AnyElement,
+    editor: Entity<Editor>,
+    tokens: &WindowTokens,
+) -> Deferred {
+    deferred(SelectionBar {
+        bar,
+        editor,
+        distance: tokens.selection_bar_distance,
+        margin: tokens.floating_margin,
+        is_always_shown: true,
+    })
+}
+
+/// Puts the bar beside the selected text, or the cursor, as this frame shows it. The editor has to
+/// come before it in the frame.
 struct SelectionBar {
     bar: AnyElement,
     editor: Entity<Editor>,
     distance: Pixels,
     margin: Pixels,
+    /// Whether it goes at the top of the page when there's no room beside the selection.
+    is_always_shown: bool,
 }
 
 /// Where a bar goes that doesn't cover the rows of selected text: above them, or else below. There
@@ -869,13 +1024,21 @@ impl Element for SelectionBar {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let (rows, page) = self
-            .editor
-            .update(cx, |editor, _| (editor.selection_boxes(), editor.bounds()));
+        let (rows, page) = self.editor.update(cx, |editor, _| {
+            let rows = editor.selection_boxes();
+            let rows = if rows.is_empty() {
+                editor.cursor_box().into_iter().collect()
+            } else {
+                rows
+            };
+            (rows, editor.bounds())
+        });
         let size = self
             .bar
             .layout_as_root(AvailableSpace::min_size(), window, cx);
         let place = place_beside(&rows, size, page, self.distance, self.margin);
+        let top_centre = point(page.center().x - size.width / 2., page.top() + self.margin);
+        let place = place.or(self.is_always_shown.then_some(top_centre));
         if let Some(place) = place {
             self.bar.prepaint_at(place, window, cx);
         }

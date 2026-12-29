@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context as _, Error, Result, anyhow, bail, ensure};
 use pliny_doc::{
-    BlockFormat, BlockKind, BlockList, Command, Document, Format, Outcome, Position, Selection,
-    View, ViewBlock, ViewMode, Viewpoint,
+    BlockFormat, BlockKind, BlockList, Command, Document, Format, Insertion, Outcome, Position,
+    Selection, View, ViewBlock, ViewMode, Viewpoint,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -272,9 +272,13 @@ impl Walk {
             file_texts: Vec::new(),
             file_selection: from,
         };
+        let is_refusable = matches!(command, Command::Insert(_) | Command::Link(_));
         let (document, viewpoint) = (&mut self.document, &mut self.viewpoint);
         self.outcome = Action::Run(command).run(document, viewpoint, &after, true)?;
-        ensure!(self.outcome != Outcome::CannotPaste, "it can't be pasted");
+        ensure!(
+            self.outcome != Outcome::CannotPaste || is_refusable,
+            "it can't be pasted"
+        );
         if before != texts(&self.document) {
             self.changed_from.get_or_insert(from);
             self.changed_to = Some(self.viewpoint.selection());
@@ -359,16 +363,31 @@ fn block_commands() -> impl Iterator<Item = Command> {
         BlockFormat::Heading(2),
         BlockFormat::BulletedList,
         BlockFormat::NumberedList,
+        BlockFormat::TaskList,
         BlockFormat::Quote,
         BlockFormat::Paragraph,
     ];
     formats.into_iter().map(Command::Block)
 }
 
+/// The commands for tasks, links, and what goes in as a paste would.
+fn other_block_commands() -> impl Iterator<Item = Command> {
+    [
+        Command::ToggleDone,
+        Command::Insert(Insertion::SceneBreak),
+        Command::Insert(Insertion::CodeBlock),
+        Command::Insert(Insertion::Footnote),
+        Command::Link("a.md".into()),
+        Command::Unlink,
+    ]
+    .into_iter()
+}
+
 /// What to do at a cursor.
 fn edits() -> Vec<Vec<Command>> {
     let formatted = formats().map(|format| vec![format, Command::Type(LETTER.into())]);
-    let blocks = block_commands().map(|command| vec![command]);
+    let blocks = block_commands().chain(other_block_commands());
+    let blocks = blocks.map(|command| vec![command]);
     let words = [Command::DeleteWordBefore, Command::DeleteWordAfter];
     let words = words.into_iter().map(|command| vec![command]);
     let edits = plain_edits().into_iter().chain(words).chain(formatted);
@@ -404,6 +423,7 @@ fn edits_of_selection(is_backwards: bool) -> Vec<Command> {
     ];
     let edits = iter::once(letter).chain(others);
     let edits = edits.chain(formats()).chain(block_commands());
+    let edits = edits.chain(other_block_commands());
     edits.chain(pastes()).collect()
 }
 
@@ -1082,7 +1102,12 @@ fn script(start: &Start, moves: &[Move]) -> Result<ScriptBody> {
             Ok(())
         };
         step(action)?;
-        if result.is_ok() && matches!(walk.outcome, Outcome::CannotFormat | Outcome::CannotPaste) {
+        if result.is_ok()
+            && matches!(
+                walk.outcome,
+                Outcome::CannotFormat | Outcome::CannotPaste | Outcome::NoLink | Outcome::NoTask
+            )
+        {
             step(Action::Refused)?;
         }
     }

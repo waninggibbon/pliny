@@ -45,6 +45,7 @@ use crate::{
     launch::{
         CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
     },
+    link_field::{RemoveLink, ShowLink},
     open_draft::OpenDraft,
     planets::{self, Horizon, Pictures},
     settings::{
@@ -2590,6 +2591,10 @@ fn every_shortcut_works_in_the_window() {
         ("cmd-*", "on⟦⟧e", "- one"),
         ("cmd-shift-9", "on⟦⟧e", "> one"),
         ("cmd-(", "on⟦⟧e", "> one"),
+        ("cmd-shift-l", "on⟦⟧e", "- [ ] one"),
+        ("cmd-shift-u", "- [ ] on⟦⟧e", "- [x] one"),
+        ("cmd-alt-c", "⟦one⟧", "```\none\n```"),
+        ("cmd-k a enter", "⟦one⟧", "[one](a)"),
         ("tab", "- one\n- tw⟦⟧o", "- one\n  - two"),
         ("shift-tab", "- one\n  - tw⟦⟧o", "- one\n- two"),
         ("enter", "one⟦⟧two", "one\n\ntwo"),
@@ -2761,10 +2766,15 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Edit: Find, Find and Replace… alt-cmd-f",
         "Edit: Find, Find Next cmd-g",
         "Edit: Find, Find Previous cmd-shift-g",
+        "Insert: Footnote ",
+        "Insert: Scene Break ",
+        "Insert: Code Block alt-cmd-c",
         "Format: Bold cmd-b",
         "Format: Italic cmd-i",
         "Format: Strikethrough cmd-shift-x",
         "Format: Code cmd-e",
+        "Format: Link… cmd-k",
+        "Format: Remove Link ",
         "Format: Paragraph alt-cmd-0",
         "Format: Heading 1 alt-cmd-1",
         "Format: Heading 2 alt-cmd-2",
@@ -2774,6 +2784,8 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Format: Heading 6 alt-cmd-6",
         "Format: Numbered List cmd-shift-7",
         "Format: Bulleted List cmd-shift-8",
+        "Format: Task List cmd-shift-l",
+        "Format: Check or Uncheck Task cmd-shift-u",
         "Format: Quote cmd-shift-9",
         "View: Show or Hide Markdown Symbols cmd-/",
         "View: Show or Hide Sidebar cmd-\\",
@@ -3377,12 +3389,13 @@ fn described<'a>(tree: &'a str, label: &str) -> &'a str {
     part.unwrap_or_else(|| panic!("{label} isn't in {tree}"))
 }
 
-const TOGGLES: [(&str, &str); 5] = [
+const TOGGLES: [(&str, &str); 6] = [
     ("Bold", "toolbar Bold"),
     ("Italic", "toolbar Italic"),
     ("Strikethrough", "toolbar Strikethrough"),
     ("Bulleted list", "toolbar Bulleted list"),
     ("Numbered list", "toolbar Numbered list"),
+    ("Task list", "toolbar Task list"),
 ];
 
 #[test]
@@ -3395,6 +3408,8 @@ fn the_toolbar_shows_what_the_text_has() {
         ("~~on⟦⟧e~~", "Text, Strikethrough"),
         ("- on⟦⟧e", "Text, Bulleted list"),
         ("1. on⟦⟧e", "Text, Numbered list"),
+        ("- [ ] on⟦⟧e", "Text, Task list"),
+        ("1. [x] on⟦⟧e", "Text, Numbered list, Task list"),
         ("- ⟦one\n\ntwo⟧", "Text"),
         ("## on⟦⟧e", "Heading 2"),
         ("##### on⟦⟧e", "Heading 5"),
@@ -3428,6 +3443,7 @@ fn a_click_on_a_tool_leaves_the_text_as_a_shortcut_does() {
         ("~~⟦one⟧~~ two", "Text, Strikethrough"),
         ("- ⟦one⟧ two", "Text, Bulleted list"),
         ("1. ⟦one⟧ two", "Text, Numbered list"),
+        ("- [ ] ⟦one⟧ two", "Text, Task list"),
     ];
     for ((_, button), (draft, tools)) in TOGGLES.into_iter().zip(expected) {
         let mac = Mac::with_draft("⟦one⟧ two");
@@ -3441,6 +3457,11 @@ fn a_click_on_a_tool_leaves_the_text_as_a_shortcut_does() {
         assert_eq!(mac.marked(), "⟦one⟧ two");
         assert_eq!(mac.tools(), "Text");
     }
+
+    let mac = Mac::with_draft("- [x] on⟦⟧e");
+    mac.click("toolbar Bulleted list");
+    assert_eq!(mac.marked(), "- on⟦⟧e");
+    assert_eq!(mac.tools(), "Text, Bulleted list");
 
     let mac = Mac::with_draft("one⟦⟧");
     mac.click("toolbar Bold");
@@ -3580,7 +3601,12 @@ fn the_toolbar_fits_the_smallest_window() {
         mac.window_context().simulate_resize(window_size);
         let mut end = px(0.);
         let buttons = TOGGLES.map(|(_, button)| button);
-        let ends = ["toolbar Undo", "toolbar Redo"];
+        let ends = ["insert", "toolbar Undo", "toolbar Redo"];
+        let buttons = buttons
+            .into_iter()
+            .take(3)
+            .chain(["toolbar Link"])
+            .chain(buttons.into_iter().skip(3));
         for name in ["style"].into_iter().chain(buttons).chain(ends) {
             let place = mac.place_of(name).unwrap();
             assert!(place.left() >= end, "{name} is over the one before it");
@@ -3595,6 +3621,147 @@ fn the_toolbar_fits_the_smallest_window() {
         assert_eq!(menu.intersect(&window), menu);
         mac.press("escape");
     }
+}
+
+#[test]
+fn the_link_field_makes_edits_and_removes_links() {
+    let mac = Mac::with_draft("The ⟦starter⟧ takes a week");
+    mac.press("cmd-k");
+    assert!(mac.place_of("link field").is_some() && !mac.is_in_text());
+    assert!(mac.place_of("remove link").is_none());
+    mac.type_text("https://example.com");
+    mac.press("enter");
+    assert_eq!(
+        mac.marked(),
+        "The [⟦starter⟧](https://example.com) takes a week"
+    );
+    assert!(mac.place_of("link field").is_none() && mac.is_in_text());
+
+    mac.press("left cmd-k");
+    mac.type_text("a.md");
+    mac.press("enter");
+    assert_eq!(
+        mac.text(),
+        "The [starter](a.md) takes a week",
+        "the address was selected"
+    );
+    mac.press("cmd-z");
+    assert_eq!(
+        mac.text(),
+        "The [starter](https://example.com) takes a week"
+    );
+
+    mac.press("cmd-k");
+    mac.type_text("b.md");
+    mac.press("escape");
+    assert_eq!(
+        mac.text(),
+        "The [starter](https://example.com) takes a week"
+    );
+    assert!(mac.place_of("link field").is_none() && mac.is_in_text());
+
+    mac.click("toolbar Link");
+    mac.click("remove link");
+    assert_eq!(mac.text(), "The starter takes a week");
+    assert!(mac.is_in_text());
+
+    let mac = Mac::with_draft("See ⟦⟧");
+    mac.press("cmd-k");
+    mac.type_text("https://example.com");
+    mac.press("enter");
+    assert_eq!(
+        mac.marked(),
+        "See [https://example.com⟦⟧](https://example.com)"
+    );
+    mac.type_text(" now");
+    assert_eq!(
+        mac.text(),
+        "See [https://example.com](https://example.com) now"
+    );
+
+    let mac = Mac::with_draft("```\non⟦e⟧\n```");
+    mac.press("cmd-k");
+    mac.type_text("a.md");
+    mac.press("enter");
+    assert_eq!(mac.problem(), "Markdown can't format this selection");
+}
+
+#[test]
+fn the_link_field_shows_when_the_selection_fills_the_page_or_is_out_of_sight() {
+    let long = "One paragraph that goes on for a while. ".repeat(20) + "\n\n";
+    let draft = format!("⟦⟧{}", long.repeat(30));
+    let inside = |mac: &Mac| {
+        let field = mac.place_of("link field").unwrap();
+        let window = Bounds::new(Point::default(), mac.window_bounds().size);
+        assert_eq!(field.intersect(&window), field);
+    };
+
+    let mac = Mac::with_draft(&draft);
+    mac.press("cmd-a cmd-k");
+    inside(&mac);
+    mac.type_text("a.md");
+    mac.press("enter");
+    assert!(mac.text().starts_with("[One paragraph"));
+
+    let mac = Mac::with_draft(&draft);
+    mac.scroll(-4000.);
+    mac.press("cmd-k");
+    inside(&mac);
+    let editor = mac.read(|window, cx| window.editor(cx));
+    let cursor = mac
+        .app()
+        .update(|cx| editor.update(cx, |editor, _| editor.cursor_box()));
+    assert!(cursor.is_some(), "the cursor is in sight");
+}
+
+#[test]
+fn link_and_task_commands_say_what_is_missing() {
+    let mac = Mac::with_draft("One [tw⟦⟧o](a.md)");
+    mac.press("cmd-k enter");
+    assert_eq!(mac.text(), "One [two](a.md)");
+    assert_eq!(mac.problem(), "", "the address didn't change");
+
+    let mac = Mac::with_draft("On⟦⟧e");
+    mac.press("cmd-shift-u");
+    assert_eq!(mac.problem(), "There's no task here");
+    let window = mac.window();
+    mac.app()
+        .update(|cx| {
+            window.update(cx, |view, window, cx| {
+                view.remove_link(&RemoveLink, window, cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(mac.problem(), "There's no link here");
+}
+
+#[test]
+fn the_selection_bar_has_a_link_button() {
+    let mac = Mac::with_draft("⟦one⟧ two");
+    mac.wait(SELECTION_PAUSE);
+    mac.click("selection Link");
+    mac.type_text("a.md");
+    mac.press("enter");
+    assert_eq!(mac.marked(), "[⟦one⟧](a.md) two");
+}
+
+#[test]
+fn the_insert_menu_puts_in_footnotes_scene_breaks_and_code() {
+    for (row, after) in [
+        ("insert Footnote", "One[^1] two\n\n[^1]: ⟦⟧"),
+        ("insert Scene Break", "One\n\n***\n\n⟦⟧ two"),
+        ("insert Code Block", "One\n\n```\n⟦⟧```\n\ntwo"),
+    ] {
+        let mac = Mac::with_draft("One⟦⟧ two");
+        mac.click("insert");
+        mac.click(row);
+        assert_eq!(mac.marked(), after, "{row}");
+        assert!(mac.is_in_text());
+    }
+    let mac = Mac::with_draft("One⟦⟧");
+    mac.click("insert");
+    mac.press("down down enter");
+    assert_eq!(mac.marked(), "One\n\n```\n⟦⟧```");
 }
 
 #[test]
@@ -3737,6 +3904,11 @@ const DRAFT: &str = "# Rye bread for beginners\n\nMy first loaf was a **brick**.
     ## What you need\n\n- rye flour\n- salt\n- a jar\n\n> Wet hands don't stick.\n\n\
     Bake it for an hour and let it cool.\n";
 
+/// Tasks, nested in one another, a scene break, an address shown as a link, code and a footnote.
+const BLOCKS: &str = "# Rye bread for beginners\n\n- [x] Feed the starter\n- [ ] Mix the \
+    dough[^1]\n  - [ ] Let it rest\n\n***\n\nThere's more at <https://example.com/rye>.\n\n\
+    ```\nflour = 500 g\nwater = 400 g\n```\n\n[^1]: The night before.\n";
+
 /// How much a pixel's color can differ before it counts as another color.
 const COLOR_TOLERANCE: u8 = 24;
 
@@ -3749,7 +3921,8 @@ const PIXEL_TOLERANCE: usize = 100;
 /// problem in one that doesn't show, the sidebar with a folder, a window that's too low for the
 /// planet below it, and what the View button and the planet open. Then focus mode while the writer
 /// types, with the tools back, and with a draft that can't be saved. Then misspelled words with the
-/// menu on one of them. Last, the bar that finds and replaces, also in focus mode.
+/// menu on one of them. Then the bar that finds and replaces, also in focus mode. Last, tasks and
+/// the other blocks, the field for a link's address and the Insert menu.
 #[test]
 fn looks_the_same_as_its_screenshots() {
     let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
@@ -3791,6 +3964,12 @@ fn looks_the_same_as_its_screenshots() {
         ("Find", hidden, light, usual, None),
         ("DarkFind", hidden, dark, usual, None),
         ("FocusFind", hidden, light, usual, None),
+        ("Blocks", hidden, light, usual, None),
+        ("DarkBlocks", hidden, dark, usual, None),
+        ("Link", hidden, light, usual, Some("starter")),
+        ("DarkLink", hidden, dark, usual, Some("starter")),
+        ("InsertMenu", hidden, light, usual, None),
+        ("DarkInsertMenu", hidden, dark, usual, None),
     ] {
         let mac = Mac::new();
         let has_folder = name.contains("Sidebar");
@@ -3814,6 +3993,8 @@ fn looks_the_same_as_its_screenshots() {
             mac.spelling.misspell("lte", &["let", "lie"]);
             let draft = DRAFT.replace("first loaf", "frist loaf");
             mac.write("rye.md", draft.replace("let it", "lte it"));
+        } else if name.ends_with("Blocks") {
+            mac.write("rye.md", BLOCKS);
         } else {
             mac.write("rye.md", DRAFT);
         }
@@ -3900,6 +4081,21 @@ fn looks_the_same_as_its_screenshots() {
                 })
             })
             .unwrap();
+        }
+        if name.ends_with("InsertMenu") {
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    view.open_menu(MenuKind::Insert, &ClickEvent::default(), window, cx);
+                })
+            })
+            .unwrap();
+        }
+        if name.ends_with("Link") {
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| view.show_link(&ShowLink, window, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
         }
         if name.ends_with("Options") || name.ends_with("Planets") {
             cx.update(|cx| {

@@ -3,8 +3,8 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, GlobalElementId, InspectorElementId, LayoutId, MouseMoveEvent,
-    Pixels, Point, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point, px,
-    relative, size,
+    Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window,
+    fill, font, point, px, relative, size,
 };
 use pliny_doc::{Position, ScreenPosition, View};
 
@@ -12,8 +12,8 @@ use crate::{
     accessibility::TextRuns,
     editor::{Editor, Passage, PassageLook, Problem},
     frame::{Anchor, Frame, PlacedPiece},
-    layout::Geometry,
     piece::{Piece, Surroundings, piece_around},
+    tokens::Tokens,
 };
 
 /// How often one frame may move the page to show the cursor or to keep the page's ends in place.
@@ -131,6 +131,7 @@ impl Editor {
                     self.frame = Some(frame);
                     self.is_frame_current = true;
                     self.should_show_cursor = false;
+                    self.shown_place = None;
                     return;
                 }
                 Err(anchor) => self.anchor = anchor,
@@ -336,7 +337,7 @@ impl Editor {
             };
         }
         if shift == px(0.) && self.should_show_cursor {
-            let head = self.chosen.head;
+            let head = self.shown_place.unwrap_or(self.chosen.head);
             let Some(cursor) = self.cursor_place(head, frame) else {
                 return Some(Anchor {
                     position: self.piece_start(head)?,
@@ -479,6 +480,19 @@ impl Editor {
             Some(boxes)
         });
         boxes.unwrap_or_default()
+    }
+
+    /// Where the cursor is in the window, as last drawn, if there's no selection and it's in the
+    /// editor.
+    pub fn cursor_box(&mut self) -> Option<Bounds<Pixels>> {
+        let selection = self.viewpoint.selection();
+        let bounds = self.reached(self.bounds);
+        let tokens = self.tokens.clone();
+        let cursor = self.with_last_frame(|editor, frame| {
+            let place = editor.cursor_place(selection.head, frame)?;
+            frame.cursor_bounds(&editor.layout, place, &tokens)
+        });
+        cursor.filter(|cursor| selection.is_cursor() && cursor.intersects(&bounds))
     }
 
     /// A passage with some look that's drawn under a point in the window, as last drawn. One that's
@@ -630,33 +644,24 @@ impl Editor {
         cx: &mut App,
     ) -> gpui::Result<()> {
         let tokens = &self.tokens;
-        let level_left = |level: usize| {
-            piece.origin.x - tokens.indent * (piece.surroundings.levels - level) as f32
-        };
         if piece.surroundings.is_scene_break {
             let place = point(piece.origin.x, piece.origin.y + piece.height / 2.);
             let line = Bounds::new(place, size(piece.width, tokens.line_width));
             window.paint_quad(fill(line, tokens.line));
         }
-        let text_size = tokens.text_size;
-        let rows = piece.geometry(&self.layout).map(Geometry::rows);
-        let first_row = rows.and_then(|rows| rows.first());
-        let top = piece.origin.y + first_row.map_or(px(0.), |row| row.bounds.top());
-        for (marker, level) in &piece.surroundings.markers {
-            let run = TextRun {
-                len: marker.len(),
-                font: font(tokens.reading_font.clone()),
-                color: tokens.marker,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let text_system = window.text_system().clone();
-            let marker = text_system.shape_line(marker.clone(), text_size, &[run], None);
-            let left = level_left(*level) - marker.width() - tokens.marker_gap;
-            let place = point(left, top);
-            let line_height = piece.piece.kind.line_height(tokens);
-            marker.paint(place, line_height, TextAlign::Left, None, window, cx)?;
+        for marker in &piece.surroundings.markers {
+            let shaped = shape_marker(&marker.text, tokens, window);
+            let bounds =
+                piece.marker_glyph_bounds(marker.level, shaped.width(), &self.layout, tokens);
+            let line_height = bounds.size.height;
+            shaped.paint(
+                bounds.origin,
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            )?;
         }
         let mut bottom = piece.bottom();
         for picture in piece.surroundings.pictures.iter().rev() {
@@ -699,4 +704,18 @@ impl Editor {
             window.paint_quad(fill(cursor, tokens.cursor));
         }
     }
+}
+
+/// A list item's bullet, number or check box, as the page draws it.
+pub(crate) fn shape_marker(text: &SharedString, tokens: &Tokens, window: &Window) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: font(tokens.reading_font.clone()),
+        color: tokens.marker,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text_system = window.text_system().clone();
+    text_system.shape_line(text.clone(), tokens.text_size, &[run], None)
 }

@@ -400,13 +400,22 @@ fn insert_into_spans(spans: &mut Vec<Span>, offset: usize, length: usize, plain:
     *spans = result;
 }
 
+/// The bullet, number or check box in front of a list item, or the label of a footnote.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Marker {
+    pub text: SharedString,
+    /// The level that the item's text starts at.
+    pub level: usize,
+    /// Where the item starts in the section, if it's a task that a click ticks.
+    pub task: Option<usize>,
+}
+
 /// What the page shows around a block's text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Surroundings {
     /// How many levels the block's text is indented.
     pub levels: usize,
-    /// Each marker, and the level its text starts at.
-    pub markers: Vec<(SharedString, usize)>,
+    pub markers: Vec<Marker>,
     pub is_scene_break: bool,
     /// Faded mode shows a picture's source as text, and the picture below it.
     pub pictures: Vec<Picture>,
@@ -456,7 +465,12 @@ impl Surroundings {
             };
             result.levels += 1;
             if !previous.contains(container) {
-                result.markers.push((marker, result.levels));
+                let is_task = matches!(container.kind, ContainerKind::Item { done: Some(_), .. });
+                result.markers.push(Marker {
+                    text: marker,
+                    level: result.levels,
+                    task: is_task.then_some(container.source.start),
+                });
             }
         }
         result

@@ -454,6 +454,12 @@ impl Document {
         }
     }
 
+    /// Lets Backspace right after the last change take it back, as it does a new line, and leave
+    /// the cursor at `place`.
+    pub(crate) fn finish_taken_back(&mut self, place: Place) {
+        self.line_place = Some(place);
+    }
+
     /// Sets what redoing the last change selects. The place can depend on the text after the change.
     pub(crate) fn finish_selection(&mut self, selection: Selection) {
         // The history holds the reverse of each change.
