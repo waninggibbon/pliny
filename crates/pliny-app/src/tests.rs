@@ -2771,7 +2771,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "Pliny: Quit Pliny cmd-q",
         "File: New cmd-n",
         "File: Open… cmd-o",
-        "File: Open Folder… cmd-shift-o",
+        "File: Add Folder… cmd-shift-o",
         "File: Close Tab cmd-w",
         "File: Close Window cmd-shift-w",
         "File: Save cmd-s",
@@ -4000,7 +4000,7 @@ fn looks_the_same_as_its_screenshots() {
         let (width, height) = (window_size.width.as_f32(), window_size.height.as_f32());
         let settings = Settings {
             window: Some(place(0, 0, width as u32, height as u32)),
-            folder: has_folder.then(|| mac.path("")),
+            folders: has_folder.then(|| mac.path("")).into_iter().collect(),
             ..Settings::default()
         };
         settings.save(&*mac.files).unwrap();
@@ -5283,7 +5283,7 @@ impl Session {
             session.write_as_other(name);
         }
         let settings = Settings {
-            folder: Some(session.mac.path("")),
+            folders: vec![session.mac.path("")],
             ..Settings::default()
         };
         settings.save(&*session.mac.files).unwrap();
@@ -5571,14 +5571,22 @@ fn random_sessions_lose_nothing_and_can_always_close() {
 
 /// Pliny is open with the folder of the drafts and these files in it.
 fn with_folder(drafts: &[(&str, &str)]) -> Mac {
+    with_folders(&[""], drafts)
+}
+
+/// Pliny is open with these folders from the folder of the drafts in its sidebar, and these files.
+fn with_folders(folders: &[&str], drafts: &[(&str, &str)]) -> Mac {
     let mut mac = Mac::new();
+    for folder in folders {
+        fs::create_dir_all(mac.path(folder)).unwrap();
+    }
     for (name, text) in drafts {
         let path = mac.path(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
     let settings = Settings {
-        folder: Some(mac.path("")),
+        folders: folders.iter().map(|folder| mac.path(folder)).collect(),
         ..Settings::default()
     };
     settings.save(&*mac.files).unwrap();
@@ -5595,15 +5603,18 @@ impl Mac {
         self.read(|window, cx| window.sidebar.read(cx).highlighted_name().into())
     }
 
-    /// What the sidebar says about its folder.
-    fn folder_state(&self) -> Option<String> {
-        self.place_of("folder state")?;
-        let tree = self.accessibility_tree();
-        let state = tree.split("\"role\": \"Status\",").find_map(|part| {
-            let label = part.trim_start().strip_prefix("\"label\": \"")?;
-            Some(label.split('"').next()?.to_string())
+    /// Chooses a folder in the panel that the shortcut opens.
+    fn add_folder(&self, folder: PathBuf) {
+        self.press("cmd-shift-o");
+        self.app().simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files);
+            Some(vec![folder])
         });
-        Some(state.unwrap())
+        self.app().run_until_parked();
+    }
+
+    fn remembered_folders(&self) -> Vec<PathBuf> {
+        self.read(|window, cx| window.settings.read(cx).get().folders.clone())
     }
 
     /// Everything in the folder of the drafts.
@@ -5640,8 +5651,7 @@ fn without_a_folder_the_sidebar_has_only_the_draft_that_shows() {
         "  Water 3",
     ];
     assert_eq!(mac.sidebar(), b);
-    assert!(mac.place_of("open folder").is_some());
-    assert_eq!(mac.folder_state(), None);
+    assert!(mac.place_of("add folder").is_some());
     mac.press("cmd-1");
     assert_eq!(mac.sidebar(), ["a 1 *"]);
     mac.press("cmd-n");
@@ -5658,16 +5668,25 @@ fn a_folder_opens_beside_the_tabs_and_comes_back() {
     mac.write("old/x.md", "one two three");
     mac.write("old/bad.md", b"caf\xe9");
     let before = mac.listing();
-    mac.click("open folder");
+    mac.click("add folder");
     let folder = mac.folder.path().join("blog");
     mac.app().simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files);
         Some(vec![folder])
     });
     mac.app().run_until_parked();
-    let rows = ["post 9 2 *", "post 10 1", "old", "  bad", "  x 3"];
+    let mut rows = vec![
+        "blog",
+        "  post 9 2 *",
+        "  post 10 1",
+        "  old",
+        "    bad",
+        "    x 3",
+    ];
     assert_eq!(mac.sidebar(), rows);
-    assert!(mac.place_of("open folder").is_none());
+    assert!(mac.place_of("add folder").is_none());
+    assert_eq!(mac.highlighted(), "blog");
+    assert!(!mac.is_in_text(), "the keys go to the new folder's row");
     assert_eq!(mac.tabs(), "post 10.md [post 9.md]");
     assert_eq!(mac.listing(), before);
 
@@ -5676,15 +5695,21 @@ fn a_folder_opens_beside_the_tabs_and_comes_back() {
     assert_eq!(mac.sidebar(), rows);
     assert_eq!(mac.listing(), before);
 
-    fs::create_dir(mac.path("empty")).unwrap();
-    mac.press("cmd-shift-o");
-    mac.choose_to_open("empty");
-    assert_eq!(mac.sidebar(), ["post 9 2 *"]);
-    assert!(mac.folder_state().unwrap().contains("no drafts"));
+    let empty = mac.folder.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    mac.add_folder(empty);
+    rows.extend(["empty", "  There are no drafts in this folder."]);
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.highlighted(), "empty");
     mac.press("cmd-shift-o");
     mac.app().simulate_path_prompt_response(|_| None);
     mac.app().run_until_parked();
-    assert_eq!(mac.sidebar(), ["post 9 2 *"]);
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.listing(), before);
+
+    mac.quit();
+    mac.launch();
+    assert_eq!(mac.sidebar(), rows);
 }
 
 #[test]
@@ -5721,11 +5746,14 @@ fn a_click_opens_a_draft_or_goes_to_its_tab() {
     let mac = with_folder(&[("a.md", "one"), ("b.md", "two"), ("old/a.md", "three")]);
     assert_eq!(
         mac.sidebar(),
-        ["Untitled 0 *", "a 1", "b 1", "old", "  a 1"]
+        ["Untitled 0 *", "blog", "  a 1", "  b 1", "  old", "    a 1"]
     );
     mac.click("row b");
     assert_eq!(mac.tabs(), "[b.md]");
-    assert_eq!(mac.sidebar(), ["a 1", "b 1 *", "old", "  a 1"]);
+    assert_eq!(
+        mac.sidebar(),
+        ["blog", "  a 1", "  b 1 *", "  old", "    a 1"]
+    );
     assert!(mac.is_in_text());
     let path = mac.path("a.md");
     mac.act(|window, view, cx| {
@@ -5738,13 +5766,16 @@ fn a_click_opens_a_draft_or_goes_to_its_tab() {
     mac.type_text("x ");
     mac.app().run_until_parked();
     mac.press("cmd-2");
-    assert_eq!(mac.sidebar(), ["a 1 *", "b 2", "old", "  a 1"]);
+    assert_eq!(
+        mac.sidebar(),
+        ["blog", "  a 1 *", "  b 2", "  old", "    a 1"]
+    );
     assert_eq!(mac.file("b.md").unwrap(), "two", "it isn't saved yet");
 
     fs::remove_file(mac.path("old/a.md")).unwrap();
     mac.press("cmd-w");
     mac.wait(LONG_ENOUGH);
-    assert_eq!(mac.sidebar(), ["a 1", "b 2 *"]);
+    assert_eq!(mac.sidebar(), ["blog", "  a 1", "  b 2 *"]);
 }
 
 #[test]
@@ -5914,11 +5945,23 @@ fn groups_close_and_open_again_for_the_draft_that_shows() {
     let mac = with_folder(&[("a.md", "one"), ("old/b.md", "two"), ("old/c.md", "three")]);
     mac.click("row a");
     mac.click("row old");
-    assert_eq!(mac.sidebar(), ["a 1 *", "> old"]);
+    assert_eq!(mac.sidebar(), ["blog", "  a 1 *", "  > old"]);
     mac.become_active();
-    assert_eq!(mac.sidebar(), ["a 1 *", "> old"]);
+    assert_eq!(mac.sidebar(), ["blog", "  a 1 *", "  > old"]);
     mac.open("old/b.md");
-    assert_eq!(mac.sidebar(), ["a 1", "old", "  b 1 *", "  c 1"]);
+    let open = ["blog", "  a 1", "  old", "    b 1 *", "    c 1"];
+    assert_eq!(mac.sidebar(), open);
+
+    mac.click("row blog");
+    assert_eq!(mac.sidebar(), ["> blog"]);
+    mac.become_active();
+    assert_eq!(mac.sidebar(), ["> blog"]);
+    mac.press("cmd-1");
+    assert_eq!(mac.sidebar()[..2], ["blog", "  a 1 *"]);
+    mac.click("twist blog");
+    assert_eq!(mac.sidebar(), ["> blog"]);
+    mac.click("twist blog");
+    assert_eq!(mac.sidebar()[..2], ["blog", "  a 1 *"]);
 }
 
 #[test]
@@ -5936,7 +5979,15 @@ fn a_change_by_another_app_shows_once_the_window_is_active() {
     mac.become_active();
     assert_eq!(
         mac.sidebar(),
-        ["Untitled 0 *", "a 1", "b 3", "new 2", "older", "  c 1"]
+        [
+            "Untitled 0 *",
+            "blog",
+            "  a 1",
+            "  b 3",
+            "  new 2",
+            "  older",
+            "    c 1"
+        ]
     );
     assert_eq!(*mac.files.read.lock().unwrap(), ["b.md", "new.md", "c.md"]);
 }
@@ -5950,55 +6001,85 @@ fn a_folder_that_cannot_be_read_never_stops_writing() {
     };
     lock(&mac, "locked", 0o000);
     mac.become_active();
-    let expected = ["a 1 *", "locked", "  Pliny can't read this folder."];
+    let expected = [
+        "blog",
+        "  a 1 *",
+        "  locked",
+        "    Pliny can't read this folder.",
+    ];
     assert_eq!(mac.sidebar(), expected);
     lock(&mac, "locked", 0o700);
 
     let away = mac.folder.path().join("away");
     fs::rename(mac.path(""), &away).unwrap();
     mac.become_active();
-    assert_eq!(mac.sidebar(), ["a 1 *"]);
-    assert!(mac.folder_state().unwrap().contains("folder is gone"));
-    assert!(mac.place_of("open folder").is_some());
+    let gone = "  This folder is gone. It was moved, renamed or deleted, or its disk isn't there.";
+    assert_eq!(mac.sidebar(), ["a 1 *", "blog", gone]);
+    assert!(mac.place_of("add folder").is_some());
     mac.type_text("still ");
     assert_eq!(mac.text(), "still one");
     mac.wait(LONG_ENOUGH);
     mac.quit();
     mac.launch();
-    assert!(mac.folder_state().unwrap().contains("folder is gone"));
+    assert_eq!(mac.sidebar(), ["Untitled 0 *", "blog", gone]);
     mac.type_text("new");
     assert_eq!(mac.text(), "new");
 
     fs::rename(&away, mac.folder.path().join("blog")).unwrap();
     mac.press("f6 f6 tab tab");
     mac.become_active();
-    assert_eq!(mac.sidebar(), ["Untitled 1 *", "a 1", "locked", "  b 1"]);
-    assert!(mac.place_of("open folder").is_none());
+    assert_eq!(
+        mac.sidebar(),
+        ["Untitled 1 *", "blog", "  a 1", "  locked", "    b 1"]
+    );
+    assert!(mac.place_of("add folder").is_none());
     mac.press("down");
-    assert_eq!(mac.highlighted(), "a", "the rows have the focus");
+    assert_eq!(mac.highlighted(), "blog", "the rows have the focus");
 }
 
 #[test]
-fn a_new_draft_starts_in_the_open_folder_without_a_file() {
-    let mac = with_folder(&[("old/a.md", "one")]);
-    mac.press("cmd-shift-o");
-    mac.choose_to_open("old");
+fn a_new_draft_starts_in_a_listed_folder_without_a_file() {
+    let mac = with_folders(
+        &["posts", "notes"],
+        &[("posts/a.md", "one"), ("notes/old/b.md", "two")],
+    );
     mac.click("row a");
     let before = mac.listing();
     mac.click("new draft");
     assert_eq!(mac.tabs(), "a.md [Untitled]");
-    assert_eq!(mac.sidebar(), ["Untitled 0 *", "a 1"]);
+    let rows = [
+        "Untitled 0 *",
+        "posts",
+        "  a 1",
+        "notes",
+        "  old",
+        "    b 1",
+    ];
+    assert_eq!(mac.sidebar(), rows);
     assert!(mac.is_in_text());
     assert_eq!(mac.listing(), before);
     mac.type_text("two three");
-    mac.press("cmd-s");
-    let old = mac.path("old");
-    mac.app().simulate_new_path_selection(|folder| {
-        assert_eq!(folder, old);
-        Some(old.join("b.md"))
-    });
-    mac.app().run_until_parked();
-    assert_eq!(mac.sidebar(), ["a 1", "b 2 *"]);
+    let offered = |mac: &Mac, chosen: Option<PathBuf>| {
+        let mut offered = None;
+        mac.press("cmd-s");
+        mac.app().simulate_new_path_selection(|folder| {
+            offered = Some(folder.to_path_buf());
+            chosen
+        });
+        mac.app().run_until_parked();
+        offered.unwrap()
+    };
+    assert_eq!(offered(&mac, None), mac.path("posts"), "the first folder");
+
+    mac.press("f6 f6 down down down down");
+    assert_eq!(mac.highlighted(), "old");
+    mac.press("escape");
+    let old = mac.path("notes/old");
+    assert_eq!(offered(&mac, Some(old.join("c.md"))), old);
+    assert_eq!(
+        mac.sidebar(),
+        ["posts", "  a 1", "notes", "  old", "    b 1", "    c 2 *"]
+    );
 }
 
 #[test]
@@ -6065,7 +6146,10 @@ fn the_sidebar_works_with_the_keyboard() {
     assert_eq!(press("left"), "Flour");
     assert_eq!(press("left"), "a");
     assert_eq!(press("left"), "a");
-    assert_eq!(mac.sidebar(), ["> a 9 *", "old", "  b 1", "  c 1"]);
+    assert_eq!(
+        mac.sidebar(),
+        ["blog", "  > a 9 *", "  old", "    b 1", "    c 1"]
+    );
     assert_eq!(press("right"), "a");
     assert_eq!(press("right"), "Opening");
     assert_eq!(press("right"), "Opening");
@@ -6073,8 +6157,8 @@ fn the_sidebar_works_with_the_keyboard() {
     assert_eq!(press("down"), "c");
     assert_eq!(press("left"), "old");
     assert_eq!(press("enter"), "old");
-    assert!(mac.sidebar().contains(&"> old".into()));
-    assert_eq!(press("home up"), "a");
+    assert!(mac.sidebar().contains(&"  > old".into()));
+    assert_eq!(press("home up"), "blog");
     assert_eq!(press("end right down"), "b");
     assert!(!mac.is_in_text());
     mac.press("escape");
@@ -6088,7 +6172,7 @@ fn the_sidebar_works_with_the_keyboard() {
     assert_eq!(mac.tabs(), "[a.md] b.md");
     mac.press("f6 f6 down down down down enter x");
     assert!(mac.text().contains("## xWater"));
-    mac.press("f6 f6 tab tab enter");
+    mac.press("f6 f6 tab tab tab enter");
     assert_eq!(mac.tabs(), "a.md b.md [Untitled]");
     mac.press("f6 f6 down shift-tab space");
     assert_eq!(mac.tabs(), "a.md b.md Untitled [Untitled 2]");
@@ -6140,17 +6224,19 @@ fn screen_readers_get_the_sidebar_as_a_tree() {
         "Hide sidebar",
         &["\"expanded\": true", "\"keyboard_shortcut\": \"⌘\\\\\""],
     );
+    has("blog", &[item, "\"level\": 1", "\"expanded\": true"]);
+    has("Remove blog from the sidebar", &["\"role\": \"Button\""]);
     has(
         "Flour",
-        &[item, "\"description\": \"2 words\"", "\"level\": 2"],
+        &[item, "\"description\": \"2 words\"", "\"level\": 3"],
     );
     has(
         "Opening",
         &["\"description\": \"3 words. The cursor is here\""],
     );
-    has("Old", &["\"level\": 3"]);
-    has("old", &[item, "\"level\": 1", "\"expanded\": true"]);
-    has("b", &[item, "\"level\": 2", "\"selected\": false"]);
+    has("Old", &["\"level\": 4"]);
+    has("old", &[item, "\"level\": 2", "\"expanded\": true"]);
+    has("b", &[item, "\"level\": 3", "\"selected\": false"]);
     assert!(
         !tree.contains("\"active_descendant_focus\": null"),
         "{tree}"
@@ -6164,43 +6250,421 @@ fn names_show_before_their_word_counts() {
         mac.write(&format!("{index}.md"), "one two");
     }
     let settings = Settings {
-        folder: Some(mac.path("")),
+        folders: vec![mac.path("")],
         ..Settings::default()
     };
     settings.save(&*mac.files).unwrap();
     mac.launch_seeded(0);
     let mut seen = Vec::new();
-    while seen.last() != Some(&(121, 120)) {
+    while seen.last() != Some(&(122, 120)) {
         assert!(mac.app().executor().tick(), "{seen:?}");
         let rows = mac.sidebar();
-        let counted = rows.iter().filter(|row| row.ends_with(" 2")).count();
+        let has_count = |row: &&String| row.trim_start().ends_with(" 2");
+        let counted = rows.iter().filter(has_count).count();
         let state = (rows.len(), counted);
         if seen.last() != Some(&state) {
             seen.push(state);
         }
     }
-    assert_eq!(seen, [(1, 0), (121, 0), (121, 50), (121, 100), (121, 120)]);
+    let looking = ["Untitled 0 *", "blog", "  Looking for drafts…"];
+    assert_eq!(seen[0], (looking.len(), 0));
+    assert_eq!(seen[1..], [(122, 0), (122, 50), (122, 100), (122, 120)]);
 }
 
 #[test]
 fn what_is_found_in_one_folder_does_not_end_up_in_another() {
-    let mac = with_folder(&[("one/a.md", "one"), ("two/a.md", "one two")]);
-    for steps in 0..12 {
+    let mac = with_folders(&[], &[("one/a.md", "one"), ("two/a.md", "one two")]);
+    let check = |is_done: bool| {
+        let rows = mac.sidebar();
         for (name, words) in [("one", 1), ("two", 2)] {
+            let Some(head) = rows.iter().position(|row| row == name) else {
+                continue;
+            };
+            let below = &rows[head + 1];
+            let is_right = *below == format!("  a {words}")
+                || !is_done && (below == "  a" || below == "  Looking for drafts…");
+            assert!(is_right, "{rows:?}");
+        }
+        rows
+    };
+    for steps in 0..16 {
+        for name in ["one", "two"] {
             let path = mac.path(name);
             mac.act(|window, _, cx| {
-                window
-                    .sidebar
-                    .update(cx, |sidebar, cx| sidebar.open_folder(path, cx));
+                window.sidebar.update(cx, |sidebar, cx| {
+                    for listed in sidebar.folders() {
+                        sidebar.remove_folder(&listed, cx);
+                    }
+                    sidebar.add_folder(path, cx);
+                });
             });
             mac.go_on(steps);
-            let rows = mac.sidebar();
-            let is_right = rows.len() == 1 || rows[1] == "a" || rows[1] == format!("a {words}");
-            assert!(is_right, "{name}: {rows:?}");
+            check(false);
         }
     }
     mac.app().run_until_parked();
-    assert_eq!(mac.sidebar(), ["Untitled 0 *", "a 2"]);
+    assert!(check(true).contains(&"  a 2".to_string()));
+}
+
+const TWO_FOLDERS: [(&str, &str); 4] = [
+    ("posts/rye.md", "one"),
+    ("posts/old/wheat.md", "one two"),
+    ("notes/salt.md", "one two three"),
+    ("other/oats.md", "one two three four"),
+];
+
+const TWO_FOLDERS_ROWS: [&str; 7] = [
+    "Untitled 0 *",
+    "posts",
+    "  rye 1",
+    "  old",
+    "    wheat 2",
+    "notes",
+    "  salt 3",
+];
+
+#[test]
+fn each_listed_folder_shows_its_own_drafts() {
+    let mut mac = with_folders(&["posts", "notes"], &TWO_FOLDERS);
+    assert_eq!(mac.sidebar(), TWO_FOLDERS_ROWS);
+    assert!(mac.place_of("add folder").is_none());
+
+    mac.click("row salt");
+    mac.click("row posts");
+    assert_eq!(mac.sidebar(), ["> posts", "notes", "  salt 3 *"]);
+    mac.click("row posts");
+    mac.click("row rye");
+    assert_eq!(mac.tabs(), "salt.md [rye.md]");
+    mac.write("notes/pepper.md", "one");
+    mac.become_active();
+    let rows = [
+        "posts",
+        "  rye 1 *",
+        "  old",
+        "    wheat 2",
+        "notes",
+        "  pepper 1",
+        "  salt 3",
+    ];
+    assert_eq!(mac.sidebar(), rows);
+
+    mac.quit();
+    mac.launch();
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(
+        mac.remembered_folders(),
+        [mac.path("posts"), mac.path("notes")]
+    );
+}
+
+#[test]
+fn another_folder_is_added_from_the_sidebar_with_the_mouse_or_the_keys() {
+    let mac = with_folders(&["posts"], &TWO_FOLDERS);
+    assert!(mac.place_of("add folder").is_none());
+    let choose = |name: &str| {
+        let folder = mac.path(name);
+        mac.app().simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files);
+            Some(vec![folder])
+        });
+        mac.app().run_until_parked();
+    };
+    mac.click("add another folder");
+    choose("notes");
+    assert_eq!(mac.sidebar(), TWO_FOLDERS_ROWS);
+    assert_eq!(
+        mac.remembered_folders(),
+        [mac.path("posts"), mac.path("notes")]
+    );
+    assert_eq!(mac.highlighted(), "notes");
+
+    mac.press("escape");
+    assert!(mac.is_in_text());
+    mac.press("f6 f6 tab enter");
+    choose("other");
+    let mut rows = TWO_FOLDERS_ROWS.to_vec();
+    rows.extend(["other", "  oats 4"]);
+    assert_eq!(mac.sidebar(), rows);
+    mac.press("tab tab tab tab");
+    assert_eq!(mac.highlighted(), "other", "the keys come back to the rows");
+    mac.press("shift-tab shift-tab shift-tab space");
+    mac.app().simulate_path_prompt_response(|_| None);
+    mac.app().run_until_parked();
+    assert_eq!(mac.sidebar(), rows);
+
+    for name in ["remove posts", "remove notes", "remove other"] {
+        mac.click(name);
+    }
+    assert!(mac.place_of("add another folder").is_none());
+    assert!(mac.place_of("add folder").is_some());
+}
+
+#[test]
+fn a_folder_that_is_added_again_is_only_looked_at_again() {
+    let mac = with_folders(&["posts", "notes"], &TWO_FOLDERS);
+    mac.write("notes/pepper.md", "one");
+    let link = mac.folder.path().join("link to notes");
+    std::os::unix::fs::symlink(mac.path("notes"), &link).unwrap();
+    mac.add_folder(link);
+    let mut rows = TWO_FOLDERS_ROWS.to_vec();
+    rows.insert(6, "  pepper 1");
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.highlighted(), "notes");
+    assert!(!mac.is_in_text());
+    assert_eq!(
+        mac.remembered_folders(),
+        [mac.path("posts"), mac.path("notes")]
+    );
+
+    mac.click("row notes");
+    assert_eq!(mac.sidebar().last().unwrap(), "> notes");
+    mac.add_folder(mac.path("notes"));
+    assert_eq!(mac.sidebar(), rows, "it opens");
+}
+
+#[test]
+fn a_folder_inside_a_listed_one_only_opens_its_group() {
+    let mac = with_folders(&["posts", "notes"], &TWO_FOLDERS);
+    fs::create_dir_all(mac.path("posts/empty/deeper")).unwrap();
+    mac.click("row old");
+    mac.click("row posts");
+    assert_eq!(mac.sidebar()[1], "> posts");
+    mac.add_folder(mac.path("posts/old"));
+    assert_eq!(mac.sidebar(), TWO_FOLDERS_ROWS);
+    assert_eq!(mac.highlighted(), "old");
+    assert_eq!(
+        mac.remembered_folders(),
+        [mac.path("posts"), mac.path("notes")]
+    );
+
+    mac.add_folder(mac.path("posts/empty"));
+    assert_eq!(mac.sidebar(), TWO_FOLDERS_ROWS);
+    assert_eq!(
+        mac.highlighted(),
+        "posts",
+        "there's no group without drafts"
+    );
+    mac.write("posts/empty/deeper/barley.md", "one");
+    mac.add_folder(mac.path("posts/empty"));
+    assert_eq!(mac.highlighted(), "empty/deeper");
+    assert_eq!(mac.remembered_folders().len(), 2);
+}
+
+#[test]
+fn a_folder_around_listed_ones_takes_their_place() {
+    let mut mac = with_folders(&["other", "posts/old", "notes"], &TWO_FOLDERS);
+    let before = [
+        "Untitled 0 *",
+        "other",
+        "  oats 4",
+        "old",
+        "  wheat 2",
+        "notes",
+        "  salt 3",
+    ];
+    assert_eq!(mac.sidebar(), before);
+    mac.add_folder(mac.path("posts"));
+    let rows = [
+        "Untitled 0 *",
+        "other",
+        "  oats 4",
+        "posts",
+        "  rye 1",
+        "  old",
+        "    wheat 2",
+        "notes",
+        "  salt 3",
+    ];
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.highlighted(), "posts");
+
+    mac.add_folder(mac.path(""));
+    let rows = [
+        "Untitled 0 *",
+        "blog",
+        "  notes",
+        "    salt 3",
+        "  other",
+        "    oats 4",
+        "  posts",
+        "    rye 1",
+        "  posts/old",
+        "    wheat 2",
+    ];
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.remembered_folders(), [mac.path("")]);
+    mac.quit();
+    mac.launch();
+    assert_eq!(mac.sidebar(), rows);
+}
+
+#[test]
+fn a_folder_leaves_the_sidebar_and_nothing_else() {
+    let mut mac = with_folders(&["posts", "notes"], &TWO_FOLDERS);
+    mac.click("row rye");
+    mac.click("row salt");
+    let before = mac.listing();
+    mac.click("remove notes");
+    let rows = ["salt 3 *", "posts", "  rye 1", "  old", "    wheat 2"];
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.tabs(), "rye.md [salt.md]");
+    assert_eq!(mac.listing(), before);
+    assert_eq!(mac.remembered_folders(), [mac.path("posts")]);
+    mac.type_text("zero ");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("notes/salt.md").unwrap(), "zero one two three");
+
+    mac.quit();
+    mac.launch();
+    let rows = ["salt 4 *", "posts", "  rye 1", "  old", "    wheat 2"];
+    assert_eq!(mac.sidebar(), rows);
+
+    mac.press("f6 f6 down down delete");
+    assert_eq!(mac.sidebar(), rows, "a draft stays");
+    mac.press("up backspace");
+    assert_eq!(mac.sidebar(), ["salt 4 *"]);
+    assert!(mac.place_of("add folder").is_some());
+    assert!(mac.remembered_folders().is_empty());
+    assert_eq!(mac.tabs(), "rye.md [salt.md]");
+    mac.type_text("x");
+    assert_eq!(
+        mac.text(),
+        "zero one two three",
+        "the keys aren't for the text"
+    );
+
+    mac.add_folder(mac.path("notes"));
+    assert_eq!(mac.sidebar(), ["notes", "  salt 4 *"]);
+    assert_eq!(mac.listing(), before);
+}
+
+#[test]
+fn the_button_that_removes_a_folder_is_in_its_row() {
+    let mac = with_folders(&["posts", "notes"], &TWO_FOLDERS);
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let row = mac.place_of("row posts").unwrap();
+    let button = mac.place_of("remove posts").unwrap();
+    assert_eq!(row.size.height, tokens.sidebar_row_height);
+    assert!(row.contains(&button.origin) && row.contains(&button.bottom_right()));
+    mac.press("f6 f6 down");
+    assert_eq!(mac.highlighted(), "posts");
+    assert_eq!(mac.place_of("remove posts"), Some(button), "nothing moves");
+    mac.click("row posts");
+    assert_eq!(
+        mac.sidebar()[1],
+        "> posts",
+        "a click beside the button is for the row"
+    );
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_hides_nothing_of_the_others() {
+    let mut mac = with_folders(&["posts", "notes", "gone"], &TWO_FOLDERS);
+    fs::remove_dir(mac.path("gone")).unwrap();
+    fs::set_permissions(mac.path("notes"), fs::Permissions::from_mode(0o000)).unwrap();
+    mac.become_active();
+    let gone = "  This folder is gone. It was moved, renamed or deleted, or its disk isn't there.";
+    let rows = [
+        "Untitled 0 *",
+        "posts",
+        "  rye 1",
+        "  old",
+        "    wheat 2",
+        "notes",
+        "  Your account can't read this folder.",
+        "gone",
+        gone,
+    ];
+    assert_eq!(mac.sidebar(), rows);
+    assert!(mac.place_of("add folder").is_none());
+    mac.click("row rye");
+    assert_eq!(mac.tabs(), "[rye.md]");
+    mac.press("f6 f6 end");
+    assert_eq!(mac.highlighted(), gone.trim_start());
+    mac.press("enter left");
+    assert_eq!(mac.highlighted(), "gone");
+    mac.press("left");
+    assert_eq!(mac.sidebar().last().unwrap(), "> gone");
+
+    mac.quit();
+    mac.launch();
+    fs::set_permissions(mac.path("notes"), fs::Permissions::from_mode(0o700)).unwrap();
+    mac.become_active();
+    assert_eq!(mac.sidebar()[4..], ["notes", "  salt 3", "gone", gone]);
+}
+
+#[test]
+fn the_keys_go_through_every_listed_folder() {
+    let mac = with_folders(&["posts", "notes"], &TWO_FOLDERS);
+    mac.press("f6 f6");
+    let press = |keys| {
+        mac.press(keys);
+        mac.highlighted()
+    };
+    assert_eq!(mac.highlighted(), "Untitled");
+    assert_eq!(press("down"), "posts");
+    assert_eq!(press("right"), "rye");
+    assert_eq!(press("down down down"), "notes");
+    assert_eq!(press("down"), "salt");
+    assert_eq!(press("left"), "notes");
+    assert_eq!(press("left"), "notes");
+    assert_eq!(mac.sidebar().last().unwrap(), "> notes");
+    assert_eq!(press("up"), "wheat");
+    assert_eq!(press("left"), "old");
+    assert_eq!(press("left"), "old");
+    assert_eq!(press("left"), "posts");
+    assert_eq!(press("enter"), "posts");
+    assert_eq!(mac.sidebar(), ["Untitled 0 *", "> posts", "> notes"]);
+    assert_eq!(press("end"), "notes");
+    assert_eq!(press("right right"), "salt");
+    assert_eq!(press("home down right down down"), "old");
+    assert_eq!(press("right"), "old");
+    assert_eq!(press("end"), "salt");
+    mac.press("enter");
+    assert_eq!(mac.tabs(), "[salt.md]");
+    assert!(mac.is_in_text());
+    mac.press("f6 f6");
+    assert_eq!(mac.highlighted(), "salt");
+}
+
+#[test]
+fn a_draft_follows_the_settings_of_the_folder_it_is_in() {
+    let mut mac = Mac::new();
+    mac.set_substitutions(english_quotes_and_on_my_way());
+    for name in ["posts", "notes", "notes/old"] {
+        fs::create_dir_all(mac.path(name)).unwrap();
+        mac.write(&format!("{name}/a.md"), "");
+    }
+    let off = ProjectSettings {
+        substitutes_text: false,
+    };
+    off.save(&*mac.files, &mac.path("notes")).unwrap();
+    let settings = Settings {
+        folders: vec![mac.path("posts"), mac.path("notes")],
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    mac.launch();
+    let typed = |mac: &Mac, name: &str| {
+        mac.open(name);
+        mac.press("cmd-a");
+        mac.type_keys("\"omw\" ");
+        mac.text()
+    };
+    assert_eq!(typed(&mac, "posts/a.md"), "“On my way!” ");
+    assert_eq!(typed(&mac, "notes/a.md"), "\"omw\" ");
+    assert_eq!(typed(&mac, "notes/old/a.md"), "\"omw\" ");
+    mac.press("cmd-1");
+    mac.type_keys("'");
+    assert_eq!(mac.text(), "“On my way!” ‘", "each tab keeps its own");
+
+    mac.click("remove notes");
+    assert_eq!(typed(&mac, "notes/a.md"), "“On my way!” ");
+    off.save(&*mac.files, &mac.path("posts")).unwrap();
+    mac.add_folder(mac.path("notes"));
+    assert_eq!(typed(&mac, "notes/old/a.md"), "\"omw\" ");
+    mac.add_folder(mac.path("posts"));
+    assert_eq!(typed(&mac, "posts/a.md"), "\"omw\" ");
 }
 
 #[test]
@@ -6211,12 +6675,10 @@ fn an_enormous_folder_says_that_it_is_cut() {
     }
     mac.press("cmd-shift-o");
     mac.choose_to_open("");
-    assert_eq!(mac.sidebar().len(), 5001);
-    assert!(
-        mac.folder_state()
-            .unwrap()
-            .contains("too much in this folder")
-    );
+    let rows = mac.sidebar();
+    assert_eq!(rows.len(), 5003);
+    assert_eq!(rows[1], "blog");
+    assert!(rows[2].contains("too much in this folder"), "{}", rows[2]);
 }
 
 impl Mac {
@@ -6506,7 +6968,7 @@ fn the_planet_in_the_sidebar_opens_the_planets() {
     assert!(mac.has_options() && mac.place_of("option Main color").is_none());
     mac.click_at(point(px(700.), px(500.)), 1);
     assert!(!mac.has_options());
-    mac.press("f6 f6 tab enter");
+    mac.press("f6 f6 tab tab enter");
     assert!(mac.has_options() && !mac.is_in_text());
     mac.press("right");
     assert_eq!(mac.theme().planet, Planet::Uranus);
@@ -6526,7 +6988,12 @@ fn the_planet_in_the_sidebar_opens_the_planets() {
 fn the_planet_below_the_sidebar_needs_a_high_window() {
     let mac = with_folder(&[("a.md", "one")]);
     let tokens = mac.read(|window, _| window.tokens.clone());
-    let rows = || mac.place_of("sidebar rows").unwrap().bottom();
+    let rows = || {
+        let button = mac.place_of("add another folder").unwrap();
+        let rows = mac.place_of("sidebar rows").unwrap();
+        assert_eq!(rows.bottom(), button.top());
+        button.bottom() + tokens.gap
+    };
     let least = tokens.horizon_least_window_height;
     mac.resize(px(1100.), least);
     assert_eq!(rows(), least);
@@ -7387,7 +7854,7 @@ fn a_project_can_turn_substitutions_off_for_its_drafts() {
     off.save(&*mac.files, &project).unwrap();
     assert!(project.join(".pliny/settings/1.settings").exists());
     let settings = Settings {
-        folder: Some(project.clone()),
+        folders: vec![project.clone()],
         ..Settings::default()
     };
     settings.save(&*mac.files).unwrap();

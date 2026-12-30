@@ -80,7 +80,17 @@ pub(crate) fn keep_focus(_: &MouseDownEvent, window: &mut Window, cx: &mut App) 
 
 /// The shortcut that does something while the text has the focus, as the Mac's menus write it.
 pub(crate) fn shortcut(action: &dyn Action, window: &Window, cx: &App) -> Option<SharedString> {
-    let context = KeyContext::parse(pliny_editor::KEY_CONTEXT).ok()?;
+    shortcut_in(pliny_editor::KEY_CONTEXT, action, window, cx)
+}
+
+/// The shortcut that does something while a control with this key context has the focus.
+pub(crate) fn shortcut_in(
+    context: &str,
+    action: &dyn Action,
+    window: &Window,
+    cx: &App,
+) -> Option<SharedString> {
+    let context = KeyContext::parse(context).ok()?;
     let bindings = window.bindings_for_action_in_context(action, context);
     let keystroke = bindings.first()?.keystrokes().first()?;
     Some(keystroke.display(cx.platform_info().os).to_string().into())

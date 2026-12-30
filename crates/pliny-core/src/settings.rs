@@ -27,8 +27,8 @@ pub struct Settings {
     /// Whether a new tab shows the markdown symbols.
     pub mode: ViewMode,
     pub window: Option<WindowPlace>,
-    /// The folder whose drafts are in the sidebar.
-    pub folder: Option<PathBuf>,
+    /// The folders whose drafts are in the sidebar, from the top down.
+    pub folders: Vec<PathBuf>,
     pub is_sidebar_hidden: bool,
 }
 
@@ -74,8 +74,8 @@ impl fmt::Display for WindowPlace {
 /// How one setting is written. One that isn't in the file keeps its default.
 struct Setting {
     name: &'static str,
-    /// Returns nothing if there's nothing to remember.
-    write: fn(&Settings) -> Option<String>,
+    /// Each value gets a line of its own. There are none if there's nothing to remember.
+    write: fn(&Settings) -> Vec<String>,
     /// Returns nothing if the value isn't one that this Pliny knows.
     read: fn(&mut Settings, &str) -> Option<()>,
 }
@@ -86,7 +86,7 @@ const FADED: &str = "faded";
 const SETTINGS: [Setting; 11] = [
     Setting {
         name: "appearance",
-        write: |settings| Some(settings.theme.appearance.name().into()),
+        write: |settings| vec![settings.theme.appearance.name().into()],
         read: |settings, value| {
             settings.theme.appearance = named(Appearance::ALL, Appearance::name, value)?;
             Some(())
@@ -94,7 +94,7 @@ const SETTINGS: [Setting; 11] = [
     },
     Setting {
         name: "planet",
-        write: |settings| Some(settings.theme.planet.name().into()),
+        write: |settings| vec![settings.theme.planet.name().into()],
         read: |settings, value| {
             settings.theme.planet = named(Planet::ALL, Planet::name, value)?;
             Some(())
@@ -102,7 +102,7 @@ const SETTINGS: [Setting; 11] = [
     },
     Setting {
         name: "side of Terra",
-        write: |settings| Some(settings.theme.side.name().into()),
+        write: |settings| vec![settings.theme.side.name().into()],
         read: |settings, value| {
             settings.theme.side = named(Side::ALL, Side::name, value)?;
             Some(())
@@ -110,7 +110,7 @@ const SETTINGS: [Setting; 11] = [
     },
     Setting {
         name: "window",
-        write: |settings| settings.window.as_ref().map(WindowPlace::to_string),
+        write: |settings| settings.window.iter().map(WindowPlace::to_string).collect(),
         read: |settings, value| {
             settings.window = Some(WindowPlace::read(value)?);
             Some(())
@@ -118,15 +118,24 @@ const SETTINGS: [Setting; 11] = [
     },
     Setting {
         name: "folder",
-        write: |settings| settings.folder.as_deref().map(write_path),
+        write: |settings| settings.folders.iter().map(|it| write_path(it)).collect(),
         read: |settings, value| {
-            settings.folder = Some(read_path(value)?);
+            let folder = read_path(value)?;
+            if !settings.folders.contains(&folder) {
+                settings.folders.push(folder);
+            }
             Some(())
         },
     },
     Setting {
         name: "sidebar",
-        write: |settings| settings.is_sidebar_hidden.then(|| HIDDEN.into()),
+        write: |settings| {
+            settings
+                .is_sidebar_hidden
+                .then(|| HIDDEN.into())
+                .into_iter()
+                .collect()
+        },
         read: |settings, value| {
             settings.is_sidebar_hidden = (value == HIDDEN).then_some(true)?;
             Some(())
@@ -170,7 +179,12 @@ const SETTINGS: [Setting; 11] = [
     },
     Setting {
         name: "symbols",
-        write: |settings| (settings.mode == ViewMode::Faded).then(|| FADED.into()),
+        write: |settings| {
+            (settings.mode == ViewMode::Faded)
+                .then(|| FADED.into())
+                .into_iter()
+                .collect()
+        },
         read: |settings, value| {
             settings.mode = (value == FADED).then_some(ViewMode::Faded)?;
             Some(())
@@ -178,8 +192,12 @@ const SETTINGS: [Setting; 11] = [
     },
 ];
 
-fn unless_default<T: Default + PartialEq>(value: T, write: fn(T) -> String) -> Option<String> {
-    (value != T::default()).then(|| write(value))
+fn unless_default<T: Default + PartialEq>(value: T, write: fn(T) -> String) -> Vec<String> {
+    if value == T::default() {
+        Vec::new()
+    } else {
+        vec![write(value)]
+    }
 }
 
 fn named<T: Copy, const N: usize>(all: [T; N], name: fn(T) -> &'static str, it: &str) -> Option<T> {
@@ -210,8 +228,10 @@ impl Settings {
     }
 
     fn lines(&self) -> String {
-        let lines = SETTINGS.iter();
-        let lines = lines.filter_map(|it| Some(format!("{}: {}\n", it.name, (it.write)(self)?)));
+        let lines = SETTINGS.iter().flat_map(|it| {
+            let values = (it.write)(self).into_iter();
+            values.map(|value| format!("{}: {value}\n", it.name))
+        });
         lines.collect()
     }
 
@@ -358,8 +378,15 @@ mod tests {
 
     fn with_sidebar() -> Settings {
         Settings {
-            folder: Some("/blog/two\nlines, 日本語 \r".into()),
+            folders: vec!["/blog/two\nlines, 日本語 \r".into()],
             is_sidebar_hidden: true,
+            ..dark_mars()
+        }
+    }
+
+    fn with_two_folders() -> Settings {
+        Settings {
+            folders: vec!["/notes".into(), "/blog/two\nlines, 日本語 \r".into()],
             ..dark_mars()
         }
     }
@@ -418,6 +445,7 @@ mod tests {
             with_window(),
             without_display,
             with_sidebar(),
+            with_two_folders(),
             with_reading(),
         ];
         for settings in every_theme().chain(every_reading()).chain(others) {
@@ -447,6 +475,9 @@ mod tests {
         let with_sidebar = words(with_sidebar());
         let sidebar = "\nfolder: /blog/two\\nlines, 日本語 \r\nsidebar: hidden\n";
         assert!(with_sidebar.ends_with(sidebar), "{with_sidebar}");
+        let with_two_folders = words(with_two_folders());
+        let folders = "\nfolder: /notes\nfolder: /blog/two\\nlines, 日本語 \r\n";
+        assert!(with_two_folders.ends_with(folders), "{with_two_folders}");
         let with_reading = words(with_reading());
         let reading = "\nreading font: Typewriter\ntext size: 26\nline spacing: Open\n\
                        column: Wide\nsymbols: faded\n";
@@ -462,6 +493,39 @@ mod tests {
         files.disk().app.insert(FILES.path(1), text.into());
         let mut settings = Settings::default();
         settings.theme.planet = Planet::Pluto;
+        assert_eq!(find_settings(&files), found(settings, None));
+    }
+
+    /// The settings of a Pliny whose sidebar had one folder.
+    #[test]
+    fn one_folder_from_an_older_pliny_is_a_list_of_one() {
+        let files = Files::default();
+        let lines = "appearance: Dark\nplanet: Mars\nside of Terra: Land\nfolder: /blog\n";
+        let checksum = fingerprint(lines.as_bytes());
+        let text = format!("pliny settings 1\n{checksum:016x}\n{lines}");
+        files.disk().app.insert(FILES.path(1), text.into());
+        let settings = Settings {
+            folders: vec!["/blog".into()],
+            ..dark_mars()
+        };
+        assert_eq!(find_settings(&files), found(settings.clone(), None));
+        assert_eq!(
+            String::from_utf8(FILES.encode(&settings.lines())).unwrap(),
+            { format!("pliny settings 1\n{checksum:016x}\n{lines}") }
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_listed_twice_counts_once() {
+        let files = Files::default();
+        let lines = "folder: /blog\nfolder: /notes\nfolder: /blog\n";
+        let checksum = fingerprint(lines.as_bytes());
+        let text = format!("pliny settings 1\n{checksum:016x}\n{lines}");
+        files.disk().app.insert(FILES.path(1), text.into());
+        let settings = Settings {
+            folders: vec!["/blog".into(), "/notes".into()],
+            ..Settings::default()
+        };
         assert_eq!(find_settings(&files), found(settings, None));
     }
 

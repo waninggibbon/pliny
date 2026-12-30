@@ -51,7 +51,7 @@ actions!(
     [
         NewDraft,
         OpenDraft,
-        OpenFolder,
+        AddFolder,
         SaveDraft,
         SaveDraftAs,
         /// Closes the tab that shows. An empty draft takes the place of the only one.
@@ -405,7 +405,7 @@ fn add_actions(cx: &mut App) {
     }
     add::<NewDraft>(DraftWindow::start_new, cx);
     add::<OpenDraft>(DraftWindow::choose_draft, cx);
-    add::<OpenFolder>(DraftWindow::choose_folder, cx);
+    add::<AddFolder>(DraftWindow::choose_folder, cx);
     add::<SaveDraft>(DraftWindow::save, cx);
     add::<SaveDraftAs>(DraftWindow::save_as_another, cx);
     add::<CloseTab>(DraftWindow::close_tab, cx);
@@ -461,7 +461,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-n", NewDraft, None),
         KeyBinding::new("cmd-o", OpenDraft, None),
-        KeyBinding::new("cmd-shift-o", OpenFolder, None),
+        KeyBinding::new("cmd-shift-o", AddFolder, None),
         KeyBinding::new("cmd-s", SaveDraft, None),
         KeyBinding::new("cmd-shift-s", SaveDraftAs, None),
         KeyBinding::new("cmd-w", CloseTab, None),
@@ -531,7 +531,7 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
             vec![
                 MenuItem::action("New", NewDraft),
                 MenuItem::action("Open…", OpenDraft),
-                MenuItem::action("Open Folder…", OpenFolder),
+                MenuItem::action("Add Folder…", AddFolder),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
                 MenuItem::action("Close Window", CloseWindow),
