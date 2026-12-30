@@ -28,7 +28,10 @@ use gpui::{
     WindowHandle, WindowTextSystem, WindowVisibility, div, font, point, px, size,
 };
 use image::RgbaImage;
-use pliny_core::{FileAccess, FileError, FolderEntry, ProjectSettings, Settings, WindowPlace};
+use pliny_core::{
+    FileAccess, FileError, FolderEntry, ProjectSettings, Settings, WindowPlace,
+    find_project_settings,
+};
 use pliny_doc::{
     Command, Fallback, Position, Quotes, Selection, Substitutions, TextReplacement, ViewMode,
 };
@@ -46,7 +49,8 @@ use crate::{
     draft_window::{DraftWindow, System, file_name, untitled},
     find_bar::found_words,
     launch::{
-        CloseTab, Lock, NewDraft, ShowOrHideSidebar, fit, launch_with, load_fonts, lock_folder,
+        CloseTab, Lock, NewDraft, RenameDraft, ShowOrHideSidebar, fit, launch_with, load_fonts,
+        lock_folder,
     },
     link_field::{RemoveLink, ShowLink},
     open_draft::{OpenDraft, fallback_message},
@@ -55,7 +59,7 @@ use crate::{
         LargerText, SetAppearance, SetColumn, SetLineSpacing, SetPlanet, SetReadingFont, SetSide,
         SmallerText, UsualTextSize,
     },
-    sidebar::SidebarEvent,
+    sidebar::{RenameRequest, SidebarEvent},
     spelling::{Misspelling, Spelling},
     substitutions::SystemSubstitutions,
     tab_row::tab_names,
@@ -136,6 +140,11 @@ impl FileAccess for Files {
     fn create_draft(&self, draft: &Path, contents: &[u8]) -> Result<(), FileError> {
         self.writes(draft)?;
         self.files.create_draft(draft, contents)
+    }
+
+    fn rename(&self, from: &Path, name: &str) -> Result<(), FileError> {
+        self.problem(|it| &it.writing)?;
+        self.files.rename(from, name)
     }
 
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
@@ -2776,6 +2785,7 @@ fn the_menus_have_every_command_and_its_shortcut() {
         "File: Close Window cmd-shift-w",
         "File: Save cmd-s",
         "File: Save As… cmd-shift-s",
+        "File: Rename… ",
         "Edit: Undo cmd-z",
         "Edit: Redo cmd-shift-z",
         "Edit: Cut cmd-x",
@@ -3940,10 +3950,11 @@ const PIXEL_TOLERANCE: usize = 100;
 /// The page in hidden mode, in faded mode with a conflict and a problem, the same in dark, and the
 /// smallest window with all of that. Then the style menu, the bar on selected text, tabs, with a
 /// problem in one that doesn't show, the sidebar with a folder, a window that's too low for the
-/// planet below it, and what the View button and the planet open. Then focus mode while the writer
-/// types, with the tools back, and with a draft that can't be saved. Then misspelled words with the
-/// menu on one of them. Then the bar that finds and replaces, also in focus mode. Last, tasks and
-/// the other blocks, the field for a link's address and the Insert menu.
+/// planet below it, a draft's name as a field, and what the View button and the planet open. Then
+/// focus mode while the writer types, with the tools back, and with a draft that can't be saved.
+/// Then misspelled words with the menu on one of them. Then the bar that finds and replaces, also
+/// in focus mode. Last, tasks and the other blocks, the field for a link's address and the Insert
+/// menu.
 #[test]
 fn looks_the_same_as_its_screenshots() {
     let tokens = WindowTokens::new(Theme::default(), Shade::Light, Reading::default());
@@ -3969,6 +3980,8 @@ fn looks_the_same_as_its_screenshots() {
         ("DarkSidebar", hidden, dark, usual, Some("rye flour")),
         ("SmallSidebar", hidden, light, smallest, Some("starter")),
         ("LowSidebar", hidden, light, size(px(1100.), px(700.)), None),
+        ("SidebarRename", hidden, light, usual, None),
+        ("DarkSidebarRename", hidden, dark, usual, None),
         ("ViewOptions", hidden, light, usual, None),
         ("DarkViewOptions", hidden, dark, usual, None),
         ("SmallViewOptions", hidden, light, smallest, None),
@@ -4093,6 +4106,11 @@ fn looks_the_same_as_its_screenshots() {
                 window.update(cx, |view, window, cx| view.show_or_hide_sidebar(window, cx))
             })
             .unwrap();
+            cx.run_until_parked();
+        }
+        if name.ends_with("SidebarRename") {
+            cx.update(|cx| window.update(cx, |view, window, cx| view.rename_draft(window, cx)))
+                .unwrap();
             cx.run_until_parked();
         }
         if name.ends_with("StyleMenu") {
@@ -5369,11 +5387,13 @@ impl Session {
 
     fn step(&mut self) {
         let name = self.pick(&NAMES);
+        let new_name = self.pick(&NAMES);
         let path = self.mac.path(name);
         // While something is asked, only another app and the disk do anything.
         let is_asked = self.mac.question().is_some();
-        let step = self.random.u32(if is_asked { 14..17 } else { 0..20 });
-        self.log.push(format!("{step} {name} {}", self.mac.tabs()));
+        let step = self.random.u32(if is_asked { 14..17 } else { 0..21 });
+        self.log
+            .push(format!("{step} {name} {new_name} {}", self.mac.tabs()));
         let mac = &self.mac;
         match step {
             0..=3 => {
@@ -5416,7 +5436,20 @@ impl Session {
                 self.become_active();
             }
             17 | 18 => self.settle(),
-            _ => self.leave(),
+            19 => self.leave(),
+            _ => {
+                let request = RenameRequest {
+                    number: 0,
+                    from: path,
+                    name: new_name.into(),
+                    is_listed_folder: false,
+                };
+                mac.act(|window, _, cx| {
+                    window
+                        .sidebar
+                        .update(cx, |_, cx| cx.emit(SidebarEvent::Rename(request)));
+                });
+            }
         }
     }
 
@@ -5596,7 +5629,7 @@ fn with_folders(folders: &[&str], drafts: &[(&str, &str)]) -> Mac {
 
 impl Mac {
     fn sidebar(&self) -> Vec<String> {
-        self.read(|window, cx| window.sidebar.read(cx).described())
+        self.read(|window, cx| window.sidebar.read(cx).described(cx))
     }
 
     fn highlighted(&self) -> String {
@@ -8717,4 +8750,749 @@ fn the_find_field_pastes_formatted_text_as_plain_text() {
     mac.press("alt-cmd-shift-v");
     assert_eq!(mac.find_field(), "ryeloaf");
     assert_eq!(mac.marked(), "A ⟦⟧ loaf\n");
+}
+
+impl Mac {
+    /// Draws the window, which is when Pliny hears that the keys go somewhere else.
+    fn draw(&self) {
+        let mut window = self.window_context();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        self.app().run_until_parked();
+    }
+
+    /// The path of the draft that shows.
+    fn draft_path(&self) -> Option<PathBuf> {
+        self.read(|window, cx| window.draft.read(cx).path().map(Into::into))
+    }
+
+    /// Moves the mouse over a row and clicks the button there that renames.
+    fn click_rename(&self, row: &str) {
+        let place = |name: String| self.place_of(Box::leak(name.into_boxed_str()));
+        let row_place = place(format!("row {row}")).unwrap_or_else(|| panic!("no row {row}"));
+        let none = Modifiers::default();
+        let mut window = self.window_context();
+        window.simulate_mouse_move(row_place.center(), None, none);
+        let button = place(format!("rename {row}")).unwrap();
+        assert!(row_place.contains(&button.origin) && row_place.contains(&button.bottom_right()));
+        self.click_at(button.center(), 1);
+    }
+
+    /// Opens the field for a row's name with the row's button, types a name and presses Enter.
+    fn rename(&self, row: &str, name: &str) {
+        self.click_rename(row);
+        self.type_text(name);
+        self.press("enter");
+    }
+
+    /// The sidebar's row with a field in it.
+    fn field_row(&self) -> Option<String> {
+        let rows = self.sidebar().into_iter();
+        let mut rows = rows.filter(|row| row.contains('['));
+        rows.next().map(|row| row.trim_start().into())
+    }
+}
+
+#[test]
+fn a_draft_gets_another_name_from_the_sidebar() {
+    let mac = with_folder(&[("a.md", "one"), ("b.md", "one two"), ("d.markdown", "x")]);
+    let untitled = "Untitled 0 *";
+    assert_eq!(
+        mac.sidebar(),
+        [untitled, "blog", "  a 1", "  b 2", "  d.markdown 1"]
+    );
+    mac.click_rename("b");
+    assert_eq!(mac.field_row().unwrap(), "[b] 2");
+    assert!(!mac.is_in_text());
+    mac.type_text("zebra");
+    assert_eq!(mac.field_row().unwrap(), "[zebra] 2");
+    mac.press("enter");
+    assert_eq!(
+        mac.sidebar(),
+        [untitled, "blog", "  a 1", "  d.markdown 1", "  zebra 2"]
+    );
+    assert_eq!(mac.file("zebra.md").unwrap(), "one two");
+    assert_eq!(mac.file("b.md"), None);
+    assert_eq!(mac.highlighted(), "zebra");
+    assert!(!mac.is_in_text());
+    mac.press("up");
+    assert_eq!(mac.highlighted(), "d.markdown");
+
+    mac.press("f2");
+    assert_eq!(mac.field_row().unwrap(), "[d] 1");
+    mac.type_text("  notes ");
+    mac.press("enter");
+    assert_eq!(mac.file("notes.markdown").unwrap(), "x");
+    assert_eq!(mac.highlighted(), "notes.markdown");
+    mac.press("f2");
+    mac.type_text("Notes.md");
+    mac.press("enter");
+    assert_eq!(
+        mac.sidebar(),
+        [untitled, "blog", "  a 1", "  Notes 1", "  zebra 2"]
+    );
+    assert_eq!(mac.highlighted(), "Notes");
+    assert_eq!(mac.listing().len(), 4);
+    assert_eq!(
+        (mac.tabs(), mac.problem()),
+        ("[Untitled]".into(), "".into())
+    );
+}
+
+#[test]
+fn an_open_draft_keeps_its_text_and_its_place_through_a_rename() {
+    let mac = with_folder(&[("a.md", "one two"), ("b.md", "x")]);
+    mac.click("row a");
+    mac.select(3, 3);
+    mac.type_text(" and");
+    assert_eq!(mac.state(), "Not saved yet");
+    mac.press("f6 f6");
+    assert_eq!(mac.highlighted(), "a");
+    mac.press("f2");
+    mac.type_text("Rye bread");
+    mac.press("enter");
+
+    assert_eq!(mac.sidebar(), ["blog", "  b 1", "  Rye bread 3 *"]);
+    assert_eq!(mac.tabs(), "[Rye bread.md]");
+    assert_eq!(mac.title(), "• Rye bread.md");
+    assert_eq!(mac.draft_path().unwrap(), mac.path("Rye bread.md"));
+    assert_eq!(mac.highlighted(), "Rye bread");
+    assert_eq!((mac.problem(), mac.has_conflict()), ("".into(), false));
+    assert_eq!(mac.state(), "Not saved yet");
+    assert_eq!(mac.file("Rye bread.md").unwrap(), "one two");
+    assert_eq!(mac.file("a.md"), None);
+    assert!(mac.has_recovery_copy("one and two"));
+    mac.become_active();
+    assert_eq!((mac.problem(), mac.has_conflict()), ("".into(), false));
+
+    mac.press("escape");
+    assert_eq!(mac.marked(), "one and⟦⟧ two");
+    mac.type_text("!");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("Rye bread.md").unwrap(), "one and! two");
+    assert_eq!(mac.file("a.md"), None);
+    assert_eq!((mac.state(), mac.problem()), ("Saved", "".into()));
+    assert!(mac.app_files("recovery").is_empty());
+    mac.press("cmd-z cmd-z");
+    assert_eq!(mac.text(), "one two");
+    mac.press("cmd-s");
+    assert_eq!(mac.file("Rye bread.md").unwrap(), "one two");
+    assert_eq!(mac.listing().len(), 3);
+    let written = mac.files.written.lock().unwrap().clone();
+    assert!(!written.contains(&"a.md".to_string()), "{written:?}");
+}
+
+#[test]
+fn a_draft_in_a_renamed_group_saves_to_its_new_folder() {
+    let mac = with_folder(&[
+        ("a.md", "one"),
+        ("old/z.md", "one"),
+        ("old/2019/b.md", "two words"),
+        ("old/2019/c.md", "x"),
+    ]);
+    mac.click("row c");
+    mac.click("row b");
+    mac.type_text("more ");
+    mac.click("twist old/2019");
+    let rows = |group: &str, inside: &str| {
+        let rows = ["blog", "  a 1", "  old", "    z 1", group, inside];
+        rows.map(String::from)
+    };
+    assert_eq!(mac.sidebar()[..5], rows("  > old/2019", "")[..5]);
+
+    mac.rename("old/2019", "2020");
+    assert_eq!(mac.sidebar()[..5], rows("  > old/2020", "")[..5]);
+    assert_eq!(mac.highlighted(), "old/2020");
+    assert_eq!(mac.tabs(), "c.md [b.md]");
+    assert_eq!(mac.draft_path().unwrap(), mac.path("old/2020/b.md"));
+    assert_eq!((mac.problem(), mac.has_conflict()), ("".into(), false));
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("old/2020/b.md").unwrap(), "more two words");
+    assert_eq!(mac.listing().len(), 7);
+    assert!(!mac.path("old/2019").exists());
+    assert_eq!((mac.state(), mac.problem()), ("Saved", "".into()));
+
+    mac.click("row old/2020");
+    mac.rename("old", "new");
+    let open = [
+        "blog",
+        "  a 1",
+        "  new",
+        "    z 1",
+        "  new/2020",
+        "    b 3 *",
+        "    c 1",
+    ];
+    assert_eq!(mac.sidebar(), open);
+    assert_eq!(mac.highlighted(), "new");
+    assert_eq!(mac.draft_path().unwrap(), mac.path("new/2020/b.md"));
+    mac.press("escape");
+    mac.type_text("even ");
+    mac.press("cmd-1");
+    mac.type_text("y");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("new/2020/b.md").unwrap(), "more even two words");
+    assert_eq!(mac.file("new/2020/c.md").unwrap(), "yx");
+    assert!(!mac.path("old").exists());
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn a_listed_folder_gets_another_name_and_comes_back_with_it() {
+    for is_in_git in [false, true] {
+        let mut mac = Mac::new();
+        mac.set_substitutions(english_quotes_and_on_my_way());
+        for name in ["posts", "notes"] {
+            fs::create_dir_all(mac.path(name)).unwrap();
+        }
+        if is_in_git {
+            fs::create_dir(mac.path(".git")).unwrap();
+        }
+        mac.write("posts/a.md", "one");
+        mac.write("notes/b.md", "two");
+        let off = ProjectSettings {
+            substitutes_text: false,
+        };
+        off.save(&*mac.files, &mac.path("posts")).unwrap();
+        let settings = Settings {
+            folders: vec![mac.path("posts"), mac.path("notes")],
+            ..Settings::default()
+        };
+        settings.save(&*mac.files).unwrap();
+        mac.launch();
+        mac.click("row a");
+        mac.click("row b");
+        mac.click("row a");
+        mac.type_keys("\"");
+        mac.click("twist notes");
+
+        mac.rename("posts", "essays");
+        let rows = ["essays", "  a 1 *", "> notes"];
+        assert_eq!(mac.sidebar(), rows);
+        assert_eq!(mac.highlighted(), "essays");
+        assert_eq!(
+            mac.remembered_folders(),
+            [mac.path("essays"), mac.path("notes")]
+        );
+        assert_eq!(mac.tabs(), "[a.md] b.md");
+        assert_eq!(mac.draft_path().unwrap(), mac.path("essays/a.md"));
+        assert_eq!(mac.problem(), "");
+        let found = |name: &str| find_project_settings(&*mac.files, &mac.path(name));
+        assert_eq!(found("essays"), (off, None));
+        assert_eq!(found("posts"), (ProjectSettings::default(), None));
+        assert_eq!(mac.app_files("projects").len(), usize::from(is_in_git));
+        assert_eq!(mac.path("essays/.pliny").exists(), !is_in_git);
+        mac.press("escape");
+        mac.type_keys("'");
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file("essays/a.md").unwrap(), "\"'one", "{is_in_git}");
+        assert!(!mac.path("posts").exists());
+
+        mac.quit();
+        mac.launch();
+        assert_eq!(mac.sidebar(), ["essays", "  a 1 *", "notes", "  b 1"]);
+        assert_eq!(mac.tabs(), "[a.md] b.md");
+        assert_eq!(mac.problem(), "");
+        mac.type_keys("\"");
+        assert_eq!(mac.text(), "\"'\"one");
+        mac.quit();
+    }
+}
+
+#[test]
+fn a_name_that_cannot_be_used_is_refused_with_the_reason() {
+    let mac = with_folder(&[("a.md", "one"), ("b.md", "two"), ("old/c.md", "x")]);
+    let before = mac.listing();
+    mac.press("f6 f6 down down f2");
+    assert_eq!(mac.field_row().unwrap(), "[a] 1");
+    for (typed, problem) in [
+        ("", "Type a name first."),
+        ("   ", "Type a name first."),
+        ("a/b", "A name can't have a slash in it."),
+        (".", "“.” and “..” can't be names."),
+        ("..", "“.” and “..” can't be names."),
+        (
+            ".a",
+            "A name can't start with a dot, because Pliny hides those.",
+        ),
+        ("b", "That name is taken."),
+        ("b.md", "That name is taken."),
+    ] {
+        mac.press("cmd-a backspace");
+        mac.type_text(typed);
+        mac.press("enter");
+        assert_eq!(mac.field_row().unwrap(), format!("[{typed}] ({problem}) 1"));
+        assert_eq!(mac.listing(), before);
+        assert!(!mac.is_in_text());
+    }
+    let tree = mac.accessibility_tree();
+    let described = described(&tree, "That name is taken.");
+    assert!(described.contains("\"role\": \"Status\""), "{described}");
+    assert!(mac.place_of("name problem").is_some());
+    mac.press("left left left");
+    mac.type_text("older");
+    assert_eq!(mac.field_row().unwrap(), "[bolder.md] 1");
+    assert!(mac.place_of("name problem").is_none());
+    mac.press("enter");
+    assert_eq!(mac.file("bolder.md").unwrap(), "one");
+    assert_eq!(mac.highlighted(), "bolder");
+    assert_eq!(mac.problem(), "");
+
+    mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
+    mac.press("f2");
+    mac.type_text("locked");
+    mac.press("enter");
+    let problem = "Pliny can't change the name: the file, its folder or its disk is locked or \
+                   read-only.";
+    assert_eq!(mac.field_row().unwrap(), format!("[locked] ({problem}) 1"));
+    mac.set_problems(|_| {});
+    mac.press("enter");
+    assert_eq!(mac.file("locked.md").unwrap(), "one");
+}
+
+#[test]
+fn escape_puts_the_old_name_back() {
+    let mac = with_folder(&[("a.md", "one"), ("old/c.md", "x")]);
+    let before = (mac.sidebar(), mac.listing());
+    for (keys, name) in [("f6 f6 down", "blog"), ("down", "a"), ("down", "old")] {
+        mac.press(keys);
+        mac.press("f2");
+        mac.type_text("other");
+        assert_eq!(mac.field_row().unwrap().split(']').next(), Some("[other"));
+        mac.press("escape");
+        assert_eq!((mac.sidebar(), mac.listing()), before);
+        assert_eq!(mac.highlighted(), name);
+        assert!(!mac.is_in_text());
+    }
+    mac.press("escape");
+    assert!(mac.is_in_text());
+}
+
+#[test]
+fn leaving_the_field_renames_if_the_name_is_new_and_can_be_one() {
+    let mac = with_folder(&[("a.md", "one"), ("b.md", "two")]);
+    mac.become_active();
+    let start = |name: &str| {
+        if mac.is_focused() {
+            mac.press("cmd-shift-f");
+        }
+        mac.focus_editor();
+        mac.press("f6 f6 home");
+        while mac.highlighted() != name {
+            mac.press("down");
+        }
+        mac.press("f2");
+        assert!(mac.field_row().is_some());
+    };
+    let leave = || {
+        mac.focus_editor();
+        mac.draw();
+    };
+
+    start("a");
+    mac.type_text("c");
+    mac.window_context().deactivate_window();
+    mac.draw();
+    assert_eq!(mac.field_row().unwrap(), "[c] 1", "another app is in front");
+    mac.window_context()
+        .update(|window, _| window.activate_window());
+    mac.draw();
+    assert_eq!(mac.field_row().unwrap(), "[c] 1");
+    leave();
+    assert_eq!(mac.field_row(), None);
+    assert_eq!(mac.sidebar()[2..], ["  b 1", "  c 1"]);
+    assert!(mac.is_in_text(), "the keys stay where the writer went");
+    assert_eq!(mac.highlighted(), "c");
+
+    for typed in [".hidden", "a/b", "b", "c", " c "] {
+        let before = mac.listing();
+        start("c");
+        mac.press("cmd-a backspace");
+        mac.type_text(typed);
+        leave();
+        assert_eq!(mac.field_row(), None, "{typed}");
+        assert_eq!(mac.listing(), before, "{typed}");
+        assert!(mac.is_in_text());
+        if typed == "a/b" {
+            assert_eq!(mac.problem(), "");
+        } else if typed == "b" {
+            assert_eq!(mac.problem(), "That name is taken.");
+        }
+    }
+
+    start("c");
+    mac.type_text("d");
+    mac.click("row b");
+    assert_eq!(mac.sidebar()[1..], ["  b 1 *", "  d 1"]);
+    assert_eq!(mac.tabs(), "[b.md]");
+
+    start("d");
+    mac.type_text("e");
+    mac.press("f6");
+    mac.draw();
+    assert_eq!(mac.sidebar()[1..], ["  b 1 *", "  e 1"]);
+
+    start("e");
+    mac.type_text("f");
+    mac.press("tab");
+    mac.draw();
+    assert_eq!(mac.sidebar()[1..], ["  b 1 *", "  f 1"]);
+
+    start("f");
+    mac.type_text("g");
+    mac.press("cmd-\\");
+    mac.draw();
+    assert!(mac.place_of("sidebar").is_none() && mac.is_in_text());
+    assert_eq!(mac.sidebar()[1..], ["  b 1 *", "  g 1"]);
+    mac.press("cmd-\\");
+
+    start("g");
+    mac.type_text("h");
+    mac.press("cmd-shift-f");
+    mac.draw();
+    assert_eq!(mac.sidebar()[1..], ["  b 1 *", "  h 1"]);
+    assert!(mac.file("h.md").is_some() && mac.file("a.md").is_none());
+}
+
+#[test]
+fn only_a_draft_or_folder_on_the_disk_can_be_renamed() {
+    let mac = with_folders(&["posts", "empty"], &[("posts/a.md", SECTIONS)]);
+    mac.click("row a");
+    mac.press("cmd-n");
+    let rows = mac.sidebar();
+    let note = "  There are no drafts in this folder.";
+    assert_eq!(rows, ["Untitled 0 *", "posts", "  a 9", "empty", note]);
+    let no_drafts = "rename There are no drafts in this folder.";
+    assert_eq!(mac.place_of("rename Untitled"), None);
+    assert_eq!(mac.place_of(no_drafts), None);
+    mac.press("f6 f6 home f2");
+    assert_eq!(mac.sidebar(), rows);
+    mac.press("end f2");
+    assert_eq!(mac.highlighted(), note.trim_start());
+    assert_eq!(mac.sidebar(), rows);
+    mac.press("cmd-1 f6 f6 down f2");
+    assert_eq!(mac.highlighted(), "Opening");
+    assert_eq!(mac.field_row(), None);
+    assert_eq!(mac.place_of("rename Opening"), None);
+    mac.rename("empty", "full");
+    assert_eq!(mac.sidebar()[6..], ["full", note]);
+    assert!(mac.path("full").is_dir() && !mac.path("empty").exists());
+
+    let mac = with_drafts(&[("a.md", "one")]);
+    assert_eq!(mac.sidebar(), ["a 1 *"]);
+    mac.rename("a", "b");
+    assert_eq!(mac.sidebar(), ["b 1 *"]);
+    assert_eq!(
+        (mac.tabs(), mac.highlighted()),
+        ("[b.md]".into(), "b".into())
+    );
+    assert_eq!(mac.file("b.md").unwrap(), "one");
+    assert_eq!(mac.file("a.md"), None);
+    mac.press("escape");
+    mac.type_text("zero ");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("b.md").unwrap(), "zero one");
+}
+
+#[test]
+fn the_keys_in_the_field_are_for_the_name_and_not_the_rows() {
+    let mac = with_folders(&["posts", "notes"], &TWO_FOLDERS);
+    mac.press("f6 f6 down f2");
+    assert_eq!(mac.field_row().unwrap(), "[posts]");
+    let field = || mac.field_row().unwrap();
+    mac.press("backspace");
+    assert_eq!(field(), "[]");
+    mac.press("delete backspace");
+    assert_eq!(mac.remembered_folders().len(), 2, "the folder stays");
+    mac.type_text("abcd");
+    mac.press("left left delete home delete end backspace");
+    assert_eq!(field(), "[b]");
+    mac.press("up");
+    mac.type_text("a");
+    mac.press("down");
+    mac.type_text("c");
+    mac.press("left right right");
+    mac.type_text("d");
+    assert_eq!(field(), "[abcd]");
+    mac.press("f2");
+    assert_eq!(field(), "[abcd]");
+    mac.press("shift-left shift-left");
+    mac.type_text(" e");
+    assert_eq!(field(), "[ab e]");
+    assert_eq!(mac.sidebar().len(), TWO_FOLDERS_ROWS.len());
+    assert_eq!(mac.highlighted(), "posts");
+    mac.press("enter");
+    assert_eq!(mac.sidebar()[1], "ab e");
+    assert!(mac.path("ab e/rye.md").exists());
+    mac.press("backspace");
+    assert_eq!(mac.remembered_folders(), [mac.path("notes")]);
+}
+
+#[test]
+fn text_from_an_input_method_becomes_the_name() {
+    let mac = with_folder(&[("a.md", "one")]);
+    mac.click_rename("a");
+    mac.draw();
+    let field = mac.read(|window, cx| window.sidebar.read(cx).field().unwrap());
+    mac.window_context().update(|window, cx| {
+        field.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "にほん", None, window, cx);
+        });
+    });
+    assert_eq!(mac.field_row().unwrap(), "[にほん] 1");
+    mac.window_context().update(|window, cx| {
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "日本 👍🏽 café", window, cx)
+        });
+    });
+    mac.press("enter");
+    assert_eq!(mac.sidebar()[2], "  日本 👍🏽 café 1");
+    assert_eq!(mac.file("日本 👍🏽 café.md").unwrap(), "one");
+}
+
+#[test]
+fn a_crash_right_after_a_rename_recovers_to_the_new_name() {
+    let mut mac = with_folder(&[("a.md", "one"), ("old/b.md", "two")]);
+    mac.click("row b");
+    mac.type_text("three ");
+    mac.click("row a");
+    mac.type_text("zero ");
+    mac.rename("a", "c");
+    mac.rename("old", "new");
+    assert_eq!(mac.tabs(), "b.md [c.md]");
+    mac.crash();
+
+    assert_eq!(mac.file("c.md").unwrap(), "one");
+    assert_eq!(mac.file("new/b.md").unwrap(), "two");
+    mac.launch();
+    assert_eq!(mac.tabs().replace(['[', ']'], ""), "b.md c.md");
+    assert_eq!(mac.problem(), "");
+    mac.answer("could save “b.md”", "Recover");
+    mac.answer("could save “c.md”", "Recover");
+    assert_eq!(mac.question(), None);
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("c.md").unwrap(), "zero one");
+    assert_eq!(mac.file("new/b.md").unwrap(), "three two");
+    assert_eq!(mac.listing().len(), 4);
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn text_from_before_a_crash_follows_a_rename_before_it_is_recovered() {
+    let mut mac = with_folder(&[("a.md", "one"), ("old/b.md", "two")]);
+    mac.click("row b");
+    mac.type_text("three");
+    mac.wait(Duration::from_millis(800));
+    mac.type_text(" ");
+    mac.wait(Duration::from_millis(800));
+    assert!(mac.has_recovery_copy("three two"));
+    mac.crash();
+    mac.launch();
+    assert!(mac.question().unwrap().contains("could save “b.md”"));
+    mac.answer("b.md", "Decide Later");
+    mac.press("cmd-w");
+    assert_eq!(mac.tabs(), "[Untitled]");
+
+    mac.rename("old", "new");
+    assert_eq!(mac.problem(), "");
+    mac.click("row b");
+    mac.answer("could save “b.md”", "Recover");
+    assert_eq!(mac.text(), "three two");
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("new/b.md").unwrap(), "three two");
+    assert!(!mac.path("old").exists());
+    assert!(mac.app_files("recovery").is_empty());
+}
+
+#[test]
+fn a_rename_waits_for_a_save_that_is_running() {
+    for seed in 0..10 {
+        let mut mac = Mac::new();
+        mac.write("a.md", "one");
+        let settings = Settings {
+            folders: vec![mac.path("")],
+            ..Settings::default()
+        };
+        settings.save(&*mac.files).unwrap();
+        mac.launch_seeded(seed);
+        mac.app().run_until_parked();
+        mac.click("row a");
+        mac.type_during("zero ", DraftWindow::save);
+        let request = RenameRequest {
+            number: 1,
+            from: mac.path("a.md"),
+            name: "b.md".into(),
+            is_listed_folder: false,
+        };
+        mac.act(|window, _, cx| {
+            window.draft.update(cx, OpenDraft::save);
+            window
+                .sidebar
+                .update(cx, |_, cx| cx.emit(SidebarEvent::Rename(request)));
+        });
+        mac.type_text("less ");
+        mac.app().run_until_parked();
+        assert_eq!(mac.tabs(), "[b.md]", "{seed}");
+        assert_eq!((mac.problem(), mac.has_conflict()), ("".into(), false));
+        mac.wait(LONG_ENOUGH);
+        assert_eq!(mac.file("b.md").unwrap(), "zero less one", "{seed}");
+        assert_eq!(mac.file("a.md"), None);
+        assert_eq!((mac.state(), mac.problem()), ("Saved", "".into()));
+        mac.quit();
+    }
+}
+
+#[test]
+fn the_file_menu_renames_the_draft_that_shows() {
+    let mac = with_folder(&[("a.md", "one"), ("old/b.md", "two")]);
+    mac.run(RenameDraft);
+    assert_eq!(mac.field_row(), None);
+    assert!(mac.problem().contains("no file to rename yet"));
+    mac.click("row b");
+    mac.click("twist old");
+    mac.press("cmd-\\");
+    assert!(mac.place_of("sidebar").is_none());
+    mac.run(RenameDraft);
+    assert!(mac.place_of("sidebar").is_some() && !mac.is_in_text());
+    assert_eq!(mac.field_row().unwrap(), "[b] 1 *");
+    mac.type_text("c");
+    mac.press("enter");
+    assert_eq!(mac.sidebar(), ["blog", "  a 1", "  old", "    c 1 *"]);
+    assert_eq!(mac.tabs(), "[c.md]");
+
+    mac.press("escape cmd-shift-f");
+    mac.run(RenameDraft);
+    assert!(!mac.is_focused() && mac.place_of("sidebar").is_some());
+    assert_eq!(mac.field_row().unwrap(), "[c] 1 *");
+    let menus = mac.app().update(|cx| cx.get_menus().unwrap());
+    let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+    let has_rename = |item: &OwnedMenuItem| matches!(item, OwnedMenuItem::Action { name, .. } if name == "Rename…");
+    assert!(file.items.iter().any(has_rename));
+}
+
+#[test]
+fn the_button_that_renames_shows_under_the_mouse_and_on_the_highlighted_row() {
+    let mac = with_folder(&[("a.md", "one"), ("old/b.md", "two")]);
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let place = |name: String| mac.place_of(Box::leak(name.into_boxed_str()));
+    for (row, height) in [
+        ("blog", tokens.sidebar_row_height),
+        ("a", tokens.sidebar_row_height),
+        ("old", tokens.sidebar_group_height),
+    ] {
+        let before = place(format!("row {row}")).unwrap();
+        assert_eq!(before.size.height, height, "{row}");
+        mac.click_rename(row);
+        let field = mac.place_of("field Name").unwrap();
+        assert_eq!(field.size.height, tokens.sidebar_line_height);
+        assert_eq!(place(format!("row {row}")), Some(before), "nothing moves");
+        mac.press("escape");
+    }
+
+    mac.window_context().simulate_event(MouseExitEvent {
+        position: point(px(600.), px(300.)),
+        ..MouseExitEvent::default()
+    });
+    mac.window_context()
+        .simulate_mouse_move(point(px(600.), px(300.)), None, Modifiers::default());
+    assert_eq!(mac.place_of("rename a"), None);
+    mac.focus_editor();
+    mac.press("f6 f6 home down down");
+    assert_eq!(mac.highlighted(), "a");
+    let row = mac.place_of("row a").unwrap();
+    let shown = mac.place_of("rename a").unwrap();
+    assert!(row.contains(&shown.origin) && row.contains(&shown.bottom_right()));
+    mac.click("rename a");
+    assert_eq!(mac.field_row().unwrap(), "[a] 1");
+    mac.press("escape");
+
+    let tree = mac.accessibility_tree();
+    let button = described(&tree, "Rename a");
+    assert!(button.contains("\"role\": \"Button\""), "{button}");
+    mac.press("f2");
+    let tree = mac.accessibility_tree();
+    assert!(described(&tree, "Name").contains("\"role\": \"TextInput\""));
+    mac.press("escape");
+    let tooltip = |name: &'static str| {
+        let button = mac.place_of(name).unwrap();
+        let none = Modifiers::default();
+        mac.window_context()
+            .simulate_mouse_move(button.center(), None, none);
+        mac.wait(Duration::from_secs(2));
+        mac.place_of("tooltip").is_some()
+    };
+    assert!(tooltip("rename a"));
+}
+
+#[test]
+fn a_name_that_a_draft_in_another_tab_has_is_taken() {
+    let mac = with_folder(&[("a.md", "one"), ("b.md", "two")]);
+    mac.click("row a");
+    mac.click("row b");
+    mac.type_text("zero ");
+    fs::remove_file(mac.path("b.md")).unwrap();
+    mac.become_active();
+    assert_eq!(mac.sidebar(), ["b 2 *", "blog", "  a 1"]);
+    mac.click_rename("a");
+    for name in ["b", "B"] {
+        mac.press("cmd-a");
+        mac.type_text(name);
+        mac.press("enter");
+        let row = format!("[{name}] (That name is taken.) 1");
+        assert_eq!(mac.field_row().unwrap(), row);
+    }
+    assert_eq!(mac.tabs(), "a.md [b.md]");
+    assert_eq!(mac.file("a.md").unwrap(), "one");
+    assert_eq!(mac.file("b.md"), None);
+    assert!(mac.has_recovery_copy("zero two"));
+}
+
+#[test]
+fn the_field_closes_when_its_draft_goes_away() {
+    let mac = with_folder(&[("a.md", "one"), ("b.md", "two")]);
+    mac.become_active();
+    mac.press("f6 f6 end f2");
+    mac.type_text("c");
+    assert_eq!(mac.field_row().unwrap(), "[c] 1");
+    fs::remove_file(mac.path("b.md")).unwrap();
+    mac.become_active();
+    mac.draw();
+    assert_eq!(mac.sidebar(), ["Untitled 0 *", "blog", "  a 1"]);
+    assert_eq!(mac.listing().len(), 2);
+    assert_eq!(mac.problem(), "");
+    assert!(!mac.is_in_text());
+    mac.press("home");
+    assert_eq!(mac.highlighted(), "Untitled");
+}
+
+#[test]
+fn a_listed_link_gets_another_name_and_its_folder_keeps_its_own() {
+    let mut mac = Mac::new();
+    fs::create_dir(mac.path("posts")).unwrap();
+    mac.write("posts/a.md", "one");
+    let link = mac.folder.path().join("link");
+    std::os::unix::fs::symlink(mac.path("posts"), &link).unwrap();
+    let settings = Settings {
+        folders: vec![link.clone()],
+        ..Settings::default()
+    };
+    settings.save(&*mac.files).unwrap();
+    mac.launch();
+    mac.click("row a");
+    mac.type_text("zero ");
+
+    mac.rename("link", "alias");
+    assert_eq!(mac.sidebar(), ["alias", "  a 2 *"]);
+    assert_eq!(mac.highlighted(), "alias");
+    let alias = link.with_file_name("alias");
+    assert_eq!(mac.remembered_folders(), std::slice::from_ref(&alias));
+    assert_eq!(fs::read_link(&alias).unwrap(), mac.path("posts"));
+    assert!(!link.exists());
+    assert_eq!(mac.draft_path().unwrap(), mac.path("posts/a.md"));
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("posts/a.md").unwrap(), "zero one");
+    assert_eq!(mac.problem(), "");
+
+    mac.quit();
+    mac.launch();
+    assert_eq!(mac.sidebar(), ["alias", "  a 2 *"]);
 }

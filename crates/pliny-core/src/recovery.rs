@@ -76,49 +76,18 @@ fn find(
             return recoverable;
         }
     };
-    let mut numbers = BTreeMap::<u64, Vec<u64>>::new();
-    for (id, number) in names.iter().filter_map(|name| parse_name(name)) {
-        numbers.entry(id).or_default().push(number);
-    }
-    for (id, mut numbers) in numbers.into_iter().rev() {
-        numbers.sort_unstable();
+    for (id, numbers) in numbers_by_draft(&names).into_iter().rev() {
         let mut paths: Vec<String> = numbers.iter().map(|number| name(id, *number)).collect();
-        // A damaged copy stays, because only the ones up to the newest good one are removed.
-        let newest = loop {
-            let Some(path) = paths.last() else {
-                break None;
-            };
-            match files.read_app_file(path) {
-                Ok(bytes) => {
-                    if let Some(copy) = Copy::decode(&bytes) {
-                        break Some(copy);
-                    }
-                }
-                // An open draft can remove its older copies at any time.
-                Err(FileError::Gone) => {}
-                // An older copy could pass for the newest text now.
-                Err(error) => {
-                    recoverable.problem = Some(error);
-                    break None;
-                }
-            }
-            paths.pop();
-        };
+        let newest = newest(files, &mut paths).unwrap_or_else(|error| {
+            recoverable.problem = Some(error);
+            None
+        });
         let Some(newest) = newest.filter(|copy| is_wanted(copy.path.as_deref())) else {
             continue;
         };
-        let file = match newest.path.as_deref().map(&read) {
-            None => FileSince::NoFile,
-            Some(Ok(contents)) if contents == newest.text.as_bytes() => {
-                remove(files, paths);
-                continue;
-            }
-            Some(Ok(contents)) if newest.file == Some(fingerprint(&contents)) => {
-                FileSince::Unchanged
-            }
-            Some(Ok(_)) => FileSince::Changed,
-            Some(Err(FileError::Gone)) => FileSince::Gone,
-            Some(Err(error)) => FileSince::Unreadable(error),
+        let Some(file) = file_since(&newest, &read) else {
+            remove(files, paths);
+            continue;
         };
         recoverable.drafts.push(Recovered {
             path: newest.path,
@@ -129,6 +98,125 @@ fn find(
         });
     }
     recoverable
+}
+
+/// The numbers of the recovery copies of each draft, from the oldest on.
+fn numbers_by_draft(names: &[String]) -> BTreeMap<u64, Vec<u64>> {
+    let mut numbers = BTreeMap::<u64, Vec<u64>>::new();
+    for (id, number) in names.iter().filter_map(|name| parse_name(name)) {
+        numbers.entry(id).or_default().push(number);
+    }
+    numbers
+        .values_mut()
+        .for_each(|numbers| numbers.sort_unstable());
+    numbers
+}
+
+/// The newest of a draft's copies that can be read, which is then the last of `paths`. A damaged
+/// copy stays, because only the ones up to the newest good one are removed.
+fn newest(files: &dyn FileAccess, paths: &mut Vec<String>) -> Result<Option<Copy>, FileError> {
+    while let Some(path) = paths.last() {
+        match files.read_app_file(path) {
+            Ok(bytes) => {
+                if let Some(copy) = Copy::decode(&bytes) {
+                    return Ok(Some(copy));
+                }
+            }
+            // An open draft can remove its older copies at any time.
+            Err(FileError::Gone) => {}
+            // An older copy could pass for the newest text now.
+            Err(error) => return Err(error),
+        }
+        paths.pop();
+    }
+    Ok(None)
+}
+
+/// What happened to the file of a copy, or nothing if the file has the copy's text.
+fn file_since(
+    copy: &Copy,
+    read: impl Fn(&Path) -> Result<Vec<u8>, FileError>,
+) -> Option<FileSince> {
+    Some(match copy.path.as_deref().map(read) {
+        None => FileSince::NoFile,
+        Some(Ok(contents)) if contents == copy.text.as_bytes() => return None,
+        Some(Ok(contents)) if copy.file == Some(fingerprint(&contents)) => FileSince::Unchanged,
+        Some(Ok(_)) => FileSince::Changed,
+        Some(Err(FileError::Gone)) => FileSince::Gone,
+        Some(Err(error)) => FileSince::Unreadable(error),
+    })
+}
+
+/// Where something is after the file or folder at `from` got the path `to`, or nothing if it isn't
+/// that or in it.
+pub fn moved_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let inside = path.strip_prefix(from).ok()?;
+    Some(if inside.as_os_str().is_empty() {
+        to.into()
+    } else {
+        to.join(inside)
+    })
+}
+
+/// Gives the recovery copies of drafts at `from` or in it the paths that those have at `to`, by
+/// writing each draft's newest copy again and removing the older ones. A crash leaves the old
+/// copy or the new one as the newest. It leaves out the drafts in `open`, which write their own.
+///
+/// Returns what can be recovered from the copies it wrote, and why some still have the old path,
+/// if that's so.
+pub(crate) fn follow_rename(
+    files: &dyn FileAccess,
+    from: &Path,
+    to: &Path,
+    open: &[u64],
+) -> (Vec<Recovered>, Option<FileError>) {
+    let names = match files.app_files(FOLDER) {
+        Ok(names) => names,
+        Err(error) => return (Vec::new(), Some(error)),
+    };
+    let mut recovered = Vec::new();
+    let mut problem = None;
+    let drafts = numbers_by_draft(&names).into_iter();
+    for (id, numbers) in drafts.filter(|(id, _)| !open.contains(id)) {
+        let mut paths: Vec<String> = numbers.iter().map(|number| name(id, *number)).collect();
+        let copy = match newest(files, &mut paths) {
+            Ok(copy) => copy,
+            Err(error) => {
+                problem.get_or_insert(error);
+                continue;
+            }
+        };
+        let moved = copy.and_then(|copy| {
+            let path = moved_path(copy.path.as_deref()?, from, to)?;
+            Some(Copy {
+                path: Some(path),
+                ..copy
+            })
+        });
+        let (Some(moved), Some(last)) = (moved, numbers.last()) else {
+            continue;
+        };
+        let new = name(id, last.saturating_add(1));
+        if let Err(error) = files.create_app_file(&new, &moved.encode()) {
+            problem.get_or_insert(error);
+            continue;
+        }
+        let mut left = remove(files, paths);
+        left.push(new);
+        match file_since(&moved, |path| files.read_draft(path)) {
+            Some(file) => recovered.push(Recovered {
+                path: moved.path,
+                text: moved.text,
+                file,
+                id,
+                files: left,
+            }),
+            None => {
+                remove(files, left);
+            }
+        }
+    }
+    (recovered, problem)
 }
 
 impl Recovered {

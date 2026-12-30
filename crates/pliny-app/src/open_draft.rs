@@ -13,7 +13,7 @@ use gpui::{
 };
 use pliny_core::{
     Asked, Draft, DraftPlace, Event, FileAccess, FileError, Finished, Problem, Recovered,
-    SAVE_PAUSE, Theirs,
+    SAVE_PAUSE, Theirs, Work,
 };
 use pliny_doc::{
     Command, Document, Fallback, FormatState, Formats, Found, FromHtml, Mark, Outline,
@@ -154,7 +154,7 @@ pub(crate) struct FoundCount {
 }
 
 /// Work on another thread. The result stays here if the draft goes before it's taken.
-type Working = Shared<Task<Arc<Mutex<Option<Finished>>>>>;
+pub(crate) type Working = Shared<Task<Arc<Mutex<Option<Finished>>>>>;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Pending {
@@ -800,12 +800,7 @@ impl OpenDraft {
             let working = cx
                 .background_spawn(async move { Arc::new(Mutex::new(Some(work.run(&*files)))) })
                 .shared();
-            self.working = Some(working.clone());
-            cx.spawn(async move |this, cx| {
-                let finished = take(&*working.await);
-                this.update(cx, |this, cx| this.finish(finished, cx))
-            })
-            .detach_and_log_err(cx);
+            self.wait_for(working, cx);
         }
         self.next_due = self.draft.next_due().map(|due| {
             let wait = due.saturating_duration_since(now);
@@ -820,11 +815,48 @@ impl OpenDraft {
         cx.notify();
     }
 
+    /// Takes in the result of some work once it's there.
+    pub fn wait_for(&mut self, working: Working, cx: &mut Context<Self>) {
+        self.working = Some(working.clone());
+        cx.spawn(async move |this, cx| {
+            let finished = take(&*working.await);
+            this.update(cx, |this, cx| this.finish(finished, cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Takes in the result of work that has ended, without waiting for this draft's turn.
+    pub fn finish_now(&mut self, cx: &mut Context<Self>) {
+        let ended = self
+            .working
+            .clone()
+            .and_then(|working| working.now_or_never());
+        if let Some(finished) = ended {
+            self.finish(take(&finished), cx);
+        }
+    }
+
+    /// Whether `hold_for_rename` would hold it now.
+    pub fn is_free(&self) -> bool {
+        self.working.is_none() && !self.has_pending() && self.draft.is_free()
+    }
+
+    /// Keeps the draft from reading or writing its file until the work that this returns has
+    /// ended. Give the draft what comes of it with `wait_for`. See `Draft::hold_for_rename`.
+    pub fn hold_for_rename(&mut self, cx: &mut Context<Self>) -> Option<Work> {
+        if !self.is_free() {
+            return None;
+        }
+        let document = self.editor.read(cx).document();
+        self.draft.hold_for_rename(document)
+    }
+
     fn finish(&mut self, finished: Option<Finished>, cx: &mut Context<Self>) {
-        self.working = None;
+        // Someone else took the result, and other work can be running by now.
         let Some(finished) = finished else {
             return;
         };
+        self.working = None;
         let now = cx.background_executor().now();
         let document = self.editor.read(cx).document();
         match self.draft.finish(finished, now, document) {

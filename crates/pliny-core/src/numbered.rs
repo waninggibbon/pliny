@@ -135,6 +135,20 @@ impl NumberedFiles {
         Ok(())
     }
 
+    /// Removes the files that can be read, from the oldest on. The others stay.
+    pub fn remove<T>(
+        &self,
+        store: &Store<'_>,
+        files: &dyn FileAccess,
+        read: fn(&str) -> Option<T>,
+    ) -> Result<(), FileError> {
+        let numbers = self.numbers(store, files)?;
+        let old = numbers.into_iter().map(|number| self.path(number));
+        let old = old.filter(|old| self.read(store, files, old, read).is_ok());
+        store.remove(files, old.collect());
+        Ok(())
+    }
+
     /// The first line, a fingerprint of all that follows, and the lines.
     pub fn encode(&self, lines: &str) -> Vec<u8> {
         let checksum = fingerprint(lines.as_bytes());

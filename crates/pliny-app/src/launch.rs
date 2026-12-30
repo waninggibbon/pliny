@@ -54,6 +54,8 @@ actions!(
         AddFolder,
         SaveDraft,
         SaveDraftAs,
+        /// Opens the field for the name of the draft that shows, in the sidebar.
+        RenameDraft,
         /// Closes the tab that shows. An empty draft takes the place of the only one.
         CloseTab,
         CloseWindow,
@@ -408,6 +410,7 @@ fn add_actions(cx: &mut App) {
     add::<AddFolder>(DraftWindow::choose_folder, cx);
     add::<SaveDraft>(DraftWindow::save, cx);
     add::<SaveDraftAs>(DraftWindow::save_as_another, cx);
+    add::<RenameDraft>(DraftWindow::rename_draft, cx);
     add::<CloseTab>(DraftWindow::close_tab, cx);
     add::<CloseWindow>(DraftWindow::close, cx);
     add::<ShowNextTab>(DraftWindow::show_next_tab, cx);
@@ -537,6 +540,7 @@ pub(crate) fn menus(theme: Theme) -> Vec<Menu> {
                 MenuItem::action("Close Window", CloseWindow),
                 MenuItem::action("Save", SaveDraft),
                 MenuItem::action("Save As…", SaveDraftAs),
+                MenuItem::action("Rename…", RenameDraft),
             ],
         ),
         menu(
