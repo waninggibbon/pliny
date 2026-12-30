@@ -1,6 +1,6 @@
 # Working on Pliny
 
-Pliny is a markdown word processor with a writing tutor, written in Rust with GPUI. Read the relevant doc before you change something it covers:
+Pliny is a markdown word processor, written in Rust with GPUI. Read the relevant doc before you change something it covers:
 
 - [docs/scope.md](docs/scope.md): what Pliny does, and what it refuses to do
 - [docs/architecture.md](docs/architecture.md): the crates, the document, files and testing
@@ -71,7 +71,7 @@ These rules cover every file with comments, including tests, scripts, Swift and 
 - **Don't open project files directly from `pliny-core`.** Use the file access interface the app supplies, because iOS controls access to folders. The same goes for the clock, network and keychain.
 - **Don't put literal colors, fonts or sizes in views.** Use a named token.
 - **Don't upgrade GPUI or GPUI Kit as part of other work.** The versions are pinned together, and an upgrade is its own change.
-- **Don't add anything that lets the tutor write or rewrite the user's prose,** including behind a setting.
+- **Don't put AI in Pliny,** including behind a setting. The tutor is a [separate plugin](docs/tutor.md), and nothing in the core may depend on a plugin.
 - **Keep the maintainer's real writing out of the repo,** including in tests, fixtures and screenshots.
 
 ## Tests

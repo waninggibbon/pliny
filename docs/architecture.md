@@ -1,6 +1,6 @@
 # Pliny architecture
 
-Status: decisions agreed 2026-12-23, updated 2026-12-24 for the 0.5 release and to focus v1 on the Mac and iPhone. What Pliny does is in [scope.md](scope.md). The order we build it in is in [plan.md](plan.md).
+Status: decisions agreed 2026-12-23, updated 2026-12-30 to move git and the tutor out of the core. What Pliny does is in [scope.md](scope.md). The order we build it in is in [plan.md](plan.md).
 
 This covers the parts that are expensive to change later. Items marked **(test)** depend on a test in the plan. The editor prototypes, their results and their workaround notes are in git history at `d4b15a3`.
 
@@ -23,8 +23,8 @@ pliny-theme is under pliny-core, pliny-editor and pliny-app
 | --- | --- | --- |
 | `pliny-doc` | text, edits, undo, markdown, view modes, commands, anchors | files, async work, any interface |
 | `pliny-theme` | every color, font, size and spacing, and the choice of appearance and planet | any other crate, any interface |
-| `pliny-core` | projects, pieces, comments, saving, recovery, settings. Later: sessions, git, tutor, profile | GPUI, Swift |
-| `pliny-editor` | text layout, drawing, keyboard and input methods, screen reader text | projects, files, comments, the tutor |
+| `pliny-core` | projects, pieces, comments, saving, recovery, settings. Later: snapshots, the provenance record, sessions | GPUI, Swift, any one plugin |
+| `pliny-editor` | text layout, drawing, keyboard and input methods, screen reader text | projects, files, comments, plugins |
 | `pliny-app` | window, tabs, sidebar, comment margin, menus, spellcheck and clipboard on each system | |
 | `pliny-ffi` | the Swift interface to `pliny-core` and `pliny-doc` | GPUI |
 | `pliny-cli` | running commands and test scripts from the command line, with no window | GPUI |
@@ -46,7 +46,8 @@ The editor draws ranges it is given, such as a spelling mark or a commented pass
 
 - one undo step for "make these three paragraphs bold"
 - an undo step of its own for an automatic substitution, so undo right after one gives back what was typed. Once the writer types on, it undoes along with that typing
-- a single place to refuse draft edits from plugins and the tutor
+- a single place to refuse draft edits from plugins
+- the kind of every edit, which the [provenance record](#the-provenance-record) needs
 
 **One undo takes back a run of typing, not one letter.** A run ends when the cursor moves, a new line starts, typing switches to deleting or back, another command runs, or the writer pauses. `pliny-doc` has no clock, so the app tells it about a pause.
 
@@ -321,9 +322,19 @@ A comment stores the quoted passage, some text on either side, and its position.
 - **After an outside change,** Pliny compares the old and new file, moves the ranges, then checks the quote. If that fails it looks for the exact quote, then a close match. If two places fit equally well, it doesn't guess and lists the comment as detached.
 - **Matching uses the visible text,** so making a word bold doesn't detach its comment.
 
-Tutor notes will use the same anchors, with the author marked as the tutor.
+Notes from plugins will use the same anchors, with the plugin named as the author.
 
 We rebuild the prototype's matching rules and their tests. We don't keep its approach to speed, which rebuilt whole-document data on every keystroke and searched the whole document for lookalikes on every save.
+
+## The provenance record
+
+The core keeps a record of how each piece was written. Its design comes in [milestone 2](plan.md#milestone-2-everything-a-draft-needs). These parts are fixed:
+
+- **It's fed by the one edit path.** Every change already says whether it was typed, pasted, a command, a substitution, an input method, undo or an outside change. No other code reports edits.
+- **`pliny-doc` stays free of clocks and files.** The core adds the time and writes the record.
+- **It's private data,** because it holds deleted text. It never goes in a git repo, and a plugin can't read it without a permission of its own. The design settles whether it travels in a cloud folder with the drafts.
+- **Recording never slows typing or blocks a save.** If it can't be written, Pliny says so, and the record shows the gap.
+- **It follows text that moves** when sections are split, merged, renamed or put in another order.
 
 ## Files
 
@@ -355,7 +366,7 @@ We rebuild the prototype's matching rules and their tests. We don't keep its app
 
 If both changed, it asks, and saves nothing until you answer. The recovery copies go on. The version you don't keep becomes a copy. If the other app replaces or deletes its own text before you answer, Pliny has no copy of the earlier one. Pliny also asks if the file was gone and comes back with other text, or if it isn't UTF-8 any more. You can't take in a file that isn't UTF-8, but if you keep your own text, the file's exact bytes become a copy.
 
-**Copies.** Pliny keeps one of each draft as it was when you opened it, until snapshots arrive with blog publishing. It also keeps one of any text that it takes out of the document or the file for another, and of what another app or a recovery brings in, because undo history doesn't last. If such a copy can't be written, nothing is replaced. There's one exception: if the copy from opening can't be written, saving goes on, because your new words matter more. Pliny keeps saying so, and tries again at every save. Copies are ordinary `.md` files, so you can find them in Finder without Pliny. It never deletes one, and it doesn't make one that's the same as the last.
+**Copies.** Pliny keeps one of each draft as it was when you opened it, until snapshots arrive in [milestone 3](plan.md#milestone-3-projects-and-long-work). It also keeps one of any text that it takes out of the document or the file for another, and of what another app or a recovery brings in, because undo history doesn't last. If such a copy can't be written, nothing is replaced. There's one exception: if the copy from opening can't be written, saving goes on, because your new words matter more. Pliny keeps saying so, and tries again at every save. Copies are ordinary `.md` files, so you can find them in Finder without Pliny. It never deletes one, and it doesn't make one that's the same as the last.
 
 **Pliny's own data:**
 
@@ -369,7 +380,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 
 <app folder>/
   lock                             held by the Pliny that's open
-  profile/                         habits, skills, progress
+  plugins/<id>/                    what a plugin keeps for itself
   recovery/<id> <number>.recovery  unsaved text of one draft, the highest number is the newest
   copies/<folder>, <draft> <hash of its path>/
     <draft> <number> (<why>).md    such as "post 3 (when opened).md"
@@ -384,10 +395,11 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 - **Open tabs have files of their own beside the settings,** because they change all the time, and an older Pliny that can't read them should still have its settings. They hold the path of each draft, its view mode, and where the selection and the page were. They never hold text, and a new draft without a file comes back only through its recovery copy. Pliny writes them at most every two seconds and when it closes. If a file can't be opened again, Pliny says so, opens the others and forgets that tab.
 - **Only your own account can read what's in the app folder.** A new draft's copies are in `copies/Untitled <hash of its id>/`.
 - **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
-- **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including the profile, stays on one device until blog publishing adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
+- **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including what plugins keep, stays on one device until the git plugin adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
 - **Synced files are written once and never changed.** Each comment, reply, edit or deletion is a new small file with a unique name and a checksum. Two devices never rewrite the same file, and Pliny skips a half-synced one and tries again later. It writes a comment's new anchor only when the passage changed, at most once per stretch of writing.
 - **Each draft file has a random id,** kept with its last path and a hash of its contents. If another app renames a file, Pliny matches the hash, then close similarity, then asks.
-- **Habits and anything the tutor infers about you go only in the profile,** never in a project.
+
+**Proposed: a project's structure goes in a file beside its drafts.** The layout above keeps the order of sections in the app folder when a project is in a git repo. A novel's order would then stay behind when its repo is cloned. The strict rule was mainly there to keep the tutor's data about you out of an employer's repo, and order and synopses aren't that kind of data. So they would go in one small, readable file in the project, in git or not. Comments, the provenance record and plugin data would still stay out of git repos. Pliny would create the file only when you first arrange something, never for opening a folder. The design at the start of milestone 3 settles its format, and what happens when two devices change it at once.
 
 **The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. It can give a draft or a folder another name in the folder that it's in, and never replaces what has that name, also if that appears at the same moment. A name in other capitals is the same file on a disk that ignores them, and a link gets the name itself. It can create one empty folder inside a folder that's there. That never creates the folders above it, and fails if anything has the name, also a file or a link. It also says whether two paths lead to the same one. It lists one folder at a time, in the system's order of names, without links and what the system hides. In the app folder it can list, read, create and remove. Projects will add moving and deleting. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
 
@@ -399,7 +411,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 
 **We tried Apple's text view on the Mac, and stayed with GPUI.** On 2026-12-28 we tested a small Swift window with `NSTextView` over `pliny-doc`. Hidden mode worked, but it took 22 workarounds, and 11 of them rely on behaviour that Apple doesn't document. Tables were the most fragile. In ordinary paragraphs of a 10,000-word draft, 95% of keystrokes took 11 to 14 ms, over the 8 ms limit. GPUI took 3 to 5 ms, though its number leaves out the graphics chip's work. Staying means that we build spellcheck, smart quotes, find and the right-click menu ourselves. The results are in [issue 47](https://github.com/waninggibbon/pliny/issues/47), and the window is in git history at `ae06411`.
 
-**The choice has a checkpoint** in [milestone 2](plan.md#milestone-2-everything-a-draft-needs). If our own text features turn out fragile there, we test Electron before we build the tutor's screens. We haven't tested it. It brings its own browser engine, so it wouldn't have the differences between systems that Tauri has.
+**The choice has a checkpoint** in [milestone 2](plan.md#milestone-2-everything-a-draft-needs). If our own text features turn out fragile there, we test Electron before we build the screens for projects. We haven't tested it. It brings its own browser engine, so it wouldn't have the differences between systems that Tauri has.
 
 **GPUI Kit for the window,** wrapped in our own controls: sidebar tree, menus, dialogs, settings, text fields. It requires one exact GPUI version, so it decides when we can upgrade.
 
@@ -474,15 +486,22 @@ The phone starts in faded mode, because hiding symbols in Apple's text view is h
 
 ## After 0.5
 
-**Tutor.** Our own small adapters for Anthropic, OpenAI and anything that works like OpenAI's API, which covers local apps such as Ollama. Local models are labeled experimental. Keys go in the system keychain. A note points to a paragraph number plus a short exact quote. Code checks each review against the scope's rule before anything shows. The tutor gets no tools, and treats the draft as data.
-
 **Sessions.** One file per session, holding the full text and which sessions it follows. Two sessions conflict when neither follows the other. Comparing only their starting versions would miss a session that synced halfway.
 
-**Git.** `git2` for automatic drafts in a private repo, which you turn on per project. Publishing uses your installed git, so signing and large files work, and builds the commit without touching your files, staged changes or current branch.
+**Git,** as a plugin. `git2` for automatic drafts in a private repo, which you turn on per project. Publishing uses your installed git, so signing and large files work, and builds the commit without touching your files, staged changes or current branch.
 
-**Import and export.** Rust libraries inside the core: `ooxmlsdk` to read docx, `docx-rs` to write it, `typst` for PDF. The PDF preview shows the real pages. Reading messy Word files is the main risk, so we try 10 to 20 real ones before committing.
+**Import and export.** Rust libraries inside the core: `ooxmlsdk` to read docx, `docx-rs` to write it, `typst` for PDF. The libraries for EPUB and for Scrivener projects aren't chosen. The PDF preview shows the real pages. Reading messy Word files is the main risk, so we try 10 to 20 real ones before committing.
 
-**Plugins.** Community plugins are JavaScript or TypeScript and build their interface from panels and controls Pliny provides. They get read-only copies of drafts and plain data, never GPUI objects. The app grants each capability, and none of them edits a draft. Official plugins, git included, are Rust and built in.
+### Plugins
+
+**The core never depends on a plugin.** Pliny builds, passes its tests and is complete with none installed. Git and the tutor live outside the core crates and use the same interface as anyone else's plugin. If one of them needs something, the interface gets it for everybody.
+
+- **They get read-only copies of drafts and plain data,** never GPUI objects, and build their screens from panels and controls Pliny provides.
+- **The app grants each capability:** reading drafts, margin notes, panels, commands, project files, background work, the network, the keychain, and private storage.
+- **None of them edits a draft.** If a plugin such as git changes a file, Pliny treats that as a change by another app.
+- **A plugin that fails can't take Pliny or unsaved text with it.**
+
+Community plugins were going to be JavaScript or TypeScript, with official ones in Rust and built in. One interface for both means choosing how plugins run again. That's listed below.
 
 ## Testing
 
@@ -643,5 +662,8 @@ Zed's editor is GPL and Pliny is MPL 2.0. Read it for ideas about architecture a
 - whether 0.5 goes to other people, and how
 - the oldest macOS and iOS versions we support
 - whether GPUI is good enough on Linux. We check on a real machine before Linux work starts, after v1, because a virtual one won't show graphics or keyboard problems. If GPUI fails there, we reopen the desktop choice then
-- how to sign in to GitHub, before blog publishing
-- how to prune session and comment files as they pile up, before blog publishing
+- how plugins run. The choices are JavaScript in an engine we include, WebAssembly, and a separate process. Decide with the git plugin, which would rather be Rust
+- plugins on iOS. Apple restricts apps that download code, so they may have to be built into the iPhone app or stay on the Mac. Check Apple's current rules before the plugin design
+- whether git comes with Pliny or is installed separately
+- how to sign in to GitHub, before the git plugin
+- how to prune provenance, session and comment files as they pile up. The provenance record's design covers its own

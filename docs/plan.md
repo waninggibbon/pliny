@@ -1,24 +1,23 @@
 # Pliny build plan
 
-Status: written 2026-12-23 from agreed decisions, updated 2026-12-24 to make the editor its own release and to focus v1 on the Mac and iPhone, 2026-12-26 to build everyday writing before fixing rare cases, and 2026-12-28 to say which parts of the window came early. The design is in [architecture.md](architecture.md).
+Status: written 2026-12-23 from agreed decisions, updated 2026-12-30 to move the tutor out of the core and put projects before the iPhone app. The design is in [architecture.md](architecture.md).
 
 | Version | What it is |
 | --- | --- |
-| **0.5** | The text editor, on Mac and iPhone. No tutor and no AI. |
-| **v1** | The tutor, blog publishing, learning over time, and wider reach |
+| **0.5** | The word processor, on Mac and iPhone: writing, projects and snapshots |
+| **v1** | Import and export, and plugins, with git as the first one |
 
-Both are for the Mac and the iPhone. Finished Linux and Windows versions come after v1.
+Both are for the Mac and the iPhone. Finished Linux and Windows versions come after v1. The [tutor](tutor.md) is a plugin with its own versions, and starts once the git plugin works.
 
-This page plans 0.5 in detail. Tutor work starts once 0.5 is finished and the maintainer writes in it daily.
+This page plans 0.5 in detail.
 
 ## What 0.5 leaves out
 
-- the tutor, briefs, reviews and on-device writing checks
-- sessions, snapshots, and saving or publishing with git
-- showing or sharing the record of how a piece was written. 0.5 only keeps it
-- habits, skills, practice and progress
 - import and export, beyond pasting from other apps
-- plugins
+- plugins, and so git and the tutor
+- sessions
+- on-device writing checks
+- showing or sharing the provenance record. 0.5 only keeps it
 - finished Linux and Windows versions. Pull requests don't check them, so either one can stop building without anyone noticing.
 
 Unfinished features don't appear in the app, not even as disabled buttons.
@@ -70,13 +69,13 @@ The test never covered starting a heading, list or quote with symbols hidden, an
 
 **If it fails** because special cases keep getting in the writer's way, we stop and decide whether faded mode becomes the default.
 
-What the test left out moves to the milestones. Tab in lists and pasting are in milestone 1. Table columns, formatting across sections, and speed on 150,000 words are in milestone 5.
+What the test left out moves to the milestones. Tab in lists and pasting are in milestone 1. Table columns, formatting across sections, and speed on 150,000 words are in milestone 3.
 
 ### 2. Layout: our own, or GPUI Kit's `editor_host`?
 
 **Our own.** We built the same small window twice over the same document, in both view modes. Both typed equally fast in ordinary drafts, and the cursor, selection and Japanese input worked in both with the same code. `editor_host` would have saved about 240 lines, but it doesn't say where its rows are, and what it draws wrong isn't ours to fix. The comparison is in [pull request 17](https://github.com/waninggibbon/pliny/pull/17).
 
-Two faults in our own are left. A table that's too wide splits words, and a very long paragraph is slow to draw. Milestone 5 fixes both, or sooner if someone hits them.
+Two faults in our own are left. A table that's too wide splits words, and a very long paragraph is slow to draw. Milestone 3 fixes both, or sooner if someone hits them.
 
 When letters reach the screen hasn't been measured, and neither has VoiceOver itself. The self-test from this comparison measures the first, on a real Mac before each merge.
 
@@ -92,7 +91,7 @@ The Swift interface from this test stays in the repo. It builds and runs its tes
 
 ## Building 0.5
 
-Milestones 1 to 3 are on the Mac, milestone 4 is the iPhone app, milestone 5 returns to the Mac, and milestone 6 covers both. Each milestone ends with something you can use and its tests passing. Every new feature arrives with its command, its scripts and, if it draws something new, a screenshot test.
+Milestones 1 to 3 are on the Mac, milestone 4 is the iPhone app, and milestone 5 covers both. Each milestone ends with something you can use and its tests passing. Every new feature arrives with its command, its scripts and, if it draws something new, a screenshot test.
 
 ### Milestone 1: a window you can write in
 
@@ -117,15 +116,12 @@ Then the window, in our own layout:
 
 The maintainer starts writing in it at step 7. What gets in the way there comes before steps 8 to 10.
 
-Steps 8 and 9 are built. The maintainer asked for the rest of the window at the same time, so parts of milestones 2, 3 and 5 are built too. Each of those says which.
+Steps 8 and 9 are built. The maintainer asked for the rest of the window at the same time, so parts of milestones 2 and 3 are built too. Each of those says which.
 
 **Done when** the maintainer has written a real post in it from an empty file to the finished draft, and killing the app mid-sentence loses at most two seconds.
 
-**Then we design the writing record,** which lets a writer show how a piece was written. The design settles what it records, where that's kept, and what it can honestly claim. It can't fully prove who wrote something, because a person can retype text from anywhere. It holds every sentence the writer deleted, so it stays private unless they share it.
-
 ### Milestone 2: everything a draft needs
 
-- the writing record, kept with no screen for it yet: every edit, when it was made, and whether it was typed, pasted or came from somewhere else. This comes first, because a draft can't get a record of what was written before
 - spellcheck, smart quotes and text replacement
 - find and replace
 - links, images, footnotes, scene breaks, code blocks and tasks, by command or by typing
@@ -133,24 +129,36 @@ Steps 8 and 9 are built. The maintainer asked for the rest of the window at the 
 - the Properties strip, and source blocks for anything Pliny doesn't understand
 - the selection bar and right-click menu
 - pasting from Word, Google Docs and web pages
+- the provenance record, kept with no screen for it yet
 
-The selection bar is built, with bold and italic. The rest is left.
+Built: spellcheck, smart quotes and text replacement without a control for each project, find and replace, everything in the third line but images, pasting, and the selection bar with bold and italic.
 
-**Checkpoint: is GPUI still the right choice?** Spellcheck, smart quotes and find come right after the writing record, because they show whether we can build what Apple's text view gives for free. If they turn out fragile, or bugs in them keep interrupting the maintainer's writing, we stop and test Electron before any of the tutor's screens are built. The reasons are in [the architecture](architecture.md#desktop-app).
+**The provenance record is designed with the maintainer before it's built.** The design settles what it records, where that's kept, and what it can honestly claim. It comes before milestone 3 for two reasons. A draft can't get a record of what was written before, and moving, splitting and merging sections has to carry the record along.
 
-**Done when** every markdown file in the maintainer's blog opens, displays sensibly and saves back unchanged.
+**Checkpoint: is GPUI still the right choice?** Spellcheck, smart quotes and find show whether we can build what Apple's text view gives for free. The maintainer decides after writing with them. If they're fragile, or bugs in them keep interrupting the writing, we stop and test Electron before any of milestone 3's screens are built. The reasons are in [the architecture](architecture.md#desktop-app).
 
-### Milestone 3: a place to work
+**Done when** every markdown file in the maintainer's blog opens, displays sensibly and saves back unchanged, and a draft written from an empty file has a complete provenance record.
 
-- project sidebar with drag to reorder, quick open, back and forward
-- a second pane beside the draft for notes and research
-- your own comments in the margin, and the detached list
-- word count
-- settings for font, size, line spacing, column width and default view mode
+### Milestone 3: projects and long work
 
-The sidebar, word count and settings are built. Drag to reorder, quick open, back and forward, the second pane and comments are left.
+First, how a project stores its structure, because everything else here depends on it. The proposal is in [the architecture](architecture.md#files).
 
-**Done when** the maintainer moves their daily writing into Pliny. From here on, problems found while writing come before new features.
+Then:
+
+1. pieces made of sections: put in order, split, merge, and read as one
+2. the project sidebar with drag to reorder, quick open, back and forward
+3. an outline with a short synopsis for each section
+4. snapshots of a piece or a whole project, and a way to compare and restore them
+5. a second pane beside the draft for notes and research
+6. your own comments in the margin, and the detached list
+7. word targets for a section, a piece and a project
+8. speed on 150,000 words. Typing in one file that long takes about 8 ms, within the 16 ms limit. A paragraph of 1,000 words is still slow in any draft, about 15 ms in hidden mode and 9 ms in faded mode, over the 8 ms limit for 10,000 words. Draw only the rows on screen, and stop working on the whole paragraph for each letter
+9. table editing: move between cells, add and remove rows and columns, and scroll a table that's too wide
+10. bold, italic, strikethrough and inline code over a selection that crosses sections
+
+Built: the sidebar with folders, renaming and new folders, word count, focus mode, and the settings for font, size, line spacing, column width and default view mode.
+
+**Done when** the maintainer moves their daily writing into Pliny, a 150,000-word project in 40 sections meets the speed limits, and sections survive being renamed in Finder. From here on, problems found while writing come before new features.
 
 ### Milestone 4: the iPhone app
 
@@ -161,29 +169,16 @@ The sidebar, word count and settings are built. Drag to reorder, quick open, bac
 - autosave and recovery after iOS closes the app
 - clear messages when a file hasn't downloaded, the folder can't be reached, or another device changed the draft
 - reading your own comments, which stay on their passages as you edit
+- opening the sections of a project one at a time, in the project's order
+- the provenance record, as on the Mac
 - light and dark themes, the accent color and the reading fonts
 - VoiceOver and larger text sizes
 
-There's no Pliny sync. The cloud folder carries drafts between devices. If both devices changed a draft, Pliny asks and keeps both versions. A project inside a git repo stays on the Mac until the drafts repo arrives with blog publishing.
+There's no Pliny sync. The cloud folder carries drafts between devices. If both devices changed a draft, Pliny asks and keeps both versions. A project inside a git repo stays on the Mac until the git plugin can carry its drafts.
 
 **Done when** the maintainer starts a piece on the phone with no connection and finishes it on the Mac, with nothing lost and no untouched text changed.
 
-### Milestone 5: longer work
-
-- pieces made of sections: reorder, split, merge
-- table editing: move between cells, add and remove rows and columns, and scroll a table that's too wide
-- bold, italic, strikethrough and inline code over a selection that crosses sections
-- speed on 150,000 words. Typing in one file that long takes about 8 ms, within the 16 ms limit. A paragraph of 1,000 words is still slow in any draft, about 15 ms in hidden mode and 9 ms in faded mode, over the 8 ms limit for 10,000 words. Draw only the rows on screen, and stop working on the whole paragraph for each letter
-- focus mode
-- word targets
-
-Focus mode is built. The rest is left.
-
-These are Mac features. The iPhone opens sections one at a time.
-
-**Done when** a 150,000-word project in 40 sections meets the speed limits and sections survive being renamed in Finder.
-
-### Milestone 6: finish 0.5
+### Milestone 5: finish 0.5
 
 A week of real writing across the Mac and the iPhone, fixing what gets in the way. No new features.
 
@@ -193,38 +188,31 @@ A week of real writing across the Mac and the iPhone, fixing what gets in the wa
 
 Each of these gets its own plan when we reach it.
 
+### Import and export
+
+1. export to docx, PDF, EPUB and HTML, for one piece or a whole project, with fonts, alignment and page layout chosen there. The PDF preview shows the real pages
+2. import from docx, RTF, HTML and plain text, with docx comments
+3. import from Scrivener: the order, synopses, notes and research, and a list of what didn't come over
+4. on-device checks for repeated words, sentence length and filler
+5. idea capture on the iPhone
+
+**Done when** a real Scrivener project comes in, gets edited, and goes out as a book and as a docx an editor can work in.
+
+### Plugins, with git first
+
+The interface and the git plugin are built together, so that a real plugin tests every part. Git needs files, background work, sign-in and the network. The tutor then needs draft text, margin notes, a panel, the keychain and private storage. If both fit without a private way in, the interface is ready for other authors.
+
+Before the design, check what Apple allows for plugins on the iPhone.
+
+The git plugin covers saving to a private drafts repo, publishing to a branch, and GitHub sign-in. Sessions, Properties as form fields and `.mdx` files arrive with it, in the core.
+
+### Showing the provenance record
+
+A view of how a piece was written, and a way to share it where the writer chooses what's shown.
+
 ### The tutor
 
-The tutor comes first, and its detailed plan gets written during milestone 6. The outline:
-
-1. provider adapters, keys in the keychain, and the screen that shows what will be sent
-2. briefs
-3. reviews, checked against the scope's rule before they appear
-4. notes in the margin with replies, using the same anchors as comments
-5. reading and replying to notes on the iPhone
-6. records in the profile that let us track habits later: the reviewed text, the notes, and how you responded
-7. on-device checks for repeated words, sentence length and filler, which work without AI
-8. repeated testing and prompt changes on the maintainer's own writing
-
-It needs 5 to 10 real pieces, including a couple that seem weak. They stay out of the public repo.
-
-**Before blog publishing starts,** the feedback has to be useful enough that the maintainer acts on it.
-
-### Blog publishing
-
-Sessions, snapshots, the drafts repo, publishing to a branch, Properties as form fields, `.mdx` files, GitHub sign-in. The drafts repo also brings git projects to the iPhone.
-
-### The writing record
-
-A view of how a piece was written, and a way to share it where the writer chooses what's shown. It comes with or after sessions and snapshots, which keep earlier versions of a piece too.
-
-### Learning over time
-
-Habits, skills, practice and progress, built from the records the tutor has kept. Practice works on the iPhone too.
-
-### Reach
-
-Import and export with the PDF preview, idea capture and brainstorming on the iPhone, and the experimental plugin interface.
+Its order is on [its own page](tutor.md#order). It doesn't hold up v1.
 
 ## Biggest risks
 
@@ -238,4 +226,7 @@ Import and export with the PDF preview, idea capture and brainstorming on the iP
 | A change breaks something nobody notices | Test scripts and random edits on every change |
 | The phone forces changes to the core | The iPhone test, before the desktop app depends on it. After that, the Swift interface is tested on every change |
 | Edits on two devices collide, before sessions exist to sort them out | Pliny keeps both versions and asks. The iPhone test tries this with iCloud Drive |
-| 0.5 keeps growing and the tutor never starts | The milestones are the whole list. New ideas wait until after the tutor. The writing record is the one exception, and 0.5 only keeps it |
+| 0.5 keeps growing on the way to matching Scrivener | The milestones are the whole list. A corkboard, custom metadata and other ideas wait until after v1 |
+| Two devices change a project's order at the same time | Settle it in the design that opens milestone 3, and test it with iCloud Drive |
+| Scrivener projects hold more than markdown can | Import lists what it leaves out, and never touches the original |
+| Plugins need more than the interface gives | Git and the tutor test it before other authors use it |
