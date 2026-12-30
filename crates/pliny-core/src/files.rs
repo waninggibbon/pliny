@@ -39,6 +39,14 @@ pub trait FileAccess: Send + Sync {
     /// can't be a name.
     fn rename(&self, from: &Path, name: &str) -> Result<(), FileError>;
 
+    /// Creates an empty folder with this name right inside `parent`. `name` is one name and not a
+    /// path.
+    ///
+    /// It never creates `parent` or anything above it, and fails with `Gone` if `parent` isn't
+    /// there. If anything has the name, also a file or a link, it fails with `AlreadyExists` and
+    /// that stays as it is. It fails with `Other` if `name` can't be a name.
+    fn create_folder(&self, parent: &Path, name: &str) -> Result<(), FileError>;
+
     /// Whether two paths lead to the same draft, also through a link or in another spelling that the
     /// disk takes for the same name. Neither has to be there, and then this says whether they would.
     /// If it can't tell, because a folder is gone or can't be read, only the same path is the same.
