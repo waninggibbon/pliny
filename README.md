@@ -1,8 +1,8 @@
 # Pliny
 
-Pliny is an open source markdown word processor with a writing tutor in it. The tutor reads your drafts and responds to them. It never writes for you.
+Pliny is a free, open source word processor for long and short writing. It keeps your work in ordinary markdown files, and it has no AI in it.
 
-It's in early development. On a Mac you can open a folder of markdown drafts and write in several at once, in tabs. There's no tutor yet, and no app to download. [docs/scope.md](docs/scope.md) describes what it will do, and [docs/plan.md](docs/plan.md) the order it's being built in.
+It's in early development. On a Mac you can open a folder of markdown drafts and write in several at once, in tabs. It can't put scenes in order or export yet, and there's no app to download. [docs/scope.md](docs/scope.md) describes what it will do, and [docs/plan.md](docs/plan.md) the order it's being built in.
 
 ## Set up
 

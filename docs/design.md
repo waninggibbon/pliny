@@ -1,6 +1,6 @@
 # Pliny design direction
 
-Status: direction chosen 2026-12-24 after comparing nine mock-ups. Planet colors added 2026-12-27. What Pliny does is in [scope.md](scope.md), and how it's built is in [architecture.md](architecture.md).
+Status: direction chosen 2026-12-24 after comparing nine mock-ups. Planet colors added 2026-12-27. The tutor's screens moved to [tutor.md](tutor.md) on 2026-12-30. What Pliny does is in [scope.md](scope.md), and how it's built is in [architecture.md](architecture.md).
 
 Four things are decided:
 
@@ -15,22 +15,21 @@ The rest of this page describes how the chosen mock-up does it. Treat that as th
 
 - **Someone who knows Word or Google Docs can find everything without help.** Someone who knows the shortcuts never needs the mouse.
 - **Tools are quiet until needed.** Common ones stay visible. The rest are one or two steps away, with plain names.
-- **Revising with the notes open is the main job.** You can edit the draft while a review is showing, and notes never push the text around.
-- **Color is for the planet and the people.** The interface is grey in light and dark. The accent marks the tutor and the main action, and the writer's color marks the cursor and selection. Only Terra uses two different colors for these.
-- **Progress and Practice can have more personality.** You visit them, and don't work in them for hours.
+- **Notes never push the text around.** You can edit the draft while comments are showing.
+- **Color is for the planet and the people.** The interface is grey in light and dark. The accent marks the main action and notes from plugins, and the writer's color marks the cursor and selection. Only Terra uses two different colors for these.
 
 ## The window
 
 | Area | What's in it |
 | --- | --- |
-| Sidebar | Drafts with their sections and word counts, published pieces, notes and research. Progress and Practice sit near the bottom, with the planet rising below them. |
+| Sidebar | Drafts with their sections and word counts, published pieces, notes and research, with the planet rising at the bottom. |
 | Top row | Tabs, search, focus mode, View, Export |
 | Toolbar | Paragraph style, bold, italic, strikethrough, link, lists, Insert, Comment, undo and redo |
 | Draft | One continuous column. Note markers sit in the right margin. |
-| Side panel | Review, Comments, Checks, Outline or Snapshots, one at a time. "Ask for a review" is always above it. |
+| Side panel | Comments, Checks, Outline, Snapshots or a plugin's panel, one at a time |
 | Bottom row | Word count and target, sentence lengths, session name, saved state, the last problem |
 
-This is the v1 window. 0.5 has no Progress, Practice, Export, Review, Checks, Snapshots, session name or "Ask for a review", and shows nothing in their place.
+This is the v1 window. 0.5 has no Export, Checks, plugin panels or session name, and shows nothing in their place.
 
 The sidebar and side panel both collapse. Research opens in a second pane beside the draft, and the sidebar closes to make room when the window is narrow.
 
@@ -74,14 +73,12 @@ The three kinds of comment differ in shape, label and line, never in color alone
 
 | Kind | Marker | In the text |
 | --- | --- | --- |
-| Tutor | Numbered square, in the accent color | Solid underline, tinted when selected |
+| A plugin's | Numbered square, in the accent color | Solid underline, tinted when selected |
 | Yours | Open circle, grey | Dashed grey underline |
 | Other people's | Filled grey circle with the person's initial | Dotted grey underline |
 
-- The review lists notes with the most important first. The selected one opens in the list, with its technique, linked habit and discussion.
 - Selecting a note scrolls to its passage, and selecting a passage opens its note.
 - A note stays attached while you rewrite its passage, and can show what the passage used to say.
-- Marking a note done moves to the next one.
 - J and K move between notes when you aren't typing.
 
 ## Checks
@@ -119,12 +116,12 @@ In dark mode the writing area is the darkest part of the window, and tools get l
 | Pluto | Rose |
 | Luna | None |
 
-- The accent colors the tutor, the main action, and the large banners in Progress and Practice.
+- The accent colors the main action and notes from plugins.
 - The writer's color is for the cursor, selected text and the marker beside the current section.
 - On Terra the accent is blue, for sea, and the writer's color is green, for land. A Sea or Land setting swaps them. Every other planet uses one hue for both.
 - Jupiter, Saturn and Uranus get bright fills with dark text in light mode, because darker versions look brown or dull.
 - Luna has no color, so it shows whether the interface works without any.
-- Find highlights are grey, and the current match is inverted, so they never look like a tutor passage.
+- Find highlights are grey, and the current match is inverted, so they never look like a passage with a note.
 - Text needs a contrast of at least 4.5:1 and markers at least 3:1, for every planet in both themes. This should be an automatic test.
 
 **Spelling.** A misspelled word has a wavy red line under it, `#ff3b30` in light mode and `#ff453a` in dark, with every planet. These are the Mac's own reds.
@@ -139,7 +136,6 @@ In dark mode the writing area is the darkest part of the window, and tools get l
 | Planet picker | One icon for each planet, with its name |
 | Foot of the sidebar | The top of the planet, brightest at its edge and darker below. It's hidden when the window is 720 px high or less, so it never crowds the list of drafts. It turns slowly, once in six minutes, while Pliny's window is in front. With the Mac's Reduce Motion setting on it stands still. |
 | Beside the word count | Fills from a crescent to a full planet as the draft nears its word target. The count is always written next to it. |
-| Progress and Practice | The whole planet, large, on the banner |
 
 - Icons are drawn on a 16 by 16 grid. Large planets use bigger pixels and dithered shading.
 - Every drawn pixel covers a whole number of screen pixels, so edges stay sharp.
@@ -161,17 +157,16 @@ The draft never joins letters such as "fi" into one shape, because the cursor ha
 
 ## Phone
 
-The phone uses the same greys, accent and reading faces. It has three main screens: drafting, reading a note with its passage above it, and catching an idea by typing or speaking. 0.5 has drafting, and uses the note screen for your own comments. Tutor notes and idea capture come later.
+The phone uses the same greys, accent and reading faces. It has three main screens: drafting, reading a note with its passage above it, and catching an idea by typing or speaking. 0.5 has drafting, and uses the note screen for your own comments. Idea capture comes later.
 
 ## Not settled
 
 - **Focus mode on the planet's surface.** A mock-up put the planet's horizon along the bottom in focus mode, with the tools in a bar over it. It isn't part of the chosen direction for now.
-- **What the tutor sees when you edit a passage it marked.** The mock-up keeps the old wording beside the note, and nothing is sent.
-- **Outline, sentence lengths and command search** came from the mock-up and aren't in the plan's milestones yet.
+- **Outline, sentence lengths and command search** came from the mock-up. The outline is in milestone 3, and sentence lengths come with the checks. Command search isn't in the plan yet.
 
 ## Planet colors
 
-These are copied from the mock-up, because the mock-ups aren't kept in this repo. "Text", "Line", "Tint" and "Fill" are the accent. "Cursor" also colors the marker beside the current section. "Banner" is the large area in Progress and Practice.
+These are copied from the mock-up, because the mock-ups aren't kept in this repo. "Text", "Line", "Tint" and "Fill" are the accent. "Cursor" also colors the marker beside the current section. "Banner" is for a large area with the whole planet, which only the [tutor](tutor.md#how-it-looks) has.
 
 ### Light
 
