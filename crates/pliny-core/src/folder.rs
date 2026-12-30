@@ -18,25 +18,30 @@ const SKIPPED_FOLDERS: [&str; 3] = ["node_modules", "bower_components", "__pycac
 const CACHE_TAG: &str = "CACHEDIR.TAG";
 
 const MOST_DRAFTS: usize = 5_000;
+/// Folders inside the one that's looked through, also those that turn out to be left out. Each of
+/// the others is a row in a list, as each draft is.
+const MOST_FOLDERS: usize = 5_000;
 /// Files and folders of any kind, so that looking through a whole disk ends.
 const MOST_ENTRIES: usize = 100_000;
 
-/// The drafts in a folder and in the folders inside it.
+/// A folder and every folder inside it, each with its drafts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DraftList {
-    /// The folder's own drafts are the first group. The others come in the order of their folders,
-    /// each followed by the ones inside it.
+    /// The folder itself is the first group. The others come in the order of their folders, each
+    /// right before the ones inside it, so a folder always follows the one that it's in. A folder
+    /// without drafts has a group too.
     pub groups: Vec<DraftGroup>,
-    /// Whether some are left out because there are too many. Those are the ones deepest in folders.
+    /// Whether some drafts or folders are left out because there are too many. Those are the ones
+    /// deepest in folders.
     pub is_cut: bool,
 }
 
-/// The drafts right inside one folder.
+/// One folder with the drafts right inside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftGroup {
     pub folder: PathBuf,
     pub drafts: Vec<ListedDraft>,
-    /// Why the folder can't be read. A folder without drafts is listed only then.
+    /// Why the folder can't be read. It has no drafts then, and no folders inside it are listed.
     pub problem: Option<FileError>,
 }
 
@@ -54,8 +59,8 @@ struct Waiting {
     order: Vec<usize>,
 }
 
-/// Looks through a folder for markdown files. It only reads, and fails only if the folder itself
-/// can't be read.
+/// Looks through a folder for markdown files and for folders, to any depth. It only reads, and
+/// fails only if the folder itself can't be read.
 ///
 /// It leaves out links, hidden files and folders, and folders that programs fill.
 pub fn list_drafts(files: &dyn FileAccess, folder: &Path) -> Result<DraftList, FileError> {
@@ -63,6 +68,7 @@ pub fn list_drafts(files: &dyn FileAccess, folder: &Path) -> Result<DraftList, F
     let mut is_cut = false;
     let mut drafts_left = MOST_DRAFTS;
     let mut entries_left = MOST_ENTRIES;
+    let mut folders_left = MOST_FOLDERS;
     let mut waiting = VecDeque::from([Waiting {
         path: folder.into(),
         order: Vec::new(),
@@ -70,6 +76,13 @@ pub fn list_drafts(files: &dyn FileAccess, folder: &Path) -> Result<DraftList, F
     // The folders nearest to the top come first, so a cut leaves out the deepest ones.
     while let Some(Waiting { path, order }) = waiting.pop_front() {
         let is_top = order.is_empty();
+        if !is_top {
+            if folders_left == 0 {
+                is_cut = true;
+                break;
+            }
+            folders_left -= 1;
+        }
         let mut group = DraftGroup {
             folder: path.clone(),
             drafts: Vec::new(),
@@ -113,9 +126,7 @@ pub fn list_drafts(files: &dyn FileAccess, folder: &Path) -> Result<DraftList, F
                 EntryKind::File(_) => {}
             }
         }
-        if is_top || !group.drafts.is_empty() {
-            found.push((order, group));
-        }
+        found.push((order, group));
         if is_cut {
             break;
         }
@@ -151,10 +162,14 @@ mod tests {
     use super::*;
     use crate::tests::pretend::Files;
 
+    /// A pretend disk with these drafts, and with an empty folder for each path that ends in `/`.
     fn with(paths: &[&str]) -> Files {
         let files = Files::default();
         for path in paths {
-            files.disk().drafts.insert(path.into(), b"a b".into());
+            match path.strip_suffix('/') {
+                Some(folder) => drop(files.disk().folders.insert(folder.into())),
+                None => drop(files.disk().drafts.insert(path.into(), b"a b".into())),
+            }
         }
         files
     }
@@ -198,6 +213,9 @@ mod tests {
                 "new: y.markdown",
                 "old: z.md",
                 "old/2019: x.md",
+                "pictures: ",
+                "z: ",
+                "z/deep: ",
                 "z/deep/er: one.MDX",
             ]
         );
@@ -209,11 +227,62 @@ mod tests {
     }
 
     #[test]
+    fn empty_folders_and_folders_of_folders_are_listed() {
+        let files = with(&[
+            "/blog/empty/",
+            "/blog/outer/inner/",
+            "/blog/outer/other/deepest/",
+            "/blog/post.md",
+        ]);
+        assert_eq!(
+            listed(&files),
+            [
+                ": post.md",
+                "empty: ",
+                "outer: ",
+                "outer/inner: ",
+                "outer/other: ",
+                "outer/other/deepest: ",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_folder_follows_the_one_that_it_is_in() {
+        let files = with(&[
+            "/blog/a/b/c/d/four.md",
+            "/blog/a/b/two.md",
+            "/blog/a/z.md",
+            "/blog/a/b2/",
+            "/blog/b/one.md",
+        ]);
+        let list = list_drafts(&files, Path::new("/blog")).unwrap();
+        for (index, group) in list.groups.iter().enumerate().skip(1) {
+            let around = group.folder.parent().unwrap();
+            let before = &list.groups[..index];
+            assert!(before.iter().any(|group| group.folder == around));
+        }
+        assert_eq!(
+            listed(&files),
+            [
+                ": ",
+                "a: z.md",
+                "a/b: two.md",
+                "a/b/c: ",
+                "a/b/c/d: four.md",
+                "a/b2: ",
+                "b: one.md",
+            ]
+        );
+    }
+
+    #[test]
     fn hidden_files_and_folders_of_programs_are_left_out() {
         let files = with(&[
             "/blog/.draft.md",
             "/blog/.git/a.md",
             "/blog/.pliny/a.md",
+            "/blog/.hidden/",
             "/blog/node_modules/x/README.md",
             "/blog/target/CACHEDIR.TAG",
             "/blog/target/doc/a.md",
@@ -221,6 +290,7 @@ mod tests {
             "/blog/notes.txt",
             "/blog/md",
             "/blog/build/a.md",
+            "/blog/build/__pycache__/",
             "/blog/post.md",
         ]);
         assert_eq!(listed(&files), [": post.md", "build: a.md"]);
@@ -249,6 +319,33 @@ mod tests {
             .insert("/blog".into(), FileError::Gone);
         let list = list_drafts(&files, Path::new("/blog"));
         assert_eq!(list, Err(FileError::Gone));
+    }
+
+    #[test]
+    fn a_folder_in_the_middle_that_cannot_be_read_is_listed_without_what_is_in_it() {
+        let files = with(&[
+            "/blog/a/x.md",
+            "/blog/a/locked/y.md",
+            "/blog/a/locked/deeper/z.md",
+            "/blog/a/open/deeper/z.md",
+            "/blog/b/x.md",
+        ]);
+        let locked = Path::new("/blog/a/locked").into();
+        files
+            .disk()
+            .unreadable
+            .insert(locked, FileError::NoPermission);
+        assert_eq!(
+            listed(&files),
+            [
+                ": ",
+                "a: x.md",
+                "a/locked: your account can't read the file",
+                "a/open: ",
+                "a/open/deeper: z.md",
+                "b: x.md",
+            ]
+        );
     }
 
     #[test]
@@ -281,6 +378,32 @@ mod tests {
             files.disk().drafts.insert(path.into(), b"".into());
         }
         assert!(list(&files).is_cut);
+    }
+
+    #[test]
+    fn too_many_folders_are_cut_from_the_deepest_on() {
+        let files = with(&["/blog/0/deep/x.md", "/blog/0/deep/deeper/"]);
+        let list = |files: &Files| list_drafts(files, Path::new("/blog")).unwrap();
+        for index in 1..MOST_FOLDERS - 2 {
+            let folder = format!("/blog/{index}");
+            files.disk().folders.insert(folder.into());
+        }
+        let whole = list(&files);
+        assert_eq!(
+            (whole.groups.len(), whole.is_cut),
+            (MOST_FOLDERS + 1, false)
+        );
+
+        files.disk().folders.insert("/blog/last".into());
+        let cut = list(&files);
+        assert_eq!((cut.groups.len(), cut.is_cut), (MOST_FOLDERS + 1, true));
+        let folders = |list: &DraftList| -> Vec<PathBuf> {
+            list.groups.iter().map(|it| it.folder.clone()).collect()
+        };
+        let (whole, cut) = (folders(&whole), folders(&cut));
+        assert!(whole.contains(&"/blog/0/deep/deeper".into()));
+        assert!(!cut.contains(&"/blog/0/deep/deeper".into()));
+        assert!(cut.contains(&"/blog/0/deep".into()) && cut.contains(&"/blog/last".into()));
     }
 
     #[test]

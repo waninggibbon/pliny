@@ -35,6 +35,8 @@ pub const MOMENTS: [Moment; 3] = [Moment::Before, Moment::Middle, Moment::After]
 #[derive(Default)]
 pub struct Disk {
     pub drafts: BTreeMap<PathBuf, Vec<u8>>,
+    /// Folders that are there without a draft anywhere in them.
+    pub folders: BTreeSet<PathBuf>,
     pub app: BTreeMap<String, Vec<u8>>,
     /// The files in the `.pliny` folders of projects, by their whole path.
     pub project: BTreeMap<PathBuf, Vec<u8>>,
@@ -177,6 +179,11 @@ impl Disk {
         self.by_others.insert(path);
     }
 
+    /// The paths of the drafts and of the folders that have none.
+    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.drafts.keys().chain(&self.folders)
+    }
+
     fn write(&mut self, path: &Path, new: &[u8]) {
         self.writes += 1;
         let old = self.drafts.insert(path.into(), new.into());
@@ -239,16 +246,15 @@ impl FileAccess for Files {
         self.operation(true, WRITE_TIME, create, |_| {})
     }
 
-    /// A folder is there if there's a draft somewhere in it. Names in other capitals are other
-    /// names.
+    /// Names in other capitals are other names.
     fn rename(&self, from: &Path, name: &str) -> Result<(), FileError> {
         let to = from.with_file_name(name);
         let rename = |disk: &mut Disk| {
             let is_at = |path: &Path, place: &Path| path.starts_with(place);
-            if !disk.drafts.keys().any(|path| is_at(path, from)) {
+            if !disk.paths().any(|path| is_at(path, from)) {
                 return Err(FileError::Gone);
             }
-            if to != from && disk.drafts.keys().any(|path| is_at(path, &to)) {
+            if to != from && disk.paths().any(|path| is_at(path, &to)) {
                 return Err(FileError::AlreadyExists);
             }
             let moved = |path: &Path| {
@@ -264,44 +270,65 @@ impl FileAccess for Files {
             };
             follow(&mut disk.drafts);
             follow(&mut disk.project);
-            let repositories = std::mem::take(&mut disk.repositories).into_iter();
-            disk.repositories = repositories
-                .map(|path| moved(&path).unwrap_or(path))
-                .collect();
+            for folders in [&mut disk.repositories, &mut disk.folders] {
+                let old = std::mem::take(folders).into_iter();
+                *folders = old.map(|path| moved(&path).unwrap_or(path)).collect();
+            }
             Ok(())
         };
         self.operation(true, WRITE_TIME, rename, |_| {})
+    }
+
+    fn create_folder(&self, parent: &Path, name: &str) -> Result<(), FileError> {
+        let folder = parent.join(name);
+        let create = |disk: &mut Disk| {
+            let is_parent = |path: &PathBuf| {
+                path.starts_with(parent) && (*path != parent || disk.folders.contains(path))
+            };
+            if !disk.paths().any(is_parent) {
+                return Err(FileError::Gone);
+            }
+            if disk.paths().any(|path| path.starts_with(&folder)) {
+                return Err(FileError::AlreadyExists);
+            }
+            disk.folders.insert(folder);
+            Ok(())
+        };
+        self.operation(true, WRITE_TIME, create, |_| {})
     }
 
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
         one == other
     }
 
-    /// A folder is there if there's a draft somewhere in it.
     fn list_folder(&self, folder: &Path, most: usize) -> Result<Vec<FolderEntry>, FileError> {
         let list = |disk: &mut Disk| {
             if let Some(problem) = disk.unreadable.get(folder) {
                 return Err(problem.clone());
             }
             let mut entries = BTreeMap::new();
-            for (path, contents) in &disk.drafts {
+            let mut is_there = disk.folders.contains(folder);
+            for path in disk.paths() {
                 let Ok(inside) = path.strip_prefix(folder) else {
                     continue;
                 };
                 let mut names = inside.iter();
-                let name = names.next().unwrap().to_owned();
-                let kind = if names.next().is_some() {
-                    EntryKind::Folder
-                } else {
-                    EntryKind::File(Some(FileVersion {
+                let Some(name) = names.next() else {
+                    continue;
+                };
+                is_there = true;
+                let contents = disk.drafts.get(path).filter(|_| names.next().is_none());
+                let kind = match contents {
+                    Some(contents) => EntryKind::File(Some(FileVersion {
                         id: fingerprint(contents),
                         size: contents.len() as u64,
                         changed: 0,
-                    }))
+                    })),
+                    None => EntryKind::Folder,
                 };
-                entries.insert(name, kind);
+                entries.insert(name.to_owned(), kind);
             }
-            if entries.is_empty() {
+            if !is_there {
                 return Err(FileError::Gone);
             }
             let entries = entries.into_iter().take(most);

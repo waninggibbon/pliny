@@ -59,7 +59,7 @@ use crate::{
         LargerText, SetAppearance, SetColumn, SetLineSpacing, SetPlanet, SetReadingFont, SetSide,
         SmallerText, UsualTextSize,
     },
-    sidebar::{RenameRequest, SidebarEvent},
+    sidebar::{NewFolder, RenameRequest, RowBelow, SidebarEvent},
     spelling::{Misspelling, Spelling},
     substitutions::SystemSubstitutions,
     tab_row::tab_names,
@@ -145,6 +145,11 @@ impl FileAccess for Files {
     fn rename(&self, from: &Path, name: &str) -> Result<(), FileError> {
         self.problem(|it| &it.writing)?;
         self.files.rename(from, name)
+    }
+
+    fn create_folder(&self, parent: &Path, name: &str) -> Result<(), FileError> {
+        self.problem(|it| &it.writing)?;
+        self.files.create_folder(parent, name)
     }
 
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
@@ -3982,6 +3987,7 @@ fn looks_the_same_as_its_screenshots() {
         ("LowSidebar", hidden, light, size(px(1100.), px(700.)), None),
         ("SidebarRename", hidden, light, usual, None),
         ("DarkSidebarRename", hidden, dark, usual, None),
+        ("SidebarNewFolder", hidden, light, usual, None),
         ("ViewOptions", hidden, light, usual, None),
         ("DarkViewOptions", hidden, dark, usual, None),
         ("SmallViewOptions", hidden, light, smallest, None),
@@ -4111,6 +4117,27 @@ fn looks_the_same_as_its_screenshots() {
         if name.ends_with("SidebarRename") {
             cx.update(|cx| window.update(cx, |view, window, cx| view.rename_draft(window, cx)))
                 .unwrap();
+            cx.run_until_parked();
+        }
+        if name == "SidebarNewFolder" {
+            cx.update(|cx| {
+                window.update(cx, |view, window, cx| {
+                    view.sidebar
+                        .update(cx, |sidebar, cx| sidebar.focus(window, cx));
+                })
+            })
+            .unwrap();
+            cx.update(|cx| {
+                cx.update_window(window.into(), |_, window, cx| {
+                    // Actions go to what has the focus in the frame that was drawn last.
+                    window.draw(cx).clear(cx);
+                    for _ in 0..4 {
+                        window.dispatch_action(Box::new(RowBelow), cx);
+                    }
+                    window.dispatch_action(Box::new(NewFolder), cx);
+                })
+            })
+            .unwrap();
             cx.run_until_parked();
         }
         if name.ends_with("StyleMenu") {
@@ -5808,7 +5835,7 @@ fn a_click_opens_a_draft_or_goes_to_its_tab() {
     fs::remove_file(mac.path("old/a.md")).unwrap();
     mac.press("cmd-w");
     mac.wait(LONG_ENOUGH);
-    assert_eq!(mac.sidebar(), ["blog", "  a 1", "  b 2 *"]);
+    assert_eq!(mac.sidebar(), ["blog", "  a 1", "  b 2 *", "  old"]);
 }
 
 #[test]
@@ -6459,27 +6486,43 @@ fn a_folder_that_is_added_again_is_only_looked_at_again() {
 fn a_folder_inside_a_listed_one_only_opens_its_group() {
     let mac = with_folders(&["posts", "notes"], &TWO_FOLDERS);
     fs::create_dir_all(mac.path("posts/empty/deeper")).unwrap();
+    mac.become_active();
+    let rows = [
+        "Untitled 0 *",
+        "posts",
+        "  rye 1",
+        "  empty",
+        "    deeper",
+        "  old",
+        "    wheat 2",
+        "notes",
+        "  salt 3",
+    ];
+    assert_eq!(mac.sidebar(), rows);
     mac.click("row old");
     mac.click("row posts");
     assert_eq!(mac.sidebar()[1], "> posts");
     mac.add_folder(mac.path("posts/old"));
-    assert_eq!(mac.sidebar(), TWO_FOLDERS_ROWS);
+    assert_eq!(mac.sidebar(), rows);
     assert_eq!(mac.highlighted(), "old");
     assert_eq!(
         mac.remembered_folders(),
         [mac.path("posts"), mac.path("notes")]
     );
 
+    mac.click("row empty");
+    mac.click("row posts");
+    mac.add_folder(mac.path("posts/empty/deeper"));
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.highlighted(), "deeper", "also without drafts");
     mac.add_folder(mac.path("posts/empty"));
-    assert_eq!(mac.sidebar(), TWO_FOLDERS_ROWS);
-    assert_eq!(
-        mac.highlighted(),
-        "posts",
-        "there's no group without drafts"
-    );
-    mac.write("posts/empty/deeper/barley.md", "one");
-    mac.add_folder(mac.path("posts/empty"));
-    assert_eq!(mac.highlighted(), "empty/deeper");
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.highlighted(), "empty");
+
+    fs::create_dir_all(mac.path("posts/empty/.hidden/inside")).unwrap();
+    mac.add_folder(mac.path("posts/empty/.hidden/inside"));
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.highlighted(), "empty", "the nearest folder with a row");
     assert_eq!(mac.remembered_folders().len(), 2);
 }
 
@@ -6521,8 +6564,8 @@ fn a_folder_around_listed_ones_takes_their_place() {
         "    oats 4",
         "  posts",
         "    rye 1",
-        "  posts/old",
-        "    wheat 2",
+        "    old",
+        "      wheat 2",
     ];
     assert_eq!(mac.sidebar(), rows);
     assert_eq!(mac.remembered_folders(), [mac.path("")]);
@@ -8767,12 +8810,22 @@ impl Mac {
 
     /// Moves the mouse over a row and clicks the button there that renames.
     fn click_rename(&self, row: &str) {
+        self.click_in_row(row, &format!("rename {row}"));
+    }
+
+    /// Moves the mouse over a row and clicks the button there that makes a folder in it.
+    fn click_new_folder(&self, row: &str) {
+        self.click_in_row(row, &format!("new folder in {row}"));
+    }
+
+    /// Moves the mouse over a row and clicks a button that shows in it then.
+    fn click_in_row(&self, row: &str, button: &str) {
         let place = |name: String| self.place_of(Box::leak(name.into_boxed_str()));
         let row_place = place(format!("row {row}")).unwrap_or_else(|| panic!("no row {row}"));
         let none = Modifiers::default();
         let mut window = self.window_context();
         window.simulate_mouse_move(row_place.center(), None, none);
-        let button = place(format!("rename {row}")).unwrap();
+        let button = place(button.into()).unwrap_or_else(|| panic!("no {button}"));
         assert!(row_place.contains(&button.origin) && row_place.contains(&button.bottom_right()));
         self.click_at(button.center(), 1);
     }
@@ -8892,16 +8945,16 @@ fn a_draft_in_a_renamed_group_saves_to_its_new_folder() {
     mac.click("row c");
     mac.click("row b");
     mac.type_text("more ");
-    mac.click("twist old/2019");
+    mac.click("twist 2019");
     let rows = |group: &str, inside: &str| {
         let rows = ["blog", "  a 1", "  old", "    z 1", group, inside];
         rows.map(String::from)
     };
-    assert_eq!(mac.sidebar()[..5], rows("  > old/2019", "")[..5]);
+    assert_eq!(mac.sidebar()[..5], rows("    > 2019", "")[..5]);
 
-    mac.rename("old/2019", "2020");
-    assert_eq!(mac.sidebar()[..5], rows("  > old/2020", "")[..5]);
-    assert_eq!(mac.highlighted(), "old/2020");
+    mac.rename("2019", "2020");
+    assert_eq!(mac.sidebar()[..5], rows("    > 2020", "")[..5]);
+    assert_eq!(mac.highlighted(), "2020");
     assert_eq!(mac.tabs(), "c.md [b.md]");
     assert_eq!(mac.draft_path().unwrap(), mac.path("old/2020/b.md"));
     assert_eq!((mac.problem(), mac.has_conflict()), ("".into(), false));
@@ -8911,16 +8964,16 @@ fn a_draft_in_a_renamed_group_saves_to_its_new_folder() {
     assert!(!mac.path("old/2019").exists());
     assert_eq!((mac.state(), mac.problem()), ("Saved", "".into()));
 
-    mac.click("row old/2020");
+    mac.click("row 2020");
     mac.rename("old", "new");
     let open = [
         "blog",
         "  a 1",
         "  new",
         "    z 1",
-        "  new/2020",
-        "    b 3 *",
-        "    c 1",
+        "    2020",
+        "      b 3 *",
+        "      c 1",
     ];
     assert_eq!(mac.sidebar(), open);
     assert_eq!(mac.highlighted(), "new");
@@ -9495,4 +9548,601 @@ fn a_listed_link_gets_another_name_and_its_folder_keeps_its_own() {
     mac.quit();
     mac.launch();
     assert_eq!(mac.sidebar(), ["alias", "  a 2 *"]);
+}
+
+const TREE: [(&str, &str); 5] = [
+    ("a.md", "one"),
+    ("2025/b.md", "one two"),
+    ("2025/talks/c.md", SECTIONS),
+    ("2025/talks/slides/d.md", "x"),
+    ("ideas/e.md", "x"),
+];
+
+const TREE_ROWS: [&str; 14] = [
+    "Untitled 0 *",
+    "blog",
+    "  a 1",
+    "  2025",
+    "    b 2",
+    "    talks",
+    "      c 9",
+    "      empty",
+    "      slides",
+    "        d 1",
+    "  ideas",
+    "    e 1",
+    "  outer",
+    "    inner",
+];
+
+/// Pliny is open with a folder that has folders three deep, an empty one among them and one that
+/// only holds a folder.
+fn with_tree() -> Mac {
+    let mac = with_folder(&TREE);
+    fs::create_dir(mac.path("2025/talks/empty")).unwrap();
+    fs::create_dir_all(mac.path("outer/inner")).unwrap();
+    mac.become_active();
+    mac
+}
+
+impl Mac {
+    fn press_and_highlighted(&self, keys: &'static str) -> String {
+        self.press(keys);
+        self.highlighted()
+    }
+
+    /// Presses down from the first row until the row with this name is highlighted.
+    fn go_to_row(&self, name: &str) {
+        self.focus_editor();
+        self.press("f6 f6 home");
+        for _ in 0..self.sidebar().len() {
+            if self.highlighted() == name {
+                return;
+            }
+            self.press("down");
+        }
+        panic!("no row {name}");
+    }
+}
+
+#[test]
+fn folders_show_inside_their_folders_also_without_drafts() {
+    let mac = with_tree();
+    assert_eq!(mac.sidebar(), TREE_ROWS);
+
+    fs::remove_file(mac.path("ideas/e.md")).unwrap();
+    fs::create_dir_all(mac.path("2025/talks/slides/2/3/4")).unwrap();
+    mac.write("2025/talks/slides/2/3/4/f.md", "one two three");
+    mac.become_active();
+    let mut rows = TREE_ROWS.map(String::from).to_vec();
+    rows.remove(11);
+    let deep = ["2", "  3", "    4", "      f 3"];
+    rows.splice(10..10, deep.map(|row| format!("        {row}")));
+    assert_eq!(mac.sidebar(), rows);
+    assert!(mac.place_of("twist ideas").is_some());
+    mac.click("twist ideas");
+    mac.click("row ideas");
+    assert_eq!(
+        mac.sidebar(),
+        rows,
+        "a folder with nothing in it doesn't close"
+    );
+}
+
+#[test]
+fn a_folder_that_opens_again_has_what_was_open_inside_it() {
+    let mac = with_tree();
+    mac.click("twist slides");
+    mac.click("row 2025");
+    let closed = [
+        "Untitled 0 *",
+        "blog",
+        "  a 1",
+        "  > 2025",
+        "  ideas",
+        "    e 1",
+        "  outer",
+        "    inner",
+    ];
+    assert_eq!(mac.sidebar(), closed);
+    mac.become_active();
+    assert_eq!(mac.sidebar(), closed);
+    mac.click("twist 2025");
+    let mut rows = TREE_ROWS.map(String::from).to_vec();
+    rows.remove(9);
+    rows[8] = "      > slides".into();
+    assert_eq!(mac.sidebar(), rows);
+
+    mac.click("row talks");
+    mac.click("row blog");
+    assert_eq!(mac.sidebar(), ["Untitled 0 *", "> blog"]);
+    mac.click("row blog");
+    assert_eq!(mac.sidebar()[..5], rows[..5]);
+    assert_eq!(mac.sidebar()[5..7], ["    > talks", "  ideas"]);
+
+    mac.open("2025/talks/slides/d.md");
+    let mut rows = TREE_ROWS.map(String::from).to_vec();
+    rows.remove(0);
+    rows[8] = "        d 1 *".into();
+    assert_eq!(mac.sidebar(), rows, "every folder around the draft opens");
+}
+
+#[test]
+fn the_keys_go_in_and_out_of_folders_at_any_depth() {
+    let mac = with_tree();
+    mac.click("row c");
+    mac.press("f6 f6");
+    let press = |keys| {
+        mac.press(keys);
+        mac.highlighted()
+    };
+    assert_eq!(mac.highlighted(), "c");
+    assert_eq!(press("down down down"), "Old");
+    assert_eq!(press("left"), "Flour");
+    assert_eq!(press("left"), "c");
+    assert_eq!(press("left"), "c");
+    assert!(mac.sidebar().contains(&"      > c 9 *".into()));
+    assert_eq!(press("left"), "talks");
+    assert_eq!(press("left"), "talks");
+    assert!(mac.sidebar().contains(&"    > talks".into()));
+    assert_eq!(press("left"), "2025");
+    assert_eq!(press("right"), "b");
+    assert_eq!(press("down"), "talks");
+    assert_eq!(press("down"), "ideas");
+    assert_eq!(press("up right"), "talks");
+    assert_eq!(press("right"), "c");
+    assert_eq!(press("down"), "empty");
+    assert_eq!(press("right"), "empty");
+    assert_eq!(press("left"), "talks");
+    assert_eq!(press("down down down"), "slides");
+    assert_eq!(press("right"), "d");
+    assert_eq!(press("right"), "d");
+    assert_eq!(press("left"), "slides");
+    assert_eq!(press("left"), "slides");
+    assert_eq!(press("down"), "ideas");
+    assert_eq!(press("up left"), "talks");
+    assert_eq!(press("end"), "inner");
+    assert_eq!(press("left"), "outer");
+    assert_eq!(press("left left"), "blog");
+    assert_eq!(press("up"), "blog");
+    assert_eq!(press("left"), "blog");
+    assert_eq!(mac.sidebar(), ["> blog"]);
+}
+
+#[test]
+fn screen_readers_get_the_depth_of_every_folder() {
+    let mac = with_tree();
+    mac.click("row c");
+    mac.click("twist slides");
+    mac.press("f6 f6");
+    let tree = mac.accessibility_tree();
+    let has = |label: &str, expected: &[&str]| {
+        let described = described(&tree, label);
+        for expected in expected {
+            assert!(
+                described.contains(expected),
+                "{described} has no {expected}"
+            );
+        }
+    };
+    let item = "\"role\": \"TreeItem\"";
+    has("blog", &[item, "\"level\": 1", "\"expanded\": true"]);
+    has("2025", &[item, "\"level\": 2", "\"expanded\": true"]);
+    has("b", &[item, "\"level\": 3"]);
+    has("talks", &[item, "\"level\": 3", "\"expanded\": true"]);
+    has("c", &[item, "\"level\": 4", "\"selected\": true"]);
+    has("Flour", &[item, "\"level\": 5"]);
+    has("Old", &[item, "\"level\": 6"]);
+    has("empty", &[item, "\"level\": 4"]);
+    assert!(!described(&tree, "empty").contains("expanded"));
+    has("slides", &[item, "\"level\": 4", "\"expanded\": false"]);
+    has("inner", &[item, "\"level\": 3"]);
+
+    mac.go_to_row("talks");
+    let tree = mac.accessibility_tree();
+    let button = described(&tree, "New folder in talks");
+    assert!(button.contains("\"role\": \"Button\""), "{button}");
+    assert!(
+        button.contains("\"keyboard_shortcut\": \"⌘⇧N\""),
+        "{button}"
+    );
+    mac.go_to_row("empty");
+    mac.press("cmd-shift-n");
+    let tree = mac.accessibility_tree();
+    let field = described(&tree, "Name of the new folder");
+    assert!(field.contains("\"role\": \"TextInput\""), "{field}");
+    let row = described(&tree, "New Folder");
+    assert!(row.contains("\"level\": 5"), "{row}");
+    assert!(described(&tree, "empty").contains("\"expanded\": true"));
+}
+
+#[test]
+fn a_folder_is_made_in_a_listed_folder_with_the_button_or_the_key() {
+    let mac = with_tree();
+    let before = mac.listing();
+    mac.click_new_folder("blog");
+    assert_eq!(
+        mac.sidebar()[..5],
+        ["Untitled 0 *", "blog", "  a 1", "  []", "  2025"]
+    );
+    assert_eq!(mac.highlighted(), "New Folder");
+    assert_eq!(mac.listing(), before, "there's no folder without a name");
+    mac.type_text(" drafts ");
+    assert_eq!(mac.field_row().unwrap(), "[ drafts ]");
+    mac.press("enter");
+    assert!(mac.path("drafts").is_dir());
+    assert_eq!(mac.listing().len(), before.len() + 1);
+    assert_eq!(mac.highlighted(), "drafts");
+    assert_eq!(mac.field_row(), None);
+    assert!(!mac.is_in_text());
+    let mut rows = TREE_ROWS.map(String::from).to_vec();
+    rows.insert(10, "  drafts".into());
+    assert_eq!(mac.sidebar(), rows);
+    mac.become_active();
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.highlighted(), "drafts");
+
+    mac.press("up up up up up up up up up");
+    assert_eq!(mac.highlighted(), "blog");
+    mac.press("left");
+    assert_eq!(mac.sidebar(), ["Untitled 0 *", "> blog"]);
+    mac.press("cmd-shift-n");
+    assert_eq!(mac.sidebar()[1..4], ["blog", "  a 1", "  []"]);
+    mac.type_text("zines");
+    mac.press("enter");
+    assert!(mac.path("zines").is_dir());
+    assert_eq!(mac.highlighted(), "zines");
+    rows.push("  zines".into());
+    assert_eq!(mac.sidebar(), rows);
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn a_folder_is_made_deep_inside_and_opens_the_folder_that_it_is_in() {
+    let mac = with_tree();
+    mac.click("twist slides");
+    mac.click("row talks");
+    mac.click("row 2025");
+    mac.click("row 2025");
+    assert_eq!(mac.sidebar()[5..7], ["    > talks", "  ideas"]);
+    mac.click_new_folder("talks");
+    assert_eq!(
+        mac.sidebar()[5..10],
+        [
+            "    talks",
+            "      c 9",
+            "      []",
+            "      empty",
+            "      > slides"
+        ]
+    );
+    mac.type_text("日本 👍🏽");
+    mac.press("enter");
+    assert!(mac.path("2025/talks/日本 👍🏽").is_dir());
+    assert_eq!(mac.highlighted(), "日本 👍🏽");
+    assert!(mac.sidebar().contains(&"      日本 👍🏽".into()));
+    assert!(mac.sidebar().contains(&"      > slides".into()));
+
+    mac.go_to_row("empty");
+    mac.press("cmd-shift-n");
+    assert_eq!(mac.field_row().unwrap(), "[]");
+    mac.type_text("inside");
+    mac.press("enter");
+    assert!(mac.path("2025/talks/empty/inside").is_dir());
+    assert_eq!(mac.highlighted(), "inside");
+    let place = mac.sidebar().iter().position(|row| row == "      empty");
+    assert_eq!(mac.sidebar()[place.unwrap() + 1], "        inside");
+    assert_eq!(mac.press_and_highlighted("left"), "empty");
+    assert_eq!(mac.press_and_highlighted("left"), "empty");
+    assert!(mac.sidebar().contains(&"      > empty".into()));
+
+    mac.go_to_row("slides");
+    mac.press("cmd-shift-n");
+    mac.type_text("2");
+    mac.press("enter");
+    assert!(mac.path("2025/talks/slides/2").is_dir());
+    let place = mac.sidebar().iter().position(|row| row == "      slides");
+    assert_eq!(
+        mac.sidebar()[place.unwrap() + 1..][..2],
+        ["        d 1", "        2"]
+    );
+}
+
+#[test]
+fn a_draft_is_saved_into_a_folder_that_was_just_made() {
+    let mac = with_tree();
+    mac.go_to_row("empty");
+    mac.press("cmd-shift-n");
+    mac.type_text("inside");
+    mac.press("enter");
+    mac.press("cmd-n");
+    mac.type_text("two three");
+    mac.go_to_row("inside");
+    mac.press("escape");
+    let inside = mac.path("2025/talks/empty/inside");
+    let mut offered = None;
+    mac.press("cmd-s");
+    mac.app().simulate_new_path_selection(|folder| {
+        offered = Some(folder.to_path_buf());
+        Some(inside.join("f.md"))
+    });
+    mac.app().run_until_parked();
+    assert_eq!(offered.unwrap(), inside);
+    assert_eq!(
+        fs::read_to_string(inside.join("f.md")).unwrap(),
+        "two three"
+    );
+    let place = mac.sidebar().iter().position(|row| row == "      empty");
+    assert_eq!(
+        mac.sidebar()[place.unwrap()..][..4],
+        [
+            "      empty",
+            "        inside",
+            "          f 2 *",
+            "      slides"
+        ]
+    );
+}
+
+#[test]
+fn a_folder_with_a_name_that_cannot_be_used_is_not_made() {
+    let mac = with_tree();
+    let before = mac.listing();
+    mac.go_to_row("2025");
+    mac.press("cmd-shift-n");
+    assert_eq!(mac.field_row().unwrap(), "[]");
+    for (typed, problem) in [
+        ("", "Type a name first."),
+        ("   ", "Type a name first."),
+        ("a/b", "A name can't have a slash in it."),
+        (".", "“.” and “..” can't be names."),
+        ("..", "“.” and “..” can't be names."),
+        (
+            ".a",
+            "A name can't start with a dot, because Pliny hides those.",
+        ),
+        ("talks", "That name is taken."),
+        ("b.md", "That name is taken."),
+    ] {
+        mac.press("cmd-a backspace");
+        mac.type_text(typed);
+        mac.press("enter");
+        assert_eq!(mac.field_row().unwrap(), format!("[{typed}] ({problem})"));
+        assert_eq!(mac.listing(), before);
+        assert!(!mac.is_in_text());
+    }
+    let tree = mac.accessibility_tree();
+    let described = described(&tree, "That name is taken.");
+    assert!(described.contains("\"role\": \"Status\""), "{described}");
+    mac.type_text("x");
+    assert_eq!(mac.field_row().unwrap(), "[b.mdx]");
+
+    mac.set_problems(|it| it.writing = Some(FileError::ReadOnly));
+    mac.press("enter");
+    let problem = "Pliny can't make the folder: the file, its folder or its disk is locked or \
+                   read-only.";
+    assert_eq!(mac.field_row().unwrap(), format!("[b.mdx] ({problem})"));
+    assert_eq!(mac.listing(), before);
+    mac.set_problems(|_| {});
+    mac.press("enter");
+    assert!(mac.path("2025/b.mdx").is_dir());
+    assert_eq!(mac.highlighted(), "b.mdx");
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn escape_or_leaving_the_field_without_a_name_makes_no_folder() {
+    let mac = with_tree();
+    let before = (mac.sidebar(), mac.listing());
+    for row in ["blog", "talks", "empty"] {
+        mac.go_to_row(row);
+        mac.press("cmd-shift-n");
+        mac.type_text("other");
+        assert_eq!(mac.field_row().unwrap(), "[other]");
+        mac.press("escape");
+        assert_eq!((mac.sidebar(), mac.listing()), before);
+        assert_eq!(mac.highlighted(), row);
+        assert!(!mac.is_in_text());
+
+        for typed in ["", "  ", ".hidden", "a/b"] {
+            mac.press("cmd-shift-n");
+            mac.type_text(typed);
+            mac.focus_editor();
+            mac.draw();
+            assert_eq!((mac.sidebar(), mac.listing()), before, "{typed:?}");
+            assert!(mac.is_in_text());
+            assert_eq!(mac.problem(), "");
+            mac.press("f6 f6");
+            assert_eq!(mac.highlighted(), row);
+        }
+    }
+    mac.press("escape");
+    assert!(mac.is_in_text());
+}
+
+#[test]
+fn leaving_the_field_with_a_name_makes_the_folder() {
+    let mac = with_tree();
+    mac.become_active();
+    mac.go_to_row("talks");
+    mac.press("cmd-shift-n");
+    mac.type_text("made");
+    mac.window_context().deactivate_window();
+    mac.draw();
+    assert_eq!(
+        mac.field_row().unwrap(),
+        "[made]",
+        "another app is in front"
+    );
+    assert!(!mac.path("2025/talks/made").exists());
+    mac.window_context()
+        .update(|window, _| window.activate_window());
+    mac.draw();
+    assert_eq!(mac.field_row().unwrap(), "[made]");
+    mac.focus_editor();
+    mac.draw();
+    assert!(mac.path("2025/talks/made").is_dir());
+    assert_eq!(mac.field_row(), None);
+    assert!(mac.sidebar().contains(&"      made".into()));
+    assert!(mac.is_in_text(), "the keys stay where the writer went");
+
+    let before = mac.listing();
+    mac.go_to_row("talks");
+    mac.press("cmd-shift-n");
+    mac.type_text("made");
+    mac.focus_editor();
+    mac.draw();
+    assert_eq!(mac.field_row(), None);
+    assert_eq!(mac.listing(), before);
+    assert_eq!(mac.problem(), "That name is taken.");
+
+    mac.go_to_row("blog");
+    mac.press("cmd-shift-n");
+    mac.type_text("clicked");
+    mac.click("row e");
+    assert!(mac.path("clicked").is_dir());
+    assert_eq!(mac.tabs(), "[e.md]");
+
+    mac.go_to_row("blog");
+    mac.press("cmd-shift-n");
+    mac.click("row b");
+    assert_eq!(mac.tabs(), "e.md [b.md]", "the row that was clicked opens");
+    assert_eq!(mac.field_row(), None);
+
+    mac.go_to_row("blog");
+    mac.press("cmd-shift-n");
+    mac.type_text("first");
+    mac.click_new_folder("ideas");
+    assert!(mac.path("first").is_dir());
+    assert_eq!(
+        mac.field_row(),
+        None,
+        "the button only made the first folder"
+    );
+    mac.click_new_folder("ideas");
+    assert_eq!(mac.field_row().unwrap(), "[]");
+    mac.click_rename("outer");
+    assert_eq!(
+        mac.field_row().unwrap(),
+        "[outer]",
+        "an empty field just closes"
+    );
+    mac.press("escape");
+}
+
+#[test]
+fn a_draft_two_folders_below_a_renamed_one_saves_to_its_new_place() {
+    let mac = with_tree();
+    mac.click("row d");
+    mac.type_text("more ");
+    mac.click("row c");
+    mac.click("twist slides");
+    mac.click_rename("2025");
+    assert_eq!(mac.field_row().unwrap(), "[2025]");
+    mac.type_text("2026");
+    mac.press("enter");
+    let rows = |top: &str, middle: &str| {
+        [
+            "blog".into(),
+            "  a 1".into(),
+            format!("  {top}"),
+            "    b 2".into(),
+            format!("    {middle}"),
+            "      c 9 *".into(),
+        ]
+    };
+    assert_eq!(mac.sidebar()[..6], rows("2026", "talks"));
+    assert!(mac.sidebar().contains(&"      > slides".into()));
+    assert_eq!(mac.highlighted(), "2026");
+    assert_eq!(mac.tabs(), "d.md [c.md]");
+    mac.press("cmd-1");
+    let path = mac.draft_path().unwrap();
+    assert_eq!(path, mac.path("2026/talks/slides/d.md"));
+    mac.wait(LONG_ENOUGH);
+    assert_eq!(mac.file("2026/talks/slides/d.md").unwrap(), "more x");
+    assert!(!mac.path("2025").exists());
+    assert_eq!((mac.state(), mac.problem()), ("Saved", "".into()));
+    assert!(mac.sidebar().contains(&"        d 2 *".into()));
+
+    mac.click("twist slides");
+    mac.click_rename("talks");
+    assert_eq!(mac.field_row().unwrap(), "[talks]");
+    mac.type_text("speeches");
+    mac.press("enter");
+    assert_eq!(mac.sidebar()[..5], rows("2026", "speeches")[..5]);
+    assert_eq!(mac.sidebar()[5], "      c 9");
+    assert!(mac.sidebar().contains(&"      > slides".into()));
+    assert_eq!(mac.highlighted(), "speeches");
+    let path = mac.draft_path().unwrap();
+    assert_eq!(path, mac.path("2026/speeches/slides/d.md"));
+    mac.press("escape");
+    mac.type_text("even ");
+    mac.press("cmd-2");
+    mac.type_text("y");
+    mac.wait(LONG_ENOUGH);
+    let saved = mac.file("2026/speeches/slides/d.md").unwrap();
+    assert_eq!(saved, "more even x");
+    assert_ne!(mac.file("2026/speeches/c.md").unwrap(), SECTIONS);
+    assert!(!mac.path("2026/talks").exists());
+    assert_eq!(mac.problem(), "");
+}
+
+#[test]
+fn the_buttons_of_a_folder_show_under_the_mouse_and_on_the_highlighted_row() {
+    let mac = with_tree();
+    let tokens = mac.read(|window, _| window.tokens.clone());
+    let place = |name: String| mac.place_of(Box::leak(name.into_boxed_str()));
+    for (row, height) in [
+        ("blog", tokens.sidebar_row_height),
+        ("talks", tokens.sidebar_group_height),
+    ] {
+        assert_eq!(place(format!("new folder in {row}")), None);
+        mac.go_to_row(row);
+        let whole = place(format!("row {row}")).unwrap();
+        assert_eq!(whole.size.height, height);
+        let twist = place(format!("twist {row}")).unwrap();
+        let add = place(format!("new folder in {row}")).unwrap();
+        let rename = place(format!("rename {row}")).unwrap();
+        assert!(whole.contains(&add.origin) && whole.contains(&rename.bottom_right()));
+        assert!(add.right() <= rename.left());
+        let name = add.left() - twist.right();
+        assert!(
+            name >= tokens.sidebar_width / 3.,
+            "{row} has {name} for its name"
+        );
+        if let Some(remove) = place(format!("remove {row}")) {
+            assert!(rename.right() <= remove.left() && whole.contains(&remove.bottom_right()));
+        }
+    }
+    assert_eq!(place("new folder in c".into()), None);
+    mac.go_to_row("c");
+    assert_eq!(place("new folder in c".into()), None);
+    assert!(place("rename c".into()).is_some());
+
+    let button = mac.place_of("new folder in talks");
+    assert_eq!(button, None);
+    let row = mac.place_of("row talks").unwrap();
+    let none = Modifiers::default();
+    mac.window_context()
+        .simulate_mouse_move(row.center(), None, none);
+    let button = mac.place_of("new folder in talks").unwrap();
+    mac.window_context()
+        .simulate_mouse_move(button.center(), None, none);
+    mac.wait(Duration::from_secs(2));
+    assert!(mac.place_of("tooltip").is_some());
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_gets_no_folder_inside() {
+    let mac = with_tree();
+    fs::set_permissions(mac.path("ideas"), fs::Permissions::from_mode(0o000)).unwrap();
+    mac.become_active();
+    let rows = mac.sidebar();
+    let place = rows.iter().position(|row| row == "  ideas").unwrap();
+    assert_eq!(rows[place + 1], "    Pliny can't read this folder.");
+    mac.go_to_row("ideas");
+    assert_eq!(mac.place_of("new folder in ideas"), None);
+    mac.press("cmd-shift-n");
+    assert_eq!(mac.field_row(), None);
+    fs::set_permissions(mac.path("ideas"), fs::Permissions::from_mode(0o755)).unwrap();
 }

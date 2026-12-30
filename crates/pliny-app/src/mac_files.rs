@@ -103,11 +103,7 @@ impl FileAccess for MacFiles {
     }
 
     fn rename(&self, from: &Path, name: &str) -> Result<(), FileError> {
-        let is_name =
-            !name.is_empty() && !name.contains(['/', '\0']) && name != "." && name != "..";
-        if !is_name {
-            return Err(FileError::Other(format!("“{name}” can't be a name")));
-        }
+        check_name(name)?;
         let to = from.parent().ok_or(FileError::Gone)?.join(name);
         if to == from {
             return fs::symlink_metadata(from).map(|_| ()).map_err(reading);
@@ -126,6 +122,11 @@ impl FileAccess for MacFiles {
             }
             result => result.map_err(writing),
         }
+    }
+
+    fn create_folder(&self, parent: &Path, name: &str) -> Result<(), FileError> {
+        check_name(name)?;
+        fs::create_dir(parent.join(name)).map_err(writing)
     }
 
     fn is_same_draft(&self, one: &Path, other: &Path) -> bool {
@@ -461,6 +462,15 @@ fn keep_group(old: &Metadata, copy: &Path) -> io::Result<()> {
     let shared = (mode >> 6) & (mode >> 3) & mode & 0o7;
     let mode = (mode & 0o700) | (shared << 3) | shared;
     fs::set_permissions(copy, Permissions::from_mode(mode))
+}
+
+fn check_name(name: &str) -> Result<(), FileError> {
+    let is_name = !name.is_empty() && !name.contains(['/', '\0']) && name != "." && name != "..";
+    if is_name {
+        Ok(())
+    } else {
+        Err(FileError::Other(format!("“{name}” can't be a name")))
+    }
 }
 
 fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
@@ -1125,6 +1135,68 @@ mod tests {
         let locked = rename("post.md", "new.md");
         output("/bin/chmod", &["755"], blog);
         assert_eq!(locked, Err(FileError::ReadOnly));
+        place.check(OLD);
+    }
+
+    #[test]
+    fn a_folder_is_created_empty_inside_another() {
+        let place = place();
+        let blog = place.draft.parent().unwrap();
+        place.files.create_folder(blog, "2026").unwrap();
+        place
+            .files
+            .create_folder(&blog.join("2026"), "Talks 👍🏽")
+            .unwrap();
+
+        assert_eq!(entries(&place), ["2026/", "post.md"]);
+        let inside = fs::read_dir(blog.join("2026")).unwrap();
+        let inside: Vec<_> = inside.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(inside, ["Talks 👍🏽"]);
+        assert_eq!(fs::read_dir(blog.join("2026/Talks 👍🏽")).unwrap().count(), 0);
+        let mode = output("/usr/bin/stat", &["-f", "%Lp"], &blog.join("2026"));
+        let beside = output("/usr/bin/stat", &["-f", "%Lp"], blog);
+        assert_eq!(mode, beside);
+    }
+
+    #[test]
+    fn a_folder_never_takes_a_name_that_something_has() {
+        let place = place();
+        let blog = place.draft.parent().unwrap();
+        fs::create_dir(blog.join("old")).unwrap();
+        fs::write(blog.join("old/inside.md"), NEW).unwrap();
+        symlink("nowhere", blog.join("broken")).unwrap();
+        let before = entries(&place);
+
+        for name in ["post.md", "old", "broken"] {
+            let created = place.files.create_folder(blog, name);
+            assert_eq!(created, Err(FileError::AlreadyExists), "{name}");
+        }
+
+        assert_eq!(entries(&place), before);
+        assert_eq!(fs::read(blog.join("old/inside.md")).unwrap(), NEW);
+        assert_eq!(fs::read(&place.draft).unwrap(), OLD);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_created_says_what_is_wrong() {
+        let place = place();
+        let blog = place.draft.parent().unwrap();
+        let create = |parent: &str, name: &str| place.files.create_folder(&blog.join(parent), name);
+        assert_eq!(create("gone", "new"), Err(FileError::Gone));
+        assert!(!blog.join("gone").exists(), "it creates no folder above");
+        assert_eq!(create("gone/deeper", "new"), Err(FileError::Gone));
+        assert_eq!(create("post.md", "new"), Err(FileError::Gone));
+        for name in ["", ".", "..", "a/b", "/", "a\0b"] {
+            let created = create("", name);
+            assert!(matches!(created, Err(FileError::Other(_))), "{name:?}");
+        }
+        let long = "x".repeat(300);
+        assert!(matches!(create("", &long), Err(FileError::Other(_))));
+        output("/bin/chmod", &["555"], blog);
+        let locked = create("", "new");
+        output("/bin/chmod", &["755"], blog);
+        assert_eq!(locked, Err(FileError::ReadOnly));
+        assert_eq!(entries(&place), ["post.md"]);
         place.check(OLD);
     }
 

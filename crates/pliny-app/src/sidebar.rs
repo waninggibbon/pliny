@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher as _},
     mem,
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,7 +9,7 @@ use std::{
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseUpEvent,
     ParentElement as _, Pixels, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions, div, list,
     prelude::FluentBuilder as _, px,
@@ -41,6 +42,7 @@ const ADD_FOLDER: &str = "Add Folder…";
 const ADD_FOLDER_HINT: &str = "Add a folder to the sidebar";
 const REMOVE_FOLDER: &str = "Remove from sidebar";
 const RENAME: &str = "Rename";
+const NEW_FOLDER: &str = "New Folder";
 const FIELD_KEY_CONTEXT: &str = "SidebarRows > TextField";
 const NEW_DRAFT: &str = "New draft";
 /// The text before the first heading.
@@ -65,7 +67,9 @@ actions!(
         RemoveFolder,
         /// Puts a field in place of the name of the highlighted draft or folder.
         RenameRow,
-        /// Gives the draft or folder the name in the field.
+        /// Puts a field for the name of a new folder inside the highlighted one.
+        NewFolder,
+        /// Gives the draft or folder the name in the field, or creates the folder with that name.
         ApplyRename,
         CancelRename,
         NextControl,
@@ -87,6 +91,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", RemoveFolder, Some(ROWS_KEY_CONTEXT)),
         KeyBinding::new("backspace", RemoveFolder, Some(ROWS_KEY_CONTEXT)),
         KeyBinding::new("f2", RenameRow, Some(ROWS_KEY_CONTEXT)),
+        KeyBinding::new("cmd-shift-n", NewFolder, Some(ROWS_KEY_CONTEXT)),
         KeyBinding::new("enter", ApplyRename, Some(FIELD_KEY_CONTEXT)),
         KeyBinding::new("escape", CancelRename, Some(FIELD_KEY_CONTEXT)),
         KeyBinding::new("tab", NextControl, Some(KEY_CONTEXT)),
@@ -97,8 +102,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 /// The drafts of the listed folders and the sections of the draft that shows.
 ///
-/// It only looks at files, and asks the window to rename one. The window tells it about the open
-/// drafts, and does what its events say.
+/// It looks at files and creates folders, and asks the window to rename a file or a folder. The
+/// window tells it about the open drafts, and does what its events say.
 /// It draws again only when something in it changes, and not at every key in the text.
 pub(crate) struct Sidebar {
     files: Arc<dyn FileAccess>,
@@ -107,7 +112,9 @@ pub(crate) struct Sidebar {
     folders: Vec<Folder>,
     last_folder_id: u64,
     open: OpenDrafts,
-    /// The listed folders and the groups that are closed.
+    /// The folders that are closed: listed ones as they're remembered, and the ones inside them by
+    /// their paths without links. What's closed inside a closed folder stays in here, so it's
+    /// still closed when that one opens.
     closed_groups: HashSet<Arc<Path>>,
     /// The drafts whose sections are hidden.
     closed_drafts: HashSet<EntityId>,
@@ -116,10 +123,10 @@ pub(crate) struct Sidebar {
     added: Option<(u64, PathBuf)>,
     renaming: Option<Renaming>,
     last_rename: u64,
-    /// Whether the mouse button that just went down did so in the field for a name.
+    /// Whether the mouse button that went down last in the sidebar did so in the field for a name.
     is_field_clicked: bool,
-    /// The row under the mouse, which shows its button for renaming.
-    pointed: Option<usize>,
+    /// The row under the mouse, which shows its buttons.
+    pointed: Option<RowId>,
 
     rows: Vec<Row>,
     list: ListState,
@@ -183,18 +190,20 @@ pub(crate) struct Moved {
     pub unlinked: Option<(PathBuf, PathBuf)>,
 }
 
-/// The row whose name is a field.
+/// The row whose name is a field: one that gets another name, or one for a folder that isn't
+/// created yet.
 struct Renaming {
     row: RowId,
+    /// What gets the name, or the folder that the new one is created in.
     from: PathBuf,
-    /// The whole name, with the ending that the field leaves out.
+    /// The whole name, with the ending that the field leaves out. A new folder has none.
     old_name: String,
     is_draft: bool,
     field: Entity<TextField>,
     /// Why the name in the field can't be used.
     problem: Option<SharedString>,
-    /// The number of the request that the window hasn't answered. Until it does, the field stays
-    /// as it is.
+    /// The number of the request that has no answer yet, from the window for a rename and from
+    /// the disk for a new folder. Until it has one, the field stays as it is.
     asked: Option<u64>,
     _field_events: [Subscription; 2],
 }
@@ -247,10 +256,14 @@ enum Content {
     Unreadable(FileError),
 }
 
+/// A folder with the drafts right inside it. A listed folder has its own first, and each of the
+/// others comes after the one that it's in and before the next one beside that.
 struct Group {
     folder: Arc<Path>,
     /// Nothing for the listed folder itself.
     name: Option<SharedString>,
+    /// How many folders it is inside the listed one, which is 0 for that one itself.
+    depth: usize,
     files: Vec<ListedFile>,
     is_unreadable: bool,
 }
@@ -272,11 +285,14 @@ struct Row {
     is_current: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum RowId {
     /// One of the listed folders, by the path it's remembered with.
     Folder(Arc<Path>),
+    /// A folder inside a listed one.
     Group(Arc<Path>),
+    /// The field for a folder that isn't created yet, by the folder that it will be in.
+    NewFolder(Arc<Path>),
     /// Nothing for the draft that shows if it isn't in the list of files.
     Draft(Option<Arc<Path>>),
     /// Of the draft that shows.
@@ -285,7 +301,7 @@ enum RowId {
     Note(Arc<Path>, Note),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Note {
     Looking,
     Unreadable,
@@ -316,13 +332,19 @@ impl Folder {
         !matches!(self.content, Content::Unreadable(_))
     }
 
+    /// The folder's path without links, once its drafts are listed.
+    fn own(&self) -> &Path {
+        let own = self.groups().first();
+        own.map_or(&*self.path, |own| &*own.folder)
+    }
+
     /// Whether a path without links is this folder or in it, as far as its drafts are listed.
     fn has(&self, path: &Path) -> bool {
-        let own = self
-            .groups()
-            .first()
-            .map_or(&*self.path, |own| &*own.folder);
-        path.starts_with(own)
+        path.starts_with(self.own())
+    }
+
+    fn group(&self, folder: &Path) -> Option<&Group> {
+        self.groups().iter().find(|group| *group.folder == *folder)
     }
 
     /// The files whose words aren't known, in the order of the list.
@@ -337,8 +359,7 @@ impl Folder {
     }
 
     fn name(&self) -> SharedString {
-        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
-        name.to_string_lossy().into_owned().into()
+        folder_name(&self.path)
     }
 
     /// What there is to say about the folder as a whole.
@@ -364,9 +385,8 @@ impl Folder {
                     .into(),
             ),
             Content::Listed { groups, .. } => {
-                let mut groups = groups.iter();
-                let is_empty = groups.all(|group| group.files.is_empty() && !group.is_unreadable);
-                if !is_empty {
+                let has_rows = |group: &Group| !group.files.is_empty() || group.name.is_some();
+                if groups.iter().any(has_rows) {
                     return None;
                 }
                 (Note::Empty, "There are no drafts in this folder.".into())
@@ -379,7 +399,7 @@ impl Folder {
 fn groups(folder: &Path, list: DraftList) -> Vec<Group> {
     let groups = list.groups.into_iter().map(|group| {
         let inside = group.folder.strip_prefix(folder).unwrap_or(&group.folder);
-        let name = inside.to_string_lossy().into_owned();
+        let depth = inside.components().count();
         let files = group.drafts.into_iter().map(|draft| ListedFile {
             title: draft_title(&draft.path).into(),
             path: draft.path.into(),
@@ -387,12 +407,18 @@ fn groups(folder: &Path, list: DraftList) -> Vec<Group> {
         });
         Group {
             files: files.collect(),
-            name: (!name.is_empty()).then(|| name.into()),
+            name: (depth > 0).then(|| folder_name(&group.folder)),
+            depth,
             is_unreadable: group.problem.is_some(),
             folder: group.folder.into(),
         }
     });
     groups.collect()
+}
+
+fn folder_name(folder: &Path) -> SharedString {
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    name.to_string_lossy().into_owned().into()
 }
 
 /// A path without links if the disk gives one, so that two spellings of a folder are the same.
@@ -476,7 +502,10 @@ impl Sidebar {
     pub fn folder_for_new_file(&self) -> Option<&Path> {
         let highlighted = self.rows.get(self.highlighted);
         let highlighted = highlighted.and_then(|row| match &row.id {
-            RowId::Folder(path) | RowId::Group(path) | RowId::Note(path, _) => Some(&**path),
+            RowId::Folder(path)
+            | RowId::Group(path)
+            | RowId::NewFolder(path)
+            | RowId::Note(path, _) => Some(&**path),
             RowId::Draft(path) => path.as_deref()?.parent(),
             RowId::Part(_) => None,
         });
@@ -491,9 +520,9 @@ impl Sidebar {
             .or_else(|| Some(&*readable.next()?.path))
     }
 
-    /// Lists a folder below the others, unless its drafts show already. A folder inside a listed
-    /// one only has its group opened, and one around listed ones takes their place. Then its row
-    /// is highlighted, and `SidebarEvent::FoldersChanged` follows in every case.
+    /// Lists a folder below the others, unless it shows already. For a folder inside a listed one,
+    /// only the folders that it's in are opened, and one around listed ones takes their place.
+    /// Then its row is highlighted, and `SidebarEvent::FoldersChanged` follows in every case.
     pub fn add_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let listed: Vec<Arc<Path>> = self.folders.iter().map(|it| it.path.clone()).collect();
         let resolving = cx.background_spawn(async move {
@@ -525,9 +554,8 @@ impl Sidebar {
         };
         let around = self.folders.iter().find(|it| path.starts_with(real(it)));
         let id = if let Some(around) = around {
-            let (id, around) = (around.id, around.path.clone());
-            self.closed_groups.remove(&around);
-            self.closed_groups.remove(path.as_path());
+            let (id, own) = (around.id, real(around));
+            self.open_down_to(id, &own, &path);
             id
         } else {
             let mut inside = self.folders.iter();
@@ -546,35 +574,44 @@ impl Sidebar {
         cx.emit(SidebarEvent::FoldersChanged);
     }
 
-    /// Highlights the row of the folder that was added last. For a listed one that's its own
-    /// row. For one inside a listed folder it's the group that it shows as, or the first group
-    /// inside it, or else the listed folder.
+    /// Opens a listed folder and every folder in it that's around `folder` or is `folder`. `own`
+    /// is the listed folder's path without links, and so is `folder`.
+    fn open_down_to(&mut self, id: u64, own: &Path, folder: &Path) {
+        if let Some(listed) = self.folders.iter().find(|listed| listed.id == id) {
+            self.closed_groups.remove(&listed.path);
+        }
+        let inside = folder.ancestors().take_while(|path| path.starts_with(own));
+        for path in inside {
+            self.closed_groups.remove(path);
+        }
+    }
+
+    /// The row of a folder by its path without links, or else of the nearest folder around it
+    /// that has a row. That's the listed folder's own row at the least.
+    fn row_of_folder(&self, id: u64, folder: &Path) -> Option<usize> {
+        let listed = self.folders.iter().find(|listed| listed.id == id)?;
+        let position = |wanted: &dyn Fn(&RowId) -> bool| {
+            let mut rows = self.rows.iter();
+            rows.position(|row| wanted(&row.id))
+        };
+        let inside = folder
+            .ancestors()
+            .take_while(|path| path.starts_with(listed.own()) && *path != listed.own());
+        let mut groups = inside.filter_map(|path| {
+            position(&|id| matches!(id, RowId::Group(group) if **group == *path))
+        });
+        groups
+            .next()
+            .or_else(|| position(&|id| matches!(id, RowId::Folder(path) if *path == listed.path)))
+    }
+
+    /// Highlights the row of the folder that was added last, or of the nearest one around it if
+    /// it has none.
     fn highlight_added(&mut self, cx: &mut Context<Self>) {
         let Some((id, added)) = &self.added else {
             return;
         };
-        let Some(around) = self.folders.iter().find(|folder| folder.id == *id) else {
-            return;
-        };
-        let own = around
-            .groups()
-            .first()
-            .map_or(&around.path, |own| &own.folder);
-        let is_listed = **own == **added || *around.path == **added;
-        let position = |is_wanted: &dyn Fn(&RowId) -> bool| {
-            let mut rows = self.rows.iter();
-            rows.position(|row| is_wanted(&row.id))
-        };
-        let group = || {
-            position(&|id| matches!(id, RowId::Group(group) if **group == **added)).or_else(|| {
-                position(&|id| matches!(id, RowId::Group(group) if group.starts_with(added)))
-            })
-        };
-        let group = if is_listed { None } else { group() };
-        let index = group.or_else(|| {
-            position(&|id| matches!(id, RowId::Folder(folder) if *folder == around.path))
-        });
-        if let Some(index) = index {
+        if let Some(index) = self.row_of_folder(*id, added) {
             self.highlight(index, cx);
         }
     }
@@ -719,9 +756,8 @@ impl Sidebar {
         let current = &self.open.current;
         let is_other = (before.id, &before.path) != (current.id, &current.path);
         let has_other_rows = before.title != current.title || before.outline != current.outline;
-        if is_other && let Some((folder, group)) = self.current_group() {
-            self.closed_groups.remove(&folder);
-            self.closed_groups.remove(&group);
+        if is_other {
+            self.open_to_current();
         }
         if is_other || has_other_rows {
             self.read_rows(cx);
@@ -735,14 +771,23 @@ impl Sidebar {
 
     /// The listed folder that has the draft that shows, and the folder in it that the draft is
     /// right inside.
-    fn current_group(&self) -> Option<(Arc<Path>, Arc<Path>)> {
+    fn current_group(&self) -> Option<(&Folder, &Group)> {
         let current = self.open.current.path.as_deref()?;
         self.folders.iter().find_map(|folder| {
             let has_current =
                 |group: &&Group| group.files.iter().any(|file| *file.path == *current);
             let group = folder.groups().iter().find(has_current)?;
-            Some((folder.path.clone(), group.folder.clone()))
+            Some((folder, group))
         })
+    }
+
+    /// Opens every folder around the draft that shows, if it's in a listed one.
+    fn open_to_current(&mut self) {
+        let Some((folder, group)) = self.current_group() else {
+            return;
+        };
+        let (id, own, group) = (folder.id, folder.own().to_path_buf(), group.folder.clone());
+        self.open_down_to(id, &own, &group);
     }
 
     /// Works out the rows again. This has to follow every change to which ones there are.
@@ -768,7 +813,16 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Adds what's below the row of a listed folder.
+    /// The folder that the field for a new folder is in.
+    fn new_folder_parent(&self) -> Option<&Arc<Path>> {
+        match &self.renaming.as_ref()?.row {
+            RowId::NewFolder(parent) => Some(parent),
+            _ => None,
+        }
+    }
+
+    /// Adds what's below the row of a listed folder: for each folder its drafts and then the
+    /// folders inside it.
     fn add_folder_rows(&self, folder: &Folder, rows: &mut Vec<Row>) {
         let note = |path: &Arc<Path>, note: Note, name: SharedString, level: usize| Row {
             id: RowId::Note(path.clone(), note),
@@ -780,19 +834,31 @@ impl Sidebar {
         if let Some((kind, message)) = folder.note() {
             rows.push(note(&folder.path, kind, message, 2));
         }
-        for group in folder.groups() {
-            let mut level = 2;
+        let new_parent = self.new_folder_parent();
+        let groups = folder.groups();
+        let mut closed_depth = None;
+        for (index, group) in groups.iter().enumerate() {
+            if closed_depth.is_some_and(|closed| group.depth > closed) {
+                continue;
+            }
+            closed_depth = None;
+            let has_new = new_parent == Some(&group.folder);
+            let level = group.depth + 2;
             if let Some(name) = &group.name {
-                level = 3;
+                let next = groups.get(index + 1);
+                let has_folders = next.is_some_and(|next| next.depth > group.depth);
+                let has_rows =
+                    has_folders || has_new || group.is_unreadable || !group.files.is_empty();
                 let is_open = !self.closed_groups.contains(&group.folder);
                 rows.push(Row {
                     id: RowId::Group(group.folder.clone()),
                     name: name.clone(),
-                    level: 2,
-                    is_open: Some(is_open),
+                    level: level - 1,
+                    is_open: has_rows.then_some(is_open),
                     is_current: false,
                 });
                 if !is_open {
+                    closed_depth = Some(group.depth);
                     continue;
                 }
             }
@@ -812,6 +878,15 @@ impl Sidebar {
                         is_current: false,
                     });
                 }
+            }
+            if has_new {
+                rows.push(Row {
+                    id: RowId::NewFolder(group.folder.clone()),
+                    name: NEW_FOLDER.into(),
+                    level,
+                    is_open: None,
+                    is_current: false,
+                });
             }
         }
     }
@@ -896,7 +971,9 @@ impl Sidebar {
         let tokens = &self.tokens;
         match row.id {
             RowId::Folder(_) => tokens.sidebar_group_gap + tokens.sidebar_row_height,
-            RowId::Group(_) => tokens.sidebar_group_gap + tokens.sidebar_group_height,
+            RowId::Group(_) | RowId::NewFolder(_) => {
+                tokens.sidebar_group_gap + tokens.sidebar_group_height
+            }
             RowId::Draft(_) if row.is_current => {
                 tokens.sidebar_row_height + tokens.sidebar_line_height
             }
@@ -922,12 +999,13 @@ impl Sidebar {
                 let part = self.open.current.outline.parts().get(*index)?;
                 Some(part.words)
             }
-            RowId::Folder(_) | RowId::Group(_) | RowId::Note(..) => None,
+            RowId::Folder(_) | RowId::Group(_) | RowId::NewFolder(_) | RowId::Note(..) => None,
         }
     }
 
-    /// Every row with its count. `>` is a closed row, `*` the draft that shows and `|` the section
-    /// with the cursor. A name that's a field is in brackets, with its problem after it.
+    /// Every row with its count, two spaces in for each folder or draft that it's in. `>` is a
+    /// closed row, `*` the draft that shows and `|` the section with the cursor. A name that's a
+    /// field is in brackets, with its problem after it.
     #[cfg(test)]
     pub fn described(&self, cx: &App) -> Vec<String> {
         let rows = self.rows.iter().map(|row| {
@@ -1080,7 +1158,7 @@ impl Sidebar {
                 draft: self.open.current.id,
                 part: *part,
             }),
-            RowId::Note(..) => {}
+            RowId::NewFolder(_) | RowId::Note(..) => {}
         }
         cx.notify();
     }
@@ -1093,27 +1171,106 @@ impl Sidebar {
         match &row.id {
             RowId::Folder(path) | RowId::Group(path) | RowId::Draft(Some(path)) => Some(path),
             RowId::Draft(None) => self.open.current.path.as_deref(),
-            RowId::Part(_) | RowId::Note(..) => None,
+            RowId::Part(_) | RowId::NewFolder(_) | RowId::Note(..) => None,
         }
+    }
+
+    /// Closes the field that's open, which renames or creates if it can, and returns the place
+    /// that the row at `index` has then. There's none if the field has to stay or the row is gone.
+    fn leave_field_for(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let id = self.rows.get(index)?.id.clone();
+        self.apply_rename(false, window, cx);
+        if self.renaming.is_some() {
+            return None;
+        }
+        self.index_of(&id)
+    }
+
+    fn index_of(&self, id: &RowId) -> Option<usize> {
+        self.rows.iter().position(|row| row.id == *id)
     }
 
     /// Puts a field in place of a row's name, with all of the name selected. One that's open for
     /// another row closes first, and renames that one if it can.
     fn start_rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_rename(false, window, cx);
+        let Some(index) = self.leave_field_for(index, window, cx) else {
+            return;
+        };
         let Some(row) = self.rows.get(index) else {
             return;
         };
-        let Some(from) = self.path_to_rename(row).filter(|_| self.renaming.is_none()) else {
+        let Some(from) = self.path_to_rename(row) else {
             return;
         };
         let Some(old_name) = from.file_name().and_then(|name| name.to_str()) else {
             return;
         };
         let is_draft = matches!(row.id, RowId::Draft(_));
+        let (row, from, old_name) = (row.id.clone(), from.to_path_buf(), old_name.to_string());
+        self.open_field(row, from, old_name, is_draft, window, cx);
+        self.highlight(index, cx);
+    }
+
+    /// The folder that a new one would be created in from a row, with the id of the listed folder
+    /// that shows it. Only the row of a folder that could be read has one.
+    fn folder_to_fill(&self, row: &Row) -> Option<(u64, Arc<Path>)> {
+        self.folders.iter().find_map(|folder| {
+            let group = match &row.id {
+                RowId::Folder(path) if *path == folder.path => folder.groups().first()?,
+                RowId::Group(path) => folder.group(path)?,
+                _ => return None,
+            };
+            (!group.is_unreadable).then(|| (folder.id, group.folder.clone()))
+        })
+    }
+
+    /// Opens a folder and puts a row with an empty field for a name below its drafts. One that's
+    /// open for another row closes first.
+    fn start_new_folder(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.leave_field_for(index, window, cx) else {
+            return;
+        };
+        let row = self.rows.get(index);
+        let Some((id, parent)) = row.and_then(|row| self.folder_to_fill(row)) else {
+            return;
+        };
+        let listed = self.folders.iter().find(|listed| listed.id == id);
+        let Some(own) = listed.map(|listed| listed.own().to_path_buf()) else {
+            return;
+        };
+        self.open_down_to(id, &own, &parent);
+        let row = RowId::NewFolder(parent.clone());
+        let from = parent.to_path_buf();
+        self.open_field(row.clone(), from, String::new(), false, window, cx);
+        self.read_rows(cx);
+        if let Some(index) = self.index_of(&row) {
+            self.highlight(index, cx);
+        }
+    }
+
+    /// Makes the field for a row's name and gives it the keys. It holds the part of `old_name`
+    /// that the writer changes.
+    fn open_field(
+        &mut self,
+        row: RowId,
+        from: PathBuf,
+        old_name: String,
+        is_draft: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = match row {
+            RowId::NewFolder(_) => "Name of the new folder",
+            _ => "Name",
+        };
         let field = cx.new(|cx| {
-            let mut field = TextField::in_row("Name", self.tokens.clone(), cx);
-            field.set_text(name_to_edit(old_name, is_draft), cx);
+            let mut field = TextField::in_row(label, self.tokens.clone(), cx);
+            field.set_text(name_to_edit(&old_name, is_draft), cx);
             field
         });
         let focus = field.focus_handle(cx);
@@ -1132,9 +1289,9 @@ impl Sidebar {
             }),
         ];
         self.renaming = Some(Renaming {
-            row: row.id.clone(),
-            from: from.into(),
-            old_name: old_name.into(),
+            row,
+            from,
+            old_name,
             is_draft,
             field,
             problem: None,
@@ -1142,24 +1299,20 @@ impl Sidebar {
             _field_events: events,
         });
         window.focus(&focus, cx);
-        self.highlight(index, cx);
     }
 
     /// Opens the field for the name of the draft that shows, if it has a file.
     pub fn rename_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((folder, group)) = self.current_group() {
-            self.closed_groups.remove(&folder);
-            self.closed_groups.remove(&group);
-            self.read_rows(cx);
-        }
+        self.open_to_current();
+        self.read_rows(cx);
         if let Some(index) = self.rows.iter().position(|row| row.is_current) {
             self.start_rename(index, window, cx);
         }
     }
 
-    /// Asks for the name in the field. With a name that can't be one, the field stays and says
-    /// why if the writer is still in it, and otherwise closes as it does for the name that the
-    /// row has.
+    /// Asks for the name in the field, or creates the folder with it. With a name that can't be
+    /// one, the field stays and says why if the writer is still in it, and otherwise closes as it
+    /// does for the name that the row has.
     fn apply_rename(&mut self, stays_in_field: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = &self.renaming else {
             return;
@@ -1169,7 +1322,10 @@ impl Sidebar {
         }
         let mut rows = self.rows.iter();
         let row = rows.find(|row| row.id == renaming.row);
-        let path = row.and_then(|row| self.path_to_rename(row));
+        let path = row.and_then(|row| match &row.id {
+            RowId::NewFolder(parent) => Some(&**parent),
+            _ => self.path_to_rename(row),
+        });
         if path != Some(renaming.from.as_path()) {
             // The row is gone, or stands for another file than when the field opened.
             self.close_field(window, cx);
@@ -1182,13 +1338,19 @@ impl Sidebar {
         match new_name(&typed, &renaming.old_name, renaming.is_draft) {
             Ok(Some(name)) => {
                 self.last_rename += 1;
-                renaming.asked = Some(self.last_rename);
-                cx.emit(SidebarEvent::Rename(RenameRequest {
-                    number: self.last_rename,
-                    from: renaming.from.clone(),
-                    name,
-                    is_listed_folder: matches!(renaming.row, RowId::Folder(_)),
-                }));
+                let number = self.last_rename;
+                renaming.asked = Some(number);
+                let from = renaming.from.clone();
+                if matches!(renaming.row, RowId::NewFolder(_)) {
+                    self.create_folder(number, from, name, window, cx);
+                } else {
+                    cx.emit(SidebarEvent::Rename(RenameRequest {
+                        number,
+                        from,
+                        name,
+                        is_listed_folder: matches!(renaming.row, RowId::Folder(_)),
+                    }));
+                }
             }
             Err(problem) if stays_in_field => {
                 renaming.problem = Some(format!("{problem}.").into());
@@ -1198,14 +1360,120 @@ impl Sidebar {
         }
     }
 
-    /// Takes the field away. The keys go to the rows again if they went to the field.
+    /// Takes the field away. The keys go to the rows again if they went to the field. The row
+    /// for a new folder goes with its field, and the highlight to the folder that it was in.
     fn close_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_in_field(window, cx) {
             window.focus(&self.rows_focus, cx);
         }
-        self.renaming = None;
+        let closed = self.renaming.take();
+        if let Some(RowId::NewFolder(parent)) = closed.map(|closed| closed.row) {
+            let mut listed = self.folders.iter();
+            let id = listed.find_map(|listed| listed.group(&parent).map(|_| listed.id));
+            self.read_rows(cx);
+            if let Some(index) = id.and_then(|id| self.row_of_folder(id, &parent)) {
+                self.highlighted = index;
+            }
+        }
         self.is_highlighted_wanted = true;
         cx.notify();
+    }
+
+    /// Creates the folder on another thread, and then takes in how that went.
+    fn create_folder(
+        &mut self,
+        number: u64,
+        parent: PathBuf,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let creating = cx.background_spawn({
+            let (files, parent, name) = (self.files.clone(), parent.clone(), name.clone());
+            async move { files.create_folder(&parent, &name) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = creating.await;
+            log(this.update_in(cx, |this, window, cx| {
+                this.folder_created(number, &parent.join(name), result, window, cx);
+            }));
+        })
+        .detach();
+    }
+
+    /// After a folder was created, its row is where the field was until the folder around it is
+    /// looked through again, and it's highlighted if the field is still the one that asked. A
+    /// folder that couldn't be created leaves the field with the reason if the writer is still in
+    /// it.
+    fn folder_created(
+        &mut self,
+        number: u64,
+        folder: &Path,
+        result: Result<(), FileError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_answered = |renaming: &mut Renaming| renaming.asked == Some(number);
+        let renaming = self.renaming.take_if(is_answered);
+        let was_in_field = renaming
+            .as_ref()
+            .is_some_and(|it| it.field.focus_handle(cx).is_focused(window));
+        if let Err(error) = result {
+            let problem: SharedString = match error {
+                FileError::AlreadyExists => "That name is taken.".into(),
+                error => format!("Pliny can't make the folder: {error}.").into(),
+            };
+            match renaming {
+                Some(mut renaming) if was_in_field => {
+                    renaming.asked = None;
+                    renaming.problem = Some(problem);
+                    self.renaming = Some(renaming);
+                }
+                _ => cx.emit(SidebarEvent::Problem(problem)),
+            }
+            self.read_rows(cx);
+            return;
+        }
+        if was_in_field {
+            window.focus(&self.rows_focus, cx);
+        }
+        let mut shown = None;
+        for listed in &mut self.folders {
+            let Content::Listed { groups, .. } = &mut listed.content else {
+                continue;
+            };
+            let around = |group: &Group| Some(&*group.folder) == folder.parent();
+            let Some(index) = groups.iter().position(around) else {
+                continue;
+            };
+            if !groups.iter().any(|group| *group.folder == *folder) {
+                let depth = groups.get(index).map_or(0, |around| around.depth) + 1;
+                groups.insert(
+                    (index + 1).min(groups.len()),
+                    Group {
+                        folder: folder.into(),
+                        name: Some(folder_name(folder)),
+                        depth,
+                        files: Vec::new(),
+                        is_unreadable: false,
+                    },
+                );
+            }
+            // What it finds can be from before the folder was there.
+            listed.looking = None;
+            listed.has_to_look_again = false;
+            shown = Some(listed.id);
+        }
+        self.read_rows(cx);
+        let row = RowId::Group(folder.into());
+        if renaming.is_some()
+            && let Some(index) = self.index_of(&row)
+        {
+            self.highlight(index, cx);
+        }
+        if let Some(id) = shown {
+            self.look_at(id, cx);
+        }
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1215,18 +1483,23 @@ impl Sidebar {
         }
     }
 
-    /// A mouse button went down somewhere in the sidebar. The rows keep the focus where it is, so
-    /// nothing else says that the writer left the field.
-    fn mouse_went_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.renaming.is_none() {
+    /// A mouse button that went down in the sidebar came up there. The rows keep the focus where
+    /// it is, so nothing else says that the writer left the field.
+    ///
+    /// The field closes only once the button is up and the click has done its work. What closing
+    /// it does moves rows, and a click counts only if the button comes up on the row where it
+    /// went down.
+    fn mouse_went_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = self.renaming.as_ref().filter(|_| !self.is_field_clicked) else {
             return;
-        }
-        self.is_field_clicked = false;
+        };
+        let field = renaming.field.entity_id();
         let this = cx.weak_entity();
-        // The field hears of the click after this.
         window.defer(cx, move |window, cx| {
             log(this.update(cx, |this, cx| {
-                if !this.is_field_clicked && this.is_in_field(window, cx) {
+                let is_same = |renaming: &Renaming| renaming.field.entity_id() == field;
+                let is_open = this.renaming.as_ref().is_some_and(is_same);
+                if is_open && this.is_in_field(window, cx) {
                     window.focus(&this.rows_focus, cx);
                     this.apply_rename(false, window, cx);
                 }
@@ -1316,14 +1589,8 @@ impl Sidebar {
                         }
                     }
                 }
-                let own = groups.first().map(|own| own.folder.clone());
                 for group in groups.iter_mut().filter(|group| group.name.is_some()) {
-                    let inside = own
-                        .as_ref()
-                        .and_then(|own| group.folder.strip_prefix(own).ok());
-                    if let Some(inside) = inside {
-                        group.name = Some(inside.to_string_lossy().into_owned().into());
-                    }
+                    group.name = Some(folder_name(&group.folder));
                 }
             }
             let counted = mem::take(&mut folder.counted).into_iter();
@@ -1494,10 +1761,16 @@ impl Sidebar {
         let field = renaming.map(|renaming| self.name_field(renaming, cx));
         let has_field = field.is_some();
         let can_rename = !has_field && self.path_to_rename(row).is_some();
-        let shows_rename = can_rename && (is_highlighted || self.pointed == Some(index));
-        let rename = shows_rename.then(|| {
+        let shows_buttons = is_highlighted || self.pointed.as_ref() == Some(&row.id);
+        let rename = (can_rename && shows_buttons).then(|| {
             let hint = tooltip(RENAME.into(), hints.rename.clone(), tokens);
-            self.rename_button(index, row, cx).tooltip(hint)
+            self.rename_button(row, cx).tooltip(hint)
+        });
+        let can_add = !has_field && shows_buttons && self.folder_to_fill(row).is_some();
+        let add = can_add.then(|| {
+            let hint = tooltip(NEW_FOLDER.into(), hints.new_folder.clone(), tokens);
+            self.new_folder_button(row, hints.new_folder.clone(), cx)
+                .tooltip(hint)
         });
         let content = match &row.id {
             RowId::Folder(path) => {
@@ -1507,16 +1780,26 @@ impl Sidebar {
                         .tooltip(hint)
                 });
                 self.folder_row(index, row, field, cx)
+                    .children(add)
                     .children(rename)
                     .children(remove)
             }
-            RowId::Group(_) => self.group_row(index, row, field, cx).children(rename),
-            RowId::Draft(_) => self.draft_row(index, row, field, cx).children(rename),
+            RowId::Group(_) | RowId::NewFolder(_) => self
+                .group_row(row, field, cx)
+                .children(add)
+                .children(rename),
+            RowId::Draft(_) => self.draft_row(row, field, cx).children(rename),
             RowId::Part(part) => self.part_row(*part, row, is_here),
-            RowId::Note(..) => self.note_row(index, row),
+            RowId::Note(..) => self.note_row(row),
         };
-        let is_choosable = !has_field && !matches!(row.id, RowId::Note(..));
-        let is_head = matches!(row.id, RowId::Folder(_) | RowId::Group(_));
+        let is_choosable = !has_field && !matches!(row.id, RowId::Note(..) | RowId::NewFolder(_));
+        // Only the folders right inside a listed one stand apart, so that what's in each of them
+        // stays together.
+        let is_head = match row.id {
+            RowId::Folder(_) => true,
+            RowId::Group(_) | RowId::NewFolder(_) => row.level == 2,
+            _ => false,
+        };
         let content = content
             .debug_selector(|| format!("row {}", row.name))
             .role(Role::TreeItem)
@@ -1529,10 +1812,11 @@ impl Sidebar {
             .aria_description(description)
             .when(is_highlighted, |content| content.aria_active_descendant())
             .when(can_rename, |content| {
+                let id = row.id.clone();
                 content.on_hover(cx.listener(move |this, is_pointed: &bool, _, cx| {
                     if *is_pointed {
-                        this.pointed = Some(index);
-                    } else if this.pointed == Some(index) {
+                        this.pointed = Some(id.clone());
+                    } else if this.pointed.as_ref() == Some(&id) {
                         this.pointed = None;
                     }
                     cx.notify();
@@ -1552,7 +1836,7 @@ impl Sidebar {
                         })
                     })
                     .active(|style| style.bg(tokens.pressed))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(self.on_row_click(row, cx, |this, index, _, cx| {
                         this.choose(index, cx);
                     }))
             })
@@ -1578,6 +1862,35 @@ impl Sidebar {
             })
             .child(content)
             .into_any_element()
+    }
+
+    /// What a click on a row does. The rows can change between the frame that was clicked and the
+    /// click, so this finds the row again and does nothing if it's gone.
+    fn on_row_click(
+        &self,
+        row: &Row,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let id = row.id.clone();
+        cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if let Some(index) = this.index_of(&id) {
+                act(this, index, window, cx);
+            }
+        })
+    }
+
+    /// The same for a button in a row, whose click isn't one on the row.
+    fn on_button_click(
+        &self,
+        row: &Row,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        self.on_row_click(row, cx, move |this, index, window, cx| {
+            cx.stop_propagation();
+            act(this, index, window, cx);
+        })
     }
 
     /// The field for a row's new name, with why the name can't be used below it.
@@ -1610,8 +1923,7 @@ impl Sidebar {
     }
 
     /// The head of a listed folder. Its buttons show under the mouse and on the highlighted row.
-    /// The one that removes it always has its place, and the one that renames takes some from the
-    /// name.
+    /// The one that removes it always has its place, and the others take some from the name.
     fn folder_row(
         &self,
         index: usize,
@@ -1624,29 +1936,47 @@ impl Sidebar {
             let name = div().flex_1().min_w_0().truncate();
             name.child(row.name.clone()).into_any_element()
         };
-        self.line(("folder", index), tokens.sidebar_row_height)
+        self.line(row, tokens.sidebar_row_height)
             .group(folder_hover(index))
             .text_size(tokens.sidebar_title_size)
             .font_weight(tokens.strong_weight)
-            .child(self.twist(index, row, cx))
+            .child(self.twist(row, cx))
             .child(field.unwrap_or_else(name))
     }
 
     /// Only the row under the mouse and the highlighted row have one, so that it takes no room
     /// from the names of the others.
-    fn rename_button(&self, index: usize, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
+    fn rename_button(&self, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
         let tokens = &self.tokens;
-        with_pointer(control(("rename", index), tokens), tokens)
+        with_pointer(control("rename", tokens), tokens)
             .debug_selector(|| format!("rename {}", row.name))
             .role(Role::Button)
             .aria_label(format!("Rename {}", row.name))
             .justify_center()
             .size(tokens.sidebar_line_height)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.start_rename(index, window, cx);
-            }))
+            .on_click(self.on_button_click(row, cx, Self::start_rename))
             .child(Icon::Italic.draw(tokens))
+    }
+
+    /// For the row of a folder that can be read, under the mouse or highlighted.
+    fn new_folder_button(
+        &self,
+        row: &Row,
+        shortcut: Option<SharedString>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let tokens = &self.tokens;
+        with_pointer(control("new folder", tokens), tokens)
+            .debug_selector(|| format!("new folder in {}", row.name))
+            .role(Role::Button)
+            .aria_label(format!("New folder in {}", row.name))
+            .when_some(shortcut, |button, shortcut| {
+                button.aria_keyshortcuts(shortcut)
+            })
+            .justify_center()
+            .size(tokens.sidebar_line_height)
+            .on_click(self.on_button_click(row, cx, Self::start_new_folder))
+            .child(Icon::Plus.draw(tokens))
     }
 
     fn remove_button(
@@ -1679,39 +2009,22 @@ impl Sidebar {
             .child(Icon::Close.draw(tokens))
     }
 
-    fn group_row(
-        &self,
-        index: usize,
-        row: &Row,
-        field: Option<AnyElement>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    /// A folder inside a listed one, or the field for a new one.
+    fn group_row(&self, row: &Row, field: Option<AnyElement>, cx: &Context<Self>) -> Stateful<Div> {
         let tokens = &self.tokens;
         let name = || {
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis_start()
-                .child(row.name.clone())
-                .into_any_element()
+            let name = div().flex_1().min_w_0().truncate();
+            name.child(row.name.clone()).into_any_element()
         };
-        self.line(("group", index), tokens.sidebar_group_height)
+        self.line(row, tokens.sidebar_group_height)
             .text_size(tokens.small_text_size)
             .font_weight(tokens.title_weight)
             .text_color(tokens.quietest_text)
-            .child(self.twist(index, row, cx))
+            .child(self.twist(row, cx))
             .child(field.unwrap_or_else(name))
     }
 
-    fn draft_row(
-        &self,
-        index: usize,
-        row: &Row,
-        field: Option<AnyElement>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn draft_row(&self, row: &Row, field: Option<AnyElement>, cx: &Context<Self>) -> Stateful<Div> {
         let tokens = &self.tokens;
         let name = || {
             let name = div().flex_1().min_w_0().child(row.name.clone());
@@ -1724,9 +2037,9 @@ impl Sidebar {
             };
             name.into_any_element()
         };
-        self.line(("draft", index), tokens.sidebar_row_height)
+        self.line(row, tokens.sidebar_row_height)
             .when(row.is_current, |line| line.bg(tokens.on))
-            .child(self.twist(index, row, cx))
+            .child(self.twist(row, cx))
             .child(field.unwrap_or_else(name))
     }
 
@@ -1745,7 +2058,7 @@ impl Sidebar {
         } else {
             tokens.quiet_text
         };
-        self.line(("part", part), tokens.sidebar_part_height)
+        self.line(row, tokens.sidebar_part_height)
             .text_color(color)
             .child(
                 div()
@@ -1768,31 +2081,49 @@ impl Sidebar {
     }
 
     /// Its text takes as many lines as it needs.
-    fn note_row(&self, index: usize, row: &Row) -> Stateful<Div> {
+    fn note_row(&self, row: &Row) -> Stateful<Div> {
         let tokens = &self.tokens;
-        self.line(("note", index), tokens.sidebar_row_height)
-            .pl(tokens.sidebar_twist_width + tokens.sidebar_gap)
+        self.line(row, tokens.sidebar_row_height)
+            .pl(self.indent(row) + tokens.sidebar_twist_width + tokens.sidebar_gap)
             .text_size(tokens.small_text_size)
             .text_color(tokens.quietest_text)
             .child(div().flex_1().min_w_0().child(row.name.clone()))
     }
 
-    /// A row that's one line high if its text is.
-    fn line(&self, id: impl Into<gpui::ElementId>, height: Pixels) -> Stateful<Div> {
+    /// How far in a row starts: one step for each folder around it inside a listed one. A
+    /// section starts where its draft does.
+    fn indent(&self, row: &Row) -> Pixels {
+        let level = match row.id {
+            RowId::Part(part) => {
+                let parts = self.open.current.outline.parts();
+                let depth = parts.get(part).map_or(0, |part| part.depth);
+                row.level.saturating_sub(depth + 1)
+            }
+            _ => row.level,
+        };
+        self.tokens.sidebar_part_indent * level.saturating_sub(2) as f32
+    }
+
+    /// A row that's one line high if its text is. It keeps what it knows about the mouse when
+    /// other rows come and go above it, because its id is made from what it stands for.
+    fn line(&self, row: &Row, height: Pixels) -> Stateful<Div> {
         let tokens = &self.tokens;
         let space = (height - tokens.sidebar_line_height) / 2. - tokens.line_width;
+        let mut hasher = DefaultHasher::new();
+        row.id.hash(&mut hasher);
         div()
-            .id(id)
+            .id(("row", hasher.finish()))
             .flex()
             .items_start()
             .gap(tokens.sidebar_gap)
+            .pl(self.indent(row))
             .py(space)
             .pr(tokens.sidebar_text_margin - tokens.line_width)
             .line_height(tokens.sidebar_line_height)
     }
 
     /// The arrow that opens and closes a row, or the space for one.
-    fn twist(&self, index: usize, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
+    fn twist(&self, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
         let tokens = &self.tokens;
         let twist = div()
             .id("twist")
@@ -1812,8 +2143,7 @@ impl Sidebar {
             Icon::ChevronRight
         };
         twist
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
+            .on_click(self.on_button_click(row, cx, |this, index, _, cx| {
                 this.open_or_close(index, cx);
             }))
             .child(icon.draw(tokens).text_color(tokens.quietest_text))
@@ -1829,6 +2159,7 @@ fn folder_hover(index: usize) -> SharedString {
 struct Hints {
     remove: Option<SharedString>,
     rename: Option<SharedString>,
+    new_folder: Option<SharedString>,
 }
 
 fn count(words: usize, color: Hsla, tokens: &WindowTokens) -> Div {
@@ -1847,6 +2178,7 @@ impl Render for Sidebar {
         let hints = Hints {
             remove: shortcut_in(ROWS_KEY_CONTEXT, &RemoveFolder, window, cx),
             rename: shortcut_in(ROWS_KEY_CONTEXT, &RenameRow, window, cx),
+            new_folder: shortcut_in(ROWS_KEY_CONTEXT, &NewFolder, window, cx),
         };
         let rows = list(
             self.list.clone(),
@@ -1864,6 +2196,11 @@ impl Render for Sidebar {
             .on_action(cx.listener(|this, _: &RenameRow, window, cx| {
                 if this.renaming.is_none() {
                     this.start_rename(this.highlighted, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| {
+                if this.renaming.is_none() {
+                    this.start_new_folder(this.highlighted, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ApplyRename, window, cx| {
@@ -1884,8 +2221,11 @@ impl Render for Sidebar {
             .role(Role::Navigation)
             .aria_label("Sidebar")
             .key_context(KEY_CONTEXT)
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                this.mouse_went_down(window, cx);
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.is_field_clicked = false;
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                this.mouse_went_up(window, cx);
             }))
             .on_mouse_down(MouseButton::Left, keep_focus)
             .on_action(cx.listener(|this, _: &RowBelow, _, cx| {
