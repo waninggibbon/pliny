@@ -141,7 +141,7 @@ Built: spellcheck, smart quotes and text replacement without a control for each 
 
 ### Milestone 3: projects and long work
 
-First, how a project stores its structure, because everything else here depends on it. The proposal is in [the architecture](architecture.md#files).
+First, how a project stores its structure, because everything else here depends on it. It goes in a file beside the drafts, as [the architecture](architecture.md#files) says. Its name and format, and what happens when two devices change it at once, are settled here.
 
 Then:
 

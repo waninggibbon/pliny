@@ -338,7 +338,7 @@ The core keeps a record of how each piece was written. Its design comes in [mile
 
 ## Files
 
-**Drafts** stay ordinary `.md` files where you put them. A piece is one file, or a folder of section files whose order Pliny stores in its own data. Pliny keeps each file's line endings, byte order mark, permissions and extended attributes.
+**Drafts** stay ordinary `.md` files where you put them. A piece is one file, or a folder of section files with their order in a [file beside them](#files). Pliny keeps each file's line endings, byte order mark, permissions and extended attributes.
 
 **Opening.** A file that isn't UTF-8 is refused, and Pliny never guesses at its text. Opening and closing a draft without changing it doesn't write the file.
 
@@ -374,7 +374,7 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 <project>/.pliny/                  projects outside git
 <app folder>/projects/<id>/        projects inside a git repo, same layout
   project.json                     project id and format version
-  changes/                         section order, renames, moves
+  changes/                         renames, moves
   files/<file-id>/                 comments, and later sessions
   settings/<number>.settings       whether smart quotes and text replacement are off
 
@@ -394,12 +394,12 @@ If both changed, it asks, and saves nothing until you answer. The recovery copie
 - **Settings are written as a new file each time,** with a checksum, and older ones go after that. If the newest is damaged or from a newer Pliny, the last good one counts, or else the defaults. Pliny says so and keeps the file it couldn't read. The window's size and position are saved with them, half a second after it stops moving. So are the theme, everything that the View button opens, the folders in the sidebar in their order, and whether the sidebar is hidden. A file from when the sidebar had one folder still loads.
 - **Open tabs have files of their own beside the settings,** because they change all the time, and an older Pliny that can't read them should still have its settings. They hold the path of each draft, its view mode, and where the selection and the page were. They never hold text, and a new draft without a file comes back only through its recovery copy. Pliny writes them at most every two seconds and when it closes. If a file can't be opened again, Pliny says so, opens the others and forgets that tab.
 - **Only your own account can read what's in the app folder.** A new draft's copies are in `copies/Untitled <hash of its id>/`.
-- **Git projects keep nothing of ours in the repo.** `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold your data. If a project becomes a git repo later, Pliny moves the data out and says so.
+- **Git projects keep only the project's structure in the repo.** Comments, the provenance record, settings and plugin data stay out. `git clean` can delete an ignored `.pliny/` folder, and an employer's repo must never hold data about you. If a project becomes a git repo later, Pliny moves the data out and says so.
 - **What reaches your other devices.** A cloud folder carries `.pliny/` along with the drafts. Data in the app folder, including what plugins keep, stays on one device until the git plugin adds the private drafts repo, which can carry it. Recovery files and the index never leave the device.
 - **Synced files are written once and never changed.** Each comment, reply, edit or deletion is a new small file with a unique name and a checksum. Two devices never rewrite the same file, and Pliny skips a half-synced one and tries again later. It writes a comment's new anchor only when the passage changed, at most once per stretch of writing.
 - **Each draft file has a random id,** kept with its last path and a hash of its contents. If another app renames a file, Pliny matches the hash, then close similarity, then asks.
 
-**Proposed: a project's structure goes in a file beside its drafts.** The layout above keeps the order of sections in the app folder when a project is in a git repo. A novel's order would then stay behind when its repo is cloned. The strict rule was mainly there to keep the tutor's data about you out of an employer's repo, and order and synopses aren't that kind of data. So they would go in one small, readable file in the project, in git or not. Comments, the provenance record and plugin data would still stay out of git repos. Pliny would create the file only when you first arrange something, never for opening a folder. The design at the start of milestone 3 settles its format, and what happens when two devices change it at once.
+**A project's structure goes in a file beside its drafts,** in a git repo or not. It's one small, readable file with the order of sections and their synopses, so a novel's order comes along when its repo is cloned. Pliny creates it only when you first arrange something, never for opening a folder. The design at the start of [milestone 3](plan.md#milestone-3-projects-and-long-work) settles its name and format, and what happens when two devices change it at once.
 
 **The app supplies file access.** `pliny-core` reaches files through one interface. For a draft it can read, replace if unchanged, and create if there's nothing yet. It can give a draft or a folder another name in the folder that it's in, and never replaces what has that name, also if that appears at the same moment. A name in other capitals is the same file on a disk that ignores them, and a link gets the name itself. It can create one empty folder inside a folder that's there. That never creates the folders above it, and fails if anything has the name, also a file or a link. It also says whether two paths lead to the same one. It lists one folder at a time, in the system's order of names, without links and what the system hides. In the app folder it can list, read, create and remove. Projects will add moving and deleting. An error says whether the file is gone, read-only, not permitted, changed elsewhere, there already or not text, or whether the disk is full. The iPhone will add "not downloaded yet". iOS controls access to folders, so the core can't open project files directly. Desktop, iPhone and tests each provide their own version. The same goes for the keychain, network and clock.
 
