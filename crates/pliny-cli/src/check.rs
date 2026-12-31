@@ -307,6 +307,7 @@ fn check_cut_and_paste(
     viewpoint: &Viewpoint,
 ) -> Result<()> {
     let copied = from.copy(start)?.context("nothing was copied")?;
+    check_copied_blocks(start, from, &copied)?;
     let (mut document, mut viewpoint) = (after.document.clone(), viewpoint.clone());
     let outcome = script::run_limited(
         &Command::Paste(copied.clone()),
@@ -383,6 +384,122 @@ fn check_cut_and_paste(
         );
     }
     Ok(())
+}
+
+/// What a copy has to keep of a block, and the text if it's code.
+type CopiedBlock = (BlockKind, Vec<ContainerKind>, Option<String>);
+
+/// Over more than one section, a copy has every block as it is in the draft, with the lists and
+/// quotes it's in and the text of code. The one that the selection starts in the middle of is text.
+fn check_copied_blocks(start: &Document, from: &Viewpoint, copied: &str) -> Result<()> {
+    let selection = from.selection();
+    let (first, last) = (selection.start(), selection.end());
+    if first.section == last.section {
+        return Ok(());
+    }
+    let mut wanted = Vec::new();
+    for section in first.section..=last.section {
+        let view = View::new(start, section, ViewMode::Hidden).context("no view")?;
+        for end in [first, last].iter().filter(|end| end.section == section) {
+            let (_, block) = block_at(&view, end.offset)?;
+            // A part of a table is copied as text. In faded mode a copy that starts or ends in some
+            // symbols or source is what's selected.
+            let is_cell = matches!(block.kind, BlockKind::TableCell { .. });
+            if is_cell || from.mode() == ViewMode::Faded && is_cut_inside(block, end.offset) {
+                return Ok(());
+            }
+        }
+        let from = (section == first.section).then_some((first.offset, from.mode()));
+        let to = (section == last.section).then_some(last.offset);
+        let source = start.section_text(section).unwrap_or_default();
+        wanted.extend(copied_blocks(&view, &source, from, to)?);
+    }
+    let view = View::new(&Document::new([copied]), 0, ViewMode::Hidden).context("no view")?;
+    let mut found = copied_blocks(&view, copied, None, None)?;
+    // Without the text before it, raw HTML can be a block.
+    if let Some((kind, ..)) = found.first_mut()
+        && *kind == BlockKind::Source
+        && copied.trim_start().starts_with('<')
+        && wanted
+            .first()
+            .is_some_and(|(kind, ..)| *kind == BlockKind::Paragraph)
+    {
+        *kind = BlockKind::Paragraph;
+    }
+    ensure!(
+        wanted == found,
+        "the copy {copied:?} has other blocks than the selection: {wanted:?} became {found:?}"
+    );
+    Ok(())
+}
+
+/// Whether a place is in a block's source and not beside any of its text.
+fn is_cut_inside(block: &ViewBlock, offset: usize) -> bool {
+    let is_edge = [block.source.start, block.source.end].contains(&offset);
+    let mut runs = block.runs.iter();
+    let is_text = runs.any(|run| (run.source.start..=run.source.end).contains(&offset));
+    !is_edge && (!is_text || !holds_formatting(block))
+}
+
+fn holds_formatting(block: &ViewBlock) -> bool {
+    is_paragraph_or_heading(block) || matches!(block.kind, BlockKind::TableCell { .. })
+}
+
+/// The blocks with text between two places in a section, or from its start or to its end.
+fn copied_blocks(
+    view: &View,
+    source: &str,
+    from: Option<(usize, ViewMode)>,
+    to: Option<usize>,
+) -> Result<Vec<CopiedBlock>> {
+    let mut start = 0;
+    let mut cut = None;
+    if let Some((offset, mode)) = from {
+        let (index, block) = block_at(view, offset)?;
+        let place = view.screen_position(offset).offset;
+        let above = block.text.get(..place).unwrap_or("");
+        let symbols = source.get(block.source.start..offset).unwrap_or("").trim();
+        let is_past_marker =
+            (block.text.is_empty() || mode == ViewMode::Faded) && !symbols.is_empty();
+        let is_past_text = is_past_marker || !above.trim().is_empty();
+        let has_text_below = offset == block.source.start
+            || place < block.text.len()
+            || block.kind == BlockKind::SceneBreak;
+        let is_inside = !holds_formatting(block) && offset < block.source.end && has_text_below;
+        if is_inside || !is_past_text {
+            start = block.source.start;
+        } else {
+            start = offset;
+            cut = Some(index);
+        }
+    }
+    let selected = start..to.unwrap_or(usize::MAX);
+    let mut copied = Vec::new();
+    for (index, block) in view.blocks().iter().enumerate() {
+        let is_whole = selected.start <= block.source.start && block.source.end <= selected.end;
+        let mut places = characters(block, false).map(|(place, _)| place);
+        let is_selected = is_whole || places.any(|place| selected.contains(&place));
+        let is_cut = cut == Some(index);
+        // A paragraph of nothing but unusual spaces can be a blank line in the copy.
+        let is_plain = block.kind == BlockKind::Paragraph && nesting(block).is_empty();
+        let is_empty = block.text.trim().is_empty() && (is_cut || is_plain);
+        if !is_selected || is_empty || is_blank(block) {
+            continue;
+        }
+        if is_cut {
+            copied.push((BlockKind::Paragraph, Vec::new(), None));
+            continue;
+        }
+        // Items lose the indentation of the ones they're in.
+        let outer = block
+            .containers
+            .iter()
+            .rposition(|own| own.kind != ContainerKind::Quote && own.source.start < selected.start);
+        let nesting = nesting(block).split_off(outer.map_or(0, |outer| outer + 1));
+        let code = is_code(block).then(|| block.text.trim().to_string());
+        copied.push((block.kind.clone(), nesting, code));
+    }
+    Ok(copied)
 }
 
 /// One character on screen, with its formatting, its link, and what it is.
@@ -5076,6 +5193,40 @@ mod tests {
             check_all(ViewMode::Hidden, &[script], Some(error));
             check_all(ViewMode::Faded, &[script], Some(error));
         }
+    }
+
+    #[test]
+    fn it_notices_a_copy_over_sections_that_changes_blocks() {
+        let is_right = |sections: [&str; 2], copied: &str| {
+            let document = Document::new(sections);
+            let [_, below] = sections;
+            let selection = Selection {
+                anchor: Position {
+                    section: 0,
+                    offset: 1,
+                },
+                head: Position {
+                    section: 1,
+                    offset: below.len(),
+                },
+            };
+            let viewpoint = Viewpoint::new(&document, selection, ViewMode::Hidden);
+            check_copied_blocks(&document, &viewpoint, copied).is_ok()
+        };
+        let heading = ["xy", "# Title"];
+        assert!(is_right(heading, "y\n\n# Title"));
+        assert!(!is_right(heading, "y\n\nTitle"));
+        assert!(!is_right(heading, "# y\n\n# Title"));
+
+        let items = ["xy", "- [x] one\n- two"];
+        assert!(is_right(items, "y\n\n- [x] one\n- two"));
+        assert!(!is_right(items, "y\n\n- one\n- two"));
+        assert!(!is_right(items, "y\n\none\n\ntwo"));
+
+        let code = ["xy", "```\n![a](b)\n```"];
+        assert!(is_right(code, "y\n\n```\n![a](b)\n```"));
+        assert!(!is_right(code, "y\n\n![a](b)"));
+        assert!(!is_right(code, "y\n\n```\n```"));
     }
 
     #[test]

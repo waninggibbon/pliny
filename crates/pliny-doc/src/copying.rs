@@ -18,18 +18,55 @@ struct Trimmed {
     trail: String,
 }
 
+/// The markdown of a selection, for the clipboard, from the part of it in each section.
+pub(crate) fn copy_sections(parts: Vec<(Section, Range<usize>)>, mode: ViewMode) -> String {
+    let last = parts.len().saturating_sub(1);
+    let mut above: Option<Section> = None;
+    let copied = parts.into_iter().enumerate().map(|(index, part)| {
+        let (mut section, range) = part;
+        section.is_selected_beyond = last > 0;
+        let mut text = section.copy(range, mode);
+        // Below other text a byte order mark is a letter, and hides the symbols after it.
+        if index > 0
+            && let Some(rest) = text.strip_prefix('\u{feff}')
+        {
+            text = rest.into();
+        }
+        if let Some(above) = &above {
+            text = above.kept_apart(text);
+        }
+        if index < last && !markdown::is_blank(&text) {
+            let own = Section::new(text.clone());
+            text = own.with_closed_code().unwrap_or(text);
+            above = Some(own);
+        }
+        text
+    });
+    copied.collect::<Vec<_>>().join(PARAGRAPH)
+}
+
 impl Section {
     /// The markdown of a range, for the clipboard. In one block it's only the text, and over more
-    /// of them each has its symbols, the first only if the range has those too.
+    /// of them or more sections each has its symbols, the first only if the range has those too.
     ///
     /// Lines end in line feeds. Links that get their address from elsewhere get it here.
     pub fn copy(&self, range: Range<usize>, mode: ViewMode) -> String {
         let range = match mode {
-            ViewMode::Hidden => self.on_screen(range.start)..self.on_screen(range.end),
+            ViewMode::Hidden => {
+                let shown = self.on_screen(range.start)..self.on_screen(range.end);
+                self.with_whole_edges(range, shown)
+            }
             ViewMode::Faded => range,
         };
-        let (own, range) = self.with_addresses(range);
-        own.copy_range(range, mode).replace("\r\n", "\n")
+        let (mut own, range) = self.with_addresses(range);
+        own.is_selected_beyond = self.is_selected_beyond;
+        let copied = own.copy_range(range, mode);
+        let copied = if self.is_selected_beyond {
+            markdown::with_line_feeds(&copied).into_owned()
+        } else {
+            copied
+        };
+        copied.replace("\r\n", "\n")
     }
 
     /// The formatting that all letters in a range have, or `None` if there are none.
@@ -44,7 +81,13 @@ impl Section {
 
     fn copy_range(&self, range: Range<usize>, mode: ViewMode) -> String {
         let source = self.text.get(range.clone()).unwrap_or("");
-        let Some(trimmed) = self.trimmed(&range) else {
+        let trimmed = self.trimmed(&range);
+        let trimmed = if self.is_selected_beyond {
+            self.with_whole_blocks(&range, trimmed)
+        } else {
+            trimmed
+        };
+        let Some(trimmed) = trimmed else {
             let is_symbols = mode == ViewMode::Faded && !source.trim().is_empty();
             return if is_symbols {
                 source.into()
@@ -64,11 +107,12 @@ impl Section {
         }
         let Trimmed { range, lead, trail } = trimmed;
         let first = self.first_block(&range);
-        let copied = if is_one && !self.starts_in_symbols(first, &range, mode) {
-            self.copy_text(first, &range)
-        } else {
-            self.copy_blocks(first..self.block_at(range.end) + 1, &range, mode)
-        };
+        let copied =
+            if is_one && !self.is_selected_beyond && !self.starts_in_symbols(first, &range, mode) {
+                self.copy_text(first, &range)
+            } else {
+                self.copy_blocks(first..self.block_at(range.end) + 1, &range, mode)
+            };
         [lead, copied, trail].concat()
     }
 
@@ -159,6 +203,139 @@ impl Section {
             trail = shown(atoms.get(kept..)?);
         }
         Some(Trimmed { range, lead, trail })
+    }
+
+    /// The same markdown with a closing fence, if it ends in code that has none.
+    fn with_closed_code(&self) -> Option<String> {
+        let last = self.last_shown()?;
+        let block = self.blocks.get(last)?;
+        let is_open = self.fence(block).is_some_and(|fence| fence.close.is_none());
+        let (closed, _) = self.with_fences(last..last + 1, true).filter(|_| is_open)?;
+        Some(closed.text.clone())
+    }
+
+    fn is_shown(&self, index: usize) -> bool {
+        let block = self.blocks.get(index);
+        block.is_some_and(|block| block.kind != BlockKind::Blank)
+    }
+
+    fn last_shown(&self) -> Option<usize> {
+        (0..self.blocks.len()).rfind(|index| self.is_shown(*index))
+    }
+
+    /// Some markdown that goes below this without becoming part of it. Its indentation could put it
+    /// in a list item or footnote above it, or make one piece of code of two.
+    fn kept_apart(&self, below: String) -> String {
+        let goes_on = || {
+            let last = self.blocks.get(self.last_shown()?)?;
+            let is_note = last.containers.first().is_some_and(has_marker);
+            (is_note || self.is_indented_code(last)).then_some(())
+        };
+        if goes_on().is_none() {
+            return below;
+        }
+        let own = Self::new(below);
+        let first = own.next_shown(0);
+        if let Some((fenced, _)) = own.with_fences(first..first + 1, false) {
+            return fenced.text.clone();
+        }
+        // Each list or block keeps its lines as far apart as they are.
+        let indentation = |block: &Block| {
+            let start = block.containers.first().map(|outer| outer.source.start);
+            let start = start.unwrap_or(block.source.start);
+            markdown::column(&own.text, markdown::skip_spaces(&own.text, start))
+        };
+        let width = own.blocks.get(first).map_or(0, indentation);
+        let mut place = 0;
+        let lines = own.text.split_inclusive('\n').map(|line| {
+            let block = own.blocks.get(own.block_at(place));
+            let block = block.filter(|block| !own.is_indented_code(block));
+            place += line.len();
+            without_columns(line, block.map_or(0, indentation).min(width))
+        });
+        lines.collect()
+    }
+
+    /// A range on screen that keeps its place in the source at the edges of a block, if the selection
+    /// goes on in another section. A block without text has nothing on screen to select.
+    fn with_whole_edges(&self, range: Range<usize>, shown: Range<usize>) -> Range<usize> {
+        if !self.is_selected_beyond {
+            return shown;
+        }
+        let edge = |place: usize| self.blocks.get(self.block_at(place)).map(|own| &own.source);
+        let is_start = edge(range.start).is_some_and(|source| source.start == range.start);
+        let is_end = edge(range.end).is_some_and(|source| source.end <= range.end);
+        let start = if is_start { range.start } else { shown.start };
+        let end = if is_end { range.end } else { shown.end };
+        start..end.max(start)
+    }
+
+    /// The same with all of the first and last block that the range has from its start or to its
+    /// end, which can be without text.
+    fn with_whole_blocks(&self, range: &Range<usize>, trimmed: Option<Trimmed>) -> Option<Trimmed> {
+        let blocks = self.blocks_in(range);
+        let edges = trimmed.as_ref().map(|trimmed| {
+            let first = self.first_block(&trimmed.range);
+            (first, self.block_at(trimmed.range.end))
+        });
+        let shown = |index: &usize| self.blocks.get(*index).filter(|_| self.is_shown(*index));
+        let starts = |index: &usize| {
+            shown(index).is_some_and(|block| {
+                let is_first = edges.is_some_and(|(first, _)| first == *index);
+                let ends = is_first || block.source.end <= range.end;
+                let start = if can_join(block) {
+                    block.source.start
+                } else {
+                    block.content.start
+                };
+                range.start <= start && range.start < block.source.end && ends
+            })
+        };
+        let ends = |index: &usize| {
+            shown(index).is_some_and(|block| {
+                let is_last = edges.is_some_and(|(_, last)| last == *index);
+                let is_from_start = range.start <= block.content.start;
+                let starts = is_last || is_from_start && range.start < block.source.end;
+                block.source.end <= range.end && starts
+            })
+        };
+        let start = blocks.clone().find(starts);
+        let start = start.filter(|index| edges.is_none_or(|(first, _)| *index <= first));
+        let end = blocks.clone().rfind(ends);
+        let end = end.filter(|index| edges.is_none_or(|(_, last)| last <= *index));
+        let mut whole = trimmed.unwrap_or(Trimmed {
+            range: range.clone(),
+            lead: String::new(),
+            trail: String::new(),
+        });
+        if edges.is_none() && (start.is_none() || end.is_none()) {
+            return None;
+        }
+        // Code comes with its whole lines, and so with the spaces on them.
+        let is_code = |index: Option<usize>| {
+            let block = index.and_then(|index| self.blocks.get(index));
+            block.is_some_and(|block| !can_join(block))
+        };
+        if !whole.lead.contains('\n') && is_code(edges.map(|(first, _)| first)) {
+            whole.lead.clear();
+        }
+        if !whole.trail.contains('\n') && is_code(edges.map(|(_, last)| last)) {
+            whole.trail.clear();
+        }
+        if markdown::column(&whole.lead, whole.lead.len()) > 3 {
+            // Four spaces above other blocks would make code of the text.
+            whole.lead = " ".into();
+        }
+        let gap = |is_apart: bool| String::from(if is_apart { PARAGRAPH } else { "" });
+        if let Some(index) = start {
+            whole.range.start = self.blocks.get(index)?.source.start;
+            whole.lead = gap(blocks.start < index);
+        }
+        if let Some(index) = end {
+            whole.range.end = self.blocks.get(index)?.source.end;
+            whole.trail = gap(index + 1 < blocks.end);
+        }
+        Some(whole)
     }
 
     /// The text of one block in a range, as a paragraph.

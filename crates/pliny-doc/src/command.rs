@@ -4,6 +4,7 @@ use crate::{
     BlockKind, Change, ContainerKind, Document, Edit, EditError, Format, Formats, Found, Link,
     Origin, Position, RunKind, ScreenPosition, Search, Selection, Substitutions, View, ViewBlock,
     ViewMode,
+    copying::copy_sections,
     document::{EmptyLine, Place},
     formatting::{Edits, Linked, Replacement, Section, Typed, smallest_edit},
     inline::InlineLink,
@@ -568,8 +569,8 @@ impl Viewpoint {
         let ends = (self.selection.start(), self.selection.end());
         let parts = sections_in(document, ends)?;
         let parts = parts.into_iter();
-        let parts = parts.map(|(_, section, range)| section.copy(range, self.mode));
-        Ok(Some(parts.collect::<Vec<_>>().join("\n\n")))
+        let parts = parts.map(|(_, section, range)| (section, range));
+        Ok(Some(copy_sections(parts.collect(), self.mode)))
     }
 
     /// The link at the cursor, or the first one in the selection.

@@ -285,6 +285,7 @@ In hidden mode, Enter at the end of fenced code that ends with two empty lines t
 
 - In one block it's only the text: part of a bold phrase as bold, part of a link with its address, and text that would start a list or heading on its own with a backslash.
 - Over several blocks, each has its marker, the first only if it's selected from its start. Items lose the indentation of the ones they're in.
+- Over several sections it's the same, even if there's only one block from each, and a blank line goes between two sections. Code that has no closing symbols gets them, so the next section stays out of it. Indented code or an indented list that would become part of a list above it gets symbols of its own or loses the indentation.
 - A link that has its address from a definition gets it in the copy, unless the definition is copied too.
 - A footnote reference stays one, such as `[^1]`, without its note. It works again when it's pasted in the same draft, and is text in one without that note.
 - Raw HTML in a paragraph is copied as it is. Alone it can be a block, so a paste joins it to the text before the cursor on that line, and only without such text makes a block of it.
@@ -588,6 +589,7 @@ After each sequence, undo has to lead back to the exact text and selection, and 
 - **A scene break, code or footnote put in that isn't what a paste of its markdown gives,** or code that doesn't hold the selected text. Code made of a selection takes its markdown, and goes over the spaces up to any text after the selection on its line. A footnote has to come with a new note at the end and one reference to it, and leave every other letter, link address and image as it was.
 - **A deletion of a word or part of a row that isn't the same as selecting that and pressing Backspace.**
 - **A cut and a paste of it that lose a letter,** or in hidden mode move one. A cut of a part of one line also has to come back with the same text, blocks, formatting, links, images and footnotes. In faded mode that's only compared if the cut left everything else as it was, because it can take half a pair of symbols, and not if it took the symbols that a list item, quote or heading starts with.
+- **A copy over several sections that has other blocks than the selection.** The kinds, the lists and quotes they're in, whether items are done, and the text of code have to be the same. That isn't compared if the selection starts or ends in a table, or in faded mode inside some symbols, code or raw source.
 - **Formatting that changes any of the text or blocks,** and a command that says no but changes something.
 - **An undo or redo that doesn't give back the exact text and selection.**
 - **A crash or an error,** or a command that runs for more than five seconds, which could be one that never ends.
