@@ -22,3 +22,6 @@ disallowed-methods = [
     { path = "std::string::String::split_off", reason = "it panics off a character boundary, so use `split_at_checked`" },
     { path = "std::string::String::truncate", reason = "it panics off a character boundary, so use `split_at_checked`" },
 ]
+disallowed-types = [
+    { path = "gpui_platform_apple::AppleTextSystem", reason = "CoreText can crash when two threads lay out text, so tests share the one from `text_system`" },
+]
