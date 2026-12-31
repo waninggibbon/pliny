@@ -414,6 +414,15 @@ fn check_copied_blocks(start: &Document, from: &Viewpoint, copied: &str) -> Resu
         let source = start.section_text(section).unwrap_or_default();
         wanted.extend(copied_blocks(&view, &source, from, to)?);
     }
+    // Hidden mode shows nothing of an empty item or heading, so by itself it isn't copied. The paste
+    // shows whether text is missing.
+    let is_one = matches!(
+        wanted.as_slice(),
+        [(BlockKind::Paragraph | BlockKind::Heading(_), ..)]
+    );
+    if from.mode() == ViewMode::Hidden && is_one && copied.trim().is_empty() {
+        return Ok(());
+    }
     let view = View::new(&Document::new([copied]), 0, ViewMode::Hidden).context("no view")?;
     let mut found = copied_blocks(&view, copied, None, None)?;
     // Without the text before it, raw HTML can be a block.
