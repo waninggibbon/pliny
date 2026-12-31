@@ -42,7 +42,17 @@ pub(crate) fn copy_sections(parts: Vec<(Section, Range<usize>)>, mode: ViewMode)
         }
         text
     });
-    copied.collect::<Vec<_>>().join(PARAGRAPH)
+    let copied = copied.collect::<Vec<_>>().join(PARAGRAPH);
+    // Nothing of an empty item or heading shows in hidden mode, and by itself it pastes as text.
+    let symbols = copied.trim_matches('\n');
+    if last > 0
+        && mode == ViewMode::Hidden
+        && !symbols.is_empty()
+        && is_only_symbols(&Section::new(symbols.into()))
+    {
+        return PARAGRAPH.into();
+    }
+    copied
 }
 
 impl Section {

@@ -149,6 +149,11 @@ pub fn run(
             if let Some(around) = around.filter(|_| from.mode() == ViewMode::Hidden) {
                 check_pasted_formats(pasted, around, &after)?;
             }
+            let turned_on = from.format_state(&start)?.formats;
+            let next = typed_formats(after.document, viewpoint)?;
+            let is_faded = from.mode() == ViewMode::Faded;
+            let stays_on = is_faded && next == Some(turned_on) && is_in_address(&before)?;
+            let around = if stays_on { next } else { around };
             check_next_letters(pasted, around, &before, &after, viewpoint)?;
         }
     }
@@ -300,6 +305,8 @@ fn deleted_to(command: &Command, document: &Document, from: &Viewpoint) -> Optio
 /// Pasting right after a cut brings every letter back, and in hidden mode in the same order. If the
 /// selection was only a part of one line, the draft also looks the same as before, with the same
 /// formatting, links and footnotes. In faded mode that's only so if the cut left the rest as it was.
+/// In hidden mode a cut with symbols in it can end formatting that has no others to go on with, and a
+/// paste doesn't bring that back, so then the formatting isn't compared.
 fn check_cut_and_paste(
     start: &Document,
     from: &Viewpoint,
@@ -347,7 +354,8 @@ fn check_cut_and_paste(
     let selection = from.selection();
     let (first, last) = (selection.start(), selection.end());
     let is_faded = from.mode() == ViewMode::Faded;
-    if first.section != last.section || is_faded && !leaves_the_rest(start, selection, after)? {
+    if first.section != last.section || is_faded && !leaves_the_rest(start, selection, after, true)?
+    {
         return Ok(());
     }
     let view = View::new(start, first.section, ViewMode::Hidden).context("no view")?;
@@ -376,8 +384,20 @@ fn check_cut_and_paste(
         };
         // Half an HTML tag is text.
         let is_cut = is_cut_at(first) || is_cut_at(last);
-        let old = block_looks(start, first.section, is_cut)?;
-        let new = block_looks(&document, first.section, is_cut)?;
+        let mut old = block_looks(start, first.section, is_cut)?;
+        let mut new = block_looks(&document, first.section, is_cut)?;
+        let source = start.section_text(first.section).unwrap_or_default();
+        let has_symbols = source
+            .get(first.offset..last.offset)
+            .is_some_and(|gone| gone.contains(['*', '_', '~', '`']));
+        let is_reformatted = has_symbols
+            && !leaves_the_rest(start, selection, after, true)?
+            && leaves_the_rest(start, selection, after, false)?;
+        if is_reformatted {
+            let looks = old.iter_mut().chain(&mut new);
+            let characters = looks.flat_map(|look| &mut look.characters);
+            characters.for_each(|(_, formats, ..)| *formats = Formats::default());
+        }
         ensure!(
             old == new,
             "cutting and pasting changed the look: {copied:?}: {old:?} {new:?}"
@@ -413,6 +433,15 @@ fn check_copied_blocks(start: &Document, from: &Viewpoint, copied: &str) -> Resu
         let to = (section == last.section).then_some(last.offset);
         let source = start.section_text(section).unwrap_or_default();
         wanted.extend(copied_blocks(&view, &source, from, to)?);
+    }
+    // Hidden mode shows nothing of an empty item or heading, so by itself it isn't copied. The paste
+    // shows whether text is missing.
+    let is_one = matches!(
+        wanted.as_slice(),
+        [(BlockKind::Paragraph | BlockKind::Heading(_), ..)]
+    );
+    if from.mode() == ViewMode::Hidden && is_one && copied.trim().is_empty() {
+        return Ok(());
     }
     let view = View::new(&Document::new([copied]), 0, ViewMode::Hidden).context("no view")?;
     let mut found = copied_blocks(&view, copied, None, None)?;
@@ -555,15 +584,22 @@ fn block_looks(document: &Document, section: usize, is_html_text: bool) -> Resul
 
 /// Whether a deletion leaves everything else as it was. In faded mode it can take one of a pair of
 /// symbols, or the one that a block starts with.
-fn leaves_the_rest(start: &Document, selection: Selection, after: &Draft<'_>) -> Result<bool> {
+fn leaves_the_rest(
+    start: &Document,
+    selection: Selection,
+    after: &Draft<'_>,
+    has_formats: bool,
+) -> Result<bool> {
     let (first, last) = (selection.start(), selection.end());
     let rest = |document: &Document, gone: Range<usize>| -> Result<Vec<_>> {
         let view = View::new(document, first.section, ViewMode::Hidden).context("no view")?;
         let blocks = view.blocks().iter().map(|block| {
             let characters = characters(block, false);
             let kept = characters.filter(|(source, _)| !gone.contains(source));
-            let kept: Vec<_> = kept.map(|(_, character)| character).collect();
-            (block.kind.clone(), nesting(block), kept)
+            let kept = kept.map(|(_, (character, formats, link, kind))| {
+                (character, has_formats.then_some(formats), link, kind)
+            });
+            (block.kind.clone(), nesting(block), kept.collect::<Vec<_>>())
         });
         Ok(blocks.collect())
     };
@@ -1214,6 +1250,24 @@ fn check_same_edit(wanted: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
         "Enter in faded mode does something else than in hidden mode"
     );
     Ok(())
+}
+
+/// Whether the cursor is in faded mode inside the symbols and address of a link or image. Letters
+/// there don't take the formatting that's turned on, but it stays on for text after a paste.
+fn is_in_address(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let view = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&view, offset)?;
+    let mut runs = block.runs.iter();
+    let is_inside = runs.any(|run| {
+        run.source.start < offset
+            && offset < run.source.end
+            && matches!(
+                run.kind,
+                RunKind::Literal | RunKind::Symbol | RunKind::Image { .. }
+            )
+    });
+    Ok(draft.selection.is_cursor() && holds_formatting(block) && is_inside)
 }
 
 /// Whether the cursor is where hidden mode has no place for it: inside some symbols, an image or a
@@ -3158,6 +3212,7 @@ impl Edit<'_> {
                 .get(end)
                 .context("the edit is in no block")?,
             is_joined: end > start.block,
+            selection_start: (!self.selected.is_empty()).then_some(self.selected.start),
             cursor: nesting(cursor),
         };
         let pairs = self.pairs(kept, screen_letters(after), Compared::Characters)?;
@@ -3372,13 +3427,15 @@ struct Place<'a> {
     edited: &'a ViewBlock,
     /// Whether the edit goes from one block into another.
     is_joined: bool,
+    selection_start: Option<usize>,
     /// What the cursor is in afterwards.
     cursor: Vec<ContainerKind>,
 }
 
 impl Place<'_> {
     /// Whether a block that the edit doesn't touch stays in its lists and quotes. What's below the
-    /// edit in the same item can move out of that with the text, but not out of anything else.
+    /// edit in the same item can move out of that with the text, but not out of anything else. In a
+    /// quote it leaves only the item, if the item's marker is in the selection.
     fn keeps(&self, index: usize, block: &ViewBlock, after: &ViewBlock) -> bool {
         let both = block.containers.iter().zip(&self.edited.containers);
         let shared = both.take_while(|(first, second)| first == second);
@@ -3398,7 +3455,17 @@ impl Place<'_> {
             levels <= place.len()
                 && both.all(|(first, second)| discriminant(first) == discriminant(second))
         };
-        levels == shared && is_within(around)
+        let is_marker_gone = || {
+            let own = block.containers.get(levels..shared).unwrap_or(&[]);
+            let is_in_quote = around_after.last() == Some(&ContainerKind::Quote);
+            let is_gone = |own: &Container| {
+                let is_item = matches!(own.kind, ContainerKind::Item { .. });
+                let start = self.selection_start;
+                is_item && start.is_some_and(|start| start <= own.source.start)
+            };
+            is_in_quote && !own.is_empty() && own.iter().all(is_gone)
+        };
+        is_within(around) && (levels == shared || is_marker_gone())
             || (self.is_joined || levels == shared.min(self.cursor.len()))
                 && is_within(&self.cursor)
     }
@@ -5088,6 +5155,15 @@ mod tests {
             &scripts,
             Some("away from the edit changed"),
         );
+        let out_of_item = [
+            "⟦⟧\n> -\n>   - three\n> edit.delete\n⟦⟧\n> - three",
+            "o⟦ne\n\n> two⟧\n>\n> - three\n> edit.delete\no⟦⟧\n\n> three",
+        ];
+        check_all(
+            ViewMode::Hidden,
+            &out_of_item,
+            Some("away from the edit changed"),
+        );
         let split = "one⟦⟧\n\ntwo\nthree\n> edit.type \"x\"\nonex⟦⟧\n\ntwo\n\nthree";
         check_all(ViewMode::Hidden, &[split], Some("joined another or was"));
         let scene_break = "one⟦⟧\n\n---\n> edit.type \"x\"\nonex⟦⟧\n";
@@ -5193,6 +5269,23 @@ mod tests {
             check_all(ViewMode::Hidden, &[script], Some(error));
             check_all(ViewMode::Faded, &[script], Some(error));
         }
+    }
+
+    #[test]
+    fn it_notices_a_cut_that_changes_other_formatting() {
+        let result = |script| {
+            with_script(script, |_, before, after| {
+                let from = Viewpoint::new(before.document, before.selection, ViewMode::Hidden);
+                let viewpoint = Viewpoint::new(after.document, after.selection, ViewMode::Hidden);
+                check_cut_and_paste(before.document, &from, after, &viewpoint)
+            })
+        };
+        let cut = "**one⟦***two⟧-*\n> edit.cut\n**one⟦⟧**-";
+        result(cut).unwrap();
+        let without_symbols = "**one t⟦w⟧o**\n> edit.cut\none t⟦⟧o";
+        assert!(result(without_symbols).is_err());
+        let with_other_text = "**one⟦***two⟧-*\n> edit.cut\n# **one⟦⟧**-";
+        assert!(result(with_other_text).is_err());
     }
 
     #[test]

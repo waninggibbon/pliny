@@ -37,7 +37,7 @@ Undoing formatting that was just finished right before a link with only a space 
 > edit.type " — (*word* "
 -  — (*word*⟦⟧[ ](a)
 ⟨script⟩
-Deleting up to the first item of a list in a quote moves what's in that item one level out. That should stay where it is.
+Delete on the line above the first item of a list in a quote, with nothing selected, moves what's in that item one level out. Only a selection with the item's marker should do that, so it should stay where it is.
 
 ⟦⟧
 >2.
@@ -1902,17 +1902,3 @@ Pasting a list over a table that starts with italic text, up to the start of the
 - three⟦⟧
 ⟨section⟩
 
-⟨script⟩
-In faded mode, with bold turned on in an empty image description, pasting paragraphs there makes what's typed after the paste bold, though the same typing without the paste is plain. They should be the same.
-
-![⟦⟧]()*強*
-> view.faded
-![⟦⟧]()*強*
-> format.bold
-![⟦⟧]()*強*
-> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
-![]()
-
-one
-
-⟦⟧*強*

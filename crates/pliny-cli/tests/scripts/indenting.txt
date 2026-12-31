@@ -929,3 +929,48 @@ Tab nests an empty item of a footnote under the one that starts on the footnote'
 [^1]: -
       -
     -⟦⟧
+⟨script⟩
+Shift+Tab moves an item out when a line break ends the text of a link in it
+
+- one
+  - [two
+⟦⟧](a.md)
+> edit.outdent
+- one
+- [two
+  ⟦⟧](a.md)
+> edit.undo
+- one
+  - [two
+⟦⟧](a.md)
+⟨script⟩
+Tab moves such an item in
+
+- one
+- [two
+⟦⟧](a.md)
+> edit.indent
+- one
+  - [two
+    ⟦⟧](a.md)
+⟨script⟩
+Shift+Tab with a line break at the end of inline code
+
+- one
+  - `two
+⟦⟧`
+> edit.outdent
+- one
+- `two
+  ⟦⟧`
+⟨script⟩
+and without an address
+
+- - [a
+⟦⟧]()
+> view.faded
+- - [a
+⟦⟧]()
+> edit.outdent
+- [a
+  ⟦⟧]()

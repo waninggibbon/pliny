@@ -799,3 +799,113 @@ Rye ⟦is **slow** and [good][1].
 Rye ⟦is **slow** and [good][1].
 
 [1]: a.md⟧
+⟨script⟩
+An empty bullet in the next section isn't copied with only blank space above it
+
+one
+⟦
+⟨section⟩
+-⟧
+> test.copied "⟨U+000A⟩⟨U+000A⟩"
+one
+⟦
+⟨section⟩
+-⟧
+> edit.cut
+one
+⟦⟧
+⟨section⟩
+-
+> edit.paste "⟨U+000A⟩⟨U+000A⟩"
+one
+⟦⟧
+⟨section⟩
+-
+⟨script⟩
+and an empty heading isn't
+
+one
+⟦
+⟨section⟩
+##⟧
+
+two
+> test.copied "⟨U+000A⟩⟨U+000A⟩"
+one
+⟦
+⟨section⟩
+##⟧
+
+two
+> edit.cut
+one
+⟦⟧
+⟨section⟩
+##
+
+two
+> edit.paste "⟨U+000A⟩⟨U+000A⟩"
+one
+⟦⟧
+⟨section⟩
+##
+
+two
+⟨script⟩
+and one above the blank space isn't
+
+one
+
+⟦-
+⟨section⟩
+⟧
+
+two
+> test.copied "⟨U+000A⟩⟨U+000A⟩"
+one
+
+⟦-
+⟨section⟩
+⟧
+
+two
+> edit.cut
+one
+
+-⟦⟧
+⟨section⟩
+
+
+two
+> edit.paste "⟨U+000A⟩⟨U+000A⟩"
+one
+
+-⟦⟧
+⟨section⟩
+
+
+two
+⟨script⟩
+and a check box is
+
+one
+⟦
+⟨section⟩
+- [ ]⟧
+> test.copied "⟨U+000A⟩⟨U+000A⟩- [ ]"
+one
+⟦
+⟨section⟩
+- [ ]⟧
+⟨script⟩
+A cut can end italic text whose symbols are partly in the selection
+
+**one⟦***two⟧-*
+> edit.cut
+**one⟦⟧**-
+⟨script⟩
+and bold text that starts with an escaped letter
+
+**\⟦one**⟧two
+> edit.cut
+\⟦⟧two
