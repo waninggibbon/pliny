@@ -300,6 +300,8 @@ fn deleted_to(command: &Command, document: &Document, from: &Viewpoint) -> Optio
 /// Pasting right after a cut brings every letter back, and in hidden mode in the same order. If the
 /// selection was only a part of one line, the draft also looks the same as before, with the same
 /// formatting, links and footnotes. In faded mode that's only so if the cut left the rest as it was.
+/// In hidden mode a cut with symbols in it can end formatting that has no others to go on with, and a
+/// paste doesn't bring that back, so then the formatting isn't compared.
 fn check_cut_and_paste(
     start: &Document,
     from: &Viewpoint,
@@ -347,7 +349,8 @@ fn check_cut_and_paste(
     let selection = from.selection();
     let (first, last) = (selection.start(), selection.end());
     let is_faded = from.mode() == ViewMode::Faded;
-    if first.section != last.section || is_faded && !leaves_the_rest(start, selection, after)? {
+    if first.section != last.section || is_faded && !leaves_the_rest(start, selection, after, true)?
+    {
         return Ok(());
     }
     let view = View::new(start, first.section, ViewMode::Hidden).context("no view")?;
@@ -376,8 +379,20 @@ fn check_cut_and_paste(
         };
         // Half an HTML tag is text.
         let is_cut = is_cut_at(first) || is_cut_at(last);
-        let old = block_looks(start, first.section, is_cut)?;
-        let new = block_looks(&document, first.section, is_cut)?;
+        let mut old = block_looks(start, first.section, is_cut)?;
+        let mut new = block_looks(&document, first.section, is_cut)?;
+        let source = start.section_text(first.section).unwrap_or_default();
+        let has_symbols = source
+            .get(first.offset..last.offset)
+            .is_some_and(|gone| gone.contains(['*', '_', '~', '`']));
+        let is_reformatted = has_symbols
+            && !leaves_the_rest(start, selection, after, true)?
+            && leaves_the_rest(start, selection, after, false)?;
+        if is_reformatted {
+            let looks = old.iter_mut().chain(&mut new);
+            let characters = looks.flat_map(|look| &mut look.characters);
+            characters.for_each(|(_, formats, ..)| *formats = Formats::default());
+        }
         ensure!(
             old == new,
             "cutting and pasting changed the look: {copied:?}: {old:?} {new:?}"
@@ -564,15 +579,22 @@ fn block_looks(document: &Document, section: usize, is_html_text: bool) -> Resul
 
 /// Whether a deletion leaves everything else as it was. In faded mode it can take one of a pair of
 /// symbols, or the one that a block starts with.
-fn leaves_the_rest(start: &Document, selection: Selection, after: &Draft<'_>) -> Result<bool> {
+fn leaves_the_rest(
+    start: &Document,
+    selection: Selection,
+    after: &Draft<'_>,
+    has_formats: bool,
+) -> Result<bool> {
     let (first, last) = (selection.start(), selection.end());
     let rest = |document: &Document, gone: Range<usize>| -> Result<Vec<_>> {
         let view = View::new(document, first.section, ViewMode::Hidden).context("no view")?;
         let blocks = view.blocks().iter().map(|block| {
             let characters = characters(block, false);
             let kept = characters.filter(|(source, _)| !gone.contains(source));
-            let kept: Vec<_> = kept.map(|(_, character)| character).collect();
-            (block.kind.clone(), nesting(block), kept)
+            let kept = kept.map(|(_, (character, formats, link, kind))| {
+                (character, has_formats.then_some(formats), link, kind)
+            });
+            (block.kind.clone(), nesting(block), kept.collect::<Vec<_>>())
         });
         Ok(blocks.collect())
     };
@@ -5224,6 +5246,23 @@ mod tests {
             check_all(ViewMode::Hidden, &[script], Some(error));
             check_all(ViewMode::Faded, &[script], Some(error));
         }
+    }
+
+    #[test]
+    fn it_notices_a_cut_that_changes_other_formatting() {
+        let result = |script| {
+            with_script(script, |_, before, after| {
+                let from = Viewpoint::new(before.document, before.selection, ViewMode::Hidden);
+                let viewpoint = Viewpoint::new(after.document, after.selection, ViewMode::Hidden);
+                check_cut_and_paste(before.document, &from, after, &viewpoint)
+            })
+        };
+        let cut = "**one⟦***two⟧-*\n> edit.cut\n**one⟦⟧**-";
+        result(cut).unwrap();
+        let without_symbols = "**one t⟦w⟧o**\n> edit.cut\none t⟦⟧o";
+        assert!(result(without_symbols).is_err());
+        let with_other_text = "**one⟦***two⟧-*\n> edit.cut\n# **one⟦⟧**-";
+        assert!(result(with_other_text).is_err());
     }
 
     #[test]

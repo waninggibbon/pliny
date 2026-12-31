@@ -897,3 +897,15 @@ one
 ⟦
 ⟨section⟩
 - [ ]⟧
+⟨script⟩
+A cut can end italic text whose symbols are partly in the selection
+
+**one⟦***two⟧-*
+> edit.cut
+**one⟦⟧**-
+⟨script⟩
+and bold text that starts with an escaped letter
+
+**\⟦one**⟧two
+> edit.cut
+\⟦⟧two
