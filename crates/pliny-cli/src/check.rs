@@ -3167,6 +3167,7 @@ impl Edit<'_> {
                 .get(end)
                 .context("the edit is in no block")?,
             is_joined: end > start.block,
+            selection_start: (!self.selected.is_empty()).then_some(self.selected.start),
             cursor: nesting(cursor),
         };
         let pairs = self.pairs(kept, screen_letters(after), Compared::Characters)?;
@@ -3381,13 +3382,15 @@ struct Place<'a> {
     edited: &'a ViewBlock,
     /// Whether the edit goes from one block into another.
     is_joined: bool,
+    selection_start: Option<usize>,
     /// What the cursor is in afterwards.
     cursor: Vec<ContainerKind>,
 }
 
 impl Place<'_> {
     /// Whether a block that the edit doesn't touch stays in its lists and quotes. What's below the
-    /// edit in the same item can move out of that with the text, but not out of anything else.
+    /// edit in the same item can move out of that with the text, but not out of anything else. In a
+    /// quote it leaves only the item, if the item's marker is in the selection.
     fn keeps(&self, index: usize, block: &ViewBlock, after: &ViewBlock) -> bool {
         let both = block.containers.iter().zip(&self.edited.containers);
         let shared = both.take_while(|(first, second)| first == second);
@@ -3407,7 +3410,17 @@ impl Place<'_> {
             levels <= place.len()
                 && both.all(|(first, second)| discriminant(first) == discriminant(second))
         };
-        levels == shared && is_within(around)
+        let is_marker_gone = || {
+            let own = block.containers.get(levels..shared).unwrap_or(&[]);
+            let is_in_quote = around_after.last() == Some(&ContainerKind::Quote);
+            let is_gone = |own: &Container| {
+                let is_item = matches!(own.kind, ContainerKind::Item { .. });
+                let start = self.selection_start;
+                is_item && start.is_some_and(|start| start <= own.source.start)
+            };
+            is_in_quote && !own.is_empty() && own.iter().all(is_gone)
+        };
+        is_within(around) && (levels == shared || is_marker_gone())
             || (self.is_joined || levels == shared.min(self.cursor.len()))
                 && is_within(&self.cursor)
     }
@@ -5095,6 +5108,15 @@ mod tests {
         check_all(
             ViewMode::Hidden,
             &scripts,
+            Some("away from the edit changed"),
+        );
+        let out_of_item = [
+            "⟦⟧\n> -\n>   - three\n> edit.delete\n⟦⟧\n> - three",
+            "o⟦ne\n\n> two⟧\n>\n> - three\n> edit.delete\no⟦⟧\n\n> three",
+        ];
+        check_all(
+            ViewMode::Hidden,
+            &out_of_item,
             Some("away from the edit changed"),
         );
         let split = "one⟦⟧\n\ntwo\nthree\n> edit.type \"x\"\nonex⟦⟧\n\ntwo\n\nthree";

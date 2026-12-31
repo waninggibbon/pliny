@@ -2807,3 +2807,76 @@ a shorter address stays one
 **two** <https://example⟦.com>⟧
 > edit.delete
 **two** <https://example⟦⟧>
+⟨script⟩
+Deleting into a list item in a quote, with its marker, leaves the rest of the item in the quote
+
+o⟦ne
+
+> - two⟧
+>   - three
+> - four
+> edit.delete
+o⟦⟧
+>   - three
+> - four
+> edit.undo
+o⟦ne
+
+> - two⟧
+>   - three
+> - four
+⟨script⟩
+and with a paragraph in the item
+
+o⟦ne
+
+> - tw⟧o
+>
+>   three
+> - four
+> edit.delete
+o⟦⟧o
+>
+> three
+> - four
+⟨script⟩
+and with nested items in a quote in a quote
+
+> o⟦ne
+>
+> > - two
+> >   - th⟧ree
+> >
+> >     four
+> edit.delete
+> o⟦⟧ree
+> >
+> > four
+⟨script⟩
+and from the start of the text above
+
+one
+
+⟦two
+
+> - thr⟧ee
+>
+>   four
+> edit.delete
+one
+
+⟦⟧ee
+>
+> four
+⟨script⟩
+Deleting into the text of a list item in a quote leaves what's in the item there
+
+> - o⟦ne
+>
+>   t⟧wo
+>
+>   three
+> edit.delete
+> - o⟦⟧wo
+>
+>   three

@@ -37,7 +37,7 @@ Undoing formatting that was just finished right before a link with only a space 
 > edit.type " — (*word* "
 -  — (*word*⟦⟧[ ](a)
 ⟨script⟩
-Deleting up to the first item of a list in a quote moves what's in that item one level out. That should stay where it is.
+Delete on the line above the first item of a list in a quote, with nothing selected, moves what's in that item one level out. Only a selection with the item's marker should do that, so it should stay where it is.
 
 ⟦⟧
 >2.
