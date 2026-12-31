@@ -144,6 +144,453 @@ one ⟦two
 ⟨section⟩
 three⟧ four
 ⟨script⟩
+a heading at the top of the next section keeps its symbols
+
+x⟦y
+⟨section⟩
+# Title⟧
+> test.copied "y⟨U+000A⟩⟨U+000A⟩# Title"
+x⟦y
+⟨section⟩
+# Title⟧
+⟨script⟩
+the same in faded mode
+
+x⟦y
+⟨section⟩
+# Title⟧
+> view.faded
+x⟦y
+⟨section⟩
+# Title⟧
+> test.copied "y⟨U+000A⟩⟨U+000A⟩# Title"
+x⟦y
+⟨section⟩
+# Title⟧
+⟨script⟩
+a part of a heading in the next section does too
+
+x⟦y
+⟨section⟩
+# Ti⟧tle
+> test.copied "y⟨U+000A⟩⟨U+000A⟩# Ti"
+x⟦y
+⟨section⟩
+# Ti⟧tle
+⟨script⟩
+the same in faded mode
+
+x⟦y
+⟨section⟩
+# Ti⟧tle
+> view.faded
+x⟦y
+⟨section⟩
+# Ti⟧tle
+> test.copied "y⟨U+000A⟩⟨U+000A⟩# Ti"
+x⟦y
+⟨section⟩
+# Ti⟧tle
+⟨script⟩
+the first heading of the selection loses them if it's selected from its middle
+
+# T⟦op
+⟨section⟩
+# Title⟧
+> test.copied "op⟨U+000A⟩⟨U+000A⟩# Title"
+# T⟦op
+⟨section⟩
+# Title⟧
+⟨script⟩
+a first heading that's selected from its start keeps them
+
+⟦# Top
+⟨section⟩
+# Title⟧
+> test.copied "# Top⟨U+000A⟩⟨U+000A⟩# Title"
+⟦# Top
+⟨section⟩
+# Title⟧
+⟨script⟩
+the same in faded mode
+
+⟦# Top
+⟨section⟩
+# Title⟧
+> view.faded
+⟦# Top
+⟨section⟩
+# Title⟧
+> test.copied "# Top⟨U+000A⟩⟨U+000A⟩# Title"
+⟦# Top
+⟨section⟩
+# Title⟧
+⟨script⟩
+an empty heading in the next section stays
+
+x⟦y
+⟨section⟩
+## 
+⟨section⟩
+text⟧
+> test.copied "y⟨U+000A⟩⟨U+000A⟩## ⟨U+000A⟩⟨U+000A⟩text"
+x⟦y
+⟨section⟩
+## 
+⟨section⟩
+text⟧
+⟨script⟩
+list items in the next section keep their markers
+
+x⟦y
+⟨section⟩
+- one
+  - t⟧wo
+- three
+> test.copied "y⟨U+000A⟩⟨U+000A⟩- one⟨U+000A⟩  - t"
+x⟦y
+⟨section⟩
+- one
+  - t⟧wo
+- three
+⟨script⟩
+the same in faded mode
+
+x⟦y
+⟨section⟩
+- one
+  - t⟧wo
+- three
+> view.faded
+x⟦y
+⟨section⟩
+- one
+  - t⟧wo
+- three
+> test.copied "y⟨U+000A⟩⟨U+000A⟩- one⟨U+000A⟩  - t"
+x⟦y
+⟨section⟩
+- one
+  - t⟧wo
+- three
+⟨script⟩
+a task in the next section keeps its box
+
+x⟦y
+⟨section⟩
+- [x] done⟧
+- [ ] not
+> test.copied "y⟨U+000A⟩⟨U+000A⟩- [x] done"
+x⟦y
+⟨section⟩
+- [x] done⟧
+- [ ] not
+⟨script⟩
+the same in faded mode
+
+x⟦y
+⟨section⟩
+- [x] done⟧
+- [ ] not
+> view.faded
+x⟦y
+⟨section⟩
+- [x] done⟧
+- [ ] not
+> test.copied "y⟨U+000A⟩⟨U+000A⟩- [x] done"
+x⟦y
+⟨section⟩
+- [x] done⟧
+- [ ] not
+⟨script⟩
+a quote in the next section keeps its symbols
+
+x⟦y
+⟨section⟩
+> one
+>
+> tw⟧o
+> test.copied "y⟨U+000A⟩⟨U+000A⟩> one⟨U+000A⟩>⟨U+000A⟩> tw"
+x⟦y
+⟨section⟩
+> one
+>
+> tw⟧o
+⟨script⟩
+the same in faded mode
+
+x⟦y
+⟨section⟩
+> one
+>
+> tw⟧o
+> view.faded
+x⟦y
+⟨section⟩
+> one
+>
+> tw⟧o
+> test.copied "y⟨U+000A⟩⟨U+000A⟩> one⟨U+000A⟩>⟨U+000A⟩> tw"
+x⟦y
+⟨section⟩
+> one
+>
+> tw⟧o
+⟨script⟩
+code in the next section keeps its fences, and what's in it stays text
+
+x⟦y
+⟨section⟩
+```
+![a](b) [c](d)
+```⟧
+> test.copied "y⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩![a](b) [c](d)⟨U+000A⟩```"
+x⟦y
+⟨section⟩
+```
+![a](b) [c](d)
+```⟧
+⟨script⟩
+the same in faded mode
+
+x⟦y
+⟨section⟩
+```
+![a](b) [c](d)
+```⟧
+> view.faded
+x⟦y
+⟨section⟩
+```
+![a](b) [c](d)
+```⟧
+> test.copied "y⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩![a](b) [c](d)⟨U+000A⟩```"
+x⟦y
+⟨section⟩
+```
+![a](b) [c](d)
+```⟧
+⟨script⟩
+code without a closing fence gets one above the next section
+
+x⟦y
+
+```
+# a
+⟨section⟩
+text⟧
+> test.copied "y⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩# a⟨U+000A⟩```⟨U+000A⟩⟨U+000A⟩text"
+x⟦y
+
+```
+# a
+⟨section⟩
+text⟧
+⟨script⟩
+the same in faded mode
+
+x⟦y
+
+```
+# a
+⟨section⟩
+text⟧
+> view.faded
+x⟦y
+
+```
+# a
+⟨section⟩
+text⟧
+> test.copied "y⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩# a⟨U+000A⟩```⟨U+000A⟩⟨U+000A⟩text"
+x⟦y
+
+```
+# a
+⟨section⟩
+text⟧
+⟨script⟩
+every section in the middle comes along whole
+
+o⟦ne
+⟨section⟩
+## Two
+
+1. a
+2. b
+⟨section⟩
+> thr⟧ee
+> test.copied "ne⟨U+000A⟩⟨U+000A⟩## Two⟨U+000A⟩⟨U+000A⟩1. a⟨U+000A⟩2. b⟨U+000A⟩⟨U+000A⟩> thr"
+o⟦ne
+⟨section⟩
+## Two
+
+1. a
+2. b
+⟨section⟩
+> thr⟧ee
+⟨script⟩
+the same in faded mode
+
+o⟦ne
+⟨section⟩
+## Two
+
+1. a
+2. b
+⟨section⟩
+> thr⟧ee
+> view.faded
+o⟦ne
+⟨section⟩
+## Two
+
+1. a
+2. b
+⟨section⟩
+> thr⟧ee
+> test.copied "ne⟨U+000A⟩⟨U+000A⟩## Two⟨U+000A⟩⟨U+000A⟩1. a⟨U+000A⟩2. b⟨U+000A⟩⟨U+000A⟩> thr"
+o⟦ne
+⟨section⟩
+## Two
+
+1. a
+2. b
+⟨section⟩
+> thr⟧ee
+⟨script⟩
+indented code below a list in the section above stays code
+
+⟦- a
+⟨section⟩
+    code
+     more
+
+text⟧
+> test.copied "- a⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩code⟨U+000A⟩ more⟨U+000A⟩```⟨U+000A⟩⟨U+000A⟩text"
+⟦- a
+⟨section⟩
+    code
+     more
+
+text⟧
+⟨script⟩
+the same in faded mode
+
+⟦- a
+⟨section⟩
+    code
+     more
+
+text⟧
+> view.faded
+⟦- a
+⟨section⟩
+    code
+     more
+
+text⟧
+> test.copied "- a⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩code⟨U+000A⟩ more⟨U+000A⟩```⟨U+000A⟩⟨U+000A⟩text"
+⟦- a
+⟨section⟩
+    code
+     more
+
+text⟧
+⟨script⟩
+an indented list stays out of the item in the section above
+
+⟦- a
+⟨section⟩
+  - b
+    - c
+  - d⟧
+> test.copied "- a⟨U+000A⟩⟨U+000A⟩- b⟨U+000A⟩  - c⟨U+000A⟩- d"
+⟦- a
+⟨section⟩
+  - b
+    - c
+  - d⟧
+⟨script⟩
+the same in faded mode
+
+⟦- a
+⟨section⟩
+  - b
+    - c
+  - d⟧
+> view.faded
+⟦- a
+⟨section⟩
+  - b
+    - c
+  - d⟧
+> test.copied "- a⟨U+000A⟩⟨U+000A⟩- b⟨U+000A⟩  - c⟨U+000A⟩- d"
+⟦- a
+⟨section⟩
+  - b
+    - c
+  - d⟧
+⟨script⟩
+many spaces before the first letters don't make code of them
+
+a⟦     b
+⟨section⟩
+# Title⟧
+> test.copied " b⟨U+000A⟩⟨U+000A⟩# Title"
+a⟦     b
+⟨section⟩
+# Title⟧
+⟨script⟩
+formatting and links at both ends of the selection stay whole
+
+one **t⟦wo**
+⟨section⟩
+- [th⟧ree][x]
+
+[x]: a.md
+> test.copied "**wo**⟨U+000A⟩⟨U+000A⟩- [th](a.md)"
+one **t⟦wo**
+⟨section⟩
+- [th⟧ree][x]
+
+[x]: a.md
+⟨script⟩
+code without text comes along, though there is nothing of it to select
+
+o⟦ne
+⟨section⟩
+```
+```
+⟨section⟩
+two⟧
+> test.copied "ne⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩```⟨U+000A⟩⟨U+000A⟩two"
+o⟦ne
+⟨section⟩
+```
+```
+⟨section⟩
+two⟧
+⟨script⟩
+a cut and paste of code in the next section leaves it code
+
+x⟦y
+⟨section⟩
+```
+![a]()⟧
+> edit.cut
+x⟦⟧
+⟨section⟩
+
+> edit.paste "y⟨U+000A⟩⟨U+000A⟩```⟨U+000A⟩![a]()"
+xy
+
+```
+![a]()⟦⟧
+```
+⟨section⟩
+
+⟨script⟩
 cut deletes the selection in one step
 
 one ⟦**two** ⟧three

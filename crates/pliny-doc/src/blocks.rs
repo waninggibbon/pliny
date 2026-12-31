@@ -2409,7 +2409,7 @@ impl Section {
         Some((section, place))
     }
 
-    fn is_indented_code(&self, block: &Block) -> bool {
+    pub fn is_indented_code(&self, block: &Block) -> bool {
         let lead = self.text.get(block.source.start..block.content.start);
         matches!(block.kind, BlockKind::Code { .. })
             && !block.content.is_empty()
