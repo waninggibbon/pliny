@@ -149,6 +149,11 @@ pub fn run(
             if let Some(around) = around.filter(|_| from.mode() == ViewMode::Hidden) {
                 check_pasted_formats(pasted, around, &after)?;
             }
+            let turned_on = from.format_state(&start)?.formats;
+            let next = typed_formats(after.document, viewpoint)?;
+            let is_faded = from.mode() == ViewMode::Faded;
+            let stays_on = is_faded && next == Some(turned_on) && is_in_address(&before)?;
+            let around = if stays_on { next } else { around };
             check_next_letters(pasted, around, &before, &after, viewpoint)?;
         }
     }
@@ -1245,6 +1250,24 @@ fn check_same_edit(wanted: &Draft<'_>, after: &Draft<'_>) -> Result<()> {
         "Enter in faded mode does something else than in hidden mode"
     );
     Ok(())
+}
+
+/// Whether the cursor is in faded mode inside the symbols and address of a link or image. Letters
+/// there don't take the formatting that's turned on, but it stays on for text after a paste.
+fn is_in_address(draft: &Draft<'_>) -> Result<bool> {
+    let Position { section, offset } = draft.selection.head;
+    let view = view(draft, section, ViewMode::Faded)?;
+    let (_, block) = block_at(&view, offset)?;
+    let mut runs = block.runs.iter();
+    let is_inside = runs.any(|run| {
+        run.source.start < offset
+            && offset < run.source.end
+            && matches!(
+                run.kind,
+                RunKind::Literal | RunKind::Symbol | RunKind::Image { .. }
+            )
+    });
+    Ok(draft.selection.is_cursor() && holds_formatting(block) && is_inside)
 }
 
 /// Whether the cursor is where hidden mode has no place for it: inside some symbols, an image or a

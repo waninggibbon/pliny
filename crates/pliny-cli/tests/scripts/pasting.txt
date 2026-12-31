@@ -2305,3 +2305,37 @@ a table pasted with a link definition after raw HTML leaves the cursor in the ta
 [a]: u
 |a|b⟦⟧|
 |-|-|
+⟨script⟩
+Bold turned on inside an address stays on for text after a line break is pasted there
+
+one [two](a⟦⟧b) three
+> view.faded
+one [two](a⟦⟧b) three
+> format.bold
+one [two](a⟦⟧b) three
+> edit.paste "⟨U+000A⟩"
+one [two](a
+⟦⟧b) three
+> edit.type "four"
+one [two](a
+**four⟦⟧**b) three
+⟨script⟩
+and inside an image description when paragraphs are
+
+![⟦⟧]()*one*
+> view.faded
+![⟦⟧]()*one*
+> format.bold
+![⟦⟧]()*one*
+> edit.paste "⟨U+000A⟩⟨U+000A⟩one⟨U+000A⟩⟨U+000A⟩"
+![]()
+
+one
+
+⟦⟧*one*
+> edit.type "two"
+![]()
+
+one
+
+**two⟦⟧***one*
