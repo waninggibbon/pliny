@@ -402,7 +402,7 @@ impl Inline {
                 };
                 missing = count.saturating_sub(actual);
                 is_start = true;
-                if count < line.len() {
+                if count < line.len() || line.is_empty() {
                     let extra = hidden.saturating_sub(count);
                     atoms.by_ref().take(extra).for_each(drop);
                 }
