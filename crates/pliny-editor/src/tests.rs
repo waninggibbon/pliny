@@ -6,14 +6,15 @@ use std::{
     ops::Range,
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use gpui::{
     AppContext as _, Bounds, ClipboardItem, Entity, EntityInputHandler as _, Focusable as _, Font,
     FontStyle, FontWeight, HeadlessAppContext, Hsla, IntoElement, Modifiers, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Render, ScaledPixels, ScrollDelta, ScrollEvent,
-    Size, Styled as _, TestAppContext, TestDispatcher, VisualTestContext, Window,
+    MouseDownEvent, ParentElement as _, Pixels, PlatformTextSystem, Render, ScaledPixels,
+    ScrollDelta, ScrollEvent, Size, Styled as _, TestAppContext, TestDispatcher, VisualTestContext,
+    Window,
     accesskit::{ActionData, TextPosition, TextSelection},
     div, font, point, px, size,
 };
@@ -42,10 +43,15 @@ fn tokens() -> Tokens {
     Tokens::new(Theme::default().colors(Shade::Light), Reading::default())
 }
 
-/// The Mac's real fonts, and Pliny's own.
-fn text_system() -> Arc<gpui_platform_apple::AppleTextSystem> {
-    sample::register_fonts().unwrap();
-    Arc::new(gpui_platform_apple::AppleTextSystem::new())
+/// The Mac's real fonts, and Pliny's own. All the tests share it, because CoreText can crash when
+/// two threads look for a fallback font at once. Its lock lets one of them lay out text at a time.
+#[expect(clippy::disallowed_types)]
+fn text_system() -> Arc<dyn PlatformTextSystem> {
+    static TEXT_SYSTEM: LazyLock<Arc<dyn PlatformTextSystem>> = LazyLock::new(|| {
+        sample::register_fonts().unwrap();
+        Arc::new(gpui_platform_apple::AppleTextSystem::new())
+    });
+    TEXT_SYSTEM.clone()
 }
 
 /// An editor in a window that's never on screen, with real fonts.

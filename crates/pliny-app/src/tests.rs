@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{self, Stdio},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     thread,
     time::Duration,
 };
@@ -23,9 +23,9 @@ use gpui::{
     AppContext as _, Bounds, ClickEvent, ClipboardItem, Context, Entity, EntityInputHandler as _,
     Focusable as _, HeadlessAppContext, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseUpEvent, OperatingSystem, OwnedMenuItem,
-    ParentElement as _, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled as _,
-    TestAppContext, TestDispatcher, TextRun, VisualTestContext, Window, WindowAppearance,
-    WindowHandle, WindowTextSystem, WindowVisibility, div, font, point, px, size,
+    ParentElement as _, Pixels, PlatformTextSystem, Point, Render, RenderImage, ScrollDelta,
+    ScrollEvent, Styled as _, TestAppContext, TestDispatcher, TextRun, VisualTestContext, Window,
+    WindowAppearance, WindowHandle, WindowTextSystem, WindowVisibility, div, font, point, px, size,
 };
 use image::RgbaImage;
 use pliny_core::{
@@ -73,12 +73,17 @@ const LONG_ENOUGH: Duration = Duration::from_secs(5);
 const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../pliny-theme/fonts");
 const RANDOM_SESSIONS: u64 = 10;
 
-/// The Mac's real fonts, and Pliny's own.
-fn text_system() -> Arc<gpui_platform_apple::AppleTextSystem> {
-    for file in &fonts::FILES {
-        register_font(&Path::new(FONTS).join(file.path)).unwrap();
-    }
-    Arc::new(gpui_platform_apple::AppleTextSystem::new())
+/// The Mac's real fonts, and Pliny's own. All the tests share it, because CoreText can crash when
+/// two threads look for a fallback font at once. Its lock lets one of them lay out text at a time.
+#[expect(clippy::disallowed_types)]
+fn text_system() -> Arc<dyn PlatformTextSystem> {
+    static TEXT_SYSTEM: LazyLock<Arc<dyn PlatformTextSystem>> = LazyLock::new(|| {
+        for file in &fonts::FILES {
+            register_font(&Path::new(FONTS).join(file.path)).unwrap();
+        }
+        Arc::new(gpui_platform_apple::AppleTextSystem::new())
+    });
+    TEXT_SYSTEM.clone()
 }
 
 /// The real files in a temporary folder, with problems on request.

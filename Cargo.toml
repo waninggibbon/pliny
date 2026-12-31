@@ -40,6 +40,7 @@ uniffi = { version = "=0.32.2", default-features = false }
 [workspace.lints.clippy]
 disallowed_macros = "deny"
 disallowed_methods = "deny"
+disallowed_types = "deny"
 expect_used = "deny"
 indexing_slicing = "deny"
 panic = "deny"
